@@ -367,10 +367,15 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             }
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
+            let hadNode = isNodeRunning() && LightningService.shared.nodeStarts == startsBefore
             // What a read had it ask is made up for after the next one, whatever else did too.
             lock.withLock {
                 uncertainSince = uncertainSince.mapValues { max($0, readsBefore) }
                 isRetryOwed = isRetryOwed || isAskingOwed
+                // As after an answer: a node that stopped meanwhile can be what failed it, and it is asked again as that one runs.
+                if !hadNode {
+                    self.reason = self.reason ?? reason
+                }
             }
             return nil
         }

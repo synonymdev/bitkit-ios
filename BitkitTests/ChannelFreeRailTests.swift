@@ -78,6 +78,37 @@ final class ChannelFreeRailTests: XCTestCase {
         XCTAssertEqual(settled.paymentHash, "ff")
     }
 
+    /// The list can still show only an earlier attempt, or none, of an invoice reported paid before the watch began.
+    func testAWaitBegunAfterAnInvoiceWasReportedPaidEndsAsPaidWhateverSparkStillLists() async throws {
+        let failed = Bitkit.ChannelFreeRailPayment(paymentHash: "f1", direction: .outbound, status: .failed, preimage: nil)
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+            .paymentSuccessful(paymentId: "f1", paymentHash: "f1", paymentPreimage: "pp", feePaidMsat: 2000)
+        )
+
+        for listed in [[failed], []] {
+            rail.payments = listed
+
+            let settled = try await WalletViewModel().waitForLightningPayment(hash: "f1", timeoutSeconds: 5)
+
+            XCTAssertEqual(settled.paymentHash, "f1")
+            XCTAssertEqual(settled.feePaidSats, 2)
+        }
+    }
+
+    func testQuickPayReadsAnInvoiceReportedPaidAsPaidWhileSparkStillListsAnEarlierFailure() async throws {
+        let failed = Bitkit.ChannelFreeRailPayment(paymentHash: "f2", direction: .outbound, status: .failed, preimage: nil)
+        let listed = { [failed] }
+        let unreported = try await QuickPayPaymentCoordinator.reconcileRows(railPayments: listed, nodePayments: { [] })
+        XCTAssertEqual(unreported?.map(\.status), [.failed])
+
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+            .paymentSuccessful(paymentId: "f2", paymentHash: "f2", paymentPreimage: nil, feePaidMsat: 0)
+        )
+        let reported = try await QuickPayPaymentCoordinator.reconcileRows(railPayments: listed, nodePayments: { [] })
+
+        XCTAssertEqual(reported?.map(\.status), [.succeeded])
+    }
+
     func testQuickPayReconcilesRailPayments() {
         let row = QuickPayReconcileRow(railPayment: Bitkit.ChannelFreeRailPayment(
             paymentHash: "dd", direction: .outbound, status: .succeeded, preimage: nil
@@ -2378,6 +2409,50 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(payments.contains { $0.status == .pending }, "the retry read as A's failure")
     }
 
+    func testASendRefusedForAnotherThatWasReportedPaidReadsAsPaidWhileSparkStillListsAnEarlierFailure() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 100_000
+        // Another send of the invoice goes out after this one's checks and is reported paid.
+        rail.beforeSubmit = { [rail] in
+            service.recordRailAttempt(paymentHash: hash)
+            service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+            rail?.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+        }
+
+        let paid = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertEqual(String(paid), hash)
+        XCTAssertNil(rail.sentBolt11)
+    }
+
+    func testAnInvoiceReportedPaidIsNotSentOverSparkAgainWhileSparkStillListsAnEarlierFailure() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 100_000
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+
+        let paid = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertEqual(String(paid), hash)
+        XCTAssertEqual(rail.sends, 0)
+    }
+
+    /// The node could send it: a channel can pay it by now, or Spark no longer covers it.
+    func testAnInvoiceReportedPaidIsNotSentOverAChannelWhileSparkStillListsAnEarlierFailure() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 0
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+
+        let paid = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertEqual(String(paid), hash)
+        XCTAssertEqual(rail.sends, 0)
+    }
+
     func testASparkSendCheckedAgainBeforeARetryGoesOut() async throws {
         rail.balanceSats = 100_000
         rail.submissionChecks = 2
@@ -2735,10 +2810,15 @@ extension ChannelFreeRailTests {
     }
 
     func testAManualContinueRoutesOnlyIntoTheVisitItStartedFrom() {
-        XCTAssertTrue(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: [.manual]))
+        func owns(isShowing: Bool, path: [SendRoute]) -> Bool {
+            SendEnterManuallyView.continueOwnsVisit(
+                isShowing: isShowing, pathAtContinue: [.manual], path: path, continuedRecipient: "a", recipient: "a"
+            )
+        }
+        XCTAssertTrue(owns(isShowing: true, path: [.manual]))
         // Back, then Enter Manually again: an equal path, but a new visit
-        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: false, pathAtContinue: [.manual], path: [.manual]))
-        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
+        XCTAssertFalse(owns(isShowing: false, path: [.manual]))
+        XCTAssertFalse(owns(isShowing: true, path: []))
     }
 
     func testSavingsConfirmEstimatesFromStoredCoinsOnlyWhenTheyCoverTheAmount() {

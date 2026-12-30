@@ -110,8 +110,13 @@ class WalletViewModel: ObservableObject {
     @Published var selectedFeeRateSatsPerVByte: UInt32?
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
-    @Published var selectedSpeed: TransactionSpeed = .normal
+    @Published var selectedSpeed: TransactionSpeed = .normal {
+        didSet { speedBeforeChoice = nil }
+    }
+
     private var feeRateChoice: UUID?
+    /// The speed to go back to while choices wait for their rate; setting a speed any other way ends it.
+    private var speedBeforeChoice: TransactionSpeed?
     @Published var selectedUtxos: [SpendableUtxo]? {
         didSet { selectionPredatesSync = false }
     }
@@ -944,6 +949,7 @@ class WalletViewModel: ObservableObject {
 
         selectedFeeRateSatsPerVByte = speed.getFeeRate(from: feeEstimates)
         feeRateLoadFailed = false
+        speedBeforeChoice = nil
 
         Logger.info("Selected fee rate: \(selectedFeeRateSatsPerVByte ?? 0) sats/vbyte for speed: \(speed)")
     }
@@ -1375,6 +1381,12 @@ class WalletViewModel: ObservableObject {
         guard lightningService.attemptRail(paymentHash: hash) != .ldk else { return }
         let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
         let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)
+        // Asked after the list is read: a success reported before this watch began gets no new event, and the list can still
+        // show only an earlier attempt, or none.
+        if payment?.status != .succeeded, let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
+            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            return
+        }
         switch payment?.status {
         case .succeeded:
             finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: payment?.feeSats ?? 0)))
@@ -2516,7 +2528,10 @@ class WalletViewModel: ObservableObject {
     /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
     /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
+        let earlier = speedBeforeChoice ?? selectedSpeed
         selectedSpeed = speed
+        // Lightning needs no rate, so it is taken at once
+        speedBeforeChoice = speed == .instant ? nil : earlier
         let choice = UUID()
         feeRateChoice = choice
         return choice
@@ -2525,6 +2540,19 @@ class WalletViewModel: ObservableObject {
     /// The speed is checked too: a screen that sets another speed without a choice, such as the Lightning default, ends it.
     func isCurrentFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) -> Bool {
         feeRateChoice == choice && selectedSpeed == speed
+    }
+
+    /// Puts the earlier speed back after the choice's rate could not be read, unless something was chosen since.
+    func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
+        guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
+        dropPendingFeeRateChoice()
+    }
+
+    /// Takes back a choice whose rate has not come: the earlier speed returns and a rate that still comes is not written.
+    func dropPendingFeeRateChoice() {
+        guard let speedBeforeChoice else { return }
+        feeRateChoice = nil
+        selectedSpeed = speedBeforeChoice
     }
 
     func resetSendState(speed: TransactionSpeed) {

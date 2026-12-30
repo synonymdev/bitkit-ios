@@ -4982,6 +4982,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [later.id])
     }
 
+    /// Such a call can take long.
+    @MainActor
+    func testANewAllowancePaysWhatAReadBringsDuringAPushCall() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await look(by: service)
+
+        let pushing = PaykitWalletPauseTests.LeavingWallet(pause: .success(nil))
+        try await PaykitPushRegistration.callPush(of: pushing, payments: service) {
+            try await service.beginRead(of: wallet)
+            await wallet.set(allowances: [new])
+            service.endRead()
+            await read([request], by: service)
+        }
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
     /// As while a running payment holds up the pass over what the first of the two reads brought.
     func testARequestStaysTheUsersWhenTheNextReadBringsTheAllowanceBeforeAPass() async throws {
         var new = try allowance(3, of: 5)

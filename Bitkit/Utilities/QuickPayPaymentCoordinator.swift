@@ -50,6 +50,7 @@ final class QuickPayPaymentCoordinator {
     /// Submits a BOLT11 payment, running the check it is given right before the payment leaves.
     private let submit: (String, @escaping () throws -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
+    private let reportedPaidFeeSats: (String) -> UInt64?
 
     private var operations: [String: InFlightOp] = [:]
     private var generation = UUID()
@@ -67,9 +68,11 @@ final class QuickPayPaymentCoordinator {
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
         submit: ((String, @escaping () throws -> Void) async throws -> String)? = nil,
-        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil
+        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
+        reportedPaidFeeSats: @escaping (String) -> UInt64? = { LightningService.shared.reportedPaidFeeSats(paymentHash: $0) }
     ) {
         self.store = store
+        self.reportedPaidFeeSats = reportedPaidFeeSats
         if let submit {
             self.submit = submit
         } else if let sendBolt11 {
@@ -100,12 +103,19 @@ final class QuickPayPaymentCoordinator {
     /// Both rails' payments, nil while the node can't list its own, so reconciling waits rather than reading them as none.
     static func reconcileRows(
         railPayments: () async throws -> [ChannelFreeRailPayment],
-        nodePayments: () async -> [PaymentDetails]?
+        nodePayments: () async -> [PaymentDetails]?,
+        wasReportedPaid: (String) -> Bool = { LightningService.shared.wasReportedPaid(paymentHash: $0) }
     ) async throws -> [QuickPayReconcileRow]? {
         // A Spark list failure throws, so reconciling waits rather than reading Spark's payments as none.
         let railRows = try await railPayments().map(QuickPayReconcileRow.init(railPayment:))
         guard let ldkRows = await nodePayments()?.map(QuickPayReconcileRow.init) else { return nil }
-        return ldkRows + railRows
+        // Asked after both lists are read, as they can still show only an earlier attempt of an invoice already reported paid.
+        return (ldkRows + railRows).map { row in
+            guard row.status == .failed, row.isOutboundBolt11, wasReportedPaid(row.invoicePaymentHash) else { return row }
+            var paid = row
+            paid.status = .succeeded
+            return paid
+        }
     }
 
     /// Whether `sessionID` is the session whose payment this coordinator already started.
@@ -351,6 +361,12 @@ final class QuickPayPaymentCoordinator {
         op.runActive = true
         register(op)
         defer { op.runActive = false }
+        // Reported paid already, so nothing would be sent, and a reservation would count the payment twice against the daily limit.
+        if let feeSats = reportedPaidFeeSats(invoiceHash) {
+            applyFee(op, app: app, wallet: wallet, feePaidSats: feeSats)
+            emitSuccess(op)
+            return
+        }
         do {
             guard try store.reserveBound(
                 paymentHash: invoiceHash,
@@ -402,7 +418,7 @@ final class QuickPayPaymentCoordinator {
             attached.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
             return
         } catch {
-            await handleDispatchError(error, op: op)
+            await handleDispatchError(error, op: op, app: app, wallet: wallet)
             return
         }
 
@@ -439,7 +455,7 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    private func handleDispatchError(_ error: Error, op: InFlightOp) async {
+    private func handleDispatchError(_ error: Error, op: InFlightOp, app: AppViewModel, wallet: WalletViewModel) async {
         let attached = op.presentation
         if Self.isHardReject(error) {
             store.releaseBound(paymentHash: op.invoiceHash)
@@ -463,6 +479,13 @@ final class QuickPayPaymentCoordinator {
         if store.record(matching: op.invoiceHash) != nil {
             op.dispatched = true
             emitPending(op)
+            return
+        }
+
+        // A success handled while the send or the look-up was under way leaves no record to look up.
+        if op.terminalSuccess == true, !Self.isDuplicatePayment(error) {
+            applyFee(op, app: app, wallet: wallet)
+            emitSuccess(op)
             return
         }
 

@@ -148,6 +148,12 @@ struct SendConfirmationView: View {
         preparingRequest == nil && !isSetupPending && walletSwitchContext == nil && isFeeRateMissing && ownsSend()
     }
 
+    /// The speed this screen may load a rate for, none while a request is prepared. It asks again when the speed it names
+    /// changes, as when a pick without a rate is dropped.
+    private var feeRateLoadSpeed: TransactionSpeed? {
+        preparingRequest == nil && !isSetupPending ? wallet.selectedSpeed : nil
+    }
+
     /// The load can end after the sheet has closed or another payment has taken Send over, and is dropped then.
     private func loadMissingFeeRate() async {
         let presentationID = sheets.activeSheetConfiguration?.presentationID
@@ -575,7 +581,7 @@ struct SendConfirmationView: View {
             }
             // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
             // screen opens, as a switch to Savings made on it loads its own.
-            .task(id: preparingRequest == nil && !isSetupPending) {
+            .task(id: feeRateLoadSpeed) {
                 guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
                 await loadMissingFeeRate()
             }
@@ -712,9 +718,11 @@ struct SendConfirmationView: View {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
-                // A hardware wallet pays without a rate here, so leaving it for Savings can find none. The source stays
-                // on-chain, so nothing else loads one.
-                if asksForFeeRate, !wallet.feeRateLoadFailed {
+                // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
+                // can find none with nothing else to load it, also when it ended the load of a switch made just before.
+                if !isSetupPending, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil,
+                   ownsSend(), !wallet.feeRateLoadFailed
+                {
                     Task { await loadMissingFeeRate() }
                 }
             }
@@ -2481,6 +2489,8 @@ struct SendConfirmationView: View {
 
         if wallet.selectedSpeed == .instant {
             wallet.selectedSpeed = settings.defaultTransactionSpeed
+            // A rate still here is that of the speed picked before Lightning, so the default's is loaded below
+            wallet.selectedFeeRateSatsPerVByte = nil
         }
 
         if wallet.selectedFeeRateSatsPerVByte == nil {

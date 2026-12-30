@@ -1073,6 +1073,10 @@ struct SendSheet: View {
             }
         }
         .onChange(of: flow.navigationPath) { oldPath, newPath in
+            // A speed picked on a fee page is not taken when the payer leaves that page before its rate has come
+            if let left = oldPath.last, left == .feeRate || left == .feeCustom, newPath.count < oldPath.count {
+                wallet.dropPendingFeeRateChoice()
+            }
             runDeferredSpendingRecheck()
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
                 releaseAbandonedContactSelection()

@@ -67,6 +67,7 @@ struct SendFeeRate: View {
             } catch is CancellationError {
                 return
             } catch {
+                wallet.dropFeeRateChoice(choice, speed: speed)
                 Logger.error("Error setting fee rate: \(error)", context: "SendFeeRate")
             }
         }
