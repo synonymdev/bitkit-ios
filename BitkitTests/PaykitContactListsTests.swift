@@ -1211,6 +1211,33 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(listCalls, [8, 24, 8], "One call for each group")
     }
 
+    func testAContactRemovedElsewhereBeforeTheirGroupGetsNoFirstList() async throws {
+        let people = try (1 ... 12).map { try key(UInt8($0)) }.sorted { $0.publicKey < $1.publicKey }
+        let (removed, blocked, unclear) = (people[8], people[9], people[10])
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await saveMany(people, in: wallet, into: lists)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        // Another device, before the second group.
+        await wallet.set(contacts: people.map(\.bytes).filter { $0 != removed.bytes }, denied: [blocked.bytes])
+        await wallet.set(standing: .unknown, of: unclear.bytes)
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        var published = await wallet.published
+        let others = people.map(\.bytes).filter { ![removed.bytes, blocked.bytes, unclear.bytes].contains($0) }
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(others))
+
+        await wallet.set(standing: nil, of: unclear.bytes)
+        await receive(lists, wallet)
+
+        published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(others + [unclear.bytes]), "The next pass makes that one's")
+    }
+
     func testAContactAddedByHandGoesFirstInTheNextGroup() async throws {
         let sorted = try (1 ... 41).map { try key(UInt8($0)) }.sorted { $0.publicKey < $1.publicKey }
         let (imported, byHand) = (Array(sorted.dropLast()), sorted[40])
@@ -1451,6 +1478,7 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([])
         await receive(lists, wallet)
         let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: [alice.bytes])
         await lists.contactSaving(alice.publicKey, in: wallet)
         await lists.contactSaved(alice.publicKey, in: wallet)
         await lists.endSavingMany(old, leaving: [alice.publicKey])

@@ -1012,14 +1012,17 @@ actor PaykitContactLists {
     /// ended by the time the list is backed up gets it once the save ended.
     private func sendFirstLists(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         var unsaved: Set<String> = []
+        var unclear: Set<String> = []
         var size = Self.firstGroupOfAdded
         while holds.isEmpty {
             // Taken anew for each group, as contacts are added and removed meanwhile.
-            let waiting = added.filter { $0.value || !unsaved.contains($0.key) }.keys.sorted {
+            let waiting = added.filter { !unclear.contains($0.key) && ($0.value || !unsaved.contains($0.key)) }.keys.sorted {
                 (addedByHand.contains($0) ? 0 : 1, $0) < (addedByHand.contains($1) ? 0 : 1, $1)
             }
-            let group = Array(waiting.prefix(size))
-            guard !group.isEmpty else { return }
+            let next = Array(waiting.prefix(size))
+            guard !next.isEmpty else { return }
+            let group = try await stillContacts(next, unclear: &unclear, wallet, attempt)
+            guard !group.isEmpty else { continue }
             let outdated = try await renewLists(group, areAdded: true, waiting: [], wallet, attempt)
             let ready = group.filter { !outdated.contains($0) }
             try await backUpLists(of: ready, attempt)
@@ -1034,6 +1037,42 @@ actor PaykitContactLists {
             sendQueued()
             size = Self.laterGroupsOfAdded
         }
+    }
+
+    /// Those of `contacts` who may get their list. Another device can have removed one since the save here, which this device's
+    /// copy of the lists tells: they wait no longer. One it can't tell of joins `unclear` and waits for the next pass. Those
+    /// whose save is under way are not asked about, as their list only goes out once that ended.
+    private func stillContacts(
+        _ contacts: [String], unclear: inout Set<String>, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
+    ) async throws -> [String] {
+        var still: [String] = []
+        for contact in contacts {
+            guard added[contact] == true else {
+                still.append(contact)
+                continue
+            }
+            let changes = contactChanges
+            var standing = KeptPeer.unknown
+            do {
+                standing = try await wallet.keptPeer(peer: PaykitWalletContacts.peer(contact))
+            } catch {
+                Logger.warn("Contact of a private payment list not checked: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+            try attempt.check()
+            switch standing {
+            case .kept:
+                still.append(contact)
+            case .notKept, .blocked:
+                // Where a contact changed here meanwhile, the answer may be old, so the next group asks again.
+                if changes == contactChanges {
+                    added[contact] = nil
+                    addedByHand.remove(contact)
+                }
+            case .unknown:
+                unclear.insert(contact)
+            }
+        }
+        return still
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
