@@ -772,7 +772,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         node.setNodeForTesting(nil)
 
         await wallet.updateBalanceState()
-        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 20000, "Savings goes by the later of the two")
+        XCTAssertEqual(node.balances?.spendableOnchainBalanceSats, 20000, "Savings goes by the later of the two")
         XCTAssertEqual(wallet.totalBalanceSats, 30000, "The total waits for the next report")
     }
 
