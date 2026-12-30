@@ -10,7 +10,23 @@ protocol PaykitWakeWallet: Sendable {
     /// Returns once the contacts whose messages wait were looked up, or after a limit. It also sends what waits.
     func lookUpContacts() async
     func requests() async throws -> [OneTimeRequest]
+    /// Takes the reminders away of subscriptions that ended.
+    func removeEndedReminders() async
+    /// What contacts offer this identity, for an alert.
+    func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView])
     func shutdown() async
+}
+
+/// What a wake found in the wallet.
+struct PaykitWakeList {
+    let requests: [PaykitIncomingRequest]
+    /// Read only for a notification.
+    var offers: [PaykitPushOffer] = []
+
+    /// Whose alerts go.
+    func settled(at date: Date) -> Set<PaykitPushSubject> {
+        PaykitPushContext.settled(requests).union(offers.filter { !$0.isOpen(at: date) }.map(\.subject))
+    }
 }
 
 struct PaykitWakeRead {
@@ -56,6 +72,9 @@ struct PaykitWalletWake {
     /// How many receives a wake reads at most before it lists the requests.
     static let maxReceives = 5
 
+    /// How long the offers may take, and by when after its start a wake is done with them. iOS gives a notification about 30 seconds.
+    var offersLimit: Duration = .seconds(5)
+    var offersEnd: Duration = .seconds(20)
     private let forNotification: Bool
 
     /// The wake reads without the app's pre-read Allowance check. One mark covers all reads while it owns the wallet.
@@ -139,11 +158,13 @@ struct PaykitWalletWake {
         return appId
     }
 
-    /// The payable requests. A notification needs all states to clear settled alerts, and only after a full read.
+    /// The payable requests. A notification needs all states to clear settled alerts, and only after a full read, and the offers too.
     /// Nil when Paykit is off, the wallet isn't installed for the identity, another process holds
-    /// it (`InUse`), or it fails to open or read. The wallet is always shut down before this returns.
+    /// it (`InUse`), or it fails to open or read. The wallet is shut down before this returns, unless a notification's offers take too
+    /// long: its store then ends with the alert.
     /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
-    func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
+    func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> PaykitWakeList? {
+        let wakeEnd = ContinuousClock.now.advanced(by: offersEnd)
         guard isCurrent(), isEnabled(), let appId = installedAppId() else { return nil }
         let wallet: PaykitWakeWallet
         do {
@@ -175,17 +196,44 @@ struct PaykitWalletWake {
                 await wallet.shutdown()
                 return nil
             }
+            if forNotification {
+                await wallet.removeEndedReminders()
+            }
             let requests = try await wallet.requests().compactMap { request -> PaykitIncomingRequest? in
                 guard let payee = try? Self.publicKey(request.id.payee) else { return nil }
                 return PaykitIncomingRequest(request, payee: payee)
             }
-            await wallet.shutdown()
-            return forNotification ? requests : requests.filter { $0.status == .payable }
+            guard forNotification else {
+                await wallet.shutdown()
+                return PaykitWakeList(requests: requests.filter { $0.status == .payable })
+            }
+            // Offers that can't be read, or not in time, hold no request's alert up.
+            let deadline = min(wakeEnd, .now.advanced(by: offersLimit))
+            let offers: [PaykitPushOffer]? = deadline <= .now ? [] : await withDeadline(deadline) {
+                await (try? wallet.offers()).map(Self.offers) ?? []
+            }
+            if offers == nil {
+                // It ends only once the offers were read.
+                Task { await wallet.shutdown() }
+            } else {
+                await wallet.shutdown()
+            }
+            return PaykitWakeList(requests: requests, offers: offers ?? [])
         } catch {
             Logger.warn("Paykit wake read failed: \(Self.describe(error))", context: "PaykitWalletWake")
             await wallet.shutdown()
             return nil
         }
+    }
+
+    private static func offers(_ listed: (subscriptions: [RecurringRequest], allowances: [AllowanceView])) -> [PaykitPushOffer] {
+        let subscriptions = listed.subscriptions.compactMap { request in
+            (try? publicKey(request.id.payee)).flatMap { PaykitPushOffer(request, contact: $0) }
+        }
+        let allowances = listed.allowances.compactMap { allowance in
+            (try? publicKey(allowance.counterparty)).flatMap { PaykitPushOffer(allowance, contact: $0) }
+        }
+        return subscriptions + allowances
     }
 
     /// The extension cannot decide which requests to pay automatically. Leave those to the app.
@@ -277,7 +325,6 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         guard list.complete else { throw NotListed() }
         guard let notificationAppId else { return list.entries }
         guard list.leftOut == 0, try await wallet.paused() == nil else { throw NotListed() }
-        await removeEndedReminders()
         // A restored request may not itself carry the blocked status.
         let blocked = try await Set(wallet.blockedCounterparties())
         if !blocked.isEmpty, let context = PaykitPushContext.load(), context.appId == notificationAppId {
@@ -288,11 +335,22 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         return try await PaykitWalletWake.notificationRequests(visible, allowances: wallet.allowances())
     }
 
-    private func removeEndedReminders() async {
+    func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
+        let blocked = try await Set(wallet.blockedCounterparties())
+        let subscriptions = try await wallet.recurringRequests()
+        let allowances = try await wallet.allowances()
+        guard subscriptions.complete, allowances.complete else { throw NotListed() }
+        return (
+            subscriptions.entries.filter { !blocked.contains($0.id.payee) },
+            allowances.entries.filter { !blocked.contains($0.counterparty) }
+        )
+    }
+
+    func removeEndedReminders() async {
         let center = UNUserNotificationCenter.current()
         let planned = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(PaykitPushWake.reminderIdPrefix) }
-        guard !planned.isEmpty, let subscriptions = try? await wallet.recurringRequests().entries else { return }
-        center.removePendingNotificationRequests(withIdentifiers: PaykitPushWake.endedReminders(planned, subscriptions: subscriptions))
+        guard !planned.isEmpty, let subscriptions = try? await wallet.recurringRequests(), subscriptions.complete else { return }
+        center.removePendingNotificationRequests(withIdentifiers: PaykitPushWake.endedReminders(planned, subscriptions: subscriptions.entries))
     }
 
     func shutdown() async {

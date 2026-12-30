@@ -10,10 +10,27 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
     let appId: Data
     let includesUsdt: Bool
     let names: [String: String]
-    let title: String
-    let body: String
+    /// The alert's texts, by what it is about.
+    let request: Text
+    let subscription: Text
+    /// Nil while Allowances are off, so that no alert names one.
+    private(set) var allowance: Text?
     /// Pubky Ring keeps the identity's key, which the extension can't read.
     var isLinkedFromRing = false
+
+    struct Text: Codable, Equatable, Sendable {
+        let title: String
+        /// With `{name}` in place of the contact's name.
+        let body: String
+    }
+
+    func text(for subject: PaykitPushSubject) -> Text? {
+        switch subject {
+        case .request: request
+        case .subscription: subscription
+        case .allowance: allowance
+        }
+    }
 
     /// All that survives a failed withdrawal. Only that installation may retry it.
     struct Installation: Codable, Hashable, Sendable {
@@ -38,15 +55,16 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         try? store.suspend(active.installation)
     }
 
-    func claimFirst(_ ids: [PaykitIncomingRequest.ID]) -> PaykitIncomingRequest.ID? {
-        Store.live.claimFirst(ids, for: self)
+    func claimFirst(_ subjects: [PaykitPushSubject]) -> PaykitPushSubject? {
+        Store.live.claimFirst(subjects, for: self)
     }
 
-    static func settledIDs(_ requests: [PaykitIncomingRequest]) -> Set<PaykitIncomingRequest.ID> {
-        Set(requests.compactMap { [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) ? $0.id : nil })
+    static func settled(_ requests: [PaykitIncomingRequest]) -> Set<PaykitPushSubject> {
+        let settled = requests.filter { $0.period == nil && [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) }
+        return Set(settled.map { .request($0.requestId) })
     }
 
-    func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>) {
+    func forgetNotified(_ settled: Set<PaykitPushSubject>) {
         Store.live.forgetNotified(settled, for: self)
     }
 
@@ -120,8 +138,9 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
             }
         }
 
-        func notified(_ id: String, identity: String) -> PaykitPushContext? {
-            guard let snapshot = try? read(), snapshot.context?.identity == identity, snapshot.notified.contains(id) else { return nil }
+        func notified(_ subject: PaykitPushSubject, identity: String) -> PaykitPushContext? {
+            guard let snapshot = try? read(), snapshot.context?.identity == identity, snapshot.notified.contains(subject.text)
+            else { return nil }
             return snapshot.context
         }
 
@@ -135,20 +154,23 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
             }
         }
 
+        /// No alert names an Allowance until a context with their text is saved again.
+        func leaveOutAllowances() throws {
+            _ = try update { $0.context?.allowance = nil }
+        }
+
         /// The wallet lock was released when the wake ended. Another wake or a sign-out could have won the race since.
-        func claimFirst(_ ids: [PaykitIncomingRequest.ID], for context: PaykitPushContext) -> PaykitIncomingRequest.ID? {
+        func claimFirst(_ subjects: [PaykitPushSubject], for context: PaykitPushContext) -> PaykitPushSubject? {
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return nil }
-                return ids.first { id in
-                    id.periodStart == nil && snapshot.notified.insert(PaykitShownRequests.text(id)).inserted
-                }
+                return subjects.first { snapshot.notified.insert($0.text).inserted }
             }
         }
 
-        func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>, for context: PaykitPushContext) {
+        func forgetNotified(_ settled: Set<PaykitPushSubject>, for context: PaykitPushContext) {
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return }
-                snapshot.notified.subtract(settled.map(PaykitShownRequests.text))
+                snapshot.notified.subtract(settled.map(\.text))
             }
         }
 

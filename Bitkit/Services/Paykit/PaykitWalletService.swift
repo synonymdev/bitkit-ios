@@ -233,7 +233,7 @@ final class PaykitWalletService: Sendable {
                 return nil
             }
             guard attempt.isCurrent else { return nil }
-            return await wake.openForWake(isCurrent: { attempt.isCurrent })
+            return await wake.openForWake(isCurrent: { attempt.isCurrent })?.requests
         }
     }
 
@@ -774,6 +774,7 @@ final class PaykitWalletService: Sendable {
             await forgetReminders()
             await notices.value
         }
+        PaykitSubscriptionReminders.Generation.identityLeft()
     }
 
     /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
@@ -1271,10 +1272,12 @@ final class PaykitWalletService: Sendable {
         },
         identityLeaves: { await takeBackAtSignOut(from: $0) },
         deletedProfileLeaves: { await takeBackAtSignOut(from: $0, endsDeletion: true) },
+        leaveAsked: { PaykitNoticeDelivery.identityLeaves() },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
-            // more, and none starts.
+            // more, none starts, and none is told.
             PaykitPushContext.suspend(identity: openWalletIdentity)
+            PaykitNoticeDelivery.identityLeaves()
             PaykitAutomaticPayments.shared.identityLeaves()
             PaykitScreenReads.shared.identityLeaves()
             feedReads.closed()
@@ -1349,10 +1352,12 @@ final class PaykitWalletService: Sendable {
         await PaykitWalletAllowances.shared.changesSettled()
         await PaykitAutomaticPayments.shared.ended()
         await toldPayments.settled()
+        PaykitNoticeDelivery.walletClosed()
         PaykitPaymentWaits.setClosing(false)
     }
 
     private static func close(_ end: () async throws -> Void) async {
+        PaykitWalletRequests.shared.endRetries()
         let signingWallet = openSigningWallet.withLock { open in
             defer { open = nil }
             return open

@@ -239,15 +239,19 @@ final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
     private let now: @Sendable () -> UInt64
     /// Whether the user ended the Allowance it is paid under.
     private let isStopped: @Sendable () -> Bool
+    /// Whether it also closes once the wallet can't read its record: a payment sent again goes out without Paykit, which would
+    /// look at it itself.
+    let needsRecord: Bool
     private let isClosed = OSAllocatedUnfairLock(initialState: false)
 
     init(
         expiresAtMs: UInt64?, now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
-        isStopped: @escaping @Sendable () -> Bool = { false }
+        isStopped: @escaping @Sendable () -> Bool = { false }, needsRecord: Bool = false
     ) {
         self.expiresAtMs = expiresAtMs
         self.now = now
         self.isStopped = isStopped
+        self.needsRecord = needsRecord
     }
 
     /// The last moment the request can be paid at, nil when it doesn't expire.

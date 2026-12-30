@@ -317,6 +317,10 @@ private final class CountingUsdtWallet: UsdtWallet, @unchecked Sendable {
         []
     }
 
+    override func balance() async throws -> UInt64 {
+        0
+    }
+
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
         guard knowsTransfer else { return nil }
         await beforeAnswer?()
