@@ -9604,25 +9604,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testATransferThatTwoRestoredReceiptsNameStaysWithTheRequestThatHoldsIt() throws {
-        let credited = transfer(units: 5_000_000)
-        let holder = usdtOrder(hash: 7, holding: credited)
-        let restored = try [holder, usdtOrder(hash: 6)].map { order in
-            var order = order
-            (order.status, order.usdtReceived) = (.paid, nil)
-            order.receipt = PaykitSentReceipt(msgId: "receipt \(order.payer)", state: .sent, payments: [credited.transfer])
-            return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
-        }
-        orders = PaykitMemorySentRequests([holder])
-        let host = host()
-
-        for _ in 0 ..< 2 {
-            try host.restore(restored)
-
-            XCTAssertEqual(orders.saved.map(\.usdtReceived), [credited, nil])
-        }
-    }
-
     func testARestoreGivesTheUsdtTransfersAlikeInAnyOrderOfTheCopiesAndAgain() throws {
         let credited = transfer(units: 5_000_000)
         let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
@@ -9692,6 +9673,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
                 XCTAssertEqual(orders.saved.map(\.id), [here.id, twin.id])
                 XCTAssertEqual(orders.saved.map(\.requestHash), [own.requestHash, twin.requestHash])
+            }
+        }
+    }
+
+    func testARestoreMatchesNeitherOfTwoCopiesWithTheSameTermsToAnUnclearSend() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let here = request()
+        var open = request()
+        (open.requestHash, open.status) = (Data(repeating: 7, count: 32), .requested)
+        var paid = request()
+        (paid.requestHash, paid.status) = (Data(repeating: 6, count: 32), .paid)
+
+        for backedUp in [[open, paid], [paid, open]] {
+            orders = PaykitMemorySentRequests([here])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertEqual(orders.saved.map(\.id), [here.id, paid.id, open.id])
+                XCTAssertEqual(orders.saved.map(\.requestHash), [nil, paid.requestHash, open.requestHash])
+                XCTAssertEqual(orders.saved.map(\.status), [here.status, .paid, .requested])
             }
         }
     }

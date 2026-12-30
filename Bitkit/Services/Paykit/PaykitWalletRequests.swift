@@ -2892,19 +2892,35 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Each request of `backedUp` added to `orders`, or filled into the one that is there. Those that match one here by ID or hash
-    /// go first: one matched by its terms could otherwise take that one's place.
+    /// go first. A send that is unclear here is then matched by its terms only where one copy and one request have them: otherwise
+    /// the order of the copies would say which of them it is.
     private static func merged(_ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
         func key(_ copy: PaykitSentRequest) -> (String, String) {
             (copy.requestHash?.hex ?? copy.id.uuidString, copy.id.uuidString)
         }
-        func isHere(_ copy: PaykitSentRequest) -> Bool {
-            orders.contains { $0.id == copy.id || $0.requestHash != nil && $0.requestHash == copy.requestHash }
-        }
-        let sorted = backedUp.sorted { key($0) < key($1) }
-        let copies = sorted.filter(isHere) + sorted.filter { !isHere($0) }
-        var orders = orders
-        for copy in copies {
+        var known: [(copy: PaykitSentRequest, index: Int)] = []
+        var others: [PaykitSentRequest] = []
+        for copy in backedUp.sorted(by: { key($0) < key($1) }) {
             if let index = index(of: copy, in: orders) {
+                known.append((copy, index))
+            } else {
+                others.append(copy)
+            }
+        }
+        let unclear = orders.indices.filter { index in orders[index].isSendUnclear && !known.contains { $0.index == index } }
+        var byTerms: [UUID: Int] = [:]
+        for index in unclear {
+            let fitting = others.filter { hasTerms($0, ofUnclear: orders[index]) }
+            if fitting.count == 1, fitting[0].requestHash != nil, unclear.count(where: { hasTerms(fitting[0], ofUnclear: orders[$0]) }) == 1 {
+                byTerms[fitting[0].id] = index
+            }
+        }
+        var orders = orders
+        for (copy, index) in known {
+            orders[index].fill(from: copy)
+        }
+        for copy in others {
+            if let index = byTerms[copy.id] ?? index(of: copy, in: orders) {
                 orders[index].fill(from: copy)
             } else {
                 orders.append(copy)
@@ -2913,22 +2929,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return orders
     }
 
-    /// Where the request of a backup's `copy` is, also when this phone doesn't know that it went out.
+    /// Where the request with the ID or the hash of a backup's `copy` is.
     private static func index(of copy: PaykitSentRequest, in orders: [PaykitSentRequest]) -> Int? {
-        if let index = orders.firstIndex(where: { $0.id == copy.id || $0.requestHash != nil && $0.requestHash == copy.requestHash }) {
-            return index
-        }
-        guard copy.requestHash != nil else { return nil }
+        orders.firstIndex { $0.id == copy.id || $0.requestHash != nil && $0.requestHash == copy.requestHash }
+    }
+
+    /// Whether `copy` can be the request whose send is unclear here.
+    private static func hasTerms(_ copy: PaykitSentRequest, ofUnclear order: PaykitSentRequest) -> Bool {
         // The other phone can have listed it from Paykit's record, which has the note as it was carried.
-        let note = PaykitPaymentReference.carried(copy.note)
-        let unclear = orders.indices.filter { index in
-            let order = orders[index]
-            return order.isSendUnclear && order.frequency == nil && PubkyPublicKeyFormat.matches(order.payer, copy.payer) &&
-                order.price == copy.price && order.usdtUnits == copy.usdtUnits && PaykitPaymentReference.carried(order.note) == note &&
-                order.invoice == copy.invoice && order.address == copy.address &&
-                isSameExpiry(order.proposalExpiresAtMs, copy.proposalExpiresAtMs)
-        }
-        return unclear.count == 1 ? unclear[0] : nil
+        order.frequency == nil && PubkyPublicKeyFormat.matches(order.payer, copy.payer) && order.price == copy.price &&
+            order.usdtUnits == copy.usdtUnits &&
+            PaykitPaymentReference.carried(order.note) == PaykitPaymentReference.carried(copy.note) &&
+            order.invoice == copy.invoice && order.address == copy.address &&
+            isSameExpiry(order.proposalExpiresAtMs, copy.proposalExpiresAtMs)
     }
 
     @discardableResult
