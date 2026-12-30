@@ -447,9 +447,7 @@ actor ProfileIOStub {
     private var isSessionEnded = false
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
-    private var heldCopyRead: AsyncGate?
-    private var publishesAfterCopyRead = false
-    private nonisolated let earlierCopyStored = AsyncGate()
+    private var heldProfileRead: (reached: XCTestExpectation, answer: AsyncGate)?
     private var signInEpoch = 0
     private var isSigningOut = false
     private var nextPublishError: Error?
@@ -466,20 +464,16 @@ actor ProfileIOStub {
     nonisolated func profileIO(signedIn: String?) -> PubkyAppProfileStore.ProfileIO {
         PubkyAppProfileStore.ProfileIO(
             currentPublicKey: { signedIn },
-            fetchPubkyProfile: { _ in await self.readProfile() },
+            fetchPubkyProfile: { _ in await self.answerProfileRead() },
             publishPubkyProfile: { update, revision, identity in
-                if revision == nil, await self.publishesAfterCopyRead {
-                    await self.earlierCopyStored.wait()
-                }
                 return try await self.publish(update, revision: revision, identity: identity)
             },
-            fetchBitkitProfile: { _ in try await self.answerCopyRead() },
+            fetchBitkitProfile: { _ in try await self.readCopy() },
             publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
             reauthenticate: { _ in try await self.reauthenticate() },
-            admitSignIn: { try await self.admitSignIn() },
-            earlierCopyStored: { self.earlierCopyStored.open() }
+            admitSignIn: { try await self.admitSignIn() }
         )
     }
 
@@ -490,23 +484,19 @@ actor ProfileIOStub {
         return gate
     }
 
-    /// Has a new profile's publish answer only after the save stored what the read of the earlier copy answered.
-    func publishAfterCopyRead() {
-        publishesAfterCopyRead = true
+    /// The next read of the profile fulfills `reached`, and answers only once `answer` opens.
+    func holdNextProfileRead() -> (reached: XCTestExpectation, answer: AsyncGate) {
+        let gates = (reached: XCTestExpectation(description: "The profile is read"), answer: AsyncGate())
+        heldProfileRead = gates
+        return gates
     }
 
-    /// The next read of the copy answers, with what the copy holds by then, only once the gate opens.
-    func holdNextCopyRead() -> AsyncGate {
-        let gate = AsyncGate()
-        heldCopyRead = gate
-        return gate
-    }
-
-    private func answerCopyRead() async throws -> PubkyProfileData? {
-        let gate = heldCopyRead
-        heldCopyRead = nil
-        await gate?.wait()
-        return try readCopy()
+    private func answerProfileRead() async -> PubkyProfileSnapshot? {
+        let gates = heldProfileRead
+        heldProfileRead = nil
+        gates?.reached.fulfill()
+        await gates?.answer.wait()
+        return readProfile()
     }
 
     private func admitSignIn() throws -> Int {
