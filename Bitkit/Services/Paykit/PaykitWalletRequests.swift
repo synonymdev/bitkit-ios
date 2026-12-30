@@ -800,6 +800,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return try await incomingRequests()
     }
 
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        while true {
+            reads.expire()
+            let changes = reads.changes
+            let requests = try await incomingRequests()
+            if reads.changes == changes {
+                return requests
+            }
+            try Task.checkCancellation()
+        }
+    }
+
     func forgetLists() {
         reads.expire()
     }
@@ -1609,20 +1621,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {
-        review(request.id, expiresAtMs: request.expiresAtMs)
+        review(request.id, expiresAtMs: request.expiresAtMs, needsRecord: true)
     }
 
     /// `allowance` is the record, in hex, of the one that pays it without the user.
-    private func review(_ id: PaykitIncomingRequest.ID, expiresAtMs: UInt64?, allowance: String? = nil) -> PaykitReviewedRequest {
+    private func review(
+        _ id: PaykitIncomingRequest.ID, expiresAtMs: UInt64?, allowance: String? = nil, needsRecord: Bool = false
+    ) -> PaykitReviewedRequest {
         let reviewed = PaykitReviewedRequest(
             expiresAtMs: expiresAtMs, now: { [now] in UInt64(now().timeIntervalSince1970 * 1000) },
-            isStopped: { [automaticPayments] in allowance.map { automaticPayments().isEnding($0) } ?? false }
+            isStopped: { [automaticPayments] in allowance.map { automaticPayments().isEnding($0) } ?? false }, needsRecord: needsRecord
         )
         lock.withLock {
             reviewedRequests = reviewedRequests.filter { $0.value() != nil }
             reviewedRequests[id] = { [weak reviewed] in reviewed }
         }
         return reviewed
+    }
+
+    /// The wallet closes: a payment that waits to be sent again ends with it, as one sent for the first time does.
+    func endRetries() {
+        lock.withLock { reviewedRequests.values.compactMap { $0() } }.filter(\.needsRecord).forEach { $0.close() }
     }
 
     func destinations(
@@ -2360,21 +2379,43 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func closeEndedRequests(_ wallet: PaykitRequestsWallet) async throws {
         let beingPrepared = lock.withLock { reviewedRequests.compactMapValues { $0() } }
         guard !beingPrepared.isEmpty else { return }
-        let blocked = try await reads.blockedCounterparties(of: wallet)
+        // What one list tells counts as soon as it is read, also when the next one takes long or can't be read.
+        var failure: Error?
+        func entries<Entry>(_ read: () async throws -> [Entry]) async -> [Entry] {
+            do {
+                return try await read()
+            } catch {
+                failure = error
+                return []
+            }
+        }
+        func close(_ isOver: (_ id: PaykitIncomingRequest.ID, _ needsRecord: Bool) -> Bool) {
+            for (id, reviewed) in beingPrepared where isOver(id, reviewed.needsRecord) {
+                reviewed.close()
+            }
+        }
+        let blocked = await entries { try await reads.blockedCounterparties(of: wallet) }
+        close { id, _ in blocked.contains(id.request.payee) }
+        let oneTime = await entries { try await reads.requests(of: wallet).entries }
         // A payment under way here shows as being paid until it ended, so a paid request was paid another way. One whose record
         // contradicts itself may have been canceled.
-        let ended = try await reads.requests(of: wallet).entries
+        let ended = oneTime
             .filter { [.cancelled, .rejected, .paid].contains($0.status) || $0.divergent || $0.receipt != nil }
             .map { PaykitIncomingRequest.ID(request: $0.id) }
-        let recurring = try await reads.recurringRequests(of: wallet).entries
+        close { id, needsRecord in
+            ended.contains(id) || (needsRecord && id.periodStart == nil && !oneTime.contains { $0.id == id.request })
+        }
+        let recurring = await entries { try await reads.recurringRequests(of: wallet).entries }
         let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) || $0.isUnavailable }.map(\.id))
         let paidPeriods = recurring.flatMap { request in
             request.periods.filter(\.paid).map { PaykitIncomingRequest.ID(request: request.id, periodStart: $0.billingPeriod.startsAt) }
         }
-        for (id, reviewed) in beingPrepared
-            where blocked.contains(id.request.payee) || stopped.contains(id.request) || ended.contains(id) || paidPeriods.contains(id)
-        {
-            reviewed.close()
+        close { id, needsRecord in
+            stopped.contains(id.request) || paidPeriods.contains(id)
+                || (needsRecord && id.periodStart != nil && !recurring.contains { $0.id == id.request })
+        }
+        if let failure {
+            throw failure
         }
     }
 
