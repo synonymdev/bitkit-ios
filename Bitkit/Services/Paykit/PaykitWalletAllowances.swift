@@ -338,13 +338,19 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try await read(openWallet()).allowances
     }
 
-    /// `hasAllThatOpen` and `isWhole` as in `AllowanceList`.
+    /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
+    func allowancesNow() async throws -> PaykitShownList<PaykitAllowance> {
+        let (allowances, lacked, _, isWhole) = try await read(openWallet())
+        return PaykitShownList(entries: allowances.entries.filter { !lacked.contains($0.record) }, refusal: allowances.refusal, isWhole: isWhole)
+    }
+
+    /// `lacked` are those listed only before, `hasAllThatOpen` and `isWhole` as in `AllowanceList`.
     private func read(
         _ wallet: PaykitAllowancesWallet
-    ) async throws -> (allowances: PaykitShownList<PaykitAllowance>, hasAllThatOpen: Bool, isWhole: Bool) {
+    ) async throws -> (allowances: PaykitShownList<PaykitAllowance>, lacked: Set<Data>, hasAllThatOpen: Bool, isWhole: Bool) {
         // Another one can have been signed in while this waited for the wallet.
         let identity = identity()
-        let (views, hasAllThatOpen, isWhole) = try await listedAllowances(wallet)
+        let (views, lacked, hasAllThatOpen, isWhole) = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let (limits, ending) = (pickedLimits(), automaticPayments.endingAllowances)
         let allowances = views.entries.compactMap { listed in
@@ -365,16 +371,18 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if views.refusal == nil {
             lock.withLock { lastShown = (identity, allowances) }
         }
-        return (PaykitShownList(entries: allowances, refusal: views.refusal), hasAllThatOpen, isWhole)
+        return (PaykitShownList(entries: allowances, refusal: views.refusal), lacked, hasAllThatOpen, isWhole)
     }
 
     /// The Allowances as Paykit lists them, with those listed before in place of the ones left out.
     private func listedAllowances(
         _ wallet: PaykitAllowancesWallet
-    ) async throws -> (views: PaykitShownList<AllowanceView>, hasAllThatOpen: Bool, isWhole: Bool) {
+    ) async throws -> (views: PaykitShownList<AllowanceView>, lacked: Set<Data>, hasAllThatOpen: Bool, isWhole: Bool) {
         let list = try await wallet.allowances()
-        let views = lock.withLock { lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject) }
-        return (PaykitShownList(entries: views, refusal: list.refusal), list.hasAllThatOpen, list.isWhole)
+        let (views, lacked) = lock.withLock {
+            (lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject), lastAllowances.lacked)
+        }
+        return (PaykitShownList(entries: views, refusal: list.refusal), lacked, list.hasAllThatOpen, list.isWhole)
     }
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. None is sent beside one for the
@@ -519,7 +527,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         // Asked before the list is read, which can lack what a read that ends later brings.
         let wasReadWhole = wasReadWhole(wallet, sentAt)
-        let (allowances, hasAllThatOpen, isWhole) = try await read(wallet)
+        let (allowances, _, hasAllThatOpen, isWhole) = try await read(wallet)
         // Also in what came before a read that failed or stopped.
         let unseen = allowances.refusal != nil ? [] : allowances.entries.filter {
             $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !attempt.seen.contains($0.record)

@@ -42,68 +42,86 @@ struct PaykitPushTap: Equatable, Sendable {
     @Observable @MainActor
     final class Pending {
         static let shared = Pending()
-        /// How often what a tapped alert named is read, while that fails.
-        private static let maxReads = 3
 
         var tap: PaykitPushTap? {
-            didSet { failedReads = 0 }
+            didSet {
+                limit?.cancel()
+                limit = nil
+            }
         }
 
-        @ObservationIgnored private var failedReads = 0
+        @ObservationIgnored private var limit: Task<Void, Never>?
+        private let readLimit: Duration
 
-        /// Nothing opens by itself while a tap waits, so it ends once what its alert named couldn't be read a few times. Whether it ended.
-        func readFailed() -> Bool {
-            failedReads += 1
-            guard failedReads >= Self.maxReads else { return false }
-            tap = nil
-            return true
+        init(readLimit: Duration = .seconds(10)) {
+            self.readLimit = readLimit
         }
 
-        /// Opens the review of the offer the tapped alert named, or tells `onEnded` that it no longer waits for an answer, or that it
-        /// couldn't be read. The tap waits while `canOpen` doesn't hold.
+        /// Nothing opens by itself while a tap waits. So it is let go once no read told within `readLimit` of the first one what became of
+        /// what its alert named, and `onLetGo` has the rest open as usual. While `canOpen` doesn't hold then, as with the wallet closed, it
+        /// waits on, and has the time again from the next read.
+        func readBegins(canOpen: @escaping @MainActor () -> Bool, onLetGo: @escaping @MainActor () -> Void) {
+            guard limit == nil, let tap else { return }
+            limit = Task { [readLimit] in
+                guard await (try? Task.sleep(for: readLimit)) != nil, self.tap == tap else { return }
+                guard canOpen() else {
+                    self.limit = nil
+                    return
+                }
+                self.tap = nil
+                onLetGo()
+            }
+        }
+
+        /// Opens the review of the offer the tapped alert named, or tells `onEnded` that it no longer waits for an answer. The tap waits
+        /// while `canOpen` doesn't hold, and for the next read while the offer can't be read or may only be missing.
         func openOffer(
-            canOpen: () -> Bool, read: (PaykitPushSubject) async throws -> PaykitOpenOffers, open: (SubscriptionSheetItem.Route) -> Void,
-            onEnded: (_ offer: PaykitPushSubject, _ isRead: Bool) -> Void
+            canOpen: @escaping @MainActor () -> Bool, read: (PaykitPushSubject) async throws -> PaykitOpenOffers,
+            open: (SubscriptionSheetItem.Route) -> Void, onEnded: (PaykitPushSubject) -> Void, onLetGo: @escaping @MainActor () -> Void
         ) async {
             guard let tap, canOpen() else { return }
+            readBegins(canOpen: canOpen, onLetGo: onLetGo)
             let offers = try? await read(tap.subject)
-            guard self.tap == tap, canOpen() else { return }
-            guard let offers else {
-                if readFailed() {
-                    onEnded(tap.subject, false)
-                }
-                return
-            }
-            self.tap = nil
+            guard self.tap == tap, canOpen(), let offers else { return }
             if let review = offers.review(of: tap.subject) {
+                self.tap = nil
                 open(review)
-            } else {
-                onEnded(tap.subject, true)
+            } else if offers.isWhole {
+                self.tap = nil
+                onEnded(tap.subject)
             }
         }
     }
 }
 
-/// The contacts' offers that wait for the user's answer, as the app lists them.
+/// The contacts' offers that wait for the user's answer, as the wallet lists them now.
 struct PaykitOpenOffers {
     private let subscriptions: [PaykitSubscription]
     private let allowances: [PaykitAllowance]
+    /// Whether an offer that isn't here no longer waits, and isn't only missing.
+    let isWhole: Bool
 
-    init(subscriptions: [PaykitSubscription], allowances: [PaykitAllowance], at date: Date = Date()) {
+    init(subscriptions: [PaykitSubscription], allowances: [PaykitAllowance], isWhole: Bool = true, at date: Date = Date()) {
+        self.isWhole = isWhole
         self.subscriptions = subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: date) }
         self.allowances = allowances.filter(\.opensReview)
     }
 
-    /// Reads only the list that `offer` is in. No Allowance waits while they are off.
+    /// Reads only the list that `offer` is in, and throws while the wallet hasn't listed all. No Allowance waits while they are off.
     static func read(for offer: PaykitPushSubject, areAllowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled) async throws -> Self {
         switch offer {
-        case .subscription: try await Self(subscriptions: PaykitWalletRequests.shared.incomingSubscriptions(), allowances: [])
-        case .allowance where areAllowancesEnabled: try await Self(subscriptions: [], allowances: PaykitWalletAllowances.shared.allowances())
-        case .request, .allowance: Self(subscriptions: [], allowances: [])
+        case .subscription:
+            let list = try await PaykitWalletRequests.shared.incomingSubscriptionsNow()
+            return try Self(subscriptions: list.listed(), allowances: [], isWhole: list.isWhole)
+        case .allowance where areAllowancesEnabled:
+            let list = try await PaykitWalletAllowances.shared.allowancesNow()
+            return try Self(subscriptions: [], allowances: list.listed(), isWhole: list.isWhole)
+        case .request, .allowance:
+            return Self(subscriptions: [], allowances: [])
         }
     }
 
-    /// Nil once it no longer waits.
+    /// Nil once it no longer waits, or while it is missing.
     func review(of offer: PaykitPushSubject) -> SubscriptionSheetItem.Route? {
         switch offer {
         case .request: nil
@@ -118,7 +136,7 @@ struct PaykitOpenOffers {
         let offers = Set(delivered.compactMap { PaykitPushWake.subject(of: $0.request.content.userInfo, for: context.identity) }.filter(\.isOffer))
         var settled = Set<PaykitPushSubject>()
         for offer in offers {
-            if let open = try? await read(for: offer), open.review(of: offer) == nil {
+            if let open = try? await read(for: offer), open.isWhole, open.review(of: offer) == nil {
                 settled.insert(offer)
             }
         }

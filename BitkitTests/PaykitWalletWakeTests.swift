@@ -16,13 +16,16 @@ final class PaykitWalletWakeTests: XCTestCase {
         private let offered: (subscriptions: [RecurringRequest], allowances: [AllowanceView])?
         private let isKeyRotated: Bool
         private let beforeRead: @Sendable () -> Void
+        private let offersTake: Duration?
+        private var offersRead: Task<Void, Never>?
 
         init(
             more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [],
-            offers: (subscriptions: [RecurringRequest], allowances: [AllowanceView])? = ([], []), isKeyRotated: Bool = false,
-            beforeRead: @escaping @Sendable () -> Void = {}
+            offers: (subscriptions: [RecurringRequest], allowances: [AllowanceView])? = ([], []), offersTake: Duration? = nil,
+            isKeyRotated: Bool = false, beforeRead: @escaping @Sendable () -> Void = {}
         ) {
             offered = offers
+            self.offersTake = offersTake
             self.beforeRead = beforeRead
             self.more = more
             self.awaitsContacts = awaitsContacts
@@ -49,11 +52,19 @@ final class PaykitWalletWakeTests: XCTestCase {
 
         func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
             calls.append(.offers)
+            if let offersTake {
+                // Paykit doesn't stop for a cancellation.
+                let read = Task { _ = try? await Task.sleep(for: offersTake) }
+                offersRead = read
+                await read.value
+            }
             guard let offered else { throw CancellationError() }
             return offered
         }
 
+        /// Once the call under way ended, as Paykit does.
         func shutdown() async {
+            await offersRead?.value
             calls.append(.shutdown)
         }
     }
@@ -213,6 +224,19 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(list?.offers.isEmpty, true)
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.receive, .requests, .offers, .shutdown])
+    }
+
+    func testOffersThatTakeLongHoldNoRequestUp() async throws {
+        let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(2))
+        var wake = wake(forNotification: true) { _, _ in wallet }
+        wake.offersLimit = .milliseconds(50)
+        let start = ContinuousClock.now
+        let list = await wake.openForWake()
+
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+        XCTAssertEqual(list?.requests.count, 1)
+        XCTAssertEqual(list?.offers.isEmpty, true)
+        await eventually("the wallet is shut down") { await wallet.calls.last == .shutdown }
     }
 
     func testAWakeReadsTheFeedListsTheNewPayableRequestsAndShutsDown() async throws {

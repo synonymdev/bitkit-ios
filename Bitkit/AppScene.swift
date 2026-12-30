@@ -1687,7 +1687,7 @@ struct AppScene: View {
     }
 
     /// A tapped alert opens the request or offer it named alone, once a payment request may be shown, or says why it can't. No other opens
-    /// in its place.
+    /// in its place, unless that can't be read for a while.
     private func openNotifiedRequest() async {
         let pending = PaykitPushTap.Pending.shared
         // The app can have opened the review by itself as it came to the front.
@@ -1713,17 +1713,20 @@ struct AppScene: View {
                 && tap.matches(PaykitPushContext.load())
         }
         guard tap.subject.isOffer else {
-            return await paymentRequests.openNotified(of: pending, canOpen: canOpen, onEnded: { $0.toast(in: app) })
+            return await paymentRequests.openNotified(
+                of: pending, canOpen: canOpen, onEnded: { $0.toast(in: app) }, onLetGo: presentIfReady
+            )
         }
         await pending.openOffer(
             canOpen: canOpen,
             read: { try await PaykitOpenOffers.read(for: $0) },
             open: { sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: $0)) },
-            onEnded: { tellOfferUnavailable($0, isRead: $1) }
+            onEnded: tellOfferUnavailable,
+            onLetGo: presentIfReady
         )
     }
 
-    private func tellOfferUnavailable(_ offer: PaykitPushSubject, isRead: Bool = true) {
+    private func tellOfferUnavailable(_ offer: PaykitPushSubject) {
         if case .allowance = offer {
             app.toast(
                 type: .error, title: t("subscriptions__allowance_title"), description: t("subscriptions__allowance_error_unavailable"),
@@ -1731,8 +1734,7 @@ struct AppScene: View {
             )
         } else {
             app.toast(
-                type: .error, title: t("subscriptions__subscription"),
-                description: isRead ? t("subscriptions__unavailable") : t("other__try_again"),
+                type: .error, title: t("subscriptions__subscription"), description: t("subscriptions__unavailable"),
                 accessibilityIdentifier: "SubscriptionUnavailableToast"
             )
         }
