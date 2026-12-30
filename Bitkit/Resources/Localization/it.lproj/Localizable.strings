@@ -1873,7 +1873,7 @@
 "wallet__onchain_unavailable" = "Al momento non è possibile aprire i tuoi risparmi. I tuoi bitcoin sono al sicuro. Riavvia Bitkit per riprovare.";
 "wallet__onchain_unavailable_storage" = "Al momento non è possibile aprire i tuoi risparmi. I tuoi bitcoin sono al sicuro. Libera spazio di archiviazione e riavvia Bitkit.";
 "wallet__onchain_catching_up" = "I tuoi bitcoin sono al sicuro. I tuoi risparmi si stanno ancora sincronizzando. Potrai inviare dai risparmi al termine.";
-"wallet__onchain_retry_invalid_fee" = "Inserisci un tasso di commissione intero da 1 a 4.294.967.295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Inserisci un tasso di commissione intero da 1 a {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Riprova a inviare {amount} sats a {address} usando gli stessi coin originali e il tasso di commissione originale di {fee} sat/vB. Inviando tutto non restano coin per una commissione più alta senza ridurre l'importo per il destinatario. L'importo resta invariato. Questo non può creare un pagamento separato.";
 "usdt__address" = "Indirizzo destinatario";
 "usdt__amount" = "Importo";

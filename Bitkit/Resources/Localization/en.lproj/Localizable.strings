@@ -1974,7 +1974,7 @@
 "wallet__onchain_unavailable_storage" = "Your savings cannot be opened right now. Your bitcoin is safe. Free up some storage and restart Bitkit.";
 "wallet__onchain_catching_up" = "Your bitcoin is safe. Your savings are still syncing. You can send from savings when this is done.";
 
-"wallet__onchain_retry_invalid_fee" = "Enter a whole-number fee rate from 1 to 4,294,967,295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Enter a whole-number fee rate from 1 to {max} sat/vB.";
 
 "wallet__onchain_retry_max_note" = "Retry {amount} sats to {address} using the same original coins and original fee rate of {fee} sat/vB. Send-all leaves no coins for a higher fee without reducing the recipient amount. The amount stays unchanged. This cannot create a separate payment.";
 "wallet__onchain_abandon" = "Cancel expired payment";

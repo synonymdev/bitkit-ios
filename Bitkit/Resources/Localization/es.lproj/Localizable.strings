@@ -1793,7 +1793,7 @@
 "wallet__onchain_unavailable" = "Ahora mismo no se pueden abrir sus ahorros. Sus bitcoins están a salvo. Reinicie Bitkit para intentarlo de nuevo.";
 "wallet__onchain_unavailable_storage" = "Ahora mismo no se pueden abrir sus ahorros. Sus bitcoins están a salvo. Libere espacio de almacenamiento y reinicie Bitkit.";
 "wallet__onchain_catching_up" = "Sus bitcoins están a salvo. Sus ahorros aún se están sincronizando. Podrá enviar desde ahorros cuando termine.";
-"wallet__onchain_retry_invalid_fee" = "Introduzca una tasa de comisión entera de 1 a 4.294.967.295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Introduzca una tasa de comisión entera de 1 a {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Reintentar {amount} sats a {address} con las mismas monedas originales y la tasa de comisión original de {fee} sat/vB. Enviar todo no deja monedas para una comisión más alta sin reducir la cantidad del destinatario. La cantidad no cambia. Esto no puede crear un pago aparte.";
 "usdt__address" = "Dirección de destino";
 "usdt__amount" = "Cantidad";

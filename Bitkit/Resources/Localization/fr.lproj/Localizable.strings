@@ -1912,7 +1912,7 @@
 "wallet__onchain_unavailable" = "Votre épargne ne peut pas être ouverte pour le moment. Vos bitcoins sont en sécurité. Redémarrez Bitkit pour réessayer.";
 "wallet__onchain_unavailable_storage" = "Votre épargne ne peut pas être ouverte pour le moment. Vos bitcoins sont en sécurité. Libérez de l'espace de stockage et redémarrez Bitkit.";
 "wallet__onchain_catching_up" = "Vos bitcoins sont en sécurité. Votre épargne est encore en cours de synchronisation. Vous pourrez envoyer depuis l'épargne une fois celle-ci terminée.";
-"wallet__onchain_retry_invalid_fee" = "Saisissez un taux de frais entier compris entre 1 et 4 294 967 295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Saisissez un taux de frais entier compris entre 1 et {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Réessayer l'envoi de {amount} sats à {address} avec les mêmes UTXO d'origine et le taux de frais d'origine de {fee} sat/vB. Un envoi total ne laisse aucun UTXO pour des frais plus élevés sans réduire le montant du destinataire. Le montant reste inchangé. Cela ne peut pas créer de paiement séparé.";
 "usdt__address" = "Adresse du destinataire";
 "usdt__amount" = "Montant";
