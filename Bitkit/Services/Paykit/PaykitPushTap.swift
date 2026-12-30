@@ -110,14 +110,19 @@ struct PaykitOpenOffers {
         self.allowances = allowances.filter(\.opensReview)
     }
 
-    /// Reads only the list that `offer` is in, and throws while the wallet hasn't listed all. No Allowance waits while they are off.
-    static func read(for offer: PaykitPushSubject, areAllowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled) async throws -> Self {
+    /// Reads only the list that `offer` is in, and throws while the wallet hasn't listed all. No Allowance waits while they are off, also
+    /// where they were turned off during the read.
+    static func read(
+        for offer: PaykitPushSubject, areAllowancesEnabled: () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
+        allowances: () async throws -> PaykitShownList<PaykitAllowance> = { try await PaykitWalletAllowances.shared.allowancesNow() }
+    ) async throws -> Self {
         switch offer {
         case .subscription:
             let list = try await PaykitWalletRequests.shared.incomingSubscriptionsNow()
             return try Self(subscriptions: list.listed(), allowances: [], isWhole: list.isWhole)
-        case .allowance where areAllowancesEnabled:
-            let list = try await PaykitWalletAllowances.shared.allowancesNow()
+        case .allowance where areAllowancesEnabled():
+            let list = try await allowances()
+            guard areAllowancesEnabled() else { return Self(subscriptions: [], allowances: []) }
             return try Self(subscriptions: [], allowances: list.listed(), isWhole: list.isWhole)
         case .request, .allowance:
             return Self(subscriptions: [], allowances: [])

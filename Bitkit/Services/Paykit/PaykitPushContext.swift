@@ -14,7 +14,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
     let request: Text
     let subscription: Text
     /// Nil while Allowances are off, so that no alert names one.
-    let allowance: Text?
+    private(set) var allowance: Text?
     /// Pubky Ring keeps the identity's key, which the extension can't read.
     var isLinkedFromRing = false
 
@@ -154,6 +154,11 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
             }
         }
 
+        /// No alert names an Allowance until a context with their text is saved again.
+        func leaveOutAllowances() throws {
+            _ = try update { $0.context?.allowance = nil }
+        }
+
         /// The wallet lock was released when the wake ended. Another wake or a sign-out could have won the race since.
         func claimFirst(_ subjects: [PaykitPushSubject], for context: PaykitPushContext) -> PaykitPushSubject? {
             try? update(wait: false) { snapshot in
@@ -165,7 +170,8 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         func forgetNotified(_ settled: Set<PaykitPushSubject>, for context: PaykitPushContext) {
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return }
-                snapshot.notified.subtract(settled.map(\.text))
+                // An offer that is only left out, as while Allowances are off, isn't over.
+                snapshot.notified.subtract(settled.filter { context.text(for: $0) != nil }.map(\.text))
             }
         }
 
