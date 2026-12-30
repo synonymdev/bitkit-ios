@@ -296,13 +296,6 @@ enum RNKeychainKey {
     }
 }
 
-// MARK: - Channel Migration Data
-
-struct PendingChannelMigration: Codable, Equatable {
-    let channelManager: Data
-    let channelMonitors: [Data]
-}
-
 struct RNMigrationRetrySchedule: Codable {
     let attemptedAt: Date
     let delay: TimeInterval
@@ -368,7 +361,6 @@ class MigrationsService: ObservableObject {
     private static let rnPendingRemoteBoostsKey = "rnPendingRemoteBoosts"
     private static let rnPendingMetadataKey = "rnPendingMetadata"
     private static let rnRetryScheduleKey = "rnMigrationRetrySchedule"
-    private static let rnPendingChannelMigrationKey = "rnPendingChannelMigration"
     private static let rnPendingBlocktankOrderIdsKey = "rnPendingBlocktankOrderIds"
 
     @Published var isShowingMigrationLoading = false {
@@ -415,23 +407,6 @@ class MigrationsService: ObservableObject {
     var needsPostMigrationSync: Bool {
         get { userDefaults.bool(forKey: Self.rnNeedsPostMigrationSyncKey) }
         set { userDefaults.set(newValue, forKey: Self.rnNeedsPostMigrationSyncKey) }
-    }
-
-    /// Stored LDK channel data for migration (persisted)
-    var pendingChannelMigration: PendingChannelMigration? {
-        get { getCodable(forKey: Self.rnPendingChannelMigrationKey) }
-        set { setCodable(newValue, forKey: Self.rnPendingChannelMigrationKey) }
-    }
-
-    func withPendingChannelMigration(
-        _ operation: (PendingChannelMigration?) async throws -> Void
-    ) async rethrows {
-        let migration = pendingChannelMigration
-        try await operation(migration)
-
-        if pendingChannelMigration == migration {
-            pendingChannelMigration = nil
-        }
     }
 
     /// Stored activity data from RN remote backup for reapplying metadata after sync (persisted)
@@ -650,10 +625,6 @@ extension MigrationsService {
         try await saveSeed(mnemonic, passphrase)
         try migratePin()
 
-        if hasRNLdkData() {
-            try await migrateLdkData()
-        }
-
         if hasRNMmkvData() {
             Logger.info("Found MMKV data, starting migration", context: "Migration")
             await migrateMMKVData()
@@ -710,36 +681,6 @@ extension MigrationsService {
         }
 
         try Keychain.saveString(key: .securityPin, str: pin)
-    }
-
-    private func migrateLdkData() async throws {
-        let accountPath = rnLdkAccountPath
-        let managerPath = accountPath.appendingPathComponent("channel_manager.bin")
-
-        guard fileManager.fileExists(atPath: managerPath.path) else {
-            return
-        }
-
-        let managerData = try Data(contentsOf: managerPath)
-        var monitors: [Data] = []
-
-        let channelsPath = accountPath.appendingPathComponent("channels")
-        let monitorsPath = accountPath.appendingPathComponent("monitors")
-        let monitorDir = fileManager.fileExists(atPath: channelsPath.path) ? channelsPath : monitorsPath
-
-        if fileManager.fileExists(atPath: monitorDir.path) {
-            let monitorFiles = try fileManager.contentsOfDirectory(atPath: monitorDir.path)
-            for file in monitorFiles where file.hasSuffix(".bin") {
-                let monitorData = try Data(contentsOf: monitorDir.appendingPathComponent(file))
-                monitors.append(monitorData)
-            }
-        }
-
-        pendingChannelMigration = PendingChannelMigration(
-            channelManager: managerData,
-            channelMonitors: monitors
-        )
-        Logger.info("Prepared \(monitors.count) channel monitors for migration", context: "Migration")
     }
 
     func markMigrationChecked() {
@@ -837,7 +778,6 @@ extension MigrationsService {
     /// Clears all persisted pending migration data from UserDefaults
     func clearPendingMigrationData() {
         retrySchedule = nil
-        pendingChannelMigration = nil
         pendingRemoteActivityData = nil
         pendingRemoteTransfers = nil
         pendingRemoteBoosts = nil

@@ -110,7 +110,7 @@ protocol NodeLifecycleService: AnyObject {
     var hasNode: Bool { get }
     /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
     var hasPendingRestart: Bool { get }
-    func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
+    func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?) async throws
     func start(onEvent: (@MainActor (NodeEvent) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
@@ -269,14 +269,12 @@ class LightningService: NodeLifecycleService {
     func setup(
         walletIndex: Int,
         electrumServerUrl: String? = nil,
-        rgsServerUrl: String? = nil,
-        channelMigration: ChannelDataMigration? = nil
+        rgsServerUrl: String? = nil
     ) async throws {
         _ = try await setupNode(
             walletIndex: walletIndex,
             electrumServerUrl: electrumServerUrl,
-            rgsServerUrl: rgsServerUrl,
-            channelMigration: channelMigration
+            rgsServerUrl: rgsServerUrl
         )
     }
 
@@ -284,8 +282,7 @@ class LightningService: NodeLifecycleService {
     private func setupNode(
         walletIndex: Int,
         electrumServerUrl: String? = nil,
-        rgsServerUrl: String? = nil,
-        channelMigration: ChannelDataMigration? = nil
+        rgsServerUrl: String? = nil
     ) async throws -> Node? {
         // Guard against concurrent setup calls
         let shouldProceed: Bool = setupLock.withLock {
@@ -372,11 +369,6 @@ class LightningService: NodeLifecycleService {
 
             // Configure gossip source from current settings
             self.configureGossipSource(builder: builder, rgsServerUrl: rgsServerUrl)
-
-            if let channelMigration {
-                builder.setChannelDataMigration(migration: channelMigration)
-                Logger.info("Applied channel migration: \(channelMigration.channelMonitors.count) monitors", context: "Migration")
-            }
 
             builder.setEntropyBip39Mnemonic(mnemonic: entropyMnemonic, passphrase: entropyPassphrase)
 

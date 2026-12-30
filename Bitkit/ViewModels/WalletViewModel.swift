@@ -519,23 +519,13 @@ class WalletViewModel: ObservableObject {
         do {
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
-            try await MigrationsService.shared.withPendingChannelMigration { migration in
-                let channelMigration = migration.map {
-                    ChannelDataMigration(
-                        channelManager: [UInt8]($0.channelManager),
-                        channelMonitors: $0.channelMonitors.map { [UInt8]($0) }
-                    )
-                }
-
-                await nodeLifecycle.discardStoppedNode()
-                await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
-                try await nodeLifecycle.setup(
-                    walletIndex: walletIndex,
-                    electrumServerUrl: electrumServerUrl,
-                    rgsServerUrl: rgsServerUrl.isEmpty ? nil : rgsServerUrl,
-                    channelMigration: channelMigration
-                )
-            }
+            await nodeLifecycle.discardStoppedNode()
+            await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
+            try await nodeLifecycle.setup(
+                walletIndex: walletIndex,
+                electrumServerUrl: electrumServerUrl,
+                rgsServerUrl: rgsServerUrl.isEmpty ? nil : rgsServerUrl
+            )
             try await nodeLifecycle.start(onEvent: { event in
                 self.notifyEventHandlers(event)
 

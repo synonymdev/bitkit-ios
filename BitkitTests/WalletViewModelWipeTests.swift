@@ -59,7 +59,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         lock.withLock { _events.append(event) }
     }
 
-    func setup(walletIndex _: Int, electrumServerUrl _: String?, rgsServerUrl _: String?, channelMigration _: ChannelDataMigration?) async throws {
+    func setup(walletIndex _: Int, electrumServerUrl _: String?, rgsServerUrl _: String?) async throws {
         record("setup")
         await duringSetup?()
         hasNode = true
