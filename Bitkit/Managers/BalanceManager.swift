@@ -13,8 +13,6 @@ class BalanceManager {
     private let transferService: TransferService
     private let coreService: CoreService
 
-    @AppStorage("onchainAddress") private var onchainAddress = ""
-
     private let defaults: UserDefaults
     private static let savedInTransferKey = "inTransferToSavings"
     private static let savedNodeSpendingKey = "nodeSpending"
