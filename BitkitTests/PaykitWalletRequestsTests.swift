@@ -9644,8 +9644,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 for _ in 0 ..< 2 {
                     try host.restore(backedUp)
 
-                    XCTAssertEqual(orders.saved.map { $0.requestHash?.first }, kept.map { Optional($0.0) }, name)
-                    XCTAssertEqual(orders.saved.map(\.usdtReceived), kept.map(\.1), name)
+                    // Each request by its hash, as the new ones are listed in the backup's order.
+                    let saved = orders.saved.sorted { ($0.requestHash?.first ?? 0) < ($1.requestHash?.first ?? 0) }
+                    let expected = kept.sorted { $0.0 < $1.0 }
+                    XCTAssertEqual(saved.map { $0.requestHash?.first }, expected.map { Optional($0.0) }, name)
+                    XCTAssertEqual(saved.map(\.usdtReceived), expected.map(\.1), name)
                 }
             }
         }
@@ -9697,9 +9700,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             for _ in 0 ..< 2 {
                 try host.restore(backedUp)
 
-                XCTAssertEqual(orders.saved.map(\.id), [here.id, paid.id, open.id])
-                XCTAssertEqual(orders.saved.map(\.requestHash), [nil, paid.requestHash, open.requestHash])
-                XCTAssertEqual(orders.saved.map(\.status), [here.status, .paid, .requested])
+                XCTAssertEqual(orders.saved.map(\.id), [here.id] + backedUp.map(\.id), "In the backup's order")
+                XCTAssertEqual(orders.saved.map(\.requestHash), [nil] + backedUp.map(\.requestHash))
+                XCTAssertEqual(orders.saved.map(\.status), [here.status] + backedUp.map(\.status))
             }
         }
     }
@@ -9741,6 +9744,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testAListThatIsBroughtBackKeepsItsOrder() throws {
+        let ids = try ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"].map {
+            try XCTUnwrap(UUID(uuidString: $0))
+        }
+        let ofSeven = try XCTUnwrap(PaykitBackedUpRequest(usdtOrder(hash: 7)))
+        let first = try XCTUnwrap(ofSeven.order(id: ids[1]))
+        let second = try XCTUnwrap(PaykitBackedUpRequest(usdtOrder(hash: 6))?.order(id: UUID()))
+        let again = try XCTUnwrap(ofSeven.order(id: ids[0]))
+        orders = PaykitMemorySentRequests([])
+
+        try host().restore([first, second, again])
+
+        // Two copies of one request are listed where the first is, under the smaller ID.
+        XCTAssertEqual(orders.saved.map(\.id), [ids[0], second.id])
+        XCTAssertEqual(orders.saved.map(\.requestHash), [first.requestHash, second.requestHash])
     }
 
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {

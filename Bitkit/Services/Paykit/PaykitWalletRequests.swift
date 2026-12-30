@@ -2931,7 +2931,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 filled.append(copy)
             }
         }
-        return filled
+        // The sorting only settles the matching. The new ones stay in the order the backup has them.
+        func position(_ order: PaykitSentRequest) -> Int {
+            backedUp.firstIndex { index(of: $0, in: [order]) != nil } ?? backedUp.count
+        }
+        return filled.prefix(orders.count) + filled.dropFirst(orders.count).sorted { position($0) < position($1) }
     }
 
     /// Where the request with the ID or the hash of a backup's `copy` is.
