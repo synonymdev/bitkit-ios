@@ -744,6 +744,46 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
+    /// Until it is sent, each look-up of the open wallet finds another one: the test's turn on the main actor comes between any two.
+    func testAWithdrawalIsSentByTheWalletThatQuotedIt() async throws {
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        var quotesOfSender: [Int] = []
+        var isOver = false
+        let withdrawal = Task {
+            defer { isOver = true }
+            try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+        }
+        while !isOver {
+            let next = BalanceSdk()
+            next.onSend = { [unowned next] in
+                quotesOfSender.append(next.quotes)
+                isOver = true
+            }
+            spark.sdk = next
+            await Task.yield()
+        }
+        try await withdrawal.value
+
+        XCTAssertEqual(quotesOfSender, [1])
+    }
+
+    func testAWithdrawalsQuoteIsKeptOnlyForTheWalletThatGaveIt() async throws {
+        sdk.balanceSats = 40000
+        sdk.quoteExpiresAt = .max
+        await spark.onSdkEvent(.synced)
+        for _ in 0 ..< 2 {
+            _ = try await spark.withdrawAllFeeSats(to: "bcrt1q-savings")
+        }
+        XCTAssertEqual(sdk.quotes, 1, "It still holds")
+
+        let next = BalanceSdk()
+        spark.sdk = next
+        _ = try await spark.withdrawAllFeeSats(to: "bcrt1q-savings")
+
+        XCTAssertEqual(next.quotes, 1)
+    }
+
     /// The reads of the node take turns, but each task that asked goes on by itself.
     func testAReportFromBeforeOrDuringATransferThatArrivesLastLeavesTheTotal() async throws {
         let wallet = try openWallet()
@@ -1114,6 +1154,8 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     var heldReads: Set<Int> = []
     var holdsClaim = false
     var holdsQuote = false
+    var quoteExpiresAt: UInt64 = 0
+    private(set) var quotes = 0
     /// Runs as a withdrawal is sent, which fails with what it throws.
     var onSend: @MainActor () async throws -> Void = {}
     private var _lastSyncedAt: UInt64 = 1
@@ -1215,6 +1257,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     }
 
     override func prepareSendPayment(request _: PrepareSendPaymentRequest) async throws -> PrepareSendPaymentResponse {
+        quotes += 1
         if holdsQuote {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }
@@ -1224,7 +1267,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
         )
         return PrepareSendPaymentResponse(
             paymentMethod: .bitcoinAddress(address: savings, feeQuote: SendOnchainFeeQuote(
-                id: "quote", expiresAt: 0, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
+                id: "quote", expiresAt: quoteExpiresAt, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
             )),
             amount: 40000, tokenIdentifier: nil, conversionEstimate: nil, feePolicy: .feesIncluded
         )

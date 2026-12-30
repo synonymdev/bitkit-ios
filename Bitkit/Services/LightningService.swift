@@ -2811,11 +2811,16 @@ class LightningService: NodeLifecycleService {
     /// so of two sends of one invoice only the first admitted goes out. Refuses while the other rail has one in flight,
     /// or recorded one since `mark`, and a Spark send also once Spark recorded one since `mark`, as Spark doesn't refuse
     /// a repeat. A Spark send goes by the kept hashes again, as a node list may have added the invoice since: where they
-    /// hold it, and for one that didn't ask the node also while they aren't all of its sends. An admitted node send stays in
-    /// flight until `endLdkSend`; a Spark send already is.
+    /// hold it, and for one that didn't ask the node also while they aren't all of its sends. Stops one from before a wipe, so
+    /// nothing of it is kept for the next wallet. An admitted node send stays in flight until `endLdkSend`; a Spark send already
+    /// is.
     func admitSend(paymentHash: String?, on rail: LightningPaymentRail, since mark: AttemptMark, asksNode: Bool = true) throws {
         guard let hash = paymentHash?.lowercased() else { return }
         try eventCallbackLock.withLock {
+            guard mark.wipes == ldkWipes else {
+                Logger.warn("Refused paying '\(hash)', its wallet was wiped meanwhile", context: "LightningService")
+                throw SendStoppedBeforeSubmission()
+            }
             let otherInFlight = rail == .ldk ? railSendsInFlight : Set(ldkSendsInFlight.keys)
             let otherKey = rail == .ldk ? Self.railAttemptsKey : Self.ldkAttemptsKey
             if otherInFlight.contains(hash) || attemptsRecorded(since: mark.records, key: otherKey).contains(hash) {

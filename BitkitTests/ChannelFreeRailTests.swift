@@ -1519,6 +1519,30 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(rail.sends, 1, "A send stopped before submission must not hold the invoice")
     }
 
+    func testASendPreparedBeforeAWipeIsStoppedAndLeavesNoHold() async throws {
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 100_000
+        rail.beforeSubmit = { service.forgetLdkAttempts() }
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected the wipe to stop the payment")
+        } catch {
+            XCTAssertTrue(error is Bitkit.SendStoppedBeforeSubmission, "\(error)")
+        }
+        XCTAssertEqual(rail.sends, 0)
+
+        // One the node was about to send.
+        let mark = service.attemptMark
+        service.forgetLdkAttempts()
+        XCTAssertThrowsError(try service.admitSend(paymentHash: "ab", on: .ldk, since: mark)) {
+            XCTAssertTrue($0 is Bitkit.SendStoppedBeforeSubmission, "\($0)")
+        }
+
+        rail.beforeSubmit = nil
+        _ = try await service.send(bolt11: Self.invoice)
+        XCTAssertEqual(rail.sends, 1, "The next wallet pays the invoice")
+    }
+
     func testASendRefusedAtTheRecheckBeforeSubmissionLeavesNoHold() async {
         struct RecheckRefused: Error {}
         rail.balanceSats = 100_000

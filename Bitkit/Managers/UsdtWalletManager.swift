@@ -102,7 +102,7 @@ final class UsdtWalletManager {
     }
 
     func shouldRefresh(enabled: Bool) -> Bool {
-        enabled || hasProtectedFunds || (balance == nil && (try? hasStoredWallet) == true)
+        enabled || hasProtectedFunds || (balanceIsStale && (try? hasStoredWallet) == true)
     }
 
     var hasProtectedFunds: Bool {
@@ -573,6 +573,8 @@ final class UsdtWalletManager {
     private func readBalance(after ids: Set<String>) {
         let ids = ids.subtracting(balanceReadFor)
         guard !ids.isEmpty else { return }
+        // What shows is from before the payments until this read or a later one ends.
+        balanceIsStale = true
         do { try beginOperation() } catch { return }
         balanceReadFor.formUnion(ids)
         balanceReads += 1
@@ -584,10 +586,6 @@ final class UsdtWalletManager {
                 try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
                 balanceReadFor.subtract(ids)
-                // What shows is from before the payments, unless a later read did.
-                if read > balanceRead {
-                    balanceIsStale = true
-                }
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
                 let message = Self.message(for: error)
                 Logger.warn("Failed to read the USDT balance after '\(ids.sorted())': \(message)", context: "UsdtWalletManager")
