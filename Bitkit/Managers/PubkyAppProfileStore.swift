@@ -276,7 +276,7 @@ actor PubkyAppProfileStore {
             profile = profile.withImageUrl(pending)
         }
         // While the new copy is being written, one that is there may be another device's, whose tags an edit must keep.
-        profile.tagsUnread = note == false && copy != nil || !isNewProfile && copyReadError != nil
+        profile.tagsUnread = note == false && copy != nil || copyReadError != nil
         if isStale {
             profile = profile.withTags([])
             profile.tagsUnread = true
