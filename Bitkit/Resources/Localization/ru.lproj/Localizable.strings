@@ -1057,6 +1057,8 @@
 "settings__adv__addr_type_failed_title" = "Ошибка";
 "settings__adv__addr_type_change_failed_desc" = "Не удалось изменить тип адреса. Пожалуйста, попробуйте снова.";
 "settings__adv__addr_type_node_starting" = "Узел Lightning запускается. Повторите попытку чуть позже.";
+"settings__adv__addr_type_in_use" = "Неподтверждённый платёж использует монеты этого типа. Отключите его после подтверждения платежа или после того, как потратите его монеты.";
+"settings__adv__addr_type_returned_desc" = "Адреса {type} снова включены, потому что отброшенный платёж вернул на них монеты.";
 "settings__adv__addr_type_applying" = "Применение изменений…";
 "settings__adv__addr_type_changed_title" = "Тип Адреса Изменён";
 "settings__adv__addr_type_changed_desc" = "Теперь используются адреса {type}.";

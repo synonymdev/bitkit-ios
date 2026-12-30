@@ -1060,6 +1060,8 @@
 "settings__adv__addr_type_failed_title" = "Nezdařilo se";
 "settings__adv__addr_type_change_failed_desc" = "Typ adresy se nepodařilo změnit. Zkuste to prosím znovu.";
 "settings__adv__addr_type_node_starting" = "Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.";
+"settings__adv__addr_type_in_use" = "Nepotvrzená platba používá mince tohoto typu. Vypněte ho, až se platba potvrdí, nebo až její mince utratíte.";
+"settings__adv__addr_type_returned_desc" = "Adresy {type} jsou znovu zapnuté, protože se na ně vrátily mince ze zahozené platby.";
 "settings__adv__addr_type_applying" = "Použití změn…";
 "settings__adv__addr_type_changed_title" = "Typ adresy změněn";
 "settings__adv__addr_type_changed_desc" = "Nyní se používají adresy {type}.";

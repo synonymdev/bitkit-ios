@@ -25,6 +25,22 @@ struct OnchainAddressTypeWork {
         return facts.syncedOnce && facts.completeOnce && !facts.scanOwed
     }
 
+    /// What the wallet's unconfirmed payments spend. Throws when it cannot be read.
+    var spentTypes: (any OnchainBackend) async throws -> OnchainSpentTypes = { wallet in
+        let live = OnchainOpenPaymentsEnvironment.live
+        return try await OnchainSpentTypes.read(attempt: live.attempt, entries: wallet.pendingBroadcasts, details: live.details)
+    }
+
+    /// Tells the user that a type is looked at again.
+    var tellTypeReturned: @MainActor (AddressType) -> Void = { type in
+        guard !ToastWindowManager.areToastsDisabled() else { return }
+        ToastWindowManager.shared.showToast(Toast(
+            type: .info, title: t("settings__adv__addr_type_monitored_updated_title"),
+            description: t("settings__adv__addr_type_returned_desc", variables: ["type": type.localizedTitle]),
+            accessibilityIdentifier: "AddressTypeReturnedToast"
+        ))
+    }
+
     /// Called when a change begins. The answer tells whether the app still has the wallet of that moment.
     var sameWallet: @MainActor () -> @Sendable () -> Bool = { WipeCoordinator.shared.notWipedSinceNow() }
 
@@ -61,6 +77,13 @@ enum AddressTypeChange {
 
 /// One change of the address types at a time.
 struct AddressTypeChangeRunning: Error {}
+
+/// An unconfirmed payment spends coins of the type, or may do so.
+struct AddressTypeInUse: LocalizedError {
+    var errorDescription: String? {
+        t("settings__adv__addr_type_in_use")
+    }
+}
 
 /// The address types cannot change while the Lightning node starts.
 struct AddressTypeNodeStarting: LocalizedError {

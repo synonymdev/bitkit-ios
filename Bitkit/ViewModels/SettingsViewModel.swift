@@ -59,6 +59,8 @@ class SettingsViewModel: NSObject, ObservableObject {
     @Published var isChangingAddressType = false
     /// The running change is one of the selected type.
     private var isSelectingAddressType = false
+    /// `monitorReturnedTypes` runs.
+    private var isReturningAddressTypes = false
     /// The selected type changed, and the receive address is not one of it yet.
     private var owesAddressOfSelectedType = false
     /// The address type calls collapse failures into `false`; this keeps the cause available for diagnostics.
@@ -519,6 +521,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                         lastAddressTypeError = nil
                         return .failed
                     }
+                    try await refuseTypeInUse(addressType)
+                    guard isSameWallet() else { return .stopped }
                     guard try await stopMonitoring(addressType, isSameWallet) else {
                         lastAddressTypeError = nil
                         return .failed
@@ -642,6 +646,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                 ensureMonitoring(addressType)
                 return false
             }
+            // A payment can have gone out while the node let go of the type
+            try await refuseTypeInUse(addressType)
         } catch {
             guard isSameWallet() else { throw error }
             ensureMonitoring(addressType)
@@ -650,6 +656,39 @@ class SettingsViewModel: NSObject, ObservableObject {
         guard isSameWallet() else { throw CancellationError() }
         await takeBack(addressType)
         return true
+    }
+
+    /// The coins of an unconfirmed payment count for no balance, and come back when the network drops it.
+    private func refuseTypeInUse(_ addressType: AddressScriptType) async throws {
+        guard try await !addressTypeWork.spentTypes(onchainBackend).mayUse(addressType) else { throw AddressTypeInUse() }
+    }
+
+    /// Turns on again the types that are off while the wallet got coins of them back, asked after each sync. When another
+    /// change runs or this one fails, the next sync asks again. A change syncs at its end, so this is not to be awaited by
+    /// what follows a sync.
+    func monitorReturnedTypes() async {
+        guard !isReturningAddressTypes else { return }
+        isReturningAddressTypes = true
+        defer { isReturningAddressTypes = false }
+        let isSameWallet = addressTypeWork.sameWallet()
+
+        let returned: Set<AddressScriptType>
+        do {
+            returned = try await addressTypeWork.spentTypes(onchainBackend).returned
+        } catch {
+            Logger.warn("Could not read which address types got coins back: \(OnchainWalletService.redacted(error))")
+            return
+        }
+        for type in AddressScriptType.allAddressTypes where returned.contains(type) && !addressTypesToMonitor.contains(type) {
+            // Checked here, so that a change of the user keeps its own error
+            guard isSameWallet(), !isChangingAddressType, !addressTypeWork.isNodeStarting() else { return }
+            let change = await setMonitoring(type, enabled: true)
+            guard isSameWallet() else { return }
+            // A change that failed can leave the type on, when the wallet had loaded it by then
+            if change == .done || addressTypesToMonitor.contains(type) {
+                addressTypeWork.tellTypeReturned(type)
+            }
+        }
     }
 
     /// The wallet may keep a type nobody asks for: it costs a little more sync and loses nothing.
@@ -764,6 +803,14 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
+        do {
+            let spent = try await addressTypeWork.spentTypes(onchainBackend)
+            empty = empty.filter { !spent.mayUse($0) }
+        } catch {
+            Logger.warn("Address types stay for now, the unconfirmed payments could not be read: \(OnchainWalletService.redacted(error))")
+            return false
+        }
+
         // The user can have changed the types while the balances were read: only the empty ones leave the list as it is now
         guard !Task.isCancelled, !isChangingAddressType, isSameWallet(), addressTypeWork.isDoneWithChannels() else { return false }
         do {
@@ -788,6 +835,12 @@ class SettingsViewModel: NSObject, ObservableObject {
                     guard isSameWallet() else { return false }
                     // The setting can have got the type back meanwhile
                     guard balance.totalSats == 0, type != selectedAddressType, !addressTypesToMonitor.contains(type) else {
+                        ensureMonitoring(type)
+                        continue
+                    }
+                    let isInUse = try await addressTypeWork.spentTypes(onchainBackend).mayUse(type)
+                    guard isSameWallet() else { return false }
+                    guard !isInUse, !addressTypesToMonitor.contains(type) else {
                         ensureMonitoring(type)
                         continue
                     }

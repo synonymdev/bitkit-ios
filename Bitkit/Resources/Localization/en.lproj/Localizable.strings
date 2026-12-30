@@ -1031,6 +1031,8 @@
 "settings__adv__addr_type_failed_title" = "Failed";
 "settings__adv__addr_type_change_failed_desc" = "Could not change address type. Please try again.";
 "settings__adv__addr_type_node_starting" = "The Lightning node is starting. Please try again in a moment.";
+"settings__adv__addr_type_in_use" = "An unconfirmed payment uses coins of this type. Turn it off after the payment confirms, or after you spend its coins.";
+"settings__adv__addr_type_returned_desc" = "{type} addresses are on again, because a dropped payment returned coins there.";
 "settings__adv__addr_type_applying" = "Applying changes…";
 "settings__adv__addr_type_changed_title" = "Address Type Changed";
 "settings__adv__addr_type_changed_desc" = "Now using {type} addresses.";

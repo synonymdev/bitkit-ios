@@ -18,7 +18,7 @@ final class AddressTypeSettingsTests: XCTestCase {
         settings.resetToDefaults()
         settings.addressTypeWork = OnchainAddressTypeWork(
             wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false }, isDoneWithChannels: { true },
-            isHistoryComplete: { true }, accountAdded: {}
+            isHistoryComplete: { true }, spentTypes: { _ in OnchainSpentTypes() }, accountAdded: {}
         )
         addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
     }

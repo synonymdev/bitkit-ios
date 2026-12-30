@@ -1060,6 +1060,8 @@
 "settings__adv__addr_type_failed_title" = "Niepowodzenie";
 "settings__adv__addr_type_change_failed_desc" = "Nie udało się zmienić typu adresu. Spróbuj ponownie.";
 "settings__adv__addr_type_node_starting" = "Węzeł Lightning się uruchamia. Spróbuj ponownie za chwilę.";
+"settings__adv__addr_type_in_use" = "Niepotwierdzona płatność używa monet tego typu. Wyłącz go, gdy płatność zostanie potwierdzona lub gdy wydasz jej monety.";
+"settings__adv__addr_type_returned_desc" = "Adresy {type} są znowu włączone, ponieważ odrzucona płatność zwróciła tam monety.";
 "settings__adv__addr_type_applying" = "Stosowanie zmian…";
 "settings__adv__addr_type_changed_title" = "Zmieniono typ adresu";
 "settings__adv__addr_type_changed_desc" = "Teraz używane są adresy {type}.";

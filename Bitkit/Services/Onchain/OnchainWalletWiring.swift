@@ -14,7 +14,8 @@ final class OnchainWalletWiring {
         return OnchainWalletWiring(
             starter: starter,
             source: .shared,
-            tellShown: { await OnchainWalletService.shared.tellShown(address: $0, sats: $1) }
+            tellShown: { await OnchainWalletService.shared.tellShown(address: $0, sats: $1) },
+            afterSync: { Task { await SettingsViewModel.shared.monitorReturnedTypes() } }
         )
     }()
 
@@ -27,6 +28,7 @@ final class OnchainWalletWiring {
     init(
         starter: OnchainWalletStarter, source: OnchainReadinessSource, defaults: UserDefaults = .standard,
         tellShown: @escaping (_ address: String, _ sats: UInt64) async -> UInt64,
+        afterSync: @escaping @MainActor () -> Void = {},
         makeRouter: (OnchainEffectsRouter.Actions) -> OnchainEffectsRouter = { OnchainEffectsRouter(actions: $0) }
     ) {
         self.starter = starter
@@ -40,6 +42,7 @@ final class OnchainWalletWiring {
                 CoreOnchainReader.saveSyncTime(lastSyncAt, defaults: defaults)
             }
             router.requestSettle()
+            afterSync()
         }
         source.requests = OnchainReadinessSource.Requests(
             retry: { [weak starter] in await starter?.retry() },

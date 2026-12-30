@@ -1,0 +1,113 @@
+@testable import Bitkit
+import BitkitCore
+import XCTest
+
+/// The address types of the coins that unconfirmed payments spend, from the stored details.
+final class OnchainSpentTypesTests: XCTestCase {
+    private struct Unreadable: Error {}
+
+    private let payment = String(repeating: "a1", count: 32)
+    private let other = String(repeating: "b2", count: 32)
+    /// Has an output to an address of each type, numbered as in `types` and stored in the opposite order.
+    private let funding = String(repeating: "f0", count: 32)
+    private let types: [(type: AddressScriptType, address: String)] = [
+        (.legacy, "mlegacy"), (.nestedSegwit, "2nested"), (.nativeSegwit, "bcrt1qnative"), (.taproot, "bcrt1ptaproot"),
+    ]
+
+    private func details(_ txid: String, spends: [UInt32] = [], of funding: String? = nil) -> BitkitCore.TransactionDetails {
+        BitkitCore.TransactionDetails(
+            walletId: WalletScope.default, txId: txid, amountSats: 0,
+            inputs: spends.map { TxInput(txid: funding ?? self.funding, vout: $0, scriptsig: "", witness: [], sequence: 0) },
+            outputs: txid != self.funding ? [] : types.enumerated().reversed().map { index, output in
+                TxOutput(scriptpubkey: "", scriptpubkeyType: nil, scriptpubkeyAddress: output.address, value: 1000, n: UInt32(index))
+            }
+        )
+    }
+
+    private func entry(_ txid: String, _ state: OnchainBroadcastEntry.State, _ kind: OnchainBroadcastEntry.Kind = .send) -> OnchainBroadcastEntry {
+        OnchainBroadcastEntry(txid: txid, state: state, kind: kind, feeSats: 1, replacesTxid: nil, createdAt: 1)
+    }
+
+    private func attempt(_ txid: String, spends vout: UInt32, status: OnchainSendAttempt.Status = .unknown) -> OnchainSendAttempt {
+        var attempt = OnchainSendAttempt(
+            id: UUID(), walletId: "wallet", requestId: nil, orderId: nil, address: "bcrt1qrecipient", amountSats: 1, isMaxAmount: false,
+            status: status, txid: txid
+        )
+        attempt.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [OnchainOutpoint(txid: funding, vout: vout)], satsPerVbyte: 1, paymentIdentity: nil, candidateTxids: [txid]
+        )
+        return attempt
+    }
+
+    private func read(
+        _ entries: [OnchainBroadcastEntry], attempt: OnchainSendAttempt? = nil, stored: [BitkitCore.TransactionDetails]
+    ) async throws -> OnchainSpentTypes {
+        let stored = Dictionary(uniqueKeysWithValues: (stored + [details(funding)]).map { ($0.txId, $0) })
+        return try await OnchainSpentTypes.read(attempt: { attempt }, entries: { entries }, details: { stored[$0] })
+    }
+
+    func testAPaymentInEachStateUsesItsTypesAndOnlyADroppedOneReturnsThem() async throws {
+        for state in [OnchainBroadcastEntry.State.unknown, .accepted, .dropped] {
+            for kind in [OnchainBroadcastEntry.Kind.send, .sendAll, .feeBump, .cpfp] {
+                let spent = try await read([entry(payment, state, kind)], stored: [details(payment, spends: [0, 3])])
+                XCTAssertEqual(spent.inUse, [.legacy, .taproot], "\(state) \(kind)")
+                XCTAssertEqual(spent.returned, state == .dropped ? [.legacy, .taproot] : [], "\(state) \(kind)")
+                XCTAssertTrue(spent.isComplete)
+                XCTAssertTrue(spent.mayUse(.taproot))
+                XCTAssertFalse(spent.mayUse(.nestedSegwit))
+            }
+        }
+        for (index, output) in types.enumerated() {
+            let spent = try await read([entry(payment, .accepted)], stored: [details(payment, spends: [UInt32(index)])])
+            XCTAssertEqual(spent.inUse, [output.type])
+        }
+    }
+
+    func testAnOpenAttemptUsesItsTypesAndReturnsThemWithoutARecord() async throws {
+        let open = attempt(payment, spends: 3)
+        var spent = try await read([], attempt: open, stored: [])
+        XCTAssertEqual(spent, OnchainSpentTypes(inUse: [.taproot], returned: [.taproot]))
+
+        spent = try await read([entry(payment, .unknown)], attempt: open, stored: [details(payment, spends: [3])])
+        XCTAssertEqual(spent, OnchainSpentTypes(inUse: [.taproot]))
+
+        spent = try await read([], attempt: attempt(payment, spends: 3, status: .accepted), stored: [])
+        XCTAssertEqual(spent, OnchainSpentTypes())
+    }
+
+    func testACoinThatCannotBeToldMayBeOfAnyType() async throws {
+        let cases: [(String, [BitkitCore.TransactionDetails])] = [
+            ("no details of the payment", []),
+            ("no details of what paid the coin", [details(payment, spends: [0], of: other)]),
+            ("no such output", [details(payment, spends: [9])]),
+        ]
+        for (name, stored) in cases {
+            let spent = try await read([entry(payment, .dropped)], stored: stored)
+            XCTAssertFalse(spent.isComplete, name)
+            XCTAssertTrue(spent.mayUse(.taproot), name)
+            XCTAssertEqual(spent.returned, [], "\(name): nothing is turned on by a guess")
+        }
+        var unknown = attempt(payment, spends: 0)
+        unknown.recoveryContext = nil
+        let spent = try await read([], attempt: unknown, stored: [])
+        XCTAssertFalse(spent.isComplete)
+    }
+
+    func testTheTypesThatCanBeToldReturnBesideACoinThatCannot() async throws {
+        let spent = try await read([entry(payment, .dropped)], stored: [details(payment, spends: [9, 3])])
+        XCTAssertEqual(spent.returned, [.taproot])
+        XCTAssertFalse(spent.isComplete)
+        XCTAssertTrue(spent.mayUse(.legacy))
+    }
+
+    func testWhatCannotBeReadThrows() async {
+        do {
+            _ = try await OnchainSpentTypes.read(attempt: { throw Unreadable() }, entries: { [] }, details: { _ in nil })
+            XCTFail("read without the journal")
+        } catch {}
+        do {
+            _ = try await OnchainSpentTypes.read(attempt: { nil }, entries: { throw Unreadable() }, details: { _ in nil })
+            XCTFail("read without the records")
+        } catch {}
+    }
+}
