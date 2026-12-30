@@ -95,9 +95,20 @@ final class PaykitOnchainRailTests: XCTestCase {
     /// Paykit asks about a payment until it has arrived, which must not start a sync each time.
     func testThePayeeLooksOnceForAPaymentTheWalletDoesntSee() async {
         let address = address
-        let output = LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 1500, n: 0)
-        func assertLooks(_ count: Int, _ payments: [LDKNode.PaymentDetails], _ name: String) async {
-            let live = rails(reads: PaykitOnchainReads(payments: { payments }, outputs: { _ in [output] }))
+        func assertLooks(
+            _ count: Int, _ payments: [LDKNode.PaymentDetails], to paidAddress: String? = nil, closes: Bool = false, _ name: String
+        ) async {
+            let output = LDKNode.TxOutput(
+                scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: paidAddress ?? address, value: 1500, n: 0
+            )
+            let isOpen = OSAllocatedUnfairLock(initialState: true)
+            let live = rails(reads: PaykitOnchainReads(
+                payments: {
+                    isOpen.withLock { $0 = !closes }
+                    return payments
+                },
+                outputs: { _ in [output] }
+            ))
             let looked = expectation(description: name)
             looked.isInverted = count == 0
             looked.expectedFulfillmentCount = max(count, 1)
@@ -113,7 +124,7 @@ final class PaykitOnchainRailTests: XCTestCase {
             }
 
             for attemptId in ["attempt-1", "attempt-1", "attempt-1", "attempt-2"] {
-                live.lookForOnchain(address: address, attemptId: attemptId)
+                live.lookForOnchain(address: address, attemptId: attemptId) { isOpen.withLock { $0 } }
             }
 
             await fulfillment(of: [looked], timeout: count == 0 ? 0.5 : 5)
@@ -123,6 +134,9 @@ final class PaykitOnchainRailTests: XCTestCase {
         await assertLooks(2, [], "one look for each payment")
         await assertLooks(2, [Self.unconfirmedPayment(.outbound)], "a payment of the wallet's own isn't the payer's")
         await assertLooks(0, [Self.unconfirmedPayment(.inbound)], "only its block is missing, which no look brings")
+        let other = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+        await assertLooks(2, [Self.unconfirmedPayment(.inbound)], to: other, "a payment to another address isn't it")
+        await assertLooks(0, [], closes: true, "the wallet closed while its payments were read")
     }
 
     func testNoOtherCoinsPayWhatThePickedOnesCant() async {

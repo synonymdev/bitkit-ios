@@ -472,8 +472,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
         }
 
-        func lookForOnchain(address: String, attemptId: String) {
-            locked { _lookedFor.append("\(address) \(attemptId)") }
+        func lookForOnchain(address: String, attemptId: String, isWalletOpen: @escaping @Sendable () -> Bool) {
+            locked { _lookedFor.append("\(address) \(attemptId)\(isWalletOpen() ? "" : " closed")") }
         }
     }
 
@@ -4240,10 +4240,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(missing)
         XCTAssertEqual(rails.lookedFor, ["\(address) a"])
 
+        let closed = PaykitWalletPaymentMethod(rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, isWalletOpen: { false })
+        let afterClose = try await closed.verify(proof: MethodProof(
+            endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "b", proofJson: onchainProof()
+        ))
+        XCTAssertNil(afterClose)
+        XCTAssertEqual(rails.lookedFor.last, "\(address) b closed", "It can tell that its wallet closed")
+
         rails.setReceivedOnchain(address: address, paidSats: 1500, at: 1234)
         let arrived = try await verify(proofJson: onchainProof())
         XCTAssertEqual(arrived, 1234)
-        XCTAssertEqual(rails.lookedFor.count, 1, "It has arrived")
+        XCTAssertEqual(rails.lookedFor.count, 2, "It has arrived")
     }
 
     func testVerifyAcceptsThePaidAddressAndRejectsAnother() async throws {

@@ -910,10 +910,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    func lookForOnchain(address: String, attemptId: String) {
+    func lookForOnchain(address: String, attemptId: String, isWalletOpen: @escaping @Sendable () -> Bool) {
         guard let lookAtSavings, lookedFor.withLock({ $0.insert(attemptId).inserted }) else { return }
         Task {
-            guard await !seesUnconfirmed(address: address) else { return }
+            guard await !seesUnconfirmed(address: address), isWalletOpen() else { return }
             await lookAtSavings()
         }
     }
