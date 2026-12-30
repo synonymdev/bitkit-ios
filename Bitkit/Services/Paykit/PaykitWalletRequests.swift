@@ -763,6 +763,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return try await incomingRequests()
     }
 
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        while true {
+            reads.expire()
+            let changes = reads.changes
+            let requests = try await incomingRequests()
+            if reads.changes == changes {
+                return requests
+            }
+            try Task.checkCancellation()
+        }
+    }
+
     func listedRequests() async throws -> Set<RequestId>? {
         let wallet = try await openWallet()
         let oneTime = try await reads.requests(of: wallet)

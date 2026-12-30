@@ -513,6 +513,9 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
+    /// The same for the last look before money goes out: the lists are read one after the other, and what comes in between isn't in
+    /// those read before it, so they are read again until nothing did. Only the caller limits that.
+    func settledRequests() async throws -> [PaykitIncomingRequest]
     /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
     func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
@@ -625,6 +628,10 @@ extension PaykitRequestsHost {
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
         try await incomingRequests()
+    }
+
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        try await incomingRequestsNow()
     }
 
     func listedRequests() async throws -> Set<RequestId>? {

@@ -85,16 +85,20 @@ struct PaykitSavingsRetry {
         return !PaykitWalletPause.shared.stands
     }
 
-    /// `isOpen` by lists read now, for the node's queue, whose thread may wait for them. False without an answer in time.
+    /// `isOpen` by lists read now, and again if one changed meanwhile, for the node's queue, whose thread may wait for them. False without
+    /// an answer in time.
     private func isOpenNow(_ attempt: OnchainSendAttempt) -> Bool {
         let answer = OSAllocatedUnfairLock(initialState: false)
         let answered = DispatchSemaphore(value: 0)
-        Task {
-            let isStillOpen = await isOpen(attempt, among: host.incomingRequestsNow)
+        let read = Task {
+            let isStillOpen = await isOpen(attempt, among: host.settledRequests)
             answer.withLock { $0 = isStillOpen }
             answered.signal()
         }
-        guard answered.wait(timeout: .now() + lastReadLimit) == .success else { return false }
+        guard answered.wait(timeout: .now() + lastReadLimit) == .success else {
+            read.cancel()
+            return false
+        }
         return answer.withLock { $0 }
     }
 
