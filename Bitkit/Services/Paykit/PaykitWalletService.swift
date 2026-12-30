@@ -958,11 +958,13 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// After a deletion that failed past `takeBackListsBeforeProfileDeletion`.
+    /// After a deletion that failed or was cancelled past `requireDeletableProfile`.
     static func giveListsAgainAfterFailedDeletion(
         lists: PaykitContactLists = .shared, wallet: () async -> PaykitListsWallet? = { await shared.nativeWallet }
     ) async {
         await lists.forgetSendTime()
+        // The take-back may not have got as far as the wallet.
+        await lists.endMakingRoom()
         guard let wallet = await wallet() else { return }
         await lists.giveListsAgain(wallet)
     }

@@ -916,6 +916,37 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertGreaterThan(published.count, 2, "The contacts get their lists after a failed deletion")
     }
 
+    func testListsGoOutAgainAfterADeletionThatStoppedBeforeTheTakeBack() async throws {
+        let people = try (1 ... 9).map { try key(UInt8($0)) }
+        let wallet = try makeWallet(people)
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+        let check = Task {
+            try await PaykitWalletService.requireDeletableProfile(
+                endsSubscriptions: false,
+                found: {
+                    PaykitBeforeProfileDeletion(running: PaykitRunningSubscriptions(subscriptions: [], isWhole: true), canEnd: true)
+                },
+                lists: lists
+            )
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        await wallet.releasePublish()
+        try await check.value
+        await lists.passEnded()
+        var published = await wallet.published
+        XCTAssertLessThan(published.count, 9, "The check stops the pass")
+
+        await PaykitWalletService.giveListsAgainAfterFailedDeletion(lists: lists, wallet: { wallet })
+        await lists.passEnded()
+
+        published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(people.map(\.bytes)))
+    }
+
     func testTheContactsGetListsAgainAlsoWhenAPassEndsAfterTheLimit() async throws {
         let (alice, bob) = try (key(1), key(2))
         let wallet = try makeWallet([alice, bob])
