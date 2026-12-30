@@ -31,11 +31,19 @@ final class PubkyProfileManagerTests: XCTestCase {
         PubkyProfileManager.beginProfileTeardown = { events.record("begin") }
         PubkyProfileManager.stopPaykitWallet = { _ in events.record("stop") }
         PubkyProfileManager.endProfileTeardown = { events.record("end") }
+        PubkyProfileManager.askForV01Removal = { events.record("ask for \($0)") }
+        let identity = "pubky" + String(repeating: "y", count: 52)
 
         try await withEmptyIdentityStorage {
-            try await PubkyProfileManager().signOut(performSessionCleanup: { events.record("cleanup") })
+            let manager = PubkyProfileManager()
+            manager.publicKey = identity
+            manager.authState = .authenticated
+            try await manager.signOut(performSessionCleanup: { events.record("cleanup") })
         }
-        XCTAssertEqual(events.take(), ["begin", "stop", "cleanup", "end"])
+        XCTAssertEqual(
+            events.take(), ["ask for \(identity)", "begin", "stop", "cleanup", "end"],
+            "The removal of the v0.1 endpoints is noted first"
+        )
 
         PubkyProfileManager.startPaykitWallet = { events.record("start") }
         await XCTAssertThrowsErrorAsync {
@@ -3519,6 +3527,36 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
         let left = await hideToasts()
         XCTAssertEqual(left, [])
+    }
+
+    /// As at a first start offline, where only the saved key names the identity.
+    @MainActor
+    func testDisconnectOfAnIdentityThatNeverRestoredKeepsItsRemovalForTheNextSignIn() async throws {
+        let defaults = try makeIsolatedDefaults()
+        var tried: [String] = []
+        PubkyProfileManager.askForV01Removal = { PaykitV01Endpoints.askForRemoval(identity: $0, defaults: defaults) }
+        PubkyProfileManager.removeV01EndpointsOnce = { identity in
+            if let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: false, defaults: defaults) {
+                tried.append(owed)
+            }
+        }
+        try await withEmptyIdentityStorage {
+            let secretKeyHex = String(repeating: "01", count: 32)
+            let publicKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+            let manager = PubkyProfileManager(remoteProfileResolver: { _ in throw PubkyError.Transport(reason: "offline") })
+            await manager.initialize { .restorationDeferred }
+            await manager.loadProfile()
+            XCTAssertNil(manager.publicKey)
+            XCTAssertEqual(manager.publicKeyForDisplay, publicKey)
+
+            try await manager.signOutOrForget(allowDuringProfileDeletion: false, forgetSessionAccess: {}, signOutRestored: {})
+
+            await RecoveryProfileManager().initialize { .restored(publicKey: "pubky" + String(repeating: "b", count: 52)) }
+            XCTAssertEqual(tried, [])
+            await RecoveryProfileManager().initialize { .restored(publicKey: publicKey) }
+            XCTAssertEqual(tried, [publicKey])
+        }
     }
 
     /// The user is signed out all the same.
@@ -7856,7 +7894,9 @@ private final class LockedCalls: @unchecked Sendable {
 enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: @MainActor (Bool) async -> Void, end: Seam, start: @MainActor () -> Void)?
-    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void)?
+    private static var savedV01: (
+        remove: @MainActor (String) -> Void, ask: @MainActor (String) -> Void, drop: @MainActor () -> Void
+    )?
 
     static func stub() {
         saved = (
@@ -7868,9 +7908,12 @@ enum TeardownSeams {
         PubkyProfileManager.endProfileTeardown = {}
         // A failed sign-out starts the wallet again, which must not reach the live Paykit wallet.
         PubkyProfileManager.startPaykitWallet = {}
-        // Neither may touch the simulator's own defaults or homeserver.
-        savedV01 = (PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal)
+        // None may touch the simulator's own defaults or homeserver.
+        savedV01 = (
+            PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.askForV01Removal, PubkyProfileManager.dropUnnamedV01Removal
+        )
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
+        PubkyProfileManager.askForV01Removal = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
         // A sign-out that runs to the end leaves the live session, the simulator's keychain and its image cache alone.
         savedSessionEnd = (
@@ -7897,6 +7940,7 @@ enum TeardownSeams {
         self.saved = nil
         if let savedV01 {
             PubkyProfileManager.removeV01EndpointsOnce = savedV01.remove
+            PubkyProfileManager.askForV01Removal = savedV01.ask
             PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
             self.savedV01 = nil
         }

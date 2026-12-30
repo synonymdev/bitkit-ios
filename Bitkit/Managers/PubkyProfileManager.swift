@@ -2349,6 +2349,10 @@ class PubkyProfileManager: ObservableObject {
             Self.endSessionMutation()
         }
         let revision = Self.sessionRevision
+        // Noted first, before anything of the profile goes. Before a restore only the saved credential names the identity.
+        if let identity = publicKey ?? retainedProfile?.publicKey {
+            Self.askForV01Removal(identity)
+        }
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
@@ -2463,6 +2467,9 @@ class PubkyProfileManager: ObservableObject {
         guard let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity) else { return }
         Task.detached { await PaykitV01Endpoints.removeClaimed(identity: owed) }
     }
+
+    /// Notes the v0.1 removal a sign-out or profile deletion owes the identity that leaves; a test seam.
+    static var askForV01Removal: @MainActor (String) -> Void = { PaykitV01Endpoints.askForRemoval(identity: $0) }
 
     /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
     static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
