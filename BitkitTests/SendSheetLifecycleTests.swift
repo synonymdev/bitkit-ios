@@ -726,14 +726,12 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     func testASpeedLeftOnAFeePageBeforeItsRateCameIsNotTaken() async throws {
         let rates = Gate()
+        rates.open()
         let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
         FeeEstimatesManager().devOverrideFeeEstimates = false
         // Navigation transitions need a scene-backed window.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        defer {
-            rates.open()
-            close(sheets, window)
-        }
+        defer { close(sheets, window) }
         sheets.showSheet(.send, data: SendConfig(view: .options))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
         try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
@@ -742,6 +740,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .onchain
         wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm]
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
         flow.navigationPath = [.confirm, .feeRate]
         try await Task.sleep(for: .milliseconds(500))
         // What a tap on a speed does before its rate comes
@@ -757,6 +758,8 @@ final class SendSheetLifecycleTests: XCTestCase {
     /// Dropping a pick puts the speed back while Confirm may be loading the rate of the picked one.
     func testConfirmAsksAgainWhenTheSpeedItNamesChangesWhileItsRateLoads() async throws {
         let rates = Gate()
+        // The sheet's setup loads a rate of its own, which has to be through before Confirm's can be told apart
+        rates.open()
         let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
         FeeEstimatesManager().devOverrideFeeEstimates = false
         // Navigation transitions need a scene-backed window.
@@ -768,13 +771,18 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.showSheet(.send, data: SendConfig(view: .options))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
         try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+        XCTAssertFalse(flow.isSetupPending)
+        // Without a first sync the sync overlay covers Confirm
+        wallet.hasSyncedOnchainSinceStart = true
 
         wallet.resetSendState(speed: .normal)
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .onchain
         wallet.sendAmountSats = 1500
+        rates.close()
         flow.navigationPath = [.confirm]
         try await waitUntil { rates.isWaitedOn }
+        XCTAssertTrue(rates.isWaitedOn, "Confirm asks for the missing rate")
 
         wallet.selectedSpeed = .slow
         try await Task.sleep(for: .milliseconds(100))
@@ -1738,6 +1746,10 @@ private final class Gate {
         isOpen = true
         waiting.forEach { $0.resume() }
         waiting = []
+    }
+
+    func close() {
+        isOpen = false
     }
 }
 
