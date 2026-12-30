@@ -539,6 +539,51 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(SendSheet.paidLnurl(app: app), "Savings pays the address")
     }
 
+    /// Priced in another currency, a request often asks for a fraction of a sat, and an LNURL takes that to the millisat.
+    func testARequestForAFractionOfASatGoesByTheExactLimitsOfItsLnurl() async throws {
+        let spark = SparkStub()
+        defer { withExtendedLifetime(spark) {} }
+        connect(spark)
+        let context = requestContext(
+            price: Amount(asset: PaykitBitcoin.asset, value: "0.000005005"), on: [(PaykitBitcoin.lightningLnurl, "lnurl")]
+        )
+        let limits: [(least: UInt64, most: UInt64, toast: String?)] = [
+            (1000, 500_499, "LnurlPayAmountTooHighToast"), (1000, 500_500, nil),
+            (500_501, 900_000, "LnurlPayAmountTooLowToast"), (500_500, 900_000, nil),
+        ]
+        for (least, most, toast) in limits {
+            let name = "\(least) to \(most)"
+            let lnurl = LnurlPayData(
+                uri: "lnurl", callback: "https://example.com/callback", minSendable: least, maxSendable: most, metadataStr: "[]",
+                commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+            let node = NodeStub()
+            node.isRunning = true
+            let (app, sheets, _, window, _) = makeHost(scanPaymentOperations: node.operations(decoding: .lnurlPay(data: lnurl), spark: spark))
+            defer { close(sheets, window) }
+            XCTAssertTrue(app.claimContactPaymentContext(context), name)
+            var opens = true
+            do {
+                try await app.handleScannedData("lnurl", claimedContactPaymentContext: context)
+            } catch {
+                XCTAssertEqual(error as? PaykitAmountError, .invalidAmount, name)
+                opens = false
+            }
+            XCTAssertEqual(opens, toast == nil, name)
+
+            // Send checks what it pays once more.
+            app.contactPaymentContext = context
+            app.lnurlPayData = lnurl
+            app.selectedWalletToPayFrom = .lightning
+            sheets.showSheet(.send, data: SendConfig(view: .lnurlPayConfirm))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.hasValidatedAfterSync || sheets.activeSheetConfiguration == nil }
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, toast, name)
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, toast == nil ? .send : nil, name)
+            XCTAssertTrue(toast != nil || flow.hasValidatedAfterSync, name)
+        }
+    }
+
     /// Savings hasn't synced yet and Spending is empty, so only the LNURL's checks could close the review now.
     func testASavingsReviewWaitsForItsSyncWhateverTheLnurlBesideItTakes() async throws {
         let (app, sheets, _, window, wallet) = makeHost()
@@ -1190,18 +1235,20 @@ final class SendSheetLifecycleTests: XCTestCase {
     private func requestContext(
         sats: UInt64, on endpoints: [(String, String)] = [("btc-regtest-p2wpkh", "bcrt1qrequest")]
     ) -> ContactPaymentContext {
+        requestContext(price: PaykitBitcoin.amount(sats: sats), on: endpoints)
+    }
+
+    private func requestContext(price: Amount, on endpoints: [(String, String)]) -> ContactPaymentContext {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
-                amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                amount: price, paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: true, divergent: false, receipt: nil
             ),
             payee: "payee"
         )
         return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: endpoints.map { endpoint, payload in
-            PaykitDestination(
-                appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
-            )
+            PaykitDestination(appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: price)
         })
     }
 

@@ -547,7 +547,7 @@ protocol PaykitRequestsHost: Sendable {
     /// The same for the screens, also while the wallet hasn't listed all. Hands over the one-time ones as soon as they are read, which
     /// the rest can keep waiting for a while, and when they can't be read the Billing Periods.
     func shownRequests(
-        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: (@MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void)?
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
@@ -649,10 +649,10 @@ extension PaykitRequestsHost {
     func forgetLists() {}
 
     func shownRequests(
-        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: (@MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void)?
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
         let requests = try await incomingRequests()
-        await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
+        await partRead?(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
         return PaykitShownList(entries: requests, refusal: nil)
     }
 

@@ -307,7 +307,7 @@ struct LnurlPayConfirm: View {
         }
 
         let reviewedAmount = wallet.sendAmountSats ?? lnurlPayData.minSendableSat
-        guard lnurlPayData.accepts(amountSats: reviewedAmount) else {
+        guard app.lnurlRefusal(lnurlPayData, amountSats: reviewedAmount) == nil else {
             throw AppError(message: t("other__try_again"), debugMessage: "LNURL amount outside the accepted range")
         }
         // Pending and Sent read the amount from here; a fixed request reaches this review without setting it
