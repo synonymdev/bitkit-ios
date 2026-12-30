@@ -61,7 +61,7 @@ final class PaykitPushRegistration {
             // Only a normal opening of this installation may finish a withdrawal. It needs no new APNs token.
             let installation = PaykitPushContext.Installation(identity: identity, appId: appId)
             let ready = await finishWithdrawal(installation) {
-                try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent }) { try await wallet.unregisterPush() }
+                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent }) { try await wallet.unregisterPush() }
             }
             guard ready, selection == current, attempt.isCurrent, !Task.isCancelled,
                   WakeRegistrationPolicy.allowsRegistration(
@@ -83,7 +83,7 @@ final class PaykitPushRegistration {
             )
             try await register(context, token: token, attempt: attempt) {
                 try await Self.registerOrRotate(wallet, at: Self.relay(at: origin), token: token) {
-                    try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }, $0)
+                    try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }, $0)
                 }
             }
         } catch {
@@ -216,8 +216,8 @@ final class PaykitPushRegistration {
         retry.map { $0.installation == installation && now() < $0.at } ?? false
     }
 
-    /// The wallet answers nothing else during a push call, which can take long where a server doesn't answer. So the reads of the feed,
-    /// which come every minute, try one that failed again only after a pause that grows.
+    /// The reads of the feed come every minute, so they try a call that failed again only after a pause that grows. Paykit answers
+    /// `client_not_now` for more than one reason, also where a later call stands, so such a call waits as well.
     private func makeCall(for installation: PaykitPushContext.Installation, _ send: () async throws -> Void) async throws {
         do {
             try await send()
@@ -235,24 +235,16 @@ final class PaykitPushRegistration {
         }
     }
 
-    /// As `callPush`, for a call that can wait: it comes after the payments an Allowance is about to make. While those take longer than that
-    /// wait, or the user pays, none is made until the next read of the feed.
-    static func callPushAfterPayments(
-        of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared,
-        isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
-    ) async throws {
-        await payments.areMade()
-        guard isCurrent(), !isUserPaying(), !payments.isAnyAwaited else { throw CancellationError() }
-        try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() && !payments.isAnyAwaited }, call)
-    }
-
-    /// Makes a push call of `wallet`, before which Paykit can read the feed by itself, as before an edit of its own record. None once
-    /// another phone took over the wallet, as the registration is that one's.
+    /// Makes a push call of `wallet`, during which the feed is read and payments are made as usual. While the wallet reconciles, as after a
+    /// restore, Paykit can read the feed by itself first, as before an edit of its own record. None once another phone took over the wallet,
+    /// as the registration is that one's.
     static func callPush(
         of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared, isCurrent: () -> Bool = { true }, _ call: () async throws -> Void
     ) async throws {
+        let isReconciling = try await wallet.restoreState().reconciling
         // Looked at before the edit too, as that counts as a read of the feed whether it makes the call or not.
         guard try await wallet.paused() == nil, isCurrent() else { throw CancellationError() }
+        guard isReconciling else { return try await call() }
         try await payments.editingRecord(of: wallet) {
             guard isCurrent() else { throw CancellationError() }
             try await call()

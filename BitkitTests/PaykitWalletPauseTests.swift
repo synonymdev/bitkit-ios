@@ -155,6 +155,10 @@ final class PaykitWalletPauseTests: XCTestCase {
             return try pause.get()
         }
 
+        override func restoreState() async throws -> WalletRestoreState {
+            WalletRestoreState(reconciling: false, cursor: nil, alarm: nil)
+        }
+
         override func accountLoss() async throws -> AccountLoss? {
             loss
         }

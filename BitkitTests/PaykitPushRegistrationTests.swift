@@ -26,12 +26,13 @@ final class PaykitPushRegistrationTests: XCTestCase {
     private final class FakeWallet: NativeWallet, @unchecked Sendable {
         private let pause: WalletPause?
         private let refusal: String?
+        private let isReconciling: Bool
         private(set) var calls = [String]()
-        var whenAsked: @Sendable () -> Void = {}
 
-        init(pause: WalletPause? = nil, refusal: String? = nil) {
+        init(pause: WalletPause? = nil, refusal: String? = nil, isReconciling: Bool = false) {
             self.pause = pause
             self.refusal = refusal
+            self.isReconciling = isReconciling
             super.init(noPointer: NoPointer())
         }
 
@@ -40,8 +41,11 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
 
         override func paused() async throws -> WalletPause? {
-            whenAsked()
-            return pause
+            pause
+        }
+
+        override func restoreState() async throws -> WalletRestoreState {
+            WalletRestoreState(reconciling: isReconciling, cursor: nil, alarm: nil)
         }
 
         override func registerPush(relay _: WalletPushRelay, relayUrl: String, deviceToken: String) async throws -> WalletPushRegistration {
@@ -79,7 +83,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(released, WalletPushRelay(origin: "https://relay.test", platform: .apns(env: .production)))
     }
 
-    /// The user can have begun to pay, or left, while the relay answered.
+    /// The user can have left, or turned notifications off, while the relay answered.
     func testNoNewPushKeyIsAskedForOnceNoCallMayBeMade() async throws {
         let relay = WalletPushRelay(origin: "https://full.test", platform: .apns(env: .sandbox))
         let full = FakeWallet(refusal: "push_relay_quota_exceeded")
@@ -94,22 +98,29 @@ final class PaykitPushRegistrationTests: XCTestCase {
     }
 
     /// What Paykit reads by itself before the call may bring an Allowance and a request from before it.
-    func testAPushCallCountsAsAReadThatNobodyLookedAt() async throws {
+    func testAPushCallCountsAsAReadThatNobodyLookedAtOnlyWhileTheWalletReconciles() async throws {
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
         let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
         var calls = 0
-        try await PaykitPushRegistration.callPush(of: FakeWallet(), payments: payments) {
-            XCTAssertEqual(try file.load().hasMissedLook, true)
-            calls += 1
+        for (isReconciling, hasMissedLook) in [(false, nil), (true, true)] as [(Bool, Bool?)] {
+            try await PaykitPushRegistration.callPush(of: FakeWallet(isReconciling: isReconciling), payments: payments) {
+                XCTAssertEqual(try file.load().hasMissedLook, hasMissedLook)
+                calls += 1
+            }
         }
-        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(calls, 2)
     }
 
     func testNoPushCallIsMadeOnceAnotherPhoneTookOverOrTheWalletClosed() async throws {
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
         let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
-        // The wallet can also close between the two looks before a call.
-        for (wallet, currentLooks) in [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), 2), (FakeWallet(), 0), (FakeWallet(), 1)] {
+        let pause = WalletPause(n: 2, seenAtMs: 1)
+        // One that reconciles can also close between the two looks before a call.
+        let cases = [
+            (FakeWallet(pause: pause), 2), (FakeWallet(), 0),
+            (FakeWallet(pause: pause, isReconciling: true), 2), (FakeWallet(isReconciling: true), 0), (FakeWallet(isReconciling: true), 1),
+        ]
+        for (wallet, currentLooks) in cases {
             var looks = 0
             do {
                 try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: {
@@ -119,60 +130,6 @@ final class PaykitPushRegistrationTests: XCTestCase {
                 XCTFail("The call was made")
             } catch is CancellationError {}
         }
-    }
-
-    /// The wallet answers nothing else during such a call, so no payment may have to wait for it.
-    func testARegistrationComesAfterThePaymentsThatAreDue() async throws {
-        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
-        let awaited = PaykitAwaitedPayments(limit: .seconds(60))
-        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false }, awaited: awaited)
-        awaited.expect()
-        var calls = 0
-        let registration = Task {
-            try await PaykitPushRegistration.callPushAfterPayments(
-                of: FakeWallet(), payments: payments, isUserPaying: { false }, isCurrent: { true }
-            ) { calls += 1 }
-        }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(calls, 0)
-        await awaited.during {}
-        try await registration.value
-        XCTAssertEqual(calls, 1)
-
-        do {
-            try await PaykitPushRegistration.callPushAfterPayments(
-                of: FakeWallet(), payments: payments, isUserPaying: { true }, isCurrent: { true }
-            ) { XCTFail("No call") }
-            XCTFail("The call was made")
-        } catch is CancellationError {}
-    }
-
-    func testARegistrationIsLeftToTheNextReadWhileAPaymentTakesLongerThanTheWait() async throws {
-        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
-        let awaited = PaykitAwaitedPayments(limit: .milliseconds(50))
-        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false }, awaited: awaited)
-        var calls = 0
-        let wallet = FakeWallet()
-        func register() async throws {
-            try await PaykitPushRegistration.callPushAfterPayments(
-                of: wallet, payments: payments, isUserPaying: { false }, isCurrent: { true }
-            ) { calls += 1 }
-        }
-        // The first comes up while the wallet answers, and is still under way at the next read.
-        for whenAsked in [{ awaited.pays(true) }, { XCTFail("The wallet is asked nothing meanwhile") }] as [@Sendable () -> Void] {
-            wallet.whenAsked = whenAsked
-            do {
-                try await register()
-                XCTFail("The call was made")
-            } catch is CancellationError {}
-            XCTAssertEqual(calls, 0)
-            XCTAssertNil(try file.load().hasMissedLook, "It counts as no read either")
-        }
-
-        wallet.whenAsked = {}
-        await awaited.during {}
-        try await register()
-        XCTAssertEqual(calls, 1)
     }
 
     func testUnreadableContextIsNeitherUsedNorOverwritten() throws {
@@ -213,7 +170,6 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
     }
 
-    /// The wallet answers nothing else during such a call.
     func testAfterAFailedCallTheNextReadsMakeNoneForAPauseThatGrows() async throws {
         var now = ContinuousClock.now
         let registration = PaykitPushRegistration(store: store, now: { now })
@@ -231,7 +187,8 @@ final class PaykitPushRegistrationTests: XCTestCase {
             return calls > before
         }
         let limited = WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 600_000))
-        for (error, pause) in [(URLError(.timedOut) as Error, 30), (URLError(.timedOut), 60), (limited, 600), (URLError(.timedOut), 240)] {
+        let refused = WalletError.RetryLater(failure: PaykitFakeFailure(code: "client_not_now"))
+        for (error, pause) in [(URLError(.timedOut) as Error, 30), (refused, 60), (limited, 600), (URLError(.timedOut), 240)] {
             failure = error
             var isMade = try await call()
             XCTAssertTrue(isMade)
@@ -242,7 +199,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
         XCTAssertEqual(store.load(), context(), "The extension can read meanwhile")
 
-        // One that wasn't made, as while the user pays, is no failure.
+        // One that wasn't made, as the wallet closed first, is no failure.
         failure = CancellationError()
         for _ in 1 ... 2 {
             let isMade = try await call()
