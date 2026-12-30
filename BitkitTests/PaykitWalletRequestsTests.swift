@@ -9631,8 +9631,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 copy(4, receiptFor: credited.transfer),
             ], [(7, credited), (4, nil), (5, other), (6, nil)]),
             ("What would replace it goes elsewhere", [
-                copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer),
-            ], [(7, credited), (6, other)]),
+                copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer), copy(5, holding: credited),
+            ], [(7, credited), (5, nil), (6, other)]),
             ("Its receipt's payments can't be read", [unreadable], [(7, nil)]),
         ]
 
@@ -13414,14 +13414,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let order = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
         try await wallet.set(activity: [[recordOfLastSent()]])
         let backedUp = try XCTUnwrap(PaykitBackedUpRequest(order))
-        let copies = try [order.id, UUID()].map { try XCTUnwrap(backedUp.order(id: $0)) }
+        let ids = try ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"].map {
+            try XCTUnwrap(UUID(uuidString: $0))
+        }
+        let copies = try ids.map { try XCTUnwrap(backedUp.order(id: $0)) }
 
-        try orders.save([])
-        try host.restore(copies)
-        XCTAssertEqual(orders.saved.map(\.id), [order.id], "Two phones backed it up")
-        host.noteRead(wallet, end: .complete)
-        await host.afterReceive(wallet)
-        XCTAssertEqual(orders.saved.map(\.id), [order.id], "Its own order is there")
+        for restored in [copies, Array(copies.reversed())] {
+            try orders.save([])
+            try host.restore(restored)
+            XCTAssertEqual(orders.saved.map(\.id), [ids[0]], "Two phones backed it up")
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
+            XCTAssertEqual(orders.saved.map(\.id), [ids[0]], "Its own order is there")
+        }
 
         try orders.save([])
         await host.afterReceive(wallet)
