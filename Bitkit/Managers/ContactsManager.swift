@@ -761,24 +761,57 @@ class ContactsManager: ObservableObject {
         stopProfileRefresh()
         guard !keys.isEmpty else { return }
 
+        startProfileRefresh()
+        addProfileLookups(of: keys)
+    }
+
+    /// A refresh without a lookup yet. It ends once every lookup added to it has.
+    private func startProfileRefresh() {
         profileRefreshCount += 1
         let refreshID = profileRefreshCount
-        let fetchRemoteProfile = fetchRemoteProfile
-        let lookups = Dictionary(uniqueKeysWithValues: keys.map { publicKey in
-            let lookup = Task { [weak self] in
-                let profile = try? await Self.resolveContactProfile(publicKey: publicKey, fetchRemoteProfile: fetchRemoteProfile)
-                self?.finishRefreshLookup(of: publicKey, profile: profile, refreshID: refreshID)
-            }
-            return (publicKey, lookup)
-        })
         let task = Task { [weak self] in
-            for lookup in lookups.values {
-                await lookup.value
+            var index = 0
+            while let refresh = self?.profileRefresh, refresh.id == refreshID, index < refresh.added.count {
+                await refresh.added[index].value
+                index += 1
             }
             self?.applyBatchedProfiles(of: refreshID)
             self?.finishProfileRefresh(refreshID)
         }
-        profileRefresh = ContactProfileRefresh(id: refreshID, keys: keys, pendingKeys: keys, lookups: lookups, task: task)
+        profileRefresh = ContactProfileRefresh(id: refreshID, task: task)
+    }
+
+    /// Adds lookups of `keys` to the running refresh. With `atOnce`, only so many of them run at a time, each for a limited time.
+    private func addProfileLookups(of keys: some Collection<String>, atOnce: Int? = nil) {
+        guard var refresh = profileRefresh else { return }
+        let refreshID = refresh.id
+        let fetchRemoteProfile = fetchRemoteProfile
+        let timeout = importLookupTimeout
+        var added: [Task<Void, Never>] = []
+        for publicKey in keys {
+            let before = atOnce.flatMap { added.count >= $0 ? added[added.count - $0] : nil }
+            let lookup = Task { [weak self] in
+                if let before {
+                    await before.value
+                    // Not one that a screen took over or that was removed while it waited, nor one of a refresh that is over.
+                    guard let running = self?.profileRefresh, running.id == refreshID, running.pendingKeys.contains(publicKey) else { return }
+                }
+                let resolve = { @Sendable () -> PubkyProfile? in
+                    try? await Self.resolveContactProfile(publicKey: publicKey, fetchRemoteProfile: fetchRemoteProfile)
+                }
+                let profile = if atOnce == nil {
+                    await resolve()
+                } else {
+                    await withDeadline(timeout, resolve) ?? nil
+                }
+                self?.finishRefreshLookup(of: publicKey, profile: profile, refreshID: refreshID)
+            }
+            added.append(lookup)
+            refresh.lookups[publicKey] = lookup
+            refresh.pendingKeys.insert(publicKey)
+        }
+        refresh.added += added
+        profileRefresh = refresh
     }
 
     /// Drops the result for a contact whose lookup a screen took over; the refresh leaves its own read of that contact
@@ -1236,8 +1269,16 @@ class ContactsManager: ObservableObject {
         case is CancellationError, PaykitContactsError.walletUnavailable, PubkyServiceError.identityChanged,
              PubkyServiceError.sessionNotActive, WalletError.Closed:
             true
+        // What the app may not do at all, or not with this clock.
+        case let WalletError.NeedsUser(failure)
+            where ["scope_missing", "device_clock_off", "dispatch_permission_missing"].contains(failure.code()):
+            true
+        case let WalletError.Recovery(failure) where failure.code() == "dispatch_cert_expired":
+            true
+        case let WalletError.RetryLater(failure) where failure.code() == "dispatch_stale_timestamp":
+            true
         default:
-            PaykitWalletPause.isRefusal(error) || PaykitWalletService.lacksConnection(error)
+            PaykitWalletService.isRemoved(error) || PaykitWalletPause.isRefusal(error) || PaykitWalletService.lacksConnection(error)
                 || PaykitWalletService.pauseAsked(by: error) > .zero
         }
     }
@@ -1793,13 +1834,16 @@ class ContactsManager: ObservableObject {
         importNames = [:]
     }
 
-    /// Looks up the contacts imported under their keys, beside those a running refresh still looks up.
+    /// Looks up the contacts imported under their keys, a few at a time, as their names were at the import. The lookups a
+    /// running refresh has under way go on.
     private func lookUpImportedContacts(_ publicKeys: [String]) {
-        guard !publicKeys.isEmpty else { return }
-        if let refresh = profileRefresh {
-            applyBatchedProfiles(of: refresh.id)
+        let covered = profileRefresh.map { $0.pendingKeys.union($0.batchedProfiles.keys) } ?? []
+        let keys = publicKeys.filter { !covered.contains($0) }
+        guard !keys.isEmpty else { return }
+        if profileRefresh == nil {
+            startProfileRefresh()
         }
-        refreshContactProfiles(for: publicKeys + Array(profileRefresh?.pendingKeys ?? []))
+        addProfileLookups(of: keys, atOnce: Self.maxConcurrentImportLookups)
     }
 
     private struct ResolvedContactProfile {
@@ -1812,15 +1856,16 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    /// A background refresh of saved contacts' profiles. `keys` holds each contact it looks up, and `pendingKeys` those
+    /// A background refresh of saved contacts' profiles. `lookups` has each contact it looks up, and `pendingKeys` those
     /// whose lookup has not finished, that no screen's lookup has taken over and that were not removed, whose rows may
     /// still show only the key placeholder.
     private struct ContactProfileRefresh {
         let id: Int
-        let keys: Set<String>
-        var pendingKeys: Set<String>
+        var pendingKeys: Set<String> = []
         /// One lookup per contact, so removing a contact can cancel its lookup alone.
-        let lookups: [String: Task<Void, Never>]
+        var lookups: [String: Task<Void, Never>] = [:]
+        /// Every lookup added, in turn, also one replaced by a later lookup of its contact.
+        var added: [Task<Void, Never>] = []
         /// Finishes once every lookup has.
         let task: Task<Void, Never>
         /// Profiles found and not applied to the rows yet, applied together once `batchFlush` fires or the refresh ends.
@@ -1828,7 +1873,7 @@ class ContactsManager: ObservableObject {
         var batchFlush: Task<Void, Never>?
 
         func cancel() {
-            lookups.values.forEach { $0.cancel() }
+            added.forEach { $0.cancel() }
             task.cancel()
             batchFlush?.cancel()
         }

@@ -267,9 +267,9 @@ enum PubkyService {
         try await BitkitCore.pubkySessionDelete(sessionSecret: sessionSecret, path: bitkitProfileCopyPath)
     }
 
-    /// Writes the Bitkit profile copy, only while `expectedIdentity` is signed in.
-    static func publishBitkitProfileCopy(_ content: Data, expectedIdentity: String) async throws {
-        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity)
+    /// Writes the Bitkit profile copy, only while `expectedIdentity` is signed in, and with `epoch` only for that sign-in.
+    static func publishBitkitProfileCopy(_ content: Data, expectedIdentity: String, epoch: Int? = nil) async throws {
+        let sessionSecret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: expectedIdentity, epoch: epoch)
         try await BitkitCore.pubkySessionPut(sessionSecret: sessionSecret, path: bitkitProfileCopyPath, content: content)
     }
 
@@ -535,7 +535,12 @@ actor PubkySessionService {
         return try await backend.importSession(secret, PubkyProfileManager.activeSecretKeyHex())
     }
 
-    func requireSessionSecret(expectedIdentity: String) throws -> String {
+    /// With `epoch`, also throws once a sign-out, forget or wipe ran since it, or while one runs: the session stays until
+    /// the wallet stopped, so a write made later than its sign-in asks here, in one step.
+    func requireSessionSecret(expectedIdentity: String, epoch: Int? = nil) throws -> String {
+        if let epoch {
+            try check(epoch)
+        }
         guard let session else { throw PubkyServiceError.sessionNotActive }
         guard PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity) else { throw PubkyServiceError.identityChanged }
         return session.sessionSecret

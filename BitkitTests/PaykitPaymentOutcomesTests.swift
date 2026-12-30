@@ -378,9 +378,14 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         // It ended before it got to the journal.
         try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
-        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
+        // Also while the journal can't be read.
+        for attempt in [attempt, nil] {
+            let notices = NoticeRecorder()
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)], "Read: \(attempt != nil)")
+        }
     }
 
     func testAnAutomaticPaymentIsToldOnceAlsoWhileThatCantBeSaved() async throws {
@@ -430,7 +435,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
         effects.noteToldPaid = { _ in
             saving.fulfill()
-            release.wait()
+            // Bounded, so the test can't hang a run.
+            if release.wait(timeout: .now() + 10) == .timedOut {
+                XCTFail("The test never ended the save")
+            }
         }
         // What else a close waits for has ended before the one under test begins.
         await PaykitWalletService.drain(toldPayments: PaykitToldPayments())
@@ -454,6 +462,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
     @MainActor
     func testAnAutomaticPaymentIsToldByItsOutcomeWhenASignOutHeldItsNoticeBack() async throws {
         let (payment, attempt, _) = try automaticPayment()
+        let wasEnabled = SettingsViewModel.shared.enableNotifications
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.enableNotifications = wasEnabled }
+        SettingsViewModel.shared.enableNotifications = true
         let cases: [(name: String, leavesAt: NoticeWay.Step?, hasScreen: Bool, status: UNAuthorizationStatus)] = [
             ("before the main thread", .main, true, .authorized), ("on its way to the screen", .screen, true, .authorized),
             ("as iOS is asked", .status, true, .authorized), ("as iOS is asked, a toast", .status, true, .denied),
@@ -505,6 +516,54 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             way.hasScreen = true
             try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
             XCTAssertEqual(way.shown, 1, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
+        }
+    }
+
+    /// With notifications off the app itself shows it, which nobody would read behind the PIN screen. Behind another message it is
+    /// only queued.
+    @MainActor
+    func testAnAutomaticPaymentIsToldOnlyOnceTheAppCanShowItsMessage() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        addTeardownBlock { await self.hideToasts() }
+        for (name, isLocked) in [("behind the PIN screen", true), ("behind another message", false)] {
+            await hideToasts()
+            if !isLocked {
+                ToastWindowManager.shared.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
+            }
+            let store = PaykitMemoryJournalStore([attempt])
+            let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
+            var message = PaykitAllowanceMessage()
+            var (isUnlocked, shown) = (!isLocked, 0)
+            let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+                guard case let .paidAutomatically(_, _, delivery) = event else { return }
+                PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", delivery: delivery, authorization: { .denied }) {
+                    message.tell(if: isUnlocked, delivery: delivery) { shown += 1 }
+                }
+            }
+            defer { screen.cancel() }
+
+            effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+            // As a wallet that closes meanwhile does.
+            await effects.toldPayments.settled()
+            XCTAssertNil(store.saved.first?.isToldPaid, name)
+            do {
+                try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+                XCTFail("Paykit's outcome stays open \(name)")
+            } catch {}
+
+            var reads = 0
+            message.show(if: false) { reads += 1 }
+            XCTAssertEqual(reads, 0, name)
+            isUnlocked = true
+            await hideToasts()
+            for _ in 0 ..< 2 {
+                message.show(if: isUnlocked) { reads += 1 }
+            }
+            XCTAssertEqual(reads, 1, "Paykit names it again at once, \(name)")
+            XCTAssertEqual(shown, 0, "It would come twice, \(name)")
+            try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+            XCTAssertEqual(shown, 1, name)
             XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
         }
     }

@@ -4,6 +4,8 @@ import Foundation
 struct PaykitSentReceipt: Codable, Hashable {
     enum State: String, Codable {
         case sending, sent, failed
+        /// Paykit keeps nothing of its delivery, so whether it was sent can't be told any more. It shows no line.
+        case unknown
     }
 
     let msgId: String
@@ -88,7 +90,7 @@ final class PaykitReceipts {
         var states: [String: PaykitSentReceipt.State] = [:]
         for order in orders {
             let credited = order.receiptState == nil ? [] : [order.receipt].compactMap(\.self)
-            for receipt in credited + (order.periodReceipts ?? []) {
+            for receipt in credited + (order.periodReceipts ?? []) where receipt.state != .unknown {
                 for payment in receipt.payments ?? [] {
                     states[payment.lowercased()] = receipt.state
                 }

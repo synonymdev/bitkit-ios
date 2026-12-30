@@ -416,9 +416,9 @@ struct MainNavView: View {
     /// The modifiers come in groups, each its own `some View`, so no one expression grows too long to type-check in time.
     private var permissionObservers: some View {
         navigationWithReceipts
-            .onChange(of: scenePhase) { _, newPhase in
+            .onChange(of: scenePhase, initial: true) { _, newPhase in
                 if newPhase == .active {
-                    // Update permissions in case user changed them in OS settings
+                    // The user can have changed them in OS settings. This view comes up later than the app, as after a PIN.
                     notificationManager.updateNotificationPermission()
                     cameraManager.refreshPermission()
                 }

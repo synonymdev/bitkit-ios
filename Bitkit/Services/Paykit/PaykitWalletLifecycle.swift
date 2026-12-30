@@ -16,6 +16,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var leave: @Sendable (Wallet) async -> Void = { _ in }
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
+        /// Called in place of `identityLeaves` at a profile deletion, when set.
+        var deletedProfileLeaves: (@Sendable (Wallet) async -> Void)?
         /// Called at such a close as soon as nobody gets the wallet any more, also when none is open: what the close still does can
         /// wait for a server.
         var leaving: @Sendable () -> Void = {}
@@ -414,7 +416,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             }
             if wallet == nil, let teardown, let opened = await installed() {
                 // Closed again within this step, so the store never has two.
-                await takeBack(from: opened, identityLeaves: identityLeaves && !onlyTeardown, teardown: teardown)
+                await takeBack(from: opened, identityLeaves: identityLeaves && !onlyTeardown, appLeaves: appLeaves, teardown: teardown)
                 await appLeaves ? operations.leave(opened) : operations.close(opened)
             }
             await close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: teardown, onlyTeardown: onlyTeardown)
@@ -490,8 +492,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     /// Both at once: each has its own time limit, and a sign-out waits for neither to the end.
-    private func takeBack(from wallet: Wallet, identityLeaves: Bool, teardown: Teardown?) async {
-        async let left: Void? = identityLeaves ? operations.identityLeaves(wallet) : nil
+    private func takeBack(from wallet: Wallet, identityLeaves: Bool, appLeaves: Bool, teardown: Teardown?) async {
+        let leaves = appLeaves ? operations.deletedProfileLeaves ?? operations.identityLeaves : operations.identityLeaves
+        async let left: Void? = identityLeaves ? leaves(wallet) : nil
         async let tornDown: Void? = teardown?(wallet)
         _ = await (left, tornDown)
     }
@@ -508,7 +511,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             if identityLeaves {
                 operations.leaving()
             }
-            await takeBack(from: wallet, identityLeaves: identityLeaves && !onlyTeardown, teardown: teardown)
+            await takeBack(from: wallet, identityLeaves: identityLeaves && !onlyTeardown, appLeaves: appLeaves, teardown: teardown)
             await appLeaves ? operations.leave(wallet) : operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.

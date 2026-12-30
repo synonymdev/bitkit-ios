@@ -20,7 +20,7 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     /// How that payment arrived.
     let paidWith: PaykitMethodAttempt.Rail?
     let usdtReceived: UsdtReceived?
-    /// The receipt the payer has for its payment. Without a copy of its store Paykit knows of none after a restore.
+    /// The receipt the payer has for its payment, or may have. Without a copy of its store Paykit knows of none after a restore.
     let receipt: Receipt?
 
     struct UsdtReceived: Codable, Equatable {
@@ -33,6 +33,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         let msgId: String
         /// What the payment is known by: its Lightning payment hash, on-chain transaction IDs or USDT transfer ID.
         let payments: [String]
+        /// True once Paykit kept nothing of its delivery, so nobody can tell whether it was sent. Nil for a sent one.
+        var deliveryUnknown: Bool?
     }
 
     /// Nil while its send may still turn out to have failed, which takes the request out of the list again, and for a
@@ -53,8 +55,12 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         paidAt = order.paidAtMs
         paidWith = order.paidWith
         usdtReceived = order.usdtReceived.map { UsdtReceived(transfer: $0.transfer, units: $0.units, receivedAt: $0.receivedAtMs) }
+        // One on its way, or failed, is asked for again after a restore.
         receipt = order.receipt.flatMap { receipt in
-            receipt.state == .sent ? receipt.payments.map { Receipt(msgId: receipt.msgId, payments: $0) } : nil
+            guard receipt.state == .sent || receipt.state == .unknown else { return nil }
+            return receipt.payments.map {
+                Receipt(msgId: receipt.msgId, payments: $0, deliveryUnknown: receipt.state == .unknown ? true : nil)
+            }
         }
     }
 
@@ -69,7 +75,9 @@ struct PaykitBackedUpRequest: Codable, Equatable {
             usdtUnits: usdtUnits, usdCents: usdCents,
             usdtReceived: usdtReceived.map { PaykitUsdtReceived(transfer: $0.transfer, units: $0.units, receivedAtMs: $0.receivedAt) },
             paidAtMs: paidAt, paidWith: paidWith,
-            receipt: receipt.map { PaykitSentReceipt(msgId: $0.msgId, state: .sent, payments: $0.payments) }
+            receipt: receipt.map {
+                PaykitSentReceipt(msgId: $0.msgId, state: $0.deliveryUnknown == true ? .unknown : .sent, payments: $0.payments)
+            }
         )
     }
 

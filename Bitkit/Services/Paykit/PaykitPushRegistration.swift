@@ -69,8 +69,16 @@ final class PaykitPushRegistration {
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
             let context = PaykitPushContext(
                 identity: identity, appId: appId, includesUsdt: Env.isUsdtEnabled,
-                names: contacts.pushNames(of: identity), title: t("notification__payment_request__title"),
-                body: t("notification__payment_request__body"),
+                names: contacts.pushNames(of: identity),
+                request: PaykitPushContext.Text(
+                    title: t("notification__payment_request__title"), body: t("notification__payment_request__body")
+                ),
+                subscription: PaykitPushContext.Text(
+                    title: t("notification__subscription_offer__title"), body: t("notification__subscription_offer__body")
+                ),
+                allowance: PaykitFeatureFlags.areAllowancesEnabled ? PaykitPushContext.Text(
+                    title: t("notification__allowance_offer__title"), body: t("notification__allowance_offer__body")
+                ) : nil,
                 isLinkedFromRing: PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             )
             try await register(context, token: token, attempt: attempt) {
@@ -100,6 +108,10 @@ final class PaykitPushRegistration {
                     registered = (registration, date())
                 }
             } catch {
+                // Turned off meanwhile, so the withdrawal that follows doesn't wait for the pause of this one.
+                if active != installation, retry?.installation == installation {
+                    retry = nil
+                }
                 Logger.warn("Request notification registration did not complete", context: "PaykitPush")
             }
         }
@@ -113,11 +125,16 @@ final class PaykitPushRegistration {
         return (0 ..< Self.registrationLife).contains(date().timeIntervalSince(registered.at))
     }
 
-    /// Stop the extension immediately, even if there is no open wallet to unregister with.
-    func applyPreferences(_ inputs: WakeRegistrationInputs, paykitEnabled: Bool) -> Bool {
+    /// Stop the extension immediately, even if there is no open wallet to unregister with. Without Allowances it names none from now on.
+    func applyPreferences(
+        _ inputs: WakeRegistrationInputs, paykitEnabled: Bool, allowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled
+    ) -> Bool {
         if !paykitEnabled || !inputs.notificationsEnabled || inputs.authorizationStatus == .denied {
             suspend()
             return true
+        }
+        if !allowancesEnabled {
+            try? store.leaveOutAllowances()
         }
         return false
     }
@@ -225,6 +242,7 @@ final class PaykitPushRegistration {
         isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
     ) async throws {
         await payments.areMade()
+        guard isCurrent(), !isUserPaying(), !payments.isAnyAwaited else { throw CancellationError() }
         try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() && !payments.isAnyAwaited }, call)
     }
 
@@ -233,7 +251,8 @@ final class PaykitPushRegistration {
     static func callPush(
         of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared, isCurrent: () -> Bool = { true }, _ call: () async throws -> Void
     ) async throws {
-        guard try await wallet.paused() == nil else { throw CancellationError() }
+        // Looked at before the edit too, as that counts as a read of the feed whether it makes the call or not.
+        guard try await wallet.paused() == nil, isCurrent() else { throw CancellationError() }
         try await payments.editingRecord(of: wallet) {
             guard isCurrent() else { throw CancellationError() }
             try await call()
