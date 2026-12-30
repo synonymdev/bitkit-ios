@@ -384,8 +384,6 @@ final class ProfileDestinationViewTests: XCTestCase {
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
         let window = hostCreateProfile(manager)
-        // In a scene, so the name field takes what is typed.
-        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
         await eventually("the name field is there") { textField(in: window) != nil }
@@ -415,8 +413,6 @@ final class ProfileDestinationViewTests: XCTestCase {
             looks += 1
             return looks > 1
         }
-        // In a scene, so the name field takes what is typed.
-        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer {
             close(window)
             ToastWindowManager.shared.hideToast()
@@ -431,9 +427,9 @@ final class ProfileDestinationViewTests: XCTestCase {
 
         // Save reads the profile again instead of creating one.
         for reads in 2 ... 3 {
-            await eventually("Save can be pressed") { element("CreateProfileSave", in: window) != nil }
             ToastWindowManager.shared.hideToast()
-            XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), true)
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
             // The read says again that it failed, which ends what this Save does.
             await eventually("Save read the profile again") {
                 await lookups.keys.count == reads && ToastWindowManager.shared.currentToast != nil
@@ -443,23 +439,38 @@ final class ProfileDestinationViewTests: XCTestCase {
         XCTAssertEqual(looks, 1)
     }
 
-    func testCreateProfileSaysNothingOfAReadThatFailsAfterThePageWasLeft() async throws {
+    func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
         snapshotAppDefaultsDomain()
         ToastWindowManager.shared.hideToast()
-        let read = ProfileOperationGate(name: "Profile read")
-        let manager = SignedInProfileManager(remoteProfileResolver: { _ in
-            read.markStarted()
-            for await _ in read.stream {}
+        let lookups = ProfileLookups()
+        let retry = ProfileOperationGate(name: "Profile read of Save")
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            if await lookups.keys.count > 1 {
+                retry.markStarted()
+                // Save's task isn't cancelled when the page is left.
+                for await _ in retry.stream {}
+            }
             throw URLError(.notConnectedToInternet)
         })
         let window = hostCreateProfile(manager)
-        await fulfillment(of: [read.started], timeout: 5)
+        await eventually("the form is held") { ToastWindowManager.shared.currentToast != nil }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+        ToastWindowManager.shared.hideToast()
+        await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+        await fulfillment(of: [retry.started], timeout: 5)
 
-        close(window)
-        read.finish()
-        try await Task.sleep(for: .milliseconds(200))
+        // The page disappears while its window stays.
+        window.rootViewController = UIViewController()
+        try await Task.sleep(for: .milliseconds(500))
+        retry.finish()
+        try await Task.sleep(for: .milliseconds(500))
 
         XCTAssertNil(ToastWindowManager.shared.currentToast)
+        close(window)
     }
 
     func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
@@ -489,6 +500,8 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        // In a scene, so the page shows what changes and the name field takes what is typed.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
