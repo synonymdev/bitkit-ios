@@ -4321,7 +4321,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let subscription = try recurring(status: .subscribed, payee: key(6).bytes, acceptedAt: startMs)
         try await XCTUnwrap(wallet).set(requests: [open])
         try await XCTUnwrap(wallet).set(recurring: [subscription])
-        let host = host()
+        let host = host(now: { [startMs] in Date(paykitMs: startMs + 1000) })
         let incoming = try await host.incomingRequests()
         let oneTime = try XCTUnwrap(incoming.first { $0.period == nil })
         let period = try XCTUnwrap(incoming.first { $0.period != nil })
