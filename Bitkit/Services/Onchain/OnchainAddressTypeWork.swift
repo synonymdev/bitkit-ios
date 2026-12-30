@@ -1,4 +1,5 @@
 import Foundation
+import LDKNode
 
 // This file must stay out of the notification extension target, see `OnchainWalletService`.
 
@@ -8,6 +9,12 @@ struct OnchainAddressTypeWork {
     /// ldk-node, which follows the on-chain wallet: it pays closed channels to its own addresses.
     var node: any OnchainAddressTypeWallet = LdkAddressTypes.shared
     var hasNode: @MainActor () -> Bool = { LightningService.shared.hasNode }
+    /// The node pays a closed channel to an address of the type that was selected when the channel was opened, and a restore
+    /// does not tell which one that was. True when it has no channel and no money of a closed one on its way.
+    var isDoneWithChannels: @MainActor () -> Bool = {
+        OnchainAddressTypeWork.isDoneWithChannels(LightningService.shared.channels, LightningService.shared.balances)
+    }
+
     /// The node may have read the setting already and does not take a change yet.
     var isNodeStarting: @MainActor () -> Bool = { LightningService.shared.isStarting }
     /// How long the removal of a type waits for a node that began to start during it.
@@ -15,7 +22,7 @@ struct OnchainAddressTypeWork {
     /// The wallet has found every payment from before this moment. See `OnchainReadiness.isHistoryComplete`.
     var isHistoryComplete: () async throws -> Bool = {
         let facts = try await OnchainWalletService.shared.facts()
-        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.importOwed
+        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed
     }
 
     /// Called when a change begins. The answer tells whether the app still has the wallet of that moment.
@@ -35,6 +42,12 @@ struct OnchainAddressTypeWork {
 
     /// The wallet looks for payments to the new type, and hands out no address of it before that.
     var accountAdded: @MainActor () -> Void = { OnchainWalletStarter.shared.accountAdded() }
+
+    /// False also while the node does not tell.
+    static func isDoneWithChannels(_ channels: [ChannelDetails]?, _ balances: BalanceDetails?) -> Bool {
+        guard let channels, let balances else { return false }
+        return channels.isEmpty && balances.lightningBalances.isEmpty && balances.pendingBalancesFromChannelClosures.isEmpty
+    }
 }
 
 /// How a change of the address types ended.

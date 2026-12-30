@@ -67,6 +67,8 @@ struct SendPendingScreen: View {
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
     @State private var retryFeeRate = ""
+    /// The lowest rate the wallet named when it refused a retry of `attemptId`.
+    @State private var refusedRetry: (attemptId: UUID, minimum: UInt64)?
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -167,7 +169,8 @@ struct SendPendingScreen: View {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
-                    retryFeeRate = String(onchainAttempt?.recoveryContext?.satsPerVbyte ?? 1)
+                    let minimum = refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0.minimum : nil }
+                    retryFeeRate = String(Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum))
                     showingRetryConfirmation = true
                 }
                 .accessibilityIdentifier("RetryOriginalOnchainPayment")
@@ -210,13 +213,13 @@ struct SendPendingScreen: View {
             }
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
-                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= 999 else {
-                    app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
+                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= Self.maxRetryFeeRate else {
+                    app.toast(type: .warning, title: Self.invalidRetryFeeText(max: Self.maxRetryFeeRate))
                     return
                 }
                 Task { await retryOriginalPayment(feeRate: rate) }
             }
-            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
+            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= Self.maxRetryFeeRate } != true)
         } message: {
             Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
                 "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
@@ -446,7 +449,7 @@ struct SendPendingScreen: View {
             }
             let feeLimits = await wallet.getFeeLimits()
             guard feeRate > 0, feeRate <= feeLimits.maxFee else {
-                app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
+                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: feeLimits.maxFee))
                 return
             }
             // Capture the original request deadline without mutating its proof before authentication.
@@ -500,6 +503,9 @@ struct SendPendingScreen: View {
             // A positive original observation may have won while authentication awaited.
             try? await refreshOriginalOutcome(context: context)
         } catch {
+            if case let OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte) = error {
+                refusedRetry = (original.id, minSatsPerVByte)
+            }
             try? await refreshOriginalOutcome(context: context)
             app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
         }
@@ -509,6 +515,21 @@ struct SendPendingScreen: View {
         guard let scanHold else { return }
         onchain.requests.releaseScan(scanHold)
         self.scanHold = nil
+    }
+
+    private static let maxRetryFeeRate: UInt32 = 999
+
+    /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
+    /// names the rate when that is not enough. A send of everything is retried at its own rate, which the user cannot change.
+    static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?) -> UInt32 {
+        guard let attempt, let recovery = attempt.recoveryContext else { return 1 }
+        guard !attempt.isMaxAmount else { return recovery.satsPerVbyte }
+        let highest = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)
+        return UInt32(min(max(UInt64(highest) + 1, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+    }
+
+    private static func invalidRetryFeeText(max: UInt32) -> String {
+        t("wallet__onchain_retry_invalid_fee", variables: ["max": String(max)])
     }
 
     /// Why a retry was not sent. It never says that nothing was sent: the first payment may still go through.

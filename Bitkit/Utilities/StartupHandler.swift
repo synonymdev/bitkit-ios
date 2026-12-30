@@ -16,6 +16,8 @@ class StartupHandler {
 
         try await writer.create(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, prepare: {
             SavedOnchainDisplay.clear()
+            // A restore the app did not live to end left them, and a new wallet has no invoices of another phone
+            LightningService.shared.clearSparkRestore()
 
             // Set default address type settings for new wallets
             UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")

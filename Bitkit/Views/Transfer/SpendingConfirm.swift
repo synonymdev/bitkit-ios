@@ -213,6 +213,8 @@ struct SpendingConfirm: View {
                 flow.bindApproval(to: attemptId, after: error)
             }
             Logger.error("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
+            // The wallet of the transfer is gone, and its funding may have been sent
+            guard !(error is CancellationError) else { throw error }
             app.toast(
                 type: .error,
                 title: t("wallet__send_error_tx_failed"),

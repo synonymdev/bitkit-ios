@@ -1901,7 +1901,7 @@
 "wallet__onchain_unavailable" = "Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Restartujte Bitkit a zkuste to znovu.";
 "wallet__onchain_unavailable_storage" = "Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Uvolněte místo v úložišti a restartujte Bitkit.";
 "wallet__onchain_catching_up" = "Vaše bitcoiny jsou v bezpečí. Vaše úspory se stále synchronizují. Po dokončení budete moci z úspor odesílat.";
-"wallet__onchain_retry_invalid_fee" = "Zadejte sazbu poplatku jako celé číslo od 1 do 4 294 967 295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Zadejte sazbu poplatku jako celé číslo od 1 do {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Zopakovat {amount} sats na {address} se stejnými původními mincemi a původní sazbou poplatku {fee} sat/vB. Odeslání všeho nenechává žádné mince na vyšší poplatek bez snížení částky pro příjemce. Částka zůstane beze změny. Tímto nelze vytvořit samostatnou platbu.";
 "usdt__address" = "Adresa příjemce";
 "usdt__amount" = "Částka";

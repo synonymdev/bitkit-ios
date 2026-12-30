@@ -65,6 +65,10 @@ struct WalletSeedWriter: Sendable {
         try OnchainCreatedMark().write(walletIndex: $0, mnemonic: $1, passphrase: $2)
     }
 
+    var forgetRecord: @Sendable (_ walletIndex: Int, _ limit: Duration?) async throws -> Void = {
+        try await OnchainWalletService.shared.forgetRecord(walletIndex: $0, within: $1)
+    }
+
     var openOnchainWallet: @Sendable (_ walletIndex: Int) async -> Void = {
         await OnchainWalletStarter.shared.ensureOpen(walletIndex: $0)
     }
@@ -97,6 +101,11 @@ struct WalletSeedWriter: Sendable {
                 try markCreated(walletIndex, mnemonic, passphrase)
             } catch {
                 Logger.warn("Failed to mark the wallet as created: \(error)", context: "WalletSeedWriter")
+                do {
+                    try await forgetRecord(walletIndex, waitLimit)
+                } catch {
+                    Logger.warn("Failed to forget the record of an earlier restore: \(error)", context: "WalletSeedWriter")
+                }
             }
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
@@ -157,6 +166,10 @@ enum SavedOnchainDisplay {
         defaults.set(0, forKey: "spendableOnchainBalanceSats")
         // The parts of the node and of Spark are told from it while none is saved
         defaults.set(0, forKey: "totalLightningSats")
+        defaults.set(0, forKey: "totalBalanceSats")
+        defaults.set(0, forKey: "maxSendLightningSats")
+        // Not reported yet, see `WalletViewModel`
+        defaults.set(-1, forKey: "maxSendChannelSats")
         CoreOnchainReader.clearSyncTime(defaults: defaults)
         BalanceManager.clearInTransfer(defaults: defaults)
         SparkSentDeposits(defaults: defaults).clear()

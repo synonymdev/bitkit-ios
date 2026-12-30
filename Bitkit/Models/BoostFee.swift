@@ -63,7 +63,8 @@ struct BoostFee {
     }
 
     /// The rate to recommend. For a sent payment the app's fast rate. For a received one the rate of the child that brings
-    /// it and its parent to the server's fast rate, or to the app's when the server has none.
+    /// it and its parent to the server's fast rate, or to the app's when the server has none. When the fee of the parent is not
+    /// known, the app's rate for the child alone.
     static func recommendation(for activity: OnchainActivity, fastRate: UInt32?, wallet: any OnchainBackend) async throws -> UInt32 {
         guard activity.txType == .received else { return fastRate ?? 10 }
         return try await UInt32(clamping: wallet.cpfpFeeRate(parentTxid: activity.txId, ownSatsPerVByte: fastRate.map(UInt64.init)))

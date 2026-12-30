@@ -1271,6 +1271,16 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(links.all.last?.child, txid)
         XCTAssertEqual(links.all.last?.parents, [parent])
     }
+
+    func testAChildThatWasDroppedIsNotLinkedAgain() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        wallet.broadcastRecords = [OnchainPendingBroadcast(
+            txid: txid, state: .dropped, kind: .cpfp, feeSats: 300, replacesTxid: nil, createdAt: 1, lastAttemptAt: 1, attempts: 1
+        )]
+        await service.repairCpfpLinks()
+        XCTAssertEqual(links.children, [])
+    }
 }
 
 final class LinkLog: @unchecked Sendable {

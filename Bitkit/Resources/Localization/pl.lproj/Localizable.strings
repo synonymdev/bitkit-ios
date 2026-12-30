@@ -1911,7 +1911,7 @@
 "wallet__onchain_unavailable" = "Nie można teraz otworzyć oszczędności. Twoje bitcoiny są bezpieczne. Uruchom Bitkit ponownie, aby spróbować jeszcze raz.";
 "wallet__onchain_unavailable_storage" = "Nie można teraz otworzyć oszczędności. Twoje bitcoiny są bezpieczne. Zwolnij miejsce w pamięci i uruchom Bitkit ponownie.";
 "wallet__onchain_catching_up" = "Twoje bitcoiny są bezpieczne. Oszczędności wciąż się synchronizują. Po zakończeniu można będzie wysyłać z oszczędności.";
-"wallet__onchain_retry_invalid_fee" = "Wprowadź stawkę opłaty jako liczbę całkowitą od 1 do 4 294 967 295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Wprowadź stawkę opłaty jako liczbę całkowitą od 1 do {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Ponów wysłanie {amount} sats na {address} przy użyciu tych samych oryginalnych monet i oryginalnej stawki opłaty {fee} sat/vB. Wysłanie wszystkiego nie zostawia monet na wyższą opłatę bez zmniejszenia kwoty dla odbiorcy. Kwota pozostaje bez zmian. Nie może to utworzyć osobnej płatności.";
 "usdt__address" = "Adres odbiorcy";
 "usdt__amount" = "Kwota";
