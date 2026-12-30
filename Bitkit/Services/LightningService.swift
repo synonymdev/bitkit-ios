@@ -299,16 +299,26 @@ class LightningService: NodeLifecycleService {
     @MainActor private var cachedStatus: NodeStatus? {
         didSet {
             let isRunning = cachedStatus?.isRunning == true
-            runningState.withLock { $0 = isRunning }
+            runningState.withLock { state in
+                if isRunning, !state.isRunning {
+                    state.starts += 1
+                }
+                state.isRunning = isRunning
+            }
         }
     }
 
-    private let runningState = OSAllocatedUnfairLock(initialState: false)
+    private let runningState = OSAllocatedUnfairLock(initialState: (isRunning: false, starts: 0))
 
     /// Whether there is a node and its cached status says that it runs, for callers off the main actor that can't wait for the
     /// LDK queue.
     var isRunning: Bool {
-        hasNode && runningState.withLock { $0 }
+        hasNode && runningState.withLock { $0.isRunning }
+    }
+
+    /// How often `isRunning` became true, whoever started the node, so that a caller can tell whether it was off in between.
+    var nodeStarts: Int {
+        runningState.withLock { $0.starts }
     }
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
