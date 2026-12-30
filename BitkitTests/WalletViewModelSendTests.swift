@@ -44,6 +44,7 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
 
         try await wallet.setFeeRate(speed: .fast) { wallet.isCurrentFeeRateChoice(second, speed: .fast) }
+        wallet.keepFeeRateChoice(second, speed: .fast)
         XCTAssertNotNil(wallet.selectedFeeRateSatsPerVByte)
 
         // Picking the same speed again on the same payment replaces the choice too.

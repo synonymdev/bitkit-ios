@@ -1077,6 +1077,13 @@ struct SendSheet: View {
             {
                 wallet.dropPendingFeeRateChoice()
             }
+            // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it.
+            // This comes before the checks below, which stop where there is no payment.
+            if Self.returnsToEmptiedConfirm(
+                root: currentRoot, oldPath: oldPath, newPath: newPath, hasPaymentTarget: app.hasSendPaymentTarget
+            ) {
+                replaceRootRoute(with: .options)
+            }
             runDeferredSpendingRecheck()
             if flow.noteContactPickerNavigation(oldPath: oldPath, newPath: newPath) {
                 releaseAbandonedContactSelection()
@@ -1093,12 +1100,6 @@ struct SendSheet: View {
                 if Self.holdsQuickPayForValidation(result, route: newPath.last ?? currentRoot) {
                     flow.quickPayAwaitsValidation = true
                 }
-            }
-            // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it
-            if Self.returnsToEmptiedConfirm(
-                root: currentRoot, oldPath: oldPath, newPath: newPath, hasPaymentTarget: app.hasSendPaymentTarget
-            ) {
-                replaceRootRoute(with: .options)
             }
         }
         .onChange(of: app.sendStateGeneration) {

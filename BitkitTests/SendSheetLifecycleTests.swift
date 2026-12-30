@@ -810,6 +810,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         // What Continue does to the payment before it has read the new recipient
         app.resetSendState()
+        // As after a node start or Savings sync during that read, whose check stops where there is no payment
+        flow.missedValidationOnRecipientStep = true
 
         flow.navigationPath = [.confirm]
 
@@ -965,6 +967,18 @@ final class SendSheetLifecycleTests: XCTestCase {
 
         XCTAssertEqual(freshAsks, 2)
         XCTAssertTrue(wallet.feeRateLoadFailed)
+    }
+
+    func testAContinueWhoseRateCannotBeReadHasItLoadedAgain() async {
+        let wallet = makeWallet { _ in nil }
+        wallet.resetSendState(speed: .normal)
+        var loads = 0
+
+        await SendEnterManuallyView.loadContinueFeeRate(wallet, speed: .normal, isCurrentContinue: { false }) { loads += 1 }
+        XCTAssertEqual(loads, 0, "An abandoned Continue loads it as it is dropped")
+
+        await SendEnterManuallyView.loadContinueFeeRate(wallet, speed: .normal, isCurrentContinue: { true }) { loads += 1 }
+        XCTAssertEqual(loads, 1)
     }
 
     func testARequestPaidFromSavingsWaitsForTheFeeRates() async throws {
