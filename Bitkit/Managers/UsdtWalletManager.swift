@@ -102,7 +102,7 @@ final class UsdtWalletManager {
     }
 
     func shouldRefresh(enabled: Bool) -> Bool {
-        enabled || hasProtectedFunds || (balance == nil && (try? hasStoredWallet) == true)
+        enabled || hasProtectedFunds || (balanceIsStale && (try? hasStoredWallet) == true)
     }
 
     var hasProtectedFunds: Bool {

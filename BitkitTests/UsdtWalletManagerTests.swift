@@ -588,6 +588,46 @@ final class UsdtWalletManagerTests: XCTestCase {
         }
     }
 
+    /// The first refresh still waits for its answer while the server limits the read after a payment received.
+    func testAStoredWalletThatIsOffIsReadUntilItsBalanceKnowsOfAPayment() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory.appendingPathComponent("usdt-stored.sqlite"))
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.balances = [0, 0, 5]
+        wallet.heldBalances = [0]
+        wallet.failedBalances = [1]
+        wallet.balanceFailure = .RateLimited
+        wallet.verified = UsdtVerifiedPayment(
+            paymentId: "received", transferId: "received", sender: "payer", recipient: "payee", amount: 5, timestamp: 1
+        )
+        let manager = UsdtWalletManager(
+            storageDirectory: directory, rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+            loadCredentials: { throw UsdtError.InvalidCredentials }
+        )
+        let first = Task { await manager.refresh() }
+        await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
+        _ = try await manager.verifyPayment(
+            binding: PaykitUsdt.binding(payer: "payer", payee: "payee"),
+            proof: UsdtPaymentProof(chainId: "42161", transactionHash: "0x", receiptLogIndex: "1", signature: "0x")
+        )
+        await eventually("the payment has it read") { wallet.balanceReads == 2 }
+        wallet.heldBalances = []
+        await first.value
+        // Until both reads are over.
+        await manager.pauseForRecoveryRestore()
+        XCTAssertEqual(manager.balance, 0)
+        XCTAssertTrue(manager.shouldRefresh(enabled: false), "The zero is from before the payment")
+
+        manager.resumeAfterRecoveryRestore()
+        clock.addTimeInterval(61)
+        await manager.refresh()
+        XCTAssertEqual(manager.balance, 5)
+    }
+
     private static let sync = "a sync of the history"
 
     func testWhateverFindsAPaymentConfirmedReadsTheBalanceAfterIt() async throws {
