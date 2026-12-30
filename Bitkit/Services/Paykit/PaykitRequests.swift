@@ -58,13 +58,17 @@ struct PaykitPayment: Equatable {
 }
 
 /// The payment hashes of invoices already parsed, as every look-up of a received payment compares them.
-private enum PaykitInvoiceHashes {
+enum PaykitInvoiceHashes {
     /// An empty one stands for a text that is no invoice.
     private nonisolated(unsafe) static let parsed: NSCache<NSString, NSString> = {
         let cache = NSCache<NSString, NSString>()
         cache.countLimit = 10000
         return cache
     }()
+
+    static func removeAll() {
+        parsed.removeAllObjects()
+    }
 
     static func hash(of invoice: String) -> String? {
         if let hash = parsed.object(forKey: invoice as NSString) {

@@ -210,6 +210,11 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
         PaykitSentRequestFile(url: Env.paykitStorage.appendingPathComponent("sent-requests.json"))
     }
 
+    /// Drops what was decoded of every file, as for a store that was removed.
+    static func removeKept() {
+        lock.withLock { kept = [:] }
+    }
+
     func load() throws -> [PaykitSentRequest] {
         // Taken before the read, so a write during it is read the next time.
         let stamp = stamp()

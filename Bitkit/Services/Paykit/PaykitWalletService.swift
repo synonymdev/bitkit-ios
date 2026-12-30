@@ -1360,6 +1360,8 @@ final class PaykitWalletService: Sendable {
     /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
     static func storeRemoved() {
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitSentRequestFile.removeKept()
+        PaykitInvoiceHashes.removeAll()
         PaykitAppOutcomeEffects.live.toldPayments.forget()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
