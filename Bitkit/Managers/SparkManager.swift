@@ -759,10 +759,12 @@ final class SparkManager: ChannelFreeLightningRail {
             prepared = try await prepareSend(paymentRequest: bolt11, amountSats: sats)
         } catch {
             Logger.warn("Spark could not prepare the payment: \(error)", context: "SparkManager")
-            throw Self.expiredInvoiceRefusal(error) ?? ChannelFreeRailSendRefused(
+            var refusal = Self.expiredInvoiceRefusal(error) ?? ChannelFreeRailSendRefused(
                 reason: SparkErrorCopy.message(for: error, fallback: t("wallet__payment_failed_description")),
                 underlying: error
             )
+            refusal.isFailedQuote = true
+            throw refusal
         }
         guard case let .bolt11Invoice(invoiceDetails, sparkTransferFeeSats, lightningFeeSats) = prepared.paymentMethod else {
             Logger.error("Unexpected Spark payment method: \(prepared.paymentMethod)", context: "SparkManager")
@@ -773,9 +775,9 @@ final class SparkManager: ChannelFreeLightningRail {
         let balanceSats = await balanceSats
         guard Self.fitsBalance(amountSats: amountSats, feeSats: feeSats, balanceSats: balanceSats) else {
             Logger.info("Spark balance can't cover \(amountSats) sats plus its quoted fee of \(feeSats) sats", context: "SparkManager")
-            throw ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"))
+            throw ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"), quotedFeeSats: feeSats)
         }
-        // The fee limit is checked on the quote that is sent, not only on the earlier estimate.
+        // The fee limit is checked on the quote that is sent.
         try Self.checkSendFee(feeSats, maxFeeSats: maxFeeSats)
         guard let secret = await sendKeySecret else {
             throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))

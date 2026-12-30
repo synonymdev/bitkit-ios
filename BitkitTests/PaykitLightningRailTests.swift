@@ -1122,6 +1122,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
         beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
         await whilePreparing?()
+        try Bitkit.SparkManager.checkSendFee(routingFeeSats, maxFeeSats: maxFeeSats)
         try await recheckBeforeSubmission()
         if let refusal {
             throw refusal
