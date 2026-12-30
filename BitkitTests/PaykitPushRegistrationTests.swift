@@ -378,6 +378,26 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(sent, 1)
     }
 
+    func testTheRegistrationOfAContextThatCantBeReadIsStillWithdrawn() async throws {
+        try store.save(context())
+        let url = store.directory.appendingPathComponent("push.json")
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var kept = try XCTUnwrap(saved["context"] as? [String: Any])
+        kept["names"] = nil
+        saved["context"] = kept
+        try JSONSerialization.data(withJSONObject: saved).write(to: url)
+
+        XCTAssertNil(store.load())
+        XCTAssertTrue(store.mayBeRegistered(context().installation))
+        XCTAssertFalse(store.mayBeRegistered(context(app: 2).installation))
+        var sent = 0
+        await PaykitPushRegistration(store: store).withdraw(context().installation) { sent += 1 }
+        XCTAssertEqual(sent, 1)
+        XCTAssertFalse(store.mayBeRegistered(context().installation))
+        try store.save(context())
+        XCTAssertEqual(store.load(), context())
+    }
+
     func testOptingOutStopsWakesAndTapsEvenWhenTheWalletCannotOpenToWithdraw() async throws {
         try await checkOptOut(.denied, notificationsEnabled: true, paykitEnabled: true)
         try await checkOptOut(.authorized, notificationsEnabled: false, paykitEnabled: true)
