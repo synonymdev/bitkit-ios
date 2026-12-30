@@ -1820,14 +1820,15 @@ class WalletViewModel: ObservableObject {
                     : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
                 // A move noted since the check forgot the last report before this one was stored. Checked again instead of
                 // under a lock, so no payment waits for it.
-                if state.sparkMove != lightningService.lastSparkMove {
+                if state.sparkMove == lightningService.lastSparkMove {
+                    balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
+                    balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+                    totalOnchainSats = Int(state.totalOnchainSats)
+                    totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
+                    totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+                } else {
                     satsWithoutSpark = nil
                 }
-                balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
-                balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
-                totalOnchainSats = Int(state.totalOnchainSats)
-                totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
-                totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
             }
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)

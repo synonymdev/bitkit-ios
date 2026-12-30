@@ -687,9 +687,14 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             }
             return false
         }
+        nodeReports(savings: 45000)
         await wallet.updateBalanceState()
         XCTAssertEqual(asked, 2)
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey), "A report from before the funding was stored again")
+        XCTAssertEqual(wallet.totalBalanceSats, 49500, "Nor does it show")
+        nodeReports(savings: 45000)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 53000)
     }
 
     /// The node answers with what it knew in an earlier launch, and that launch kept whether money moved since the node ran.
