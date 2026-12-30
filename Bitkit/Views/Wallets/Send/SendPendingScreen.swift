@@ -428,7 +428,7 @@ struct SendPendingScreen: View {
             }
             let check = try await paykitRetry.submissionCheck(original)
             try await Self.noting(retrySubmission, check: check) { beforeSubmission in
-                try await attemptService.retrySamePayment(
+                let result = try await attemptService.retrySamePayment(
                     using: LightningService.shared, context: context, satsPerVbyte: feeRate,
                     beforeSubmission: beforeSubmission,
                     approvePrepared: { prepared in
@@ -460,6 +460,11 @@ struct SendPendingScreen: View {
                         }
                     }
                 )
+                // As after the first send, so the balance doesn't wait for the next regular look.
+                if case .accepted = result {
+                    Task { try? await wallet.sync() }
+                }
+                return result
             }
             try await refreshOriginalOutcome(context: context)
         } catch is CancellationError {
