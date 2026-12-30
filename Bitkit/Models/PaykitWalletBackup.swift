@@ -324,6 +324,24 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.locksReaders] = (parts[Part.locksReaders] ?? .null).addingMissing(from: added)
     }
 
+    /// Adds the sent requests of `other` to `requests`, field by field, but for what a receipt says of its delivery: that
+    /// stays with its own receipt, and one of the two knowing it as sent is enough.
+    private static func adding(sentRequests other: JSONValue, to requests: JSONValue) -> JSONValue {
+        var (own, theirs) = (requests, other)
+        for (identity, requests) in own.object ?? [:] {
+            for (id, request) in requests.object ?? [:] {
+                guard let here = request.object?["receipt"]?.object,
+                      let there = theirs.object?[identity]?.object?[id]?.object?["receipt"]?.object
+                else { continue }
+                if there["msgId"] == here["msgId"], there["deliveryUnknown"] == nil {
+                    own = own.removing([identity, id, "receipt", "deliveryUnknown"])
+                }
+                theirs = theirs.removing([identity, id, "receipt", "deliveryUnknown"])
+            }
+        }
+        return ending(own, as: theirs).addingMissing(from: theirs)
+    }
+
     /// The sent `requests`, each paid or ended as `other` has it where only that knows so.
     private static func ending(_ requests: JSONValue, as other: JSONValue) -> JSONValue {
         guard let all = requests.object, let others = other.object else { return requests }
@@ -379,7 +397,7 @@ struct PaykitWalletBackup: Codable, Equatable {
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
             case (Part.sentRequests, _, _):
-                Self.ending(own, as: theirs).addingMissing(from: theirs)
+                Self.adding(sentRequests: theirs, to: own)
             case (Part.usdtContacts, _, _), (Part.allowances, _, _), (Part.subscriptions, _, _), (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
@@ -388,6 +406,15 @@ struct PaykitWalletBackup: Codable, Equatable {
                 own == .null ? theirs : own
             }
         }
+    }
+}
+
+private extension JSONValue {
+    /// Without the field at the end of `path`, the fields that lead to it.
+    func removing(_ path: [String]) -> JSONValue {
+        guard var fields = object, let name = path.first else { return self }
+        fields[name] = path.count == 1 ? nil : fields[name]?.removing(Array(path.dropFirst()))
+        return .object(fields)
     }
 }
 

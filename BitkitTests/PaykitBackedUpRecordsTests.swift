@@ -488,10 +488,41 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         order.status = .paid
         let sent = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
         // Paykit is asked again after a restore for one on its way, and for one whose payment isn't known.
-        let others = [PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"]), PaykitSentReceipt(msgId: "m", state: .sent)]
-        for (receipt, expected) in others.map({ ($0, nil) }) + [(sent, sent)] {
+        let unknown = PaykitSentReceipt(msgId: "m", state: .unknown, payments: ["hash"])
+        let others = [
+            PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"]),
+            PaykitSentReceipt(msgId: "m", state: .failed, payments: ["hash"]),
+            PaykitSentReceipt(msgId: "m", state: .sent),
+        ]
+        for (receipt, expected) in others.map({ ($0, nil) }) + [(sent, sent), (unknown, unknown)] {
             order.receipt = receipt
             XCTAssertEqual(PaykitBackedUpRequest(order)?.order(id: order.id)?.receipt, expected)
+        }
+    }
+
+    func testAReceiptOfUnknownDeliveryKeepsItsPaymentLineAndNeverReplacesASentOne() throws {
+        var unknown = try sampleOrder()
+        unknown.status = .paid
+        unknown.usdtReceived = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 1)
+        unknown.receipt = PaykitSentReceipt(msgId: "m", state: .unknown, payments: ["0xab:7"])
+        var sent = unknown
+        sent.receipt?.state = .sent
+
+        let restored = try XCTUnwrap(PaykitBackedUpRequest(unknown)?.order(id: unknown.id))
+
+        XCTAssertEqual(restored.usdtPaymentFit, .verified)
+        XCTAssertEqual(PaykitRestoredReceipts.sent(of: [restored]), [])
+        XCTAssertEqual(PaykitReceipts.states(of: [restored]), [:])
+        var here = sent
+        here.fill(from: restored)
+        XCTAssertEqual(here.receipt?.state, .sent)
+
+        let fields = try [unknown, sent].map { order in
+            try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))).object)
+        }
+        for (first, second) in [(fields[0], fields[1]), (fields[1], fields[0])] {
+            let kept = merged(first, second).parts["sentRequests"]?.object?[identity.hex]?.object?[dollarRequest]?.object?["receipt"]?.object
+            XCTAssertNil(kept?["deliveryUnknown"])
         }
     }
 
