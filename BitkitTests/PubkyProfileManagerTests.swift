@@ -1360,6 +1360,58 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// A pubky linked from Pubky Ring keeps its profile.
+    @MainActor
+    func testADeletedProfilesEndpointsStayDownUntilItHasOneAgain() async throws {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        PubkyProfileManager.publishPublicEndpoints = {}
+        let isPublishing = { PaykitPublicEndpoints.isPublishing(isEnabled: true) }
+        for isRings in [false, true] {
+            let message = "Pubky Ring's: \(isRings)"
+            try await withEmptyIdentityStorage {
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                if isRings {
+                    AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ringKeyA)
+                }
+                PubkyProfileManager.endSignedInSession = { _ in throw PubkyServiceError.authFailed("revoke failed") }
+                var profile = makeProfile(publicKey: ringKeyA, name: "Alice")
+                profile.revision = "revision"
+                let stub = RemoteProfileStub(profiles: [ringKeyA: profile], holdsRequests: true)
+                let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) }, profileDeleter: { _ in })
+                manager.publicKey = ringKeyA
+                manager.authState = .authenticated
+                let load = Task { await manager.loadProfile() }
+                await stub.waitForRequests(1)
+                XCTAssertTrue(isPublishing(), message)
+
+                await XCTAssertThrowsErrorAsync {
+                    try await manager.deleteProfile {
+                        // It read the profile before that was deleted.
+                        await stub.release(request: 0)
+                        await load.value
+                        XCTAssertEqual(isPublishing(), isRings, "While the contacts go, \(message)")
+                        XCTAssertFalse(manager.isProfileSetupPending, "Create Profile would open, \(message)")
+                    }
+                }
+
+                XCTAssertNotNil(manager.currentSession, message)
+                XCTAssertEqual(isPublishing(), isRings, "Afterwards, \(message)")
+                XCTAssertFalse(manager.isProfileSetupPending, "Create Profile would open afterwards, \(message)")
+                XCTAssertEqual(PubkyProfileManager().isProfileSetupPending, !isRings, "The next start asks for a new profile, \(message)")
+
+                await stub.setHoldsRequests(false)
+                await manager.loadProfile()
+                XCTAssertTrue(isPublishing(), "It has a profile again, \(message)")
+
+                PubkyProfileManager.endSignedInSession = { _ in }
+                try await manager.deleteProfile()
+                XCTAssertNil(manager.publicKey, message)
+                XCTAssertFalse(PubkyProfileManager.isStoredProfileSetupPending, "Nothing is left for the next pubky, \(message)")
+            }
+        }
+    }
+
     @MainActor
     func testDeletionSessionRejectsAReplacementAndANewSessionForTheSameKey() async throws {
         try await withEmptyIdentityStorage {

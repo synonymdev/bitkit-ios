@@ -1762,6 +1762,12 @@ class PubkyProfileManager: ObservableObject {
             throw error
         }
 
+        // Nothing publishes endpoints for the pubky until it has a profile again. Only stored, as `isProfileSetupPending` opens Create
+        // Profile at once. A profile that belongs to Pubky Ring is still there.
+        if isCurrent(session), !isRingAdoptedIdentity {
+            invalidateProfileLoads()
+            UserDefaults.standard.set(true, forKey: Self.profileSetupPendingKey)
+        }
         try requireCurrentSession(session)
         await afterProfileDeleted()
         try requireCurrentSession(session)
@@ -2569,7 +2575,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// The pubky has a profile now, so the endpoints that waited for one are published.
     private func endProfileSetup() {
-        guard isProfileSetupPending else { return }
+        guard isProfileSetupPending || Self.isStoredProfileSetupPending else { return }
         setProfileSetupPending(false)
         Self.publishPublicEndpoints()
     }
