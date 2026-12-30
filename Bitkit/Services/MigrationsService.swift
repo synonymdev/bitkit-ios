@@ -36,9 +36,12 @@ class MigrationsService {
 
     private let fileManager = FileManager.default
     private let userDefaults: UserDefaults
+    /// Throws when this app's keychain cannot be read.
+    private let hasSeed: () throws -> Bool
 
-    init(userDefaults: UserDefaults = .standard) {
+    init(userDefaults: UserDefaults = .standard, hasSeed: @escaping () throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: 0)) }) {
         self.userDefaults = userDefaults
+        self.hasSeed = hasSeed
     }
 
     private var rnNetworkString: String {
@@ -133,12 +136,25 @@ extension MigrationsService {
         }
     }
 
-    func hasNativeWalletData() -> Bool {
-        do {
-            return try Keychain.exists(key: .bip39Mnemonic(index: 0))
-        } catch {
-            return false
-        }
+    enum NativeWallet {
+        case none, found, foundAndPinImported
+    }
+
+    /// Ends the check when this app has a wallet, and finishes an import that stopped before its PIN.
+    /// Throws when the keychain cannot be read, and leaves all of it to the next launch.
+    func checkNativeWallet() throws -> NativeWallet {
+        guard try hasSeed() else { return .none }
+        let isPinImported = finishInterruptedImport()
+        markMigrationChecked()
+        return isPinImported ? .foundAndPinImported : .found
+    }
+
+    /// Ends the check after an import that failed, and answers whether its wallet was saved all the same. Throws when the
+    /// keychain cannot be read, and leaves the check to the next launch.
+    func endFailedImport() throws -> Bool {
+        let isSaved = try hasSeed()
+        markMigrationChecked()
+        return isSaved
     }
 
     private var documentsUrl: URL {

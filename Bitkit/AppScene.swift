@@ -1330,12 +1330,17 @@ struct AppScene: View {
             return
         }
 
-        guard !migrations.hasNativeWalletData() else {
-            Logger.info("Native wallet data exists, skipping RN migration", context: "AppScene")
-            if migrations.finishInterruptedImport() {
+        do {
+            let nativeWallet = try migrations.checkNativeWallet()
+            if nativeWallet == .foundAndPinImported {
                 askForImportedPin()
             }
-            migrations.markMigrationChecked()
+            guard nativeWallet == .none else {
+                Logger.info("Native wallet data exists, skipping RN migration", context: "AppScene")
+                return
+            }
+        } catch {
+            Logger.error("Keychain not readable, the next launch checks the RN migration: \(error)", context: "AppScene")
             return
         }
 
@@ -1360,9 +1365,13 @@ struct AppScene: View {
             Logger.warn("RN migration refused", context: "AppScene")
         } catch {
             Logger.error("RN migration failed: \(error)", context: "AppScene")
-            migrations.markMigrationChecked()
-            // What failed came after the seed was saved: the wallet opens, and there is nothing to restore
-            guard !migrations.hasNativeWalletData() else { return }
+            do {
+                // What failed came after the seed was saved: the wallet opens, and there is nothing to restore
+                guard try !migrations.endFailedImport() else { return }
+            } catch {
+                Logger.error("Keychain not readable, the next launch checks the RN migration: \(error)", context: "AppScene")
+                return
+            }
             // A wallet the user restores or creates next decides this for itself
             settings.pendingRestoreAddressTypePrune = false
             app.toast(

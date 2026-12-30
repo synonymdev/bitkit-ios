@@ -170,6 +170,33 @@ final class StartupHandlerTests: XCTestCase {
 
     // MARK: - Import from React Native
 
+    func testAKeychainThatCannotBeReadLeavesTheImportToTheNextLaunch() throws {
+        let suite = "StartupHandler.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "rnPinImportOwed")
+
+        let locked = MigrationsService(userDefaults: defaults, hasSeed: { throw KeychainError.failedToLoad })
+        XCTAssertThrowsError(try locked.checkNativeWallet())
+        XCTAssertThrowsError(try locked.endFailedImport())
+        XCTAssertFalse(locked.isMigrationChecked)
+        XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"))
+
+        let empty = MigrationsService(userDefaults: defaults, hasSeed: { false })
+        XCTAssertEqual(try empty.checkNativeWallet(), .none)
+        XCTAssertFalse(empty.isMigrationChecked, "the import can run")
+        XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"))
+        XCTAssertFalse(try empty.endFailedImport())
+        XCTAssertTrue(empty.isMigrationChecked)
+        XCTAssertNil(defaults.object(forKey: "rnPinImportOwed"))
+
+        defaults.removeObject(forKey: "rnMigrationChecked")
+        let saved = MigrationsService(userDefaults: defaults, hasSeed: { true })
+        XCTAssertEqual(try saved.checkNativeWallet(), .found)
+        XCTAssertTrue(saved.isMigrationChecked)
+        XCTAssertTrue(try saved.endFailedImport())
+    }
+
     func testAReactNativePassphraseThatCannotBeReadIsNoEmptyOne() throws {
         struct Locked: Error {}
         XCTAssertNil(try MigrationsService.rnPassphrase { nil })

@@ -271,7 +271,7 @@ final class RNMigrationCleanupTests: XCTestCase {
             let next = MigrationsService(userDefaults: defaults)
             XCTAssertFalse(next.isMigrationChecked)
 
-            XCTAssertTrue(next.finishInterruptedImport())
+            XCTAssertEqual(try next.checkNativeWallet(), .foundAndPinImported)
 
             XCTAssertEqual(try Keychain.loadString(key: .securityPin), "1234")
             XCTAssertTrue(next.isMigrationChecked)
