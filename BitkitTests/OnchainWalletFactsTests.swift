@@ -423,6 +423,17 @@ final class OnchainWalletFactsTests: XCTestCase {
 
     // MARK: - Property
 
+    /// A restore that gave up, and then a wallet created on a phone that could not write the created mark.
+    func testAWalletWhoseRecordWasForgottenIsNoRestoredOne() async throws {
+        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        XCTAssertTrue(try record().isRestored)
+        try await service.forgetRecord(walletIndex: 0)
+        _ = try await open()
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.isRestored)
+        XCTAssertTrue(facts.scanOwed, "nothing says that it is new")
+    }
+
     /// While the record is kept no index is handed out twice; none at or below the last paid or imported one ever; and
     /// none at all before an import or a scan told the wallet what was handed out.
     func testNoSequenceHandsOutAnIndexTwice() async throws {

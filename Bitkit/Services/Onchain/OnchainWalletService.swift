@@ -198,6 +198,12 @@ actor OnchainWalletService: OnchainBackend {
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
     }
 
+    /// Removes the record of `walletIndex`, which has no seed. A restore that gave up leaves one that says the wallet was
+    /// restored. For a new wallet whose created mark cannot be written, as nothing else would tell them apart.
+    func forgetRecord(walletIndex: Int, within limit: Duration? = nil) async throws {
+        try await storeTurn.withTurn(within: limit) { try floorStore.remove(walletIndex: walletIndex) }
+    }
+
     private func wipeLocked(walletIndex: Int, within limit: Duration?) async throws {
         if opened?.walletIndex == walletIndex {
             try await stopLocked()

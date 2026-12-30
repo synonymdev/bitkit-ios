@@ -70,6 +70,7 @@ private final class RecordingPhone: @unchecked Sendable {
                 await self.pause()
             },
             markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
+            forgetRecord: { _, _ in try self.step("forget the record") },
             openOnchainWallet: { _ in try? self.step("open") },
             deletePassphrase: { _ in try self.step("delete passphrase") { $0._passphrase = nil } },
             savePassphrase: { _, passphrase in
@@ -122,7 +123,7 @@ final class WalletSeedWriterTests: XCTestCase {
         phone.diesBefore = "mark"
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
         XCTAssertEqual(phone.seed, "words")
-        XCTAssertEqual(phone.steps.last, "open")
+        XCTAssertEqual(phone.steps, ["stop", "forget the record", "delete passphrase", "save seed", "open"])
     }
 
     /// The first open can take long, and a wipe that is asked for meanwhile must not wait for it.
