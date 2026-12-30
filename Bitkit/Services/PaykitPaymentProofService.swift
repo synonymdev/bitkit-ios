@@ -838,7 +838,7 @@ actor PaykitPaymentProofService {
         guard OnchainSendAttemptService.releaseOutbids(prepared, attempt) else { throw OnchainSendAttemptError.retryConstruction }
         try await approveRelease(prepared)
         attempt = try await attemptService.recordRelease(attempt, txid: prepared.txid)
-        switch try await prepared.broadcast() {
+        switch try await WalletSessions.shared.bound({ try await prepared.broadcast() }) {
         case .accepted:
             try await finishRelease(attempt, context: context)
         case .rejected:

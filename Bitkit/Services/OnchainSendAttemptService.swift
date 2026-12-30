@@ -986,8 +986,10 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
-        catch let failure as PreparedOnchainSendNotSubmitted {
+        do {
+            // The approvals above can outlast the wallet, so only the broadcast holds the next one back.
+            result = try await normalized(WalletSessions.shared.bound { try await prepared.broadcast() }, candidate: prepared.txid)
+        } catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
             } catch {

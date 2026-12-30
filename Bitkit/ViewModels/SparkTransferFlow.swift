@@ -636,6 +636,7 @@ final class SparkTransferFlow {
                 if attempt < attempts {
                     await operations.sleep(Self.pollInterval)
                 }
+                guard !Task.isCancelled else { return }
             }
             Logger.warn("Gave up clearing the early claim cap of Spark deposit \(offer.txid)", context: "SparkTransferFlow")
         }

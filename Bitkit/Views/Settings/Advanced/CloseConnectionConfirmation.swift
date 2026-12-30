@@ -34,8 +34,10 @@ struct CloseConnectionConfirmation: View {
                 }
 
                 CustomButton(title: t("lightning__close_button"), isDisabled: isClosing) {
-                    Task {
-                        await closeChannel()
+                    WalletSessions.shared.carrying {
+                        Task {
+                            await closeChannel()
+                        }
                     }
                 }
                 .accessibilityIdentifier("CloseConnectionButton")
@@ -54,6 +56,8 @@ struct CloseConnectionConfirmation: View {
         do {
             // Close the single channel using TransferViewModel
             let failedChannels = try await transfer.closeChannels(channels: [channel])
+            // What follows runs on the main queue, which knows no wallet.
+            try WalletSession.requireCallerActive()
 
             if failedChannels.isEmpty {
                 DispatchQueue.main.async {
@@ -81,6 +85,7 @@ struct CloseConnectionConfirmation: View {
             }
         } catch {
             Logger.error("Failed to close channel: \(error)")
+            guard !WalletSession.isCallerEnded else { return }
 
             // On error, check if we can force close
             DispatchQueue.main.async {

@@ -74,6 +74,10 @@ struct LnurlWithdrawConfirm: View {
     }
 
     private func performWithdraw() {
+        WalletSessions.shared.carrying { startWithdraw() }
+    }
+
+    private func startWithdraw() {
         isLoading = true
         let presentationID = sheets.activeSheetConfiguration?.presentationID
         let startGeneration = app.sendStateGeneration

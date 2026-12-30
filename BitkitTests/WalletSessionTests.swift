@@ -123,7 +123,30 @@ final class WalletSessionTests: XCTestCase {
         XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is Bitkit.WalletSessionEnded) }
     }
 
+    func testOnlyTheWalletAskedForLastIsOpened() async throws {
+        let sessions = Bitkit.WalletSessions()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let working = expectation(description: "working")
+        let work = Task { try await sessions.bound { working.fulfill(); for await _ in gate {} } }
+        await fulfillment(of: [working], timeout: 5)
+        sessions.end()
+
+        let first = Task { try await StartupHandler.waitForPreviousWallet(sessions: sessions) }
+        try await Task.sleep(for: .milliseconds(100))
+        let second = Task { try await StartupHandler.waitForPreviousWallet(sessions: sessions) }
+        try await Task.sleep(for: .milliseconds(100))
+        release.finish()
+        try await work.value
+
+        let replaced = await first.result
+        XCTAssertThrowsError(try replaced.get()) { XCTAssertTrue($0 is CancellationError) }
+        try await second.value
+        XCTAssertFalse(sessions.current.isEnded)
+    }
+
     func testALateRetryKeyOfAWipedWalletIsNotKept() async throws {
+        let stored = UserDefaults.standard.data(forKey: "sparkSendAttempts")
+        defer { UserDefaults.standard.set(stored, forKey: "sparkSendAttempts") }
         let sessions = Bitkit.WalletSessions()
         let paymentHash = "wallet-session-test"
 

@@ -454,6 +454,7 @@ class TransferViewModel: ObservableObject {
         let run = Task {
             try await WalletSessions.shared.within(session) {
                 await withdrawSelectedSpark()
+                try WalletSession.requireCallerActive()
                 let failed = try await closeChannels(channels: channels)
                 if !failed.isEmpty {
                     startCoopCloseRetries(channels: failed)

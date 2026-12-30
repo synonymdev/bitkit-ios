@@ -72,6 +72,7 @@ final class WalletSessions: @unchecked Sendable {
     private let lock = NSLock()
     private var session = WalletSession(id: 1)
     private var ended: [WalletSession] = []
+    private var latestOpening = 0
 
     var current: WalletSession {
         lock.withLock { session }
@@ -100,6 +101,12 @@ final class WalletSessions: @unchecked Sendable {
         return try await WalletSession.$ofCaller.withValue(session) { try await operation() }
     }
 
+    /// Like `carried`, for a tap that starts a task: the task inherits the wallet, and stops at its next step once that is wiped.
+    @discardableResult
+    func carrying<T>(_ start: () throws -> T) rethrows -> T {
+        try WalletSession.$ofCaller.withValue(WalletSession.ofCaller ?? current, operation: start)
+    }
+
     /// Starts a task bound to the wallet its caller belongs to, else to the current one. A wipe cancels it.
     @discardableResult
     func launch(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
@@ -124,6 +131,18 @@ final class WalletSessions: @unchecked Sendable {
         }
         session.end()
         Logger.info("Ended wallet session \(session.id)", context: "WalletSessions")
+    }
+
+    /// Waits until no work of an ended session runs, then opens a session for the next wallet. A create or restore asked for
+    /// meanwhile replaces this one, which then fails with `CancellationError`, so only one wallet is ever opened.
+    func openOnceOver() async throws {
+        let opening = lock.withLock {
+            latestOpening += 1
+            return latestOpening
+        }
+        try await waitUntilOver()
+        guard lock.withLock({ opening == latestOpening }) else { throw CancellationError() }
+        open()
     }
 
     /// Waits until no work of an ended session runs.

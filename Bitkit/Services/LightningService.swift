@@ -2595,20 +2595,22 @@ class LightningService: NodeLifecycleService {
             throw AppError(serviceError: .nodeNotStarted)
         }
 
-        return try await ServiceQueue.background(.ldk) {
-            Logger.debug("Initiating channel close (force=\(force)): userChannelId=\(userChannelId)", context: "LightningService")
+        return try await WalletSessions.shared.bound {
+            try await ServiceQueue.background(.ldk) {
+                Logger.debug("Initiating channel close (force=\(force)): userChannelId=\(userChannelId)", context: "LightningService")
 
-            if force {
-                try node.forceCloseChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId,
-                    reason: forceCloseReason ?? ""
-                )
-            } else {
-                try node.closeChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId
-                )
+                if force {
+                    try node.forceCloseChannel(
+                        userChannelId: userChannelId,
+                        counterpartyNodeId: counterpartyNodeId,
+                        reason: forceCloseReason ?? ""
+                    )
+                } else {
+                    try node.closeChannel(
+                        userChannelId: userChannelId,
+                        counterpartyNodeId: counterpartyNodeId
+                    )
+                }
             }
         }
     }

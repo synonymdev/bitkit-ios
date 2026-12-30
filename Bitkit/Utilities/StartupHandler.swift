@@ -7,8 +7,7 @@ class StartupHandler {
     /// Waits until nothing of the wiped wallet runs, then opens the session of the wallet that is about to exist. The wipe told
     /// that work to stop, so it is normally over long before; the caller shows its loading state meanwhile.
     static func waitForPreviousWallet(sessions: WalletSessions = .shared) async throws {
-        try await sessions.waitUntilOver()
-        sessions.open()
+        try await sessions.openOnceOver()
     }
 
     /// Creates a new mnemonic and saves it to the keychain

@@ -5,11 +5,9 @@ import XCTest
 /// A Spark payment that is still being prepared when its wallet is wiped, and the wallet opened after it.
 @MainActor
 final class SparkWipeTests: XCTestCase {
-    /// An index no wallet of the test host uses, so its wipe deletes nothing of theirs.
-    private let walletIndex = 97
-
     override func tearDown() async throws {
         SparkManager.shared.sdk = nil
+        Bitkit.WalletSessions.shared.open()
         try await super.tearDown()
     }
 
@@ -20,7 +18,9 @@ final class SparkWipeTests: XCTestCase {
         let withdrawal = Task { try await SparkManager.shared.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1000) }
         await wiped.waitUntilPreparing()
 
-        try await wipeAndOpenNextWallet()
+        // Not `waitForPreviousWallet`: the check has to hold on its own, without the wait.
+        Bitkit.WalletSessions.shared.end()
+        Bitkit.WalletSessions.shared.open()
         SparkManager.shared.sdk = next
         wiped.finishPreparing()
         let result = await withdrawal.result
@@ -28,13 +28,6 @@ final class SparkWipeTests: XCTestCase {
         XCTAssertThrowsError(try result.get())
         XCTAssertEqual(next.sends, 0, "the next wallet must not pay what the wiped one prepared")
         XCTAssertEqual(wiped.sends, 0)
-    }
-
-    private func wipeAndOpenNextWallet() async throws {
-        Bitkit.WalletSessions.shared.end()
-        try await SparkManager.shared.wipe(walletIndex: walletIndex)
-        // Not `waitForPreviousWallet`: the check has to hold on its own, without the wait.
-        Bitkit.WalletSessions.shared.open()
     }
 }
 

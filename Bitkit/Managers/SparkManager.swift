@@ -436,6 +436,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 }
                 try await task?.value
             }
+            try WalletSession.requireCallerActive()
             // Registered before the first refresh marks Spark ready, so Lightning calls never see it ready while they
             // still go to LDK, even when that refresh or the activity sync fails. An emergency exit keeps it out.
             LightningService.shared.channelFreePaymentHistory = self
@@ -455,6 +456,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await settleContactWithdrawal(allowClear: false)
             await settleCrossChainSend()
         } catch {
+            guard !WalletSession.isCallerEnded else { return }
             hasStartFailed = true
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
         }
@@ -1345,6 +1347,8 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         )
         Logger.info("Sent Spark withdrawal '\(response.payment.id)' with status '\(response.payment.status)'", context: "SparkManager")
+        // Sent, but by a wallet that was wiped meanwhile: nothing here is left to settle.
+        guard !WalletSession.isCallerEnded else { return try Self.sentWithdrawalId(response.payment) }
         pending.paymentId = response.payment.id
         Self.pendingContactWithdrawal = pending
         if case let .withdraw(txId, _, _) = response.payment.details {
@@ -1891,6 +1895,7 @@ final class SparkManager: ChannelFreeLightningRail {
             }
         )
         Logger.info("Sent cross-chain payment '\(payment.id)' with status '\(payment.status)'", context: "SparkManager")
+        guard !WalletSession.isCallerEnded else { return payment }
         // The journal stays until the sheet shows the outcome (`finishCrossChainSend`), so a kill before that settles it
         // later with the retry hold.
         if isCurrent(), Self.pendingCrossChainSend == attempt {

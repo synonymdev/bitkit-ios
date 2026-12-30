@@ -43,19 +43,21 @@ struct ForceTransferSheet: View {
     private func onForceTransfer() {
         isLoading = true
 
-        Task { @MainActor in
-            do {
-                try await transfer.forceTransfer(config)
-                app.toast(type: .success, title: t("lightning__force_init_title"), description: t("lightning__force_init_msg"))
-            } catch {
-                Logger.error("Force transfer failed", context: error.localizedDescription)
-                app.toast(
-                    type: .error,
-                    title: t("lightning__force_failed_title"),
-                    description: t("lightning__force_failed_msg")
-                )
+        WalletSessions.shared.carrying {
+            Task { @MainActor in
+                do {
+                    try await transfer.forceTransfer(config)
+                    app.toast(type: .success, title: t("lightning__force_init_title"), description: t("lightning__force_init_msg"))
+                } catch {
+                    Logger.error("Force transfer failed", context: error.localizedDescription)
+                    app.toast(
+                        type: .error,
+                        title: t("lightning__force_failed_title"),
+                        description: t("lightning__force_failed_msg")
+                    )
+                }
+                isLoading = false
             }
-            isLoading = false
         }
     }
 }

@@ -163,7 +163,7 @@ struct HwSendSignView: View {
 
     private func startSigning() {
         // The send belongs to the wallet it was started in, so a wipe leaves nothing of it to record.
-        WalletSession.$ofCaller.withValue(WalletSessions.shared.current) { startCarriedSigning() }
+        WalletSessions.shared.carrying { startCarriedSigning() }
     }
 
     private func startCarriedSigning() {
