@@ -163,9 +163,18 @@ enum PaykitSubscriptionReminders {
         private static let current = OSAllocatedUnfairLock(initialState: Generation())
         private(set) var value = 0
         private var tail: Task<Void, Never>?
+        /// The IDs of the reminders it gave to iOS.
+        private(set) var scheduled = Set<String>()
 
         static func identityLeft() {
             current.withLock { $0 = Generation() }
+        }
+
+        /// Notes the reminder before iOS gets it. False once something came after `started`.
+        func schedules(_ id: String, at started: Int) -> Bool {
+            guard value == started else { return false }
+            scheduled.insert(id)
+            return true
         }
 
         /// Counts one more and runs `operation` with that count after every earlier one, in one step, so nothing counted
@@ -260,12 +269,10 @@ enum PaykitSubscriptionReminders {
 
     static func removePending(center: PaykitNoticeCenter, in generation: Generation) async {
         let pending = await center.pendingIds().filter { $0.hasPrefix(idPrefix) }
-        // iOS can answer only once the next identity's refresh is under way. That one takes them away too, and these can be its own.
+        // iOS can answer only once the next identity has some of its own, which stay.
         let next = Generation.shared
-        if next !== generation, await next.value > 0 {
-            return
-        }
-        center.removePendingNotificationRequests(withIdentifiers: pending)
+        let others = await next === generation ? [] : next.scheduled
+        center.removePendingNotificationRequests(withIdentifiers: pending.filter { !others.contains($0) })
     }
 
     /// Replaces the pending subscription reminders with `subscriptions`' ones, when the user allows notifications in iOS and in
@@ -284,7 +291,7 @@ enum PaykitSubscriptionReminders {
               [.authorized, .provisional].contains(settings.authorizationStatus)
         else { return }
         for reminder in reminders(subscriptions, now: now) where reminder.date > now {
-            guard await isCurrent(started, in: generation) else { return }
+            guard await generation.schedules(reminder.id, at: started) else { return }
             let content = UNMutableNotificationContent()
             content.title = t("subscriptions__payment_due_title")
             content.body = t("subscriptions__payment_due_description")

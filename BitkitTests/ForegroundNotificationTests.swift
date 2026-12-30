@@ -411,29 +411,28 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
-    func testRemindersFoundLateGoOnlyWhileTheNextIdentityHasNone() async throws {
-        for hasOwn in [false, true] {
-            let center = NoticeCenter()
-            center.showsLater = true
-            let content = UNMutableNotificationContent()
-            let id = PaykitSubscriptionReminders.idPrefix + "1"
-            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-            let (answers, answer) = AsyncStream<Void>.makeStream()
-            defer { answer.finish() }
-            center.answers = answers
-            let left = PaykitSubscriptionReminders.Generation.shared
-            let removal = Task { await PaykitSubscriptionReminders.removePending(center: center, in: left) }
-            await eventually("iOS is asked for them") { center.isAsked }
+    func testRemindersFoundLateGoButForTheNextIdentitysOwn() async throws {
+        let center = NoticeCenter()
+        center.showsLater = true
+        let ids = ["1", "2"].map { PaykitSubscriptionReminders.idPrefix + $0 }
+        try await center.add(UNNotificationRequest(identifier: ids[0], content: UNMutableNotificationContent(), trigger: nil))
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        center.answers = answers
+        let left = PaykitSubscriptionReminders.Generation.shared
+        let removal = Task { await PaykitSubscriptionReminders.removePending(center: center, in: left) }
+        await eventually("iOS is asked for them") { center.isAsked }
 
-            PaykitSubscriptionReminders.Generation.identityLeft()
-            if hasOwn {
-                await PaykitSubscriptionReminders.refresh(from: { [] }, schedule: { _, _ in })
-            }
-            answer.finish()
-            await removal.value
+        PaykitSubscriptionReminders.Generation.identityLeft()
+        let next = PaykitSubscriptionReminders.Generation.shared
+        await PaykitSubscriptionReminders.refresh(from: { nil })
+        let isScheduled = await next.schedules(ids[1], at: next.value)
+        XCTAssertTrue(isScheduled)
+        try await center.add(UNNotificationRequest(identifier: ids[1], content: UNMutableNotificationContent(), trigger: nil))
+        answer.finish()
+        await removal.value
 
-            XCTAssertEqual(center.pending, hasOwn ? [id] : [])
-        }
+        XCTAssertEqual(center.pending, [ids[1]])
     }
 
     /// An opening closes the wallet of a pubky that isn't signed in any more.
