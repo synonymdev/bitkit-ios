@@ -63,6 +63,18 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && hasReadableList
     }
 
+    /// The app was in the background and Spark hasn't synced since, so money that came meanwhile may be missing.
+    private(set) var isBalanceFromBeforeAway = false
+
+    func appEnteredBackground() {
+        isBalanceFromBeforeAway = true
+    }
+
+    /// Spark can have synced while the app was still away, and money can have come after that.
+    func appReturnedFromBackground() {
+        isBalanceFromBeforeAway = true
+    }
+
     /// As `readySendableSats`, but observed.
     var sendableNowSats: UInt64? {
         canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
@@ -2668,6 +2680,7 @@ final class SparkManager: ChannelFreeLightningRail {
             syncedThisRun = true
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
+            isBalanceFromBeforeAway = false
             await LightningService.shared.endExpiredRailSendUncertainties()
             if let pending = Self.pendingContactWithdrawal {
                 await Self.settleAfterSync(

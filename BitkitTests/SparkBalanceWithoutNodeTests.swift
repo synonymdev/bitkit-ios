@@ -87,6 +87,20 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 50000 + spending, "All", line: line)
     }
 
+    // MARK: Away
+
+    func testABalanceCountsAsOldFromTheReturnUntilTheNextSync() async {
+        spark.appEnteredBackground()
+        XCTAssertTrue(spark.isBalanceFromBeforeAway)
+        await spark.onSdkEvent(.synced)
+        XCTAssertFalse(spark.isBalanceFromBeforeAway, "Synced while still away")
+
+        spark.appReturnedFromBackground()
+        XCTAssertTrue(spark.isBalanceFromBeforeAway)
+        await spark.onSdkEvent(.synced)
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
+    }
+
     // MARK: Totals
 
     func testATopUpAndAPaymentShowBeforeTheNodeRuns() async throws {
