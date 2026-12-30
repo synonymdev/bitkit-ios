@@ -17,12 +17,11 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             fetchPubkyProfile: { _ in snapshot },
             publishPubkyProfile: { _, _, _ in snapshot },
             fetchBitkitProfile: { _ in try await copyStore.fetch() },
-            publishBitkitProfile: { data, _ in await copyStore.publish(data) },
+            publishBitkitProfile: { data, _, _ in await copyStore.publish(data) },
             deletePubkyProfile: { _, _ in XCTFail("A save deletes nothing") },
             deleteBitkitProfile: { _ in XCTFail("A save deletes nothing") },
             reauthenticate: { _ in XCTFail("The session has not ended") },
-            admitSignIn: { 0 },
-            checkSignIn: { _ in }
+            admitSignIn: { 0 }
         ))
 
         let original = try await store.load(publicKey: publicKey)
@@ -70,6 +69,8 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             saved.fulfill()
         }
         await fulfillment(of: [saved], timeout: 2)
+        let profileReads = await io.profileReads
+        XCTAssertEqual(profileReads, 0, "Creating asks no one whether a profile is there")
         let writesAtReturn = await io.copyWrites
         XCTAssertTrue(writesAtReturn.isEmpty)
 
@@ -82,16 +83,33 @@ final class PubkyAppProfileStoreTests: XCTestCase {
 
     func testTheCopyOfANewProfileIsNotWrittenAfterASignOut() async throws {
         let io = ProfileIOStub(copy: .success(nil))
-        let signInCheck = await io.holdSignInChecks()
+        let copyWrite = await io.holdNextCopyWrite()
         let store = newProfileStore(io)
 
         try await store.save(newProfile(), expectedIdentity: newKey)
         await io.signOut()
-        signInCheck.open()
+        copyWrite.open()
         await store.waitForCopyWrites(publicKey: newKey)
 
         let writes = await io.copyWrites
         XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testTheTagsOfAnEarlierCopyDontComeBackWhileTheNewCopyIsWritten() async throws {
+        var earlier = newProfile()
+        earlier.tags = ["friend"]
+        let io = ProfileIOStub(copy: .success(earlier))
+        let copyWrite = await io.holdNextCopyWrite()
+        let store = newProfileStore(io)
+        try await store.save(newProfile(), expectedIdentity: newKey)
+
+        let loaded = try await store.load(publicKey: newKey)
+
+        XCTAssertEqual(loaded.tags, [])
+        copyWrite.open()
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [[]])
     }
 
     func testAnEditRightAfterCreationIsNotOverwrittenByTheOlderCopy() async throws {
@@ -138,6 +156,8 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             try await store.save(newProfile(), expectedIdentity: newKey)
             XCTFail("Expected changedElsewhere")
         } catch PubkyAppProfileError.changedElsewhere {}
+        let profileReads = await io.profileReads
+        XCTAssertEqual(profileReads, 1, "Only the reload after the refusal")
         let refusedWrites = await io.copyWrites
         XCTAssertTrue(refusedWrites.isEmpty)
 
