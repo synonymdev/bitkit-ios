@@ -185,7 +185,7 @@ struct SendAmountView: View {
             return valid
         }
         if app.selectedWalletToPayFrom == .lightning, let data = app.lnurlPayData,
-           !data.accepts(amountSats: amountSats)
+           app.lnurlRefusal(data, amountSats: amountSats) != nil
         {
             return false
         }
