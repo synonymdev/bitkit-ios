@@ -127,7 +127,9 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let form = edit
         let editing = Task { try await store.save(form, expectedIdentity: newKey) }
         for _ in 0 ..< 200 {
-            if await io.published.count == 2 { break }
+            if await io.published.count == 2 {
+                break
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         // Time for an edit that didn't wait to write its copy.
