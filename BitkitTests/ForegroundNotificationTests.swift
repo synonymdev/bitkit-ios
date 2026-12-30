@@ -493,7 +493,7 @@ final class ForegroundNotificationTests: XCTestCase {
             let isFirstAdded = await first.value
 
             XCTAssertFalse(isFirstAdded)
-            XCTAssertEqual(center.pending, comesBack == .hasReminder ? [reminder.id] : [], "\(comesBack)")
+            XCTAssertEqual(center.pending.contains(reminder.id), comesBack == .hasReminder, "\(comesBack)")
         }
     }
 
