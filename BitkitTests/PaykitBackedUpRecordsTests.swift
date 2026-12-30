@@ -261,6 +261,28 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         }
     }
 
+    /// The backup's own request is read without the transfer, which its receipt doesn't name.
+    func testARestoreUsesATransferThatTheBackupHasOnlyBesideAReceiptNamingAnotherPayment() throws {
+        let transfer = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 2)
+        var here = try sampleOrder()
+        here.status = .paid
+        here.receipt = PaykitSentReceipt(msgId: "m", state: .sent, payments: [transfer.transfer])
+        var other = here
+        other.requestHash = Data(repeating: 0x33, count: 32)
+        other.usdtReceived = transfer
+        other.receipt = PaykitSentReceipt(msgId: "n", state: .sent, payments: ["0xcd:1"])
+        let request = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(other)))
+        try saved.update {
+            $0 = PaykitWalletBackup(parts: ["sentRequests": .object([identity.hex: .object([usdtRequest: request])])])
+        }
+        try orders.save([here])
+
+        try records.restore()
+
+        XCTAssertEqual(restored(iosRequest)?.usdtReceived, transfer)
+        XCTAssertNil(restored(usdtRequest)?.usdtReceived)
+    }
+
     func testTheReceiptOfAnotherPhonesBackupMakesARequestPaidAlsoOneThatIsNotHereYet() throws {
         let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
         var open = paid
