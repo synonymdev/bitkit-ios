@@ -2341,7 +2341,7 @@ final class PaykitWalletService: Sendable {
     private static func noteFirstRead(by wallet: NativeWallet, in attempt: PaykitOpenAttempt) async throws -> Bool {
         let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         guard try marker.load()?.awaitsFirstRead == true else { return false }
-        _ = try await wallet.allowList()
+        _ = try await PaykitWalletContacts.allowList(of: wallet)
         // Before the note, as the screens may still have the empty one.
         PaykitWalletReads.shared.expireAllButPayments()
         try marker.feedWasRead()
