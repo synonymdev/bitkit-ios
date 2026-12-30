@@ -699,25 +699,33 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// The reads of the node take turns, but each task that asked goes on by itself.
-    func testAReportFromDuringATransferThatArrivesLastLeavesTheTotal() async throws {
+    func testAReportFromBeforeOrDuringATransferThatArrivesLastLeavesTheTotal() async throws {
         let wallet = try openWallet()
         await spark.onSdkEvent(.synced)
-        let transferring = SetUpNode(isRunning: true, savings: 0)
-        transferring.holds = true
-        node.setNodeForTesting(transferring)
-        WalletViewModel.sparkMoveBegins()
-        let refresh = Task { await node.refreshCache() }
-        await fulfillment(of: [transferring.isHeld], timeout: 5)
+        for isFromBefore in [false, true] {
+            // Before it, the node hadn't started yet and answered with what it knew.
+            let transferring = SetUpNode(isRunning: !isFromBefore, savings: 0)
+            transferring.holds = true
+            node.setNodeForTesting(transferring)
+            if !isFromBefore {
+                WalletViewModel.sparkMoveBegins()
+            }
+            let refresh = Task { await node.refreshCache() }
+            await fulfillment(of: [transferring.isHeld], timeout: 5)
 
-        WalletViewModel.sparkMoveEnds()
-        transferring.savings = 38530
-        nodeReports(savings: 38530)
-        transferring.release.signal()
-        await refresh.value
-        node.setNodeForTesting(nil)
+            if isFromBefore {
+                WalletViewModel.sparkMoveBegins()
+            }
+            WalletViewModel.sparkMoveEnds()
+            transferring.savings = 38530
+            nodeReports(savings: 38530)
+            transferring.release.signal()
+            await refresh.value
+            node.setNodeForTesting(nil)
 
-        await wallet.updateBalanceState()
-        XCTAssertEqual(wallet.totalBalanceSats, 38530)
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, 38530, "From before: \(isFromBefore)")
+        }
     }
 
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.
