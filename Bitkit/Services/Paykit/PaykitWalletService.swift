@@ -751,7 +751,7 @@ final class PaykitWalletService: Sendable {
             PaykitPushTap.Pending.shared.tap = nil
         }
         await PaykitSubscriptionReminders.removeAll()
-        await PaykitPushWake.clearDelivered()
+        _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) { await PaykitPushWake.clearDelivered() }
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one

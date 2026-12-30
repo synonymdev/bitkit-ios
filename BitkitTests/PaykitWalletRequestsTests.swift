@@ -15425,6 +15425,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(removedAfterRead.withLock { $0 }, true, "The removal waits for the refresh it overtook to end")
     }
 
+    func testNobodyWaitsForLongWhileIOSDoesNotAnswerAboutRemindersAndTheirOrderStays() async {
+        let generation = PaykitSubscriptionReminders.Generation()
+        let steps = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        let returned = expectation(description: "Neither the removal nor the refresh after it is waited out")
+        Task {
+            await PaykitSubscriptionReminders.removeAll(in: generation, removePending: {
+                for await _ in answers {}
+                steps.withLock { $0.append("removed") }
+            })
+            await PaykitSubscriptionReminders.refresh(in: generation, from: { [] }, schedule: { _, _ in
+                steps.withLock { $0.append("scheduled") }
+            })
+            returned.fulfill()
+        }
+        await fulfillment(of: [returned], timeout: 10)
+        XCTAssertEqual(steps.withLock { $0 }, [])
+
+        answer.finish()
+        await eventually("the refresh follows the removal") { steps.withLock { $0 } == ["removed", "scheduled"] }
+    }
+
     func testOnlyTheNewestOfOverlappingReminderRefreshesSchedules() async {
         let generation = PaykitSubscriptionReminders.Generation()
         let scheduled = OSAllocatedUnfairLock<[String]>(initialState: [])

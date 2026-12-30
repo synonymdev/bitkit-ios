@@ -104,7 +104,7 @@ enum PaykitAllowanceNotifier {
     private static let idPrefix = "allowance-"
     /// A test seam.
     @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
-    /// How long anything waits for the notices before it, as iOS can take its time to answer.
+    /// How long anything waits for what iOS answers about notifications, as that can take its time.
     static let waitLimit: Duration = .seconds(3)
     @MainActor private static var tail: Task<Void, Never>?
     /// The IDs given to iOS since the app started, in order.
