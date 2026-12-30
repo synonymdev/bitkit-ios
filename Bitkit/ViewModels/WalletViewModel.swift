@@ -1280,6 +1280,10 @@ class WalletViewModel: ObservableObject {
             group.addTask { try await self.watchSend(hash: hash) }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                // Reported paid meanwhile, its event can still wait for the node to start.
+                if let feeSats = await MainActor.run(body: { self.lightningService.reportedPaidFeeSats(paymentHash: hash) }) {
+                    return SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)
+                }
                 if let onTimeout {
                     await MainActor.run { onTimeout(hash) }
                 }

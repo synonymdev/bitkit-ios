@@ -323,6 +323,13 @@ final class QuickPayPaymentCoordinator {
 
         app.beginQuickPay(paymentHash: invoiceHash)
 
+        // One that shows as pending, or whose screen is gone, is over once it was reported paid: its record is settled below.
+        if let existing = operations[invoiceHash], existing.emitted || !existing.runActive, reportedPaidFeeSats(invoiceHash) != nil {
+            existing.presentation = nil
+            existing.ownerSendStateGeneration = nil
+            removeOp(existing)
+        }
+
         if let existing = operations[invoiceHash] {
             currentOperation = existing
             existing.presentation = presentation
@@ -466,10 +473,10 @@ final class QuickPayPaymentCoordinator {
         }
 
         let rows = await loadPaymentRows()
-        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let rows {
+        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
             applyAmbiguousLookup(
                 record: record,
-                rows: rows,
+                match: match,
                 duplicate: Self.isDuplicatePayment(error),
                 op: op
             )
@@ -530,8 +537,7 @@ final class QuickPayPaymentCoordinator {
             emitPending(op)
             return
         }
-        let match = rows.flatMap { QuickPaySpendStore.ledgerMatch(record: record, rows: $0) }
-        switch match?.status {
+        switch settlingRow(of: record, in: rows)?.status {
         case .succeeded:
             _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
             emitSuccess(op)
@@ -555,15 +561,26 @@ final class QuickPayPaymentCoordinator {
         )
     }
 
+    /// The payment that settles `record`: as paid once it was reported so, and else as `rows` have it. Asked after `rows` were read,
+    /// as they can be missing, or still show it as pending or only an earlier attempt that failed.
+    private func settlingRow(of record: QuickPayLedgerRecord, in rows: [QuickPayReconcileRow]?) -> QuickPayReconcileRow? {
+        guard reportedPaidFeeSats(record.invoicePaymentHash) == nil else {
+            return QuickPayReconcileRow(
+                paymentId: record.invoicePaymentHash,
+                invoicePaymentHash: record.invoicePaymentHash,
+                isOutboundBolt11: true,
+                status: .succeeded
+            )
+        }
+        return rows.flatMap { QuickPaySpendStore.ledgerMatch(record: record, rows: $0) }
+    }
+
     private func applyAmbiguousLookup(
         record: QuickPayLedgerRecord,
-        rows: [QuickPayReconcileRow],
+        match: QuickPayReconcileRow,
         duplicate: Bool,
         op: InFlightOp
     ) -> AmbiguousApply {
-        guard let match = QuickPaySpendStore.ledgerMatch(record: record, rows: rows) else {
-            return .unchanged
-        }
         switch match.status {
         case .pending:
             return .unchanged

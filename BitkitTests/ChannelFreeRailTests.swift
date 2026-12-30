@@ -95,6 +95,24 @@ final class ChannelFreeRailTests: XCTestCase {
         }
     }
 
+    /// The node doesn't answer yet, and no event reaches the wallet before it does.
+    func testAWaitThatRunsOutAfterItsInvoiceWasReportedPaidEndsAsPaid() async throws {
+        let service = Bitkit.LightningService.shared
+        let (silence, silenceEnds) = AsyncStream<Void>.makeStream()
+        defer { silenceEnds.finish() }
+        service.nodePayments = {
+            for await _ in silence {}
+            return nil
+        }
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: "f3", paymentHash: "f3", paymentPreimage: nil, feePaidMsat: 2000))
+
+        let settled = try await WalletViewModel().waitForLightningPayment(hash: "f3", timeoutSeconds: 0.1, onTimeout: { _ in
+            XCTFail("It isn't pending")
+        })
+
+        XCTAssertEqual(settled.feePaidSats, 2)
+    }
+
     func testQuickPayReadsAnInvoiceReportedPaidAsPaidWhileSparkStillListsAnEarlierFailure() async throws {
         let failed = Bitkit.ChannelFreeRailPayment(paymentHash: "f2", direction: .outbound, status: .failed, preimage: nil)
         let listed = { [failed] }

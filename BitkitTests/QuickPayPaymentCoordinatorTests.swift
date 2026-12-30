@@ -550,26 +550,77 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     func testAnInvoiceReportedPaidAsItsSendThrowsShowsTheReportedFee() async throws {
         let invoiceHash = try Self.invoiceHash
-        let wallet = WalletViewModel()
-        var isReported = false
-        let coordinator = QuickPayPaymentCoordinator(
-            store: store,
-            sendBolt11: { _ in
-                isReported = true
-                throw URLError(.networkConnectionLost)
-            },
-            listRows: {
-                [QuickPayReconcileRow(paymentId: "pid", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: .succeeded)]
-            },
-            reportedPaidFeeSats: { _ in isReported ? 12 : nil }
-        )
+        for status in [nil, .pending, .failed, .succeeded] as [QuickPayReconcileRow.Status?] {
+            let spentCents = store.spentCentsToday()
+            let wallet = WalletViewModel()
+            var isReported = false
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in
+                    isReported = true
+                    throw URLError(.networkConnectionLost)
+                },
+                listRows: { status.map { [Self.row(invoiceHash, $0)] } },
+                reportedPaidFeeSats: { _ in isReported ? 12 : nil }
+            )
 
-        let route = await firstRoute(from: coordinator, wallet: wallet)
+            let route = await firstRoute(from: coordinator, wallet: wallet)
 
-        guard case .success = route else {
-            return XCTFail("Expected success, got \(String(describing: route))")
+            guard case .success = route else {
+                return XCTFail("Listed as \(String(describing: status)): expected success, got \(String(describing: route))")
+            }
+            XCTAssertEqual(wallet.sendAmountSats, 1012)
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertGreaterThan(store.spentCentsToday(), spentCents, "It counts against the daily limit")
         }
-        XCTAssertEqual(wallet.sendAmountSats, 1012)
+    }
+
+    func testAPendingInvoiceReportedPaidSinceGoesToSuccessWhenItIsOpenedAgain() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for isClosedBefore in [false, true] {
+            let holder = CoordinatorHolder()
+            var (sendCount, isListed, isReported) = (0, false, false)
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in
+                    sendCount += 1
+                    if isClosedBefore {
+                        holder.coordinator?.detach()
+                    }
+                    throw URLError(.networkConnectionLost)
+                },
+                listRows: {
+                    isListed = true
+                    return [Self.row(invoiceHash, .pending)]
+                },
+                reportedPaidFeeSats: { _ in isReported ? 12 : nil }
+            )
+            holder.coordinator = coordinator
+            var first: SendRoute?
+            coordinator.pay(
+                app: appWithInvoice,
+                wallet: WalletViewModel(),
+                settings: settings,
+                currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+                presentation: presentation(onRoute: { first = $0 }, onConfirm: { _ in })
+            )
+            await eventually("its outcome is unknown") { isListed && (isClosedBefore || first != nil) }
+            XCTAssertNotNil(store.record(matching: invoiceHash))
+            let spentCents = store.spentCentsToday()
+            coordinator.detach()
+            isReported = true
+            let wallet = WalletViewModel()
+
+            let second = await firstRoute(from: coordinator, wallet: wallet)
+
+            guard case .success = second else {
+                return XCTFail("Closed before: \(isClosedBefore), expected success, got \(String(describing: second))")
+            }
+            XCTAssertEqual(wallet.sendAmountSats, 1012)
+            XCTAssertEqual(sendCount, 1)
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), spentCents)
+        }
     }
 
     func testAnEndingPaymentLeavesAnotherSendsAmountAlone() async throws {
@@ -756,6 +807,31 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
         XCTAssertNil(store.record(matching: invoiceHash))
         XCTAssertEqual(store.spentCentsToday(), 0)
+    }
+
+    /// Nothing was sent then, so it doesn't count.
+    func testADuplicateOfAPaymentReportedPaidReleasesItsReserveAndFails() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for status in [nil, .pending] as [QuickPayReconcileRow.Status?] {
+            var isReported = false
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in
+                    isReported = true
+                    throw NodeError.DuplicatePayment(message: "dup")
+                },
+                listRows: { status.map { [Self.row(invoiceHash, $0)] } },
+                reportedPaidFeeSats: { _ in isReported ? 12 : nil }
+            )
+
+            let route = await firstRoute(from: coordinator)
+
+            guard case .failure = route else {
+                return XCTFail("Expected failure, got \(String(describing: route))")
+            }
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), 0)
+        }
     }
 
     func testAmbiguousDispatchWithSucceededLdkKeepsSpend() async throws {
@@ -1344,6 +1420,10 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
         XCTAssertNil(wallet.sendAmountSats)
         XCTAssertEqual(store.spentCentsToday(), 0)
+    }
+
+    private static func row(_ invoiceHash: String, _ status: QuickPayReconcileRow.Status) -> QuickPayReconcileRow {
+        QuickPayReconcileRow(paymentId: "pid", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: status)
     }
 
     private func reserveSubmittedRecord(_ invoiceHash: String) throws {
