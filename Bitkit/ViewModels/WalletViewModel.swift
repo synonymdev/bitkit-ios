@@ -38,6 +38,18 @@ class WalletViewModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: satsWithoutSparkKey)
     }
 
+    /// Call right before money goes out between Savings and Spark, and `sparkMoveEnds` once that call has ended, however it
+    /// ended. What the node reports in between never counts, also where the app stops before the end.
+    nonisolated static func sparkMoveBegins() {
+        LightningService.shared.sparkMovesUnderWay.withLock { $0 += 1 }
+        forgetSatsWithoutSpark()
+    }
+
+    nonisolated static func sparkMoveEnds() {
+        forgetSatsWithoutSpark()
+        LightningService.shared.sparkMovesUnderWay.withLock { $0 -= 1 }
+    }
+
     /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.
     private static var balanceWipes = 0
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)

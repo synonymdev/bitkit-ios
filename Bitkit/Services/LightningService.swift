@@ -331,6 +331,9 @@ class LightningService: NodeLifecycleService {
         UserDefaults.standard.set(UUID().uuidString, forKey: Self.lastSparkMoveKey)
     }
 
+    /// How many moves between Savings and Spark are under way. In memory only, as the app takes none up again.
+    let sparkMovesUnderWay = OSAllocatedUnfairLock(initialState: 0)
+
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
     private var storedEventCallback: (@MainActor (Event) -> Void)?
@@ -3217,6 +3220,8 @@ extension LightningService {
         do {
             let wipes = await MainActor.run { wipeCount }
             let move = lastSparkMove
+            // A report from during a move can miss the money, so it never counts, not even in the next launch
+            let isMoving = sparkMovesUnderWay.withLock { $0 > 0 }
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3234,7 +3239,7 @@ extension LightningService {
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if newStatus.isRunning {
+                if newStatus.isRunning, !isMoving {
                     sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers

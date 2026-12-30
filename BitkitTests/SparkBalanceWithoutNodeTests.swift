@@ -604,7 +604,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
-    /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report.
+    /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report. A node that runs
+    /// meanwhile can report before it hears of the money.
     func testAWithdrawalKeepsTheLastTotalUntilTheNodeReports() async throws {
         let wallet = try openWallet()
         nodeReports(savings: 0)
@@ -617,9 +618,14 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfer.sparkReadsSavingsChain = { true }
         transfer.sparkBalanceSats = { 40000 }
         transfer.priceSparkWithdrawal = { _ in 1470 }
-        transfer.withdrawSpark = { [sdk, spark] _, _ in
+        let kept = ["totalBalanceSats", "totalLightningSats", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances"]
+        var keptMeanwhile: [Any?] = []
+        transfer.withdrawSpark = { [self] _, _ in
             sdk.balanceSats = 0
             await spark.refreshState()
+            await readNode(isRunning: true, savings: 0)
+            await wallet.updateBalanceState()
+            keptMeanwhile = kept.map { self.defaults.object(forKey: $0) }
         }
         transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
         for _ in 0 ..< 200 where transfer.sparkWithdrawFeeSats == nil {
@@ -644,6 +650,18 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 38530)
         XCTAssertEqual(wallet.totalLightningSats, 0)
         XCTAssertEqual(defaults.array(forKey: WalletViewModel.satsWithoutSparkKey) as? [Int], [0, 38530, 0])
+
+        // The app stopped during the withdrawal instead, and the node doesn't start the next time.
+        for (key, value) in zip(kept, keptMeanwhile) {
+            defaults.set(value, forKey: key)
+        }
+        let reopened = try openWallet()
+        await readNode(isRunning: false, savings: 0)
+        await reopened.updateBalanceState()
+        XCTAssertEqual(reopened.totalBalanceSats, 40000)
+        await readNode(isRunning: true, savings: 38530)
+        await reopened.updateBalanceState()
+        XCTAssertEqual(reopened.totalBalanceSats, 38530)
     }
 
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.

@@ -479,12 +479,14 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     func testAFundingOfSparkForgetsWhatTheBalanceHoldsBesidesSpark() async throws {
         let key = WalletViewModel.satsWithoutSparkKey
         snapshotAppDefaults(key, "lastSparkMove")
+        let movesUnderWay = { Bitkit.LightningService.shared.sparkMovesUnderWay.withLock { $0 } }
         for isSparkFunding in [true, false] {
             let store = MemoryAttemptStore()
             let funding = OnchainSendAttemptService(store: store)
             let sender = PreparedAttemptNodeMock()
             sender.onBroadcast = {
                 XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "As it goes out")
+                XCTAssertEqual(movesUnderWay(), isSparkFunding ? 1 : 0, "What the node reports now counts")
                 // The node reports while the funding goes out.
                 UserDefaults.standard.set([0, 0, 0], forKey: key)
             }
@@ -505,6 +507,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             )
             XCTAssertEqual(sender.broadcasts, 2)
             XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "Sent again")
+            XCTAssertEqual(movesUnderWay(), 0)
         }
     }
 
