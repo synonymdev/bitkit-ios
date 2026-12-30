@@ -378,9 +378,15 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         // It ended before it got to the journal.
         try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
-        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
+        // Of a request in another currency, also while the journal can't be read.
+        (payment.amount, payment.paid) = (Amount(asset: "usd", value: "1"), PaykitBitcoin.amount(sats: 1500))
+        for attempt in [attempt, nil] {
+            let notices = NoticeRecorder()
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)], "Read: \(attempt != nil)")
+        }
     }
 
     func testAnAutomaticPaymentIsToldOnceAlsoWhileThatCantBeSaved() async throws {
