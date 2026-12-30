@@ -129,6 +129,7 @@ struct SendEnterManuallyView: View {
         }
         .onDisappear {
             visit.leave()
+            app.isManualContinuePending = false
             app.invalidateManualEntryValidation()
         }
     }
@@ -230,6 +231,13 @@ struct SendEnterManuallyView: View {
             visit.isCurrent(number) && Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath)
         }
         let isCurrentContinue = { isBeforeLock() && isSameSheet() && ownsVisit() }
+        // Its decode can end while this screen still waits for the fee rate, and a node start or first sync then is noted too
+        app.isManualContinuePending = true
+        defer {
+            if visit.isCurrent(number) {
+                app.isManualContinuePending = false
+            }
+        }
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 

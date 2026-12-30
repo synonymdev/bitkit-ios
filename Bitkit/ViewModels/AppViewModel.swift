@@ -569,6 +569,9 @@ class AppViewModel: ObservableObject {
         scannedDataHandlingId != nil
     }
 
+    /// A Continue of the manual entry has not opened its next screen yet, which its scan alone doesn't cover.
+    @Published var isManualContinuePending = false
+
     private var manualEntryValidationSequence: UInt64 = 0
 
     // Combine infrastructure for debounced validation
