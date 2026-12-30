@@ -449,13 +449,17 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(center.pending, [ids[1]])
     }
 
+    private enum Return: CaseIterable {
+        case staysAway, hasReminder, turnsNotificationsOff, isRefused
+    }
+
     /// The same subscription's reminder has the same ID once its pubky is back.
     @MainActor
     func testAReminderAddedLateGoesUnlessItsPubkyIsBackAndHasItAgain() async {
         let reminder = PaykitSubscriptionReminders.Reminder(
             requestHash: Data(repeating: 7, count: 32), periodStart: Date().addingTimeInterval(3600).paykitMs
         )
-        for isBack in [false, true] {
+        for comesBack in Return.allCases {
             let center = NoticeCenter()
             center.showsLater = true
             let (answers, answer) = AsyncStream<Void>.makeStream()
@@ -472,17 +476,24 @@ final class ForegroundNotificationTests: XCTestCase {
 
             await PaykitSubscriptionReminders.removeAll(in: left, removePending: {})
             PaykitSubscriptionReminders.Generation.identityLeft()
-            center.whileAdding = {}
-            if isBack {
-                let next = PaykitSubscriptionReminders.Generation.shared
-                let isAdded = await PaykitSubscriptionReminders.add(reminder, to: center, at: next.value, in: next)
-                XCTAssertTrue(isAdded)
+            center.whileAdding = {
+                if comesBack == .isRefused {
+                    throw CancellationError()
+                }
+            }
+            let next = PaykitSubscriptionReminders.Generation.shared
+            if comesBack != .staysAway {
+                let goesOn = await PaykitSubscriptionReminders.add(reminder, to: center, at: next.value, in: next)
+                XCTAssertTrue(goesOn)
+            }
+            if comesBack == .turnsNotificationsOff {
+                await PaykitSubscriptionReminders.removePending(center: center, in: next)
             }
             answer.finish()
             let isFirstAdded = await first.value
 
             XCTAssertFalse(isFirstAdded)
-            XCTAssertEqual(center.pending.contains(reminder.id), isBack)
+            XCTAssertEqual(center.pending, comesBack == .hasReminder ? [reminder.id] : [], "\(comesBack)")
         }
     }
 
@@ -530,14 +541,14 @@ final class ForegroundNotificationTests: XCTestCase {
         var showsLater = false
         /// Shows them once it answered either question.
         var showsWhileAsked = false
-        /// Runs before a notification shows.
-        var whileAdding: @MainActor () async -> Void = {}
+        /// Runs before a notification shows. iOS refuses one where it throws.
+        var whileAdding: @MainActor () async throws -> Void = {}
         /// It answers which ones it has only once this ends.
         var answers: AsyncStream<Void>?
         private(set) var isAsked = false
 
         func add(_ request: UNNotificationRequest) async throws {
-            await whileAdding()
+            try await whileAdding()
             added.append(request.identifier)
             pending.append(request.identifier)
             if !showsLater {

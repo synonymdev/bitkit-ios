@@ -163,7 +163,7 @@ enum PaykitSubscriptionReminders {
         private static let current = OSAllocatedUnfairLock(initialState: Generation())
         private(set) var value = 0
         private var tail: Task<Void, Never>?
-        /// The IDs of the reminders it gave to iOS.
+        /// The IDs of the reminders its present schedule gave to iOS.
         private(set) var scheduled = Set<String>()
 
         static func identityLeft() {
@@ -175,6 +175,11 @@ enum PaykitSubscriptionReminders {
             guard value == started else { return false }
             scheduled.insert(id)
             return true
+        }
+
+        /// Notes that the reminder isn't needed, or none is.
+        func drops(_ id: String? = nil) {
+            scheduled = id.map { scheduled.subtracting([$0]) } ?? []
         }
 
         /// Counts one more and runs `operation` with that count after every earlier one, in one step, so nothing counted
@@ -268,6 +273,7 @@ enum PaykitSubscriptionReminders {
     }
 
     static func removePending(center: PaykitNoticeCenter, in generation: Generation) async {
+        await generation.drops()
         await remove(center.pendingIds().filter { $0.hasPrefix(idPrefix) }, from: center, in: generation)
     }
 
@@ -311,10 +317,12 @@ enum PaykitSubscriptionReminders {
             try await center.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
             // A removal that ran while it was added takes it back out.
             if await !isCurrent(started, in: generation) {
+                await generation.drops(reminder.id)
                 await remove([reminder.id], from: center, in: generation)
                 return false
             }
         } catch {
+            await generation.drops(reminder.id)
             Logger.warn("Subscription reminder not scheduled: \(error)", context: "PaykitSubscriptionReminders")
         }
         return true
