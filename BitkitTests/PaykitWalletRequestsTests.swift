@@ -14934,7 +14934,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [byHand, request])
         let paid = PaymentResult(decision: .outcome(outcome: .paid(attemptId: "a1", proofMessageId: nil)), publicFailures: [])
         await wallet.set(payResult: paid)
-        for isFirstByHand in [true, false] {
+        // By hand first, and how long before.
+        for byHandBefore: TimeInterval? in [5, 1, nil] {
             let before = await wallet.calls.count
             // Nothing else has Paykit asked again.
             let resumes = PaykitPaymentResumes(sleep: { _ in throw CancellationError() })
@@ -14948,25 +14949,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             defer { asking.cancel() }
             await eventually("Paykit can't tell before the read") { resumes.uncertain == ["a0"] && !resumes.isOwed }
-            await wallet.set(duringCatchUp: { _ = resumes.feedAnswered() })
+            await wallet.set(duringCatchUp: { resumes.feedAnsweredApart() })
             let now = OSAllocatedUnfairLock(initialState: Date())
             let host = host(
                 resumes: resumes, destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans),
                 now: { now.withLock { $0 } }
             )
 
-            if isFirstByHand {
+            if let byHandBefore {
                 _ = try await host.pay(requestId, plan: lightningPlan)
                 try await Task.sleep(for: .milliseconds(100))
                 XCTAssertEqual(asks.withLock { $0 }, 1)
                 XCTAssertTrue(resumes.isOwed)
-                now.withLock { $0 += 5 }
+                now.withLock { $0 += byHandBefore }
             }
             let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
             XCTAssertEqual(result, .outcome(.paid(attemptId: "a1", proofMessageId: nil)))
-            XCTAssertEqual(asks.withLock { $0 }, 2, "by hand first: \(isFirstByHand)")
+            let name = "by hand before: \(String(describing: byHandBefore))"
+            XCTAssertEqual(asks.withLock { $0 }, 2, name)
             let calls = await wallet.calls.dropFirst(before)
-            XCTAssertEqual(Array(calls), isFirstByHand ? ["receive", "pay", "receive", "pay"] : ["receive", "pay"])
+            let own = byHandBefore == 1 ? ["pay"] : ["receive", "pay"]
+            XCTAssertEqual(Array(calls), (byHandBefore == nil ? [] : ["receive", "pay"]) + own, name)
         }
     }
 

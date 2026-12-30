@@ -378,9 +378,14 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         // It ended before it got to the journal.
         try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
-        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
+        // Also while the journal can't be read.
+        for attempt in [attempt, nil] {
+            let notices = NoticeRecorder()
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)], "Read: \(attempt != nil)")
+        }
     }
 
     func testAnAutomaticPaymentIsToldOnceAlsoWhileThatCantBeSaved() async throws {

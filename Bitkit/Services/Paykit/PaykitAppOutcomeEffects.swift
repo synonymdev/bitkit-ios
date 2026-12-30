@@ -194,14 +194,25 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         ))
     }
 
+    /// By what Paykit has of the payment where the journal can't give the attempt.
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment, let attempt else { return .paid }
-        return automaticNotice(payee: payment.payee, attempt: attempt) ?? .paid
+        guard let payment else { return .paid }
+        let notice: Notice? = if let attempt {
+            automaticNotice(payee: payment.payee, attempt: attempt)
+        } else if payment.allowance != nil {
+            automaticNotice(payee: payment.payee, sats: PaykitBitcoin.satsRoundedUp(payment.paid ?? payment.amount))
+        } else {
+            nil
+        }
+        return notice ?? .paid
     }
 
     private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
-        guard attempt.allowance != nil, let sats = attempt.sats, let counterparty = try? PaykitWalletContacts.publicKey(payee)
-        else { return nil }
+        attempt.allowance == nil ? nil : automaticNotice(payee: payee, sats: attempt.sats)
+    }
+
+    private static func automaticNotice(payee: Data, sats: UInt64?) -> Notice? {
+        guard let sats, let counterparty = try? PaykitWalletContacts.publicKey(payee) else { return nil }
         return .paidAutomatically(counterparty: counterparty, sats: sats)
     }
 
