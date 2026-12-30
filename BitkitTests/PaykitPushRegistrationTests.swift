@@ -550,14 +550,36 @@ final class PaykitPushRegistrationTests: XCTestCase {
         await open { mayOpen = false; return offers }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNotNil(pending.tap)
+        XCTAssertEqual(letGo, 0)
         mayOpen = true
         await open { throw CancellationError() }
         XCTAssertNotNil(pending.tap)
-        await open { offers }
-        XCTAssertEqual(opened, 1)
+        await eventually("it has its time again from then") { letGo == 1 }
         XCTAssertNil(pending.tap)
-        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(opened, 0)
+    }
+
+    func testTheSameAlertTappedAgainAsItsTimeEndsHasItsOwnTime() async throws {
+        let pending = try tapped(tappedSubscription, readLimit: .milliseconds(200))
+        var letGo = 0
+        func open() async {
+            await pending.openOffer(
+                canOpen: { true }, read: { _ in throw CancellationError() }, open: { _ in XCTFail("Nothing was read") },
+                onEnded: { _ in XCTFail("It isn't told") }, onLetGo: { letGo += 1 }
+            )
+        }
+        await open()
+        try await Task.sleep(for: .milliseconds(50))
+        // Its time ends while the main thread is busy, and the tap comes before that is told.
+        usleep(300_000)
+        let tap = pending.tap
+        pending.tap = tap
+        await open()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNotNil(pending.tap)
         XCTAssertEqual(letGo, 0)
+        await eventually("the second one is let go too") { letGo == 1 }
+        XCTAssertNil(pending.tap)
     }
 
     func testATapWhoseOfferCantBeReadIsLetGoAfterAWhile() async throws {

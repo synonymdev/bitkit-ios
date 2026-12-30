@@ -70,8 +70,9 @@ struct PaykitWalletWake {
     /// How many receives a wake reads at most before it lists the requests.
     static let maxReceives = 5
 
-    /// How long the offers may take of the time iOS gives a notification.
+    /// How long the offers may take, and by when after its start a wake is done with them. iOS gives a notification about 30 seconds.
     var offersLimit: Duration = .seconds(5)
+    var offersEnd: Duration = .seconds(20)
     private let forNotification: Bool
 
     /// The wake reads without the app's pre-read Allowance check. One mark covers all reads while it owns the wallet.
@@ -161,6 +162,7 @@ struct PaykitWalletWake {
     /// long: its store then ends with the alert.
     /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
     func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> PaykitWakeList? {
+        let wakeEnd = ContinuousClock.now.advanced(by: offersEnd)
         guard isCurrent(), isEnabled(), let appId = installedAppId() else { return nil }
         let wallet: PaykitWakeWallet
         do {
@@ -201,7 +203,10 @@ struct PaykitWalletWake {
                 return PaykitWakeList(requests: requests.filter { $0.status == .payable })
             }
             // Offers that can't be read, or not in time, hold no request's alert up.
-            let offers: [PaykitPushOffer]? = await withDeadline(offersLimit) { await (try? wallet.offers()).map(Self.offers) ?? [] }
+            let deadline = min(wakeEnd, .now.advanced(by: offersLimit))
+            let offers: [PaykitPushOffer]? = deadline <= .now ? [] : await withDeadline(deadline) {
+                await (try? wallet.offers()).map(Self.offers) ?? []
+            }
             if offers == nil {
                 // It ends only once the offers were read.
                 Task { await wallet.shutdown() }

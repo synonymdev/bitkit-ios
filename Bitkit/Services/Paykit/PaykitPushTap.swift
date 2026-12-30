@@ -63,7 +63,8 @@ struct PaykitPushTap: Equatable, Sendable {
         func readBegins(canOpen: @escaping @MainActor () -> Bool, onLetGo: @escaping @MainActor () -> Void) {
             guard limit == nil, let tap else { return }
             limit = Task { [readLimit] in
-                guard await (try? Task.sleep(for: readLimit)) != nil, self.tap == tap else { return }
+                // The same alert can be tapped again just as the time is over. That tap has its own.
+                guard await (try? Task.sleep(for: readLimit)) != nil, !Task.isCancelled, self.tap == tap else { return }
                 guard canOpen() else {
                     self.limit = nil
                     return

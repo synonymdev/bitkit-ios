@@ -227,16 +227,34 @@ final class PaykitWalletWakeTests: XCTestCase {
     }
 
     func testOffersThatTakeLongHoldNoRequestUp() async throws {
-        let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(2))
-        var wake = wake(forNotification: true) { _, _ in wallet }
-        wake.offersLimit = .milliseconds(50)
-        let start = ContinuousClock.now
+        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(20)), (.seconds(5), .milliseconds(300))]
+        for limit in limits {
+            let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(2))
+            var wake = wake(forNotification: true) { _, _ in wallet }
+            (wake.offersLimit, wake.offersEnd) = limit
+            let start = ContinuousClock.now
+            let list = await wake.openForWake()
+
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+            XCTAssertEqual(list?.requests.count, 1)
+            XCTAssertEqual(list?.offers.isEmpty, true)
+            await eventually("the wallet is shut down") { await wallet.calls.last == .shutdown }
+        }
+    }
+
+    func testAWakeThatTookLongReadsNoOffers() async throws {
+        let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)])
+        var wake = wake(forNotification: true) { _, _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return wallet
+        }
+        wake.offersEnd = .milliseconds(50)
         let list = await wake.openForWake()
 
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
         XCTAssertEqual(list?.requests.count, 1)
         XCTAssertEqual(list?.offers.isEmpty, true)
-        await eventually("the wallet is shut down") { await wallet.calls.last == .shutdown }
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .requests, .shutdown])
     }
 
     func testAWakeReadsTheFeedListsTheNewPayableRequestsAndShutsDown() async throws {

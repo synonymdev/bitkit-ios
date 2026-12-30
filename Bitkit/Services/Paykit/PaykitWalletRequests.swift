@@ -891,9 +891,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
     func incomingSubscriptionsNow() async throws -> PaykitShownList<PaykitSubscription> {
         let wallet = try await openWallet()
+        let askedAt = reads.changes
         let list = try await wallet.recurringRequests()
         let blocked = try await wallet.blockedCounterparties()
-        let ended = lock.withLock { shownEnded(listed: [], askedAt: 0) }
+        let ended = lock.withLock { shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt) }
         let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) && !ended.contains($0.id) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
