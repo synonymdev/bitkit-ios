@@ -664,6 +664,28 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
     }
 
+    /// The reads of the node take turns, but each task that asked goes on by itself.
+    func testAReportFromDuringATransferThatArrivesLastLeavesTheTotal() async throws {
+        let wallet = try openWallet()
+        await spark.onSdkEvent(.synced)
+        let transferring = SetUpNode(isRunning: true, savings: 0)
+        transferring.holds = true
+        node.setNodeForTesting(transferring)
+        WalletViewModel.sparkMoveBegins()
+        let refresh = Task { await node.refreshCache() }
+        await fulfillment(of: [transferring.isHeld], timeout: 5)
+
+        WalletViewModel.sparkMoveEnds()
+        transferring.savings = 38530
+        nodeReports(savings: 38530)
+        transferring.release.signal()
+        await refresh.value
+        node.setNodeForTesting(nil)
+
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 38530)
+    }
+
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.
     func testAReportReadBeforeAFundingOfSparkDoesNotCountItTwice() async throws {
         leave(channels: 0, spark: 0)
@@ -911,7 +933,11 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
 /// Answers what a refresh of the cached values reads.
 private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
-    private let savings: UInt64
+    var savings: UInt64
+    /// Whether the next refresh waits for `release` with what it read.
+    var holds = false
+    let isHeld = XCTestExpectation(description: "read")
+    let release = DispatchSemaphore(value: 0)
 
     init(isRunning: Bool, savings: UInt64) {
         (running, self.savings) = (isRunning, savings)
@@ -949,7 +975,12 @@ private final class SetUpNode: Node, @unchecked Sendable {
     }
 
     override func listChannels() -> [ChannelDetails] {
-        []
+        if holds {
+            holds = false
+            isHeld.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        return []
     }
 }
 
