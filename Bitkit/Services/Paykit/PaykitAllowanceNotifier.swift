@@ -59,7 +59,8 @@ final class PaykitNoticeDelivery: Equatable, Sendable {
 /// for.
 struct PaykitAllowanceMessage {
     private var waiting: [(removals: Int, show: @MainActor () -> Void)] = []
-    private var isReadDue = false
+    /// The `paymentToastRemovals` as a payment couldn't be told, for whose identity alone the feed is read again.
+    private var readDueAt: Int?
 
     /// Shows a message at once or when the app next can. One with a `delivery` ends as not told instead of waiting, also behind another
     /// message, as the feed and a wallet that closes wait for its answer. Paykit names its payment again with a read of the feed, which
@@ -67,7 +68,7 @@ struct PaykitAllowanceMessage {
     @MainActor
     mutating func tell(if isVisible: Bool, delivery: PaykitNoticeDelivery? = nil, _ show: @escaping @MainActor () -> Void) {
         if let delivery, !isVisible || !waiting.isEmpty || !ToastWindowManager.shared.canShowNow {
-            isReadDue = true
+            readDueAt = ToastWindowManager.paymentToastRemovals
             delivery.end(isTold: false)
             return
         }
@@ -89,8 +90,8 @@ struct PaykitAllowanceMessage {
         guard isVisible, ToastWindowManager.shared.canShowNow else { return }
         if !waiting.isEmpty {
             waiting.removeFirst().show()
-        } else if isReadDue {
-            isReadDue = false
+        } else if readDueAt == ToastWindowManager.paymentToastRemovals {
+            readDueAt = nil
             readFeed()
         }
     }
@@ -103,7 +104,11 @@ enum PaykitAllowanceNotifier {
     private static let idPrefix = "allowance-"
     /// A test seam.
     @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
+    /// How long anything waits for the notices before it, as iOS can take its time to answer.
+    static let waitLimit: Duration = .seconds(3)
     @MainActor private static var tail: Task<Void, Never>?
+    /// The IDs given to iOS since the app started, in order.
+    @MainActor private static var added = [String]()
 
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
     /// already shows in-app. Nothing is told once the identity it is for has left. A `fallback` that can't show its message now ends the
@@ -142,6 +147,7 @@ enum PaykitAllowanceNotifier {
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
             let id = idPrefix + UUID().uuidString
+            added.append(id)
             do {
                 try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
                 isTold = ToastWindowManager.paymentToastRemovals == removals
@@ -156,15 +162,18 @@ enum PaykitAllowanceNotifier {
         }
     }
 
-    /// Takes the notices away that iOS still shows or is about to, as the identity they are for is gone.
+    /// Takes the notices away that iOS still shows or is about to, as the identity they are for is gone. Those added while iOS takes its
+    /// time to answer stay, as they are for the next one.
     @MainActor
     @discardableResult
     static func removeAll() -> Task<Void, Never> {
         inOrder {
+            let before = added.count
             // Those that show meanwhile are among the delivered ones, so these come last.
             let pending = await center.pendingIds()
             let delivered = await center.deliveredIds()
-            remove((pending + delivered).filter { $0.hasPrefix(idPrefix) })
+            let later = added.dropFirst(before)
+            remove((pending + delivered).filter { $0.hasPrefix(idPrefix) && !later.contains($0) })
         }
     }
 
@@ -175,11 +184,12 @@ enum PaykitAllowanceNotifier {
     }
 
     /// Runs `step` after every one asked before it, so a removal takes a notice that is just being posted, and none of the next identity.
+    /// One that iOS doesn't answer holds it up for `waitLimit` only.
     @MainActor
     private static func inOrder(_ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = tail
         let task = Task {
-            await previous?.value
+            _ = await withDeadline(waitLimit) { await previous?.value }
             await step()
         }
         tail = task

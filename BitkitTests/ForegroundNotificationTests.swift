@@ -1,4 +1,5 @@
 @testable import Bitkit
+import os
 import UserNotifications
 import XCTest
 
@@ -128,6 +129,13 @@ final class ForegroundNotificationTests: XCTestCase {
         message.wait { shown.append("the next identity's") }
         message.show(if: true)
         XCTAssertEqual(shown, ["first", "second", "the next identity's"])
+
+        _ = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
+            message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
+        }
+        ToastWindowManager.shared.removePaymentToasts()
+        message.show(if: true) { reads += 1 }
+        XCTAssertEqual(reads, 1, "Nor is the next identity's feed read for it")
     }
 
     /// Asks again as each toast is gone, as the app's scene does.
@@ -257,28 +265,65 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(center.shown, ["spark-exit-1"])
     }
 
+    /// The next wallet opens in the turn after the close, as here while nobody is signed in.
     @MainActor
-    func testTheStateOfAnIdentityGoesBeforeIOSAnswersAndThatOfTheNextOneStays() async throws {
+    func testTheNextWalletKeepsItsStateAndNoticesWhileIOSDoesNotAnswerForTheOneBefore() async throws {
         try isolatePaykitStorage()
         let center = useNoticeCenter()
         await postNotice()
         let (answers, answer) = AsyncStream<Void>.makeStream()
         defer { answer.finish() }
         center.answers = answers
-        let pause = PaykitWalletPause.shared
-        addTeardownBlock { pause.set(false) }
+        let (service, pause, tap) = (PaykitWalletService.shared, PaykitWalletPause.shared, PaykitSubscriptionReminders.Tap.shared)
+        addTeardownBlock { @MainActor in
+            pause.set(false)
+            tap.due = nil
+        }
         pause.set(true)
+        // Something goes before the close, so the opening is in line behind it before it begins.
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let attempt = await service.lifecycle.currentAttempt()
+        let isHeld = expectation(description: "The close has to wait")
+        let before = Task {
+            await service.lifecycle.whileClosed { _ -> Bool? in
+                isHeld.fulfill()
+                for await _ in held {}
+                return nil
+            }
+        }
+        await fulfillment(of: [isHeld], timeout: 10)
 
-        let closing = Task { await PaykitWalletService.shared.shutdown(identityLeaves: true) }
-        await eventually("the pause goes") { !pause.stands }
-        // The next identity's.
-        pause.set(true)
-        XCTAssertEqual(center.shown.count, 1)
+        let closing = Task { await service.shutdown(identityLeaves: true) }
+        await eventually("the close is in line") { !attempt.isCurrent }
+        let next = PaykitSubscriptionReminders.Reminder(requestHash: Data([1]), periodStart: 1)
+        let isNew = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let opening = Task {
+            await service.lifecycle.whileClosed { _ -> Bool? in
+                let wasForgotten = !pause.stands
+                pause.set(true)
+                await MainActor.run { tap.due = next }
+                isNew.withLock { $0 = wasForgotten }
+                return nil
+            }
+        }
+        await Task.yield()
+        _ = await service.lifecycle.openWallet()
+        release.finish()
+        _ = await before.value
 
+        await eventually("the next wallet opens") { isNew.withLock { $0 } != nil }
+        XCTAssertEqual(isNew.withLock { $0 }, true)
+        let post = Task { await postNotice() }
+        await eventually("its notice shows") { center.shown.count == 2 }
         answer.finish()
+        await post.value
         await closing.value
+        _ = await opening.value
+
         XCTAssertTrue(pause.stands)
-        XCTAssertEqual(center.shown, [])
+        XCTAssertEqual(tap.due, next)
+        await eventually("only the first notice goes") { center.shown == center.added.suffix(1) }
     }
 
     /// An opening closes the wallet of a pubky that isn't signed in any more.
