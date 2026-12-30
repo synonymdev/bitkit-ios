@@ -34,6 +34,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
     private let isNodeOn: @Sendable () -> Bool
+    /// The app's look at the chain after an accepted send from savings, as after one typed by hand, which the app sets once
+    /// it runs. Without it the Savings balance follows at the next regular look.
+    var lookAtSavings: (@Sendable () async -> Void)?
 
     init(
         lightning: LightningService = .shared,
@@ -511,6 +514,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         switch result {
         case let .accepted(txid):
+            // Nothing of the payment waits for it, and one that fails changes nothing.
+            if let lookAtSavings {
+                Task { await lookAtSavings() }
+            }
             await settleSavingsSend(attemptId: attemptId, requestId: requestId, txid: txid)
             return txid
         case let .unknown(txid), let .rejected(txid, _):

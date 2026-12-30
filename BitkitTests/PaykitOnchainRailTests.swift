@@ -63,6 +63,19 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(journal.snapshot().first?.followupContext?.tags, ["Rent"])
     }
 
+    func testAnAcceptedSavingsPaymentAsksOnceForALookAtTheChain() async throws {
+        let live = rails()
+        let looked = expectation(description: "a look at the chain")
+        live.lookAtSavings = { looked.fulfill() }
+
+        _ = try await live.sendOnchain(
+            address: address, sats: 1500, satsPerVbyte: 7, viaSpending: false, swapProvider: nil, maxFeeSats: 300, attemptId: "attempt-1",
+            savings: PaykitSavingsChoice(coins: [coin]), tags: []
+        )
+
+        await fulfillment(of: [looked], timeout: 5)
+    }
+
     func testNoOtherCoinsPayWhatThePickedOnesCant() async {
         node.inputs = [coin, OnchainSendInput(txid: String(repeating: "cd", count: 32), vout: 2)]
         await assertNotSent("on-chain send not prepared") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
