@@ -59,7 +59,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     let autoPaidSats: UInt64?
     let activeFrom: Date?
     let expiresAt: Date?
-    private let isBlocked: Bool
+    let isBlocked: Bool
 
     var id: Data {
         record

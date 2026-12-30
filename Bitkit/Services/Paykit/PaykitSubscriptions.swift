@@ -323,6 +323,8 @@ enum PaykitSubscriptionReminders {
             }
         } catch {
             await generation.drops(reminder.id)
+            // An earlier sign-in's can have come meanwhile, which stayed for this one.
+            await remove([reminder.id], from: center, in: generation)
             Logger.warn("Subscription reminder not scheduled: \(error)", context: "PaykitSubscriptionReminders")
         }
         return true

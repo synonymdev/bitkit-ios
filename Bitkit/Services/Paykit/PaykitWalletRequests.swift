@@ -962,18 +962,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await paidSubscriptions(openWallet()).list
     }
 
-    /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
-    func incomingSubscriptionsNow() async throws -> PaykitShownList<PaykitSubscription> {
+    /// Those the wallet lists now, for a tapped alert, without the ones listed only before. Apart from them the ones of `blocked` contacts.
+    func incomingSubscriptionsNow() async throws -> (list: PaykitShownList<PaykitSubscription>, blocked: Set<RequestId>) {
         let wallet = try await openWallet()
         let askedAt = reads.changes
         let list = try await wallet.recurringRequests()
         let blocked = try await wallet.blockedCounterparties()
         let ended = lock.withLock { shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt) }
-        let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) }.compactMap { request in
+        // One listed as blocked was that as the list was read, also where the block ended since.
+        let hidden = Set(list.entries.filter { $0.status == .blocked || blocked.contains($0.id.payee) }.map(\.id))
+        let subscriptions = list.entries.filter { !hidden.contains($0.id) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee))
                 .flatMap { PaykitSubscription(ended.contains(request.id) ? request.ended : request, payee: $0) }
         }
-        return PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole)
+        return (PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole), hidden)
     }
 
     private func paidSubscriptions(
