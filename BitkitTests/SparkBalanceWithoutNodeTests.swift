@@ -290,6 +290,27 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
+    func testAPaymentOfAWalletWipedWhileItWasSavedIsNotReportedAsPaid() async throws {
+        let hashes = freshHashes()
+        let paid = sent(hashes[0], fees: 2)
+
+        try await wipe(whileWriting: hashes[0], of: hashes) { await self.spark.onSdkEvent(.paymentSucceeded(payment: paid)) }
+
+        XCTAssertFalse(node.wasReportedPaid(paymentHash: hashes[0]), "The next wallet would read its payment as paid")
+        await spark.onSdkEvent(.paymentSucceeded(payment: sent(hashes[1], fees: 2)))
+        XCTAssertTrue(node.wasReportedPaid(paymentHash: hashes[1]))
+    }
+
+    func testAnEventOfAListenerFromBeforeAWipeIsNotReportedAsPaid() async throws {
+        let hash = freshHashes()[0]
+        let listener = spark.eventHandler()
+        try await spark.wipe(walletIndex: 97)
+
+        await listener(.paymentSucceeded(payment: sent(hash, fees: 2)))
+
+        XCTAssertFalse(node.wasReportedPaid(paymentHash: hash), "The next wallet would read its payment as paid")
+    }
+
     /// Two payments of this run only, as the activity store outlives it.
     private func freshHashes() -> [String] {
         let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }

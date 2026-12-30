@@ -1381,6 +1381,12 @@ class WalletViewModel: ObservableObject {
         guard lightningService.attemptRail(paymentHash: hash) != .ldk else { return }
         let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
         let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)
+        // Asked after the list is read: a success reported before this watch began gets no new event, and the list can still
+        // show only an earlier attempt, or none.
+        if payment?.status != .succeeded, let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
+            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            return
+        }
         switch payment?.status {
         case .succeeded:
             finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: payment?.feeSats ?? 0)))
