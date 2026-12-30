@@ -46,8 +46,10 @@ final class PubkyProfileManagerTests: XCTestCase {
         )
 
         PubkyProfileManager.startPaykitWallet = { events.record("start") }
-        await XCTAssertThrowsErrorAsync {
-            try await PubkyProfileManager().signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
+        try await withEmptyIdentityStorage {
+            await XCTAssertThrowsErrorAsync {
+                try await PubkyProfileManager().signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
+            }
         }
         XCTAssertEqual(
             events.take(), ["begin", "stop", "end", "start"],
@@ -3581,9 +3583,16 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
-    /// As at a first start offline, where only the saved key names the identity.
+    /// As at a first start offline, where only the saved key names the identity. Where its restore failed, none shows.
     @MainActor
     func testDisconnectOfAnIdentityThatNeverRestoredKeepsItsRemovalForTheNextSignIn() async throws {
+        for hasFailed in [false, true] {
+            try await assertItsRemovalIsKeptForTheNextSignIn(hasFailed: hasFailed)
+        }
+    }
+
+    @MainActor
+    private func assertItsRemovalIsKeptForTheNextSignIn(hasFailed: Bool) async throws {
         let defaults = try makeIsolatedDefaults()
         var tried: [String] = []
         PubkyProfileManager.askForV01Removal = { PaykitV01Endpoints.askForRemoval(identity: $0, defaults: defaults) }
@@ -3597,17 +3606,17 @@ final class PubkyProfileManagerTests: XCTestCase {
             let publicKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
             let manager = PubkyProfileManager(remoteProfileResolver: { _ in throw PubkyError.Transport(reason: "offline") })
-            await manager.initialize { .restorationDeferred }
+            await manager.initialize { hasFailed ? .restorationFailed : .restorationDeferred }
             await manager.loadProfile()
             XCTAssertNil(manager.publicKey)
-            XCTAssertEqual(manager.publicKeyForDisplay, publicKey)
+            XCTAssertEqual(manager.publicKeyForDisplay, hasFailed ? nil : publicKey)
 
             try await manager.signOutOrForget(allowDuringProfileDeletion: false, forgetSessionAccess: {}, signOutRestored: {})
 
             await RecoveryProfileManager().initialize { .restored(publicKey: "pubky" + String(repeating: "b", count: 52)) }
-            XCTAssertEqual(tried, [])
+            XCTAssertEqual(tried, [], "Failed: \(hasFailed)")
             await RecoveryProfileManager().initialize { .restored(publicKey: publicKey) }
-            XCTAssertEqual(tried, [publicKey])
+            XCTAssertEqual(tried, [publicKey], "Failed: \(hasFailed)")
         }
     }
 

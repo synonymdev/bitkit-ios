@@ -2356,7 +2356,7 @@ class PubkyProfileManager: ObservableObject {
         }
         let revision = Self.sessionRevision
         // Noted first, before anything of the profile goes. Before a restore only the saved credential names the identity.
-        if let identity = publicKey ?? retainedProfile?.publicKey {
+        if let identity = publicKey ?? retainedProfile?.publicKey ?? PaykitWalletService.heldIdentity() {
             Self.askForV01Removal(identity)
         }
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
