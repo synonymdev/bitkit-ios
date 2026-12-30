@@ -3,9 +3,15 @@ import BitkitCore
 import XCTest
 
 final class PubkyAppProfileStoreTests: XCTestCase {
-    func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
+    /// Also cleared: an owner an earlier test recorded would keep a Bitkit-only profile from moving.
+    override func setUp() {
+        super.setUp()
         snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
+        UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+    }
 
+    func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
         let publicKey = String(repeating: "b", count: 52)
         let existingTags = ["friend", "work"]
         let bitkitCopy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: existingTags)
@@ -53,7 +59,6 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     }
 
     private func newProfileStore(_ io: ProfileIOStub) -> PubkyAppProfileStore {
-        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
         return PubkyAppProfileStore(profileIO: io.profileIO(signedIn: newKey))
     }
 
