@@ -401,6 +401,9 @@ final class PaykitContactListsTests: XCTestCase {
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
             var taken: Set<String> = []
+            var sendingsStarted = 0
+            /// How many sendings had started as each invoice was asked for.
+            var sendingsAtInvoices: [Int] = []
             /// How often the feed was asked to send.
             var sends = 0
         }
@@ -477,7 +480,12 @@ final class PaykitContactListsTests: XCTestCase {
                 receivedPaymentHashes: { onRail in self.update { $0.unreadHashes.contains(onRail) ? nil : $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
-                startSending: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
+                startSending: { address, _, isBackedUp in
+                    self.update {
+                        $0.sendingsStarted += 1
+                        return isBackedUp || !$0.taken.contains(address)
+                    }
+                },
                 backUp: {
                     await self.update { $0.duringBackup }?()
                     return self.update { state in
@@ -2145,6 +2153,27 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "A payment to the fresh invoice counts")
+    }
+
+    /// Another phone could reserve an address whose sending had started while the invoice of the next contact is made.
+    func testNoSendingStartsUntilTheListsOfTheCallHaveTheirFreshInvoices() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        await receive(makeLists(), wallet)
+        source.update {
+            $0.now += 24 * 60 * 60 + 1
+            $0.sendingsStarted = 0
+            $0.sendingsAtInvoices = []
+            $0.duringInvoice = { [source] in source.update { $0.sendingsAtInvoices.append($0.sendingsStarted) } }
+        }
+
+        await receive(makeLists(), wallet)
+
+        XCTAssertEqual(source.update { $0.sendingsAtInvoices }, [0, 0])
+        XCTAssertEqual(source.update { $0.sendingsStarted }, 2)
+        let published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), [alice.bytes, bob.bytes])
     }
 
     func testAnInvoiceSentBeforeStillNamesTheContactHoweverLongTheNextListCantBeSent() async throws {

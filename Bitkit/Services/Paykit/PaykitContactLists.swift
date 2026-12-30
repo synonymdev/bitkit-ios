@@ -1354,11 +1354,25 @@ actor PaykitContactLists {
     private func sendListsInOneCall(
         to contacts: [String], areAdded: Bool, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
-        var due: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
+        var readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
         for contact in contacts where holds.isEmpty && !removed.contains(contact) && (areAdded || added.isEmpty) {
             guard let kept = try file.load().lists[contact], !kept.isSent else { continue }
             let list = try await withFreshInvoice(kept, of: contact, attempt)
-            // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
+            readied.append((contact, kept, list))
+        }
+        // A transaction stored since the addresses were checked may pay one of them.
+        if !readied.isEmpty, sources.storedTransactions() != storedWhenChecked {
+            let used = try await sources.usedAddresses(Set(readied.map(\.list.address)))
+            try attempt.check()
+            for (contact, _, list) in readied where used.contains(list.address) {
+                try drop(list, of: contact, because: "its address was paid")
+            }
+            readied.removeAll { used.contains($0.list.address) }
+        }
+        // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since. Only
+        // once all are ready, and nothing slow comes after it, so no address can go to another contact before the call.
+        var due: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
+        for (contact, kept, list) in readied {
             let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
             try attempt.check()
             guard isTheirs else {
@@ -1366,15 +1380,6 @@ actor PaykitContactLists {
                 continue
             }
             due.append((contact, kept, list))
-        }
-        // A transaction stored since the addresses were checked may pay one of them.
-        if !due.isEmpty, sources.storedTransactions() != storedWhenChecked {
-            let used = try await sources.usedAddresses(Set(due.map(\.list.address)))
-            try attempt.check()
-            for (contact, _, list) in due where used.contains(list.address) {
-                try drop(list, of: contact, because: "its address was paid")
-            }
-            due.removeAll { used.contains($0.list.address) }
         }
         // Removed while the others were readied.
         due = try due.filter {
