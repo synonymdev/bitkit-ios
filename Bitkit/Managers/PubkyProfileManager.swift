@@ -705,7 +705,8 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// With `onlyFor`, a profile is made for that pubky alone: under another one, nothing is written. It has to be signed in,
-    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in.
+    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in. No key of another one is
+    /// signed in or up with.
     func createIdentity(
         name: String,
         bio: String,
@@ -720,6 +721,7 @@ class PubkyProfileManager: ObservableObject {
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         },
+        publicKeyOfSecretKey: (String) throws -> String = { try PubkyProfileManager.publicKeyFromSecretKey($0) },
         signIn: (String, Int) async throws -> String = { secretKeyHex, epoch in
             try await Task.detached {
                 _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, epoch: epoch)
@@ -753,6 +755,12 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
+        func requireOnlyFor(_ publicKey: String) throws {
+            if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
+                throw PubkyServiceError.identityChanged
+            }
+        }
+
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
@@ -762,18 +770,22 @@ class PubkyProfileManager: ObservableObject {
             setProfileSetupPending(true)
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
-                signIn: { try await signIn($0, epoch) },
+                // The key stored on this phone can be another pubky's than the one the page is for.
+                signIn: { secretKeyHex in
+                    if onlyFor != nil {
+                        try requireOnlyFor(publicKeyOfSecretKey(secretKeyHex))
+                    }
+                    return try await signIn(secretKeyHex, epoch)
+                },
                 signUp: {
                     let (publicKey, secretKeyHex) = try await self.deriveKeys()
+                    try requireOnlyFor(publicKey)
                     try await Task.detached { try await signUp(secretKeyHex, epoch) }.value
                     return publicKey
                 },
                 createProfile: { publicKey in
                     isSignedIn = true
-                    // The key stored on this phone can be another pubky's than the one the page is for.
-                    if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
-                        throw PubkyServiceError.identityChanged
-                    }
+                    try requireOnlyFor(publicKey)
                     try await self.createProfile(
                         publicKey: publicKey,
                         name: name,

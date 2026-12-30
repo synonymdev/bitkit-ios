@@ -374,9 +374,9 @@ final class ProfileDestinationViewTests: XCTestCase {
         }
     }
 
-    /// A page opened with nobody signed in is for the wallet's own pubky. Another one that signs in without a profile gets a
-    /// form of its own.
-    func testCreateProfileStartsOverForAnotherPubkyThatSignsInWithoutAProfile() async {
+    /// A page opened with nobody signed in is for the wallet's own pubky. Another one that signs in without a profile gets an
+    /// empty form of its own.
+    func testCreateProfileStartsOverForAnotherPubkyThatSignsInWithoutAProfile() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
         let own = SignedInProfileManager.pubky
@@ -384,12 +384,20 @@ final class ProfileDestinationViewTests: XCTestCase {
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
         let window = hostCreateProfile(manager)
+        // In a scene, so the name field takes what is typed.
+        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+        XCTAssertEqual(name.text, "Alice")
 
         manager.publicKey = other
 
         await eventually("a form for the other pubky looked it up") { await lookups.keys.last == other }
+        await eventually("its name field is empty") { textField(in: window).map { ($0.text ?? "").isEmpty } == true }
     }
 
     private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
@@ -446,6 +454,10 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    private func textField(in view: UIView) -> UITextField? {
+        view as? UITextField ?? view.subviews.lazy.compactMap { self.textField(in: $0) }.first
     }
 
     private func scrollView(in view: UIView) -> UIScrollView? {
