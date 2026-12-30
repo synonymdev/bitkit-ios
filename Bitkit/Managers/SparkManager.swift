@@ -153,8 +153,8 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var sendKeySecret: Data?
     /// Whether a wallet sync ended since this run connected, so the SDK's sync error describes this run.
     @ObservationIgnored private var syncedThisRun = false
-    /// The last withdrawal quote, which the withdrawal reuses while it holds.
-    @ObservationIgnored private var preparedWithdrawal: (quote: SparkWithdrawalQuote, response: PrepareSendPaymentResponse)?
+    /// The last withdrawal quote and the `sdk` that gave it, which the withdrawal reuses while it holds.
+    @ObservationIgnored private var preparedWithdrawal: (quote: SparkWithdrawalQuote, response: PrepareSendPaymentResponse, sdk: BreezSdk)?
     /// Withdrawals this app sent, known before Spark lists them.
     @ObservationIgnored private var sentWithdrawalTxIds: Set<String> = []
     /// When a withdrawal last failed, in seconds since 1970, until Spark reads a balance again or syncs after it
@@ -1116,7 +1116,7 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             // The wallet that quotes the withdrawal also sends it.
             let sdk = try await requireSdk()
-            let prepared = try await prepareWithdrawAll(to: address)
+            let prepared = try await prepareWithdrawAll(to: address, with: sdk)
             try Self.checkWithdrawalFee(Self.withdrawalFeeSats(prepared), shownFeeSats: maxFeeSats)
             // Only here: the quote above moves no money and can stay unanswered.
             WalletViewModel.sparkMoveBegins()
@@ -1162,7 +1162,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// The fee `withdrawAll(to:maxFeeSats:)` pays at its speed, which comes out of the balance it moves.
     func withdrawAllFeeSats(to address: String) async throws -> UInt64 {
-        try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
+        try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address, with: requireSdk()))
     }
 
     /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included. Throws while Spark
@@ -1231,16 +1231,18 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Reuses the provider's withdrawal quote while it holds for the same address and balance, so the withdrawal
     /// pays the fee the confirm screen showed; a second full-balance quote can take minutes.
-    private func prepareWithdrawAll(to address: String) async throws -> PrepareSendPaymentResponse {
+    private func prepareWithdrawAll(to address: String, with sdk: BreezSdk) async throws -> PrepareSendPaymentResponse {
         let balanceSats = balanceSats
         let now = UInt64(Date().timeIntervalSince1970)
-        if let preparedWithdrawal, preparedWithdrawal.quote.holds(address: address, balanceSats: balanceSats, now: now) {
+        if let preparedWithdrawal, preparedWithdrawal.sdk === sdk,
+           preparedWithdrawal.quote.holds(address: address, balanceSats: balanceSats, now: now)
+        {
             return preparedWithdrawal.response
         }
-        let response = try await prepareSend(paymentRequest: address, amountSats: balanceSats, feePolicy: .feesIncluded)
+        let response = try await Self.prepareSend(paymentRequest: address, amountSats: balanceSats, feePolicy: .feesIncluded, with: sdk)
         if case let .bitcoinAddress(_, feeQuote) = response.paymentMethod {
             let quote = SparkWithdrawalQuote(address: address, balanceSats: balanceSats, expiresAt: feeQuote.expiresAt)
-            preparedWithdrawal = (quote, response)
+            preparedWithdrawal = (quote, response, sdk)
         }
         return response
     }
@@ -2213,12 +2215,17 @@ final class SparkManager: ChannelFreeLightningRail {
 
     // MARK: Private
 
-    private nonisolated func prepareSend(
+    private nonisolated func prepareSend(paymentRequest: String, amountSats: UInt64?) async throws -> PrepareSendPaymentResponse {
+        try await Self.prepareSend(paymentRequest: paymentRequest, amountSats: amountSats, with: requireSdk())
+    }
+
+    private nonisolated static func prepareSend(
         paymentRequest: String,
         amountSats: UInt64?,
-        feePolicy: FeePolicy? = nil
+        feePolicy: FeePolicy? = nil,
+        with sdk: BreezSdk
     ) async throws -> PrepareSendPaymentResponse {
-        try await requireSdk().prepareSendPayment(request: PrepareSendPaymentRequest(
+        try await sdk.prepareSendPayment(request: PrepareSendPaymentRequest(
             paymentRequest: .input(input: paymentRequest),
             amount: amountSats.map { BInt(Int($0)) },
             tokenIdentifier: nil,
