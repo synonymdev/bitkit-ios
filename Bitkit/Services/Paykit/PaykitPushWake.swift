@@ -151,7 +151,7 @@ struct PaykitPushWake: Sendable {
         let requests = list.requests.filter {
             $0.period == nil && $0.status == .payable && $0.isAskedFor && !$0.mayBeBehind && !$0.isExpired(at: now)
                 && !$0.awaitsAutomaticPayment && !$0.isBeingPaidAutomatically
-                && ($0.sats != nil || (context.includesUsdt && $0.usdtUnits != nil))
+                && PaykitAmount($0.amount) != nil && (context.includesUsdt || !$0.isUsdt)
         }.sorted { $0.createdAt > $1.createdAt }.map { (subject: PaykitPushSubject.request($0.requestId), sender: $0.payee) }
         let offers = list.offers.filter { $0.isOpen(at: now) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.map { (subject: $0.subject, sender: $0.contact) }
