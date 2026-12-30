@@ -559,7 +559,8 @@ struct SendSheet: View {
         return Self.waitsForNode(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             isLightningPayment: isLightningPayment,
-            hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
+            hasAnyChannels: Self.channelCanPay(app.contactPaymentContext, paysBySwap: app.paykitSwapRoute != nil)
+                && ((wallet.channels?.isEmpty == false) || wallet.channelCount > 0),
             hasUsableChannels: wallet.hasUsableChannels,
             sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount),
             isPaykitPayment: app.contactPaymentContext != nil && !sparkAlonePaysScannedInvoice
@@ -884,6 +885,13 @@ struct SendSheet: View {
         guard isNodeRunning else { return true }
         guard isLightningPayment, hasAnyChannels, !sparkCanPay else { return false }
         return !hasUsableChannels
+    }
+
+    /// Whether a channel can pay from Spending. A contact or a request that only takes an address is paid by Spark, or by a swap
+    /// over a channel.
+    static func channelCanPay(_ context: ContactPaymentContext?, paysBySwap: Bool) -> Bool {
+        guard let context, !paysBySwap else { return true }
+        return context.destinations.contains { $0.kind?.isLightning == true }
     }
 
     /// Whether a request Spark surely can't send over Lightning is refused before the node runs. One that also takes an address

@@ -1073,6 +1073,25 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(waits(isNodeRunning: false, isPaykitPayment: true), "A Paykit payment Spark alone can't make")
     }
 
+    /// Every channel is disconnected, and Spark's balance is short of a Lightning fee.
+    func testARequestThatOnlyTakesAnAddressWaitsForTheNodeButForNoChannel() {
+        func waits(_ context: ContactPaymentContext?, isNodeRunning: Bool = true, paysBySwap: Bool = false) -> Bool {
+            SendSheet.waitsForNode(
+                isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: SendSheet.channelCanPay(context, paysBySwap: paysBySwap),
+                hasUsableChannels: false, sparkCanPay: false, isPaykitPayment: context != nil
+            )
+        }
+        let address = ("btc-regtest-p2wpkh", "bcrt1qrequest")
+        let addressOnly = requestContext(sats: 1500, on: [address])
+        XCTAssertFalse(waits(addressOnly))
+        XCTAssertTrue(waits(addressOnly, isNodeRunning: false))
+        XCTAssertTrue(waits(addressOnly, paysBySwap: true), "A swap is paid over a channel")
+        for lightning in [(PaykitBitcoin.lightningBolt11, "invoice"), (PaykitBitcoin.lightningLnurl, "lnurl")] {
+            XCTAssertTrue(waits(requestContext(sats: 1500, on: [address, lightning])), lightning.0)
+        }
+        XCTAssertTrue(waits(nil), "A scanned invoice")
+    }
+
     func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
         XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: false, isNodeRunning: false), true)
         XCTAssertEqual(
