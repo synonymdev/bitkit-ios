@@ -499,7 +499,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         var deliveries: [String: MessageDelivery] = [:]
 
-        func set(delivery: MessageDelivery, for msgId: String) {
+        func set(delivery: MessageDelivery?, for msgId: String) {
             deliveries[msgId] = delivery
         }
 
@@ -8633,6 +8633,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var order = sentOrder()
         order.paidAtMs = paidAt.paykitMs
         await start(order, .requested)
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await wallet.set(receiptMsgId: "receipt")
         let host = host(now: { [paidAt] in paidAt.addingTimeInterval(60 * 60) })
         let proof = [PayeeStatus.proofReceived, .receipted].map { [payee(1, hash: order.requestHash, status: $0)] }
@@ -8910,6 +8911,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirms.count, 2, "A receipt once kept isn't asked for again")
     }
 
+    func testAReceiptPaykitGaveUpShowsNoLine() async {
+        var order = sentOrder(status: .paid)
+        order.receipt = PaykitSentReceipt(msgId: "receipt", payments: ["txid"])
+        orders = PaykitMemorySentRequests([order])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "receipt")
+        let host = host()
+        await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sending])
+
+        await wallet.set(delivery: nil, for: "receipt")
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.first?.receipt?.state, .unknown)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [:])
+    }
+
+    func testAReceiptABackupBroughtAsSentStaysSent() async throws {
+        var order = sentOrder(status: .paid)
+        order.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: ["txid"])
+        orders = PaykitMemorySentRequests()
+        wallet = FakeWallet(plans: plans, orders: orders)
+        let host = host()
+        try host.restore([XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))])
+
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+        let reads = await wallet.deliveryReads
+        XCTAssertEqual(reads, 0)
+    }
+
     /// The host after a wallet backup brought a request back whose payment Paykit credited before: without its receipt.
     private func hostWithRestoredReceiptedRequest(now: @escaping @Sendable () -> Date = { Date() }) async throws -> PaykitWalletRequests {
         let order = sentOrder()
@@ -8930,8 +8963,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         XCTAssertEqual(orders.saved.first?.status, .paid)
-        // Paykit no longer knows how a receipt from before the restore was delivered.
-        XCTAssertEqual(orders.saved.first?.receipt, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: ["txid"]))
+        // Paykit no longer knows how a receipt from before the restore was delivered, so no line claims anything.
+        XCTAssertEqual(orders.saved.first?.receipt, PaykitSentReceipt(msgId: "receipt", state: .unknown, payments: ["txid"]))
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [:])
+        let reads = await wallet.deliveryReads
+        XCTAssertEqual(reads, 1, "Nothing can make it known later")
         let confirmed = await wallet.confirmedRecords
         XCTAssertEqual(confirmed.count, 1)
     }
@@ -8943,6 +8979,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(orders.saved.first?.receipt, "A wallet that hasn't synced confirms no payment")
 
         clock.date = paidAt.addingTimeInterval(5 * 60)
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
         await host.afterReceive(wallet)
 
@@ -8969,6 +9006,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         clock.date = paidAt.addingTimeInterval(60 * 60)
 
         host.storeRemoved()
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
         await host.afterReceive(wallet)
 
@@ -12836,6 +12874,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
         try await wallet.set(activity: [[recordOfLastSent(status: .receipted, attemptId: "a1")]])
         try orders.save([])
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
 
         for _ in 0 ..< 3 {

@@ -3739,13 +3739,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func followReceipts(_ wallet: PaykitRequestsWallet) async throws {
         var states: [String: PaykitSentReceipt.State] = [:]
         let sent = try lock.withLock { try orders.load() }.flatMap { [$0.receipt].compactMap(\.self) + ($0.periodReceipts ?? []) }
-        for receipt in sent where receipt.state != .sent {
+        for receipt in sent where receipt.state != .sent && receipt.state != .unknown {
             do {
                 let state: PaykitSentReceipt.State = switch try await wallet.messageDelivery(msgId: receipt.msgId) {
                 case .accepted: .sent
                 case .failed: .failed
-                // Paykit forgets a delivery long after it was accepted, and at a restore.
-                case nil: receipt.state == .failed ? .failed : .sent
+                // Paykit forgets a delivery long after it was accepted, at a restore and as it gives one up.
+                case nil: receipt.state == .failed ? .failed : .unknown
                 default: .sending
                 }
                 if state != receipt.state {
