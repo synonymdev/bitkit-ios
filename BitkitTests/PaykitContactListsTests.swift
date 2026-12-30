@@ -388,6 +388,8 @@ final class PaykitContactListsTests: XCTestCase {
             /// The read of the transaction history each new address was checked with.
             var histories: [Bitkit.PaidOutputsRead?] = []
             var storedTransactions = 0
+            /// How many addresses each check of the transaction history was asked about.
+            var usedAddressChecks: [Int] = []
             var invoices = 0
             var invoiceCalls = 0
             /// The call for an invoice that fails, and the one that never answers, counted from the first.
@@ -455,6 +457,7 @@ final class PaykitContactListsTests: XCTestCase {
                 },
                 usdtAddress: { self.update { $0.usdtAddress } },
                 usedAddresses: { addresses in
+                    self.update { $0.usedAddressChecks.append(addresses.count) }
                     await self.update { state in
                         defer { state.duringUsedAddresses = nil }
                         return state.duringUsedAddresses
@@ -1206,6 +1209,8 @@ final class PaykitContactListsTests: XCTestCase {
             $0.invoicesAtOnce = 4
             $0.rails.goesToSpark = true
             $0.isRail = true
+            // So each group's addresses are checked again before they go out.
+            $0.duringBackup = { [source] in source.update { $0.storedTransactions += 1 } }
         }
         let lists = makeLists()
         let isPublishing = expectation(description: "A list is on its way out")
@@ -1223,6 +1228,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 3, "A backup for each group of 8, 24 and 8")
         let listCalls = await wallet.listCalls
         XCTAssertEqual(listCalls, [8, 8, 8, 8, 8], "Eight in each call, so a sign-out waits for one at most")
+        XCTAssertEqual(source.update { Array($0.usedAddressChecks.prefix(3)) }, [8, 24, 8], "A group is readied whole before its first call")
     }
 
     func testAContactRemovedElsewhereBeforeTheirGroupGetsNoFirstList() async throws {
