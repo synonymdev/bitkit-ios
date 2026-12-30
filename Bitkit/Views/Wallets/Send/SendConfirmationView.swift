@@ -2487,6 +2487,8 @@ struct SendConfirmationView: View {
 
         if wallet.selectedSpeed == .instant {
             wallet.selectedSpeed = settings.defaultTransactionSpeed
+            // A rate still here is that of the speed picked before Lightning, so the default's is loaded below
+            wallet.selectedFeeRateSatsPerVByte = nil
         }
 
         if wallet.selectedFeeRateSatsPerVByte == nil {

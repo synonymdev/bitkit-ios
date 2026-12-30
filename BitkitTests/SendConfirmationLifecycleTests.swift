@@ -752,6 +752,34 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testSwitchingFromLightningBackToSavingsLoadsTheRateOfTheSpeedItNames() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        SettingsViewModel.shared.coinSelectionMethod = .autopilot
+        let wallet = ControlledSendWallet(operation: .selection)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 6007
+        // Lightning was picked after a faster speed, whose rate is still there
+        wallet.selectedSpeed = .instant
+        wallet.selectedFeeRateSatsPerVByte = 10
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]))
+        defer { close(window) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        app.selectedWalletToPayFrom = .onchain
+        try await waitFor(wallet.started)
+        wallet.resume()
+        try await waitFor(wallet.finished)
+
+        XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed)
+        // What the test wallet loads
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+    }
+
     func testRetiringConfirmationDoesNotPrepareAReplacementPresentation() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
