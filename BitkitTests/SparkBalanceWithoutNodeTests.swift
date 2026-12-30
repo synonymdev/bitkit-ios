@@ -297,11 +297,12 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// Wipes the wallet and empties its activity while `read` writes the payment `held`, which goes on only after that.
+    /// The app's own service is held: the tests have a copy of it, which `SparkManager` does not write with.
     private func wipe(whileWriting held: String, of hashes: [String], _ read: @escaping @MainActor () async -> Void) async throws {
-        let previous = ActivityService.swapHoldActivity
-        defer { ActivityService.swapHoldActivity = previous }
+        let previous = Bitkit.ActivityService.swapHoldActivity
+        defer { Bitkit.ActivityService.swapHoldActivity = previous }
         let (writing, goOn) = (expectation(description: "The payment is being written"), DispatchSemaphore(value: 0))
-        ActivityService.swapHoldActivity = { row in
+        Bitkit.ActivityService.swapHoldActivity = { row in
             if row.id == held {
                 writing.fulfill()
                 XCTAssertEqual(goOn.wait(timeout: .now() + 10), .success, "The write went on before the wipe was over")
