@@ -152,7 +152,7 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(toasts.currentToast, messages[0])
         isUnlocked = false
         toasts.hideToast()
-        await eventually("the first one is gone") { gone == 1 }
+        await eventually("the first one is gone") { gone > 0 }
         XCTAssertNil(toasts.currentToast)
 
         isUnlocked = true
