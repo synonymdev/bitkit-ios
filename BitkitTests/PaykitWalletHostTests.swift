@@ -3931,9 +3931,11 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(empty.events, ["nothing to open"])
     }
 
-    /// Paykit is off in the tests, as after an update that switches it off: no wallet was open to close.
+    /// As where the user switched Paykit off before: no wallet was open to close.
     @MainActor
     func testAStartWithPaykitOffForgetsTheSubscriptionReminders() async {
+        snapshotAppDefaults(PaykitUISwitch.key)
+        PaykitFeatureFlags.uiSwitch.isOn = false
         let tap = PaykitSubscriptionReminders.Tap.shared
         tap.due = .init(requestHash: Data(repeating: 1, count: 32), periodStart: 1000)
         defer { tap.due = nil }
@@ -5054,6 +5056,9 @@ final class PaykitWalletServiceTests: XCTestCase {
         try super.setUpWithError()
         try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
         forgetWaits()
+        // Else the app's own wallet would open beside a test's, and a test's feed would publish the app's own invoice and address.
+        snapshotAppDefaults(PaykitUISwitch.key)
+        PaykitFeatureFlags.uiSwitch.isOn = false
     }
 
     /// The server of an earlier test, or of an earlier case, can have asked for a wait.

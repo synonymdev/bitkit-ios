@@ -96,7 +96,7 @@
 
         init() {
             let host = PendingContactImportHost()
-            super.init(contactsHost: host)
+            super.init(contactsHost: host, isPaykitUIEnabled: { false })
             host.manager = self
             pendingImportProfile = fixtureProfile
             pendingImportContacts = fixtureContacts

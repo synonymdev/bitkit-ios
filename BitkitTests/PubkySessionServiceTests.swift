@@ -2087,22 +2087,30 @@ final class PubkySessionServiceTests: XCTestCase {
             nonisolated(unsafe) let defaults = try makeIsolatedDefaults("\(#function) \(removal.name)")
             let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "secret") }))
             _ = try await service.signIn(secretKeyHex: "secret-key")
+            defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+            XCTAssertNil(
+                PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: false, defaults: defaults),
+                "The update's own removal waits for a Paykit wallet"
+            )
 
             await PaykitV01Endpoints.removeBeforeSessionEnds(
                 by: .now.advanced(by: .milliseconds(200)), service: service, defaults: defaults
             ) { _ in
                 XCTAssertEqual(
-                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity, "Owed also when the app ends here"
+                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: false, defaults: defaults), identity,
+                    "Owed also when the app ends here"
                 )
                 try await removal.run()
             }
 
-            XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults), removal.name)
+            XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, isPaykitAvailable: true, defaults: defaults), removal.name)
             let removed = TeardownEvents()
-            for _ in 0 ..< 2 {
-                await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { removed.record($0) }
+            for isPaykitAvailable in [false, true] {
+                await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: isPaykitAvailable, defaults: defaults) {
+                    removed.record("\($0) \(isPaykitAvailable)")
+                }
             }
-            XCTAssertEqual(removed.take(), removal.isOwed ? [identity] : [], "A Disconnect whose removal \(removal.name)")
+            XCTAssertEqual(removed.take(), removal.isOwed ? ["\(identity) false"] : [], "A Disconnect whose removal \(removal.name)")
         }
     }
 

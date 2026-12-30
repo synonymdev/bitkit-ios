@@ -33,6 +33,12 @@ enum AppDataMigrations {
             defaults.set(3, forKey: versionKey)
         }
 
+        // 3.2 left the same mark for endpoints it still had to publish. Only with sharing off is it a removal the user asked
+        // for. Before migration 4, which switches sharing off.
+        if current < 6, defaults.bool(forKey: publicPaykitPublishingEnabledKey) {
+            defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
+        }
+
         if current < 4 {
             migration4(defaults: defaults)
             defaults.set(4, forKey: versionKey)
@@ -58,8 +64,10 @@ enum AppDataMigrations {
             if defaults.data(forKey: ReceiveAddressReservationStore.defaultsKey) != nil {
                 BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
             }
-            // 3.2.0's own pending removal: migration 6's mark, or a sign-out or wipe, removes the endpoints now.
-            defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
+            // 3.2's own pending removal stays marked beside the owed one, which then waits for no Paykit wallet.
+            if !defaults.bool(forKey: PaykitV01Endpoints.owedKey) {
+                defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
+            }
             defaults.set(6, forKey: versionKey)
         }
     }

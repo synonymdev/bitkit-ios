@@ -15,6 +15,17 @@ final class PaykitFeatureFlagsTests: XCTestCase {
         XCTAssertTrue(PaykitUISwitch(defaults: defaults).isOn)
     }
 
+    func testPaykitIsThereOnlyWhereItsWalletCanOpen() {
+        #if FEATURE_PAYKIT_UI_DISABLED
+            let isBuiltIn = false
+        #else
+            let isBuiltIn = true
+        #endif
+        XCTAssertFalse(PaykitFeatureFlags.isUIAvailable(dispatchOrigin: nil), "Its screens would show and none of them could work")
+        XCTAssertEqual(PaykitFeatureFlags.isUIAvailable(dispatchOrigin: "https://dispatch.test"), isBuiltIn)
+        XCTAssertEqual(PaykitFeatureFlags.isUIAvailable, isBuiltIn, "This build has a Dispatch")
+    }
+
     func testAViewThatReadsTheSwitchFollowsIt() throws {
         let paykit = try PaykitUISwitch(defaults: makeIsolatedDefaults())
         let changes = OSAllocatedUnfairLock(initialState: 0)
