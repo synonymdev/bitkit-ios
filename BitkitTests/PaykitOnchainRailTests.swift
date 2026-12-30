@@ -92,6 +92,39 @@ final class PaykitOnchainRailTests: XCTestCase {
         await fulfillment(of: [looked], timeout: 0.5)
     }
 
+    /// Paykit asks about a payment until it has arrived, which must not start a sync each time.
+    func testThePayeeLooksOnceForAPaymentTheWalletDoesntSee() async {
+        let address = address
+        let output = LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 1500, n: 0)
+        func assertLooks(_ count: Int, _ payments: [LDKNode.PaymentDetails], _ name: String) async {
+            let live = rails(reads: PaykitOnchainReads(payments: { payments }, outputs: { _ in [output] }))
+            let looked = expectation(description: name)
+            looked.isInverted = count == 0
+            looked.expectedFulfillmentCount = max(count, 1)
+            let lookedAgain = expectation(description: "\(name), once more")
+            lookedAgain.isInverted = true
+            let looks = OSAllocatedUnfairLock(initialState: 0)
+            live.lookAtSavings = {
+                let isAsked = looks.withLock { looks in
+                    looks += 1
+                    return looks <= max(count, 1)
+                }
+                (isAsked ? looked : lookedAgain).fulfill()
+            }
+
+            for attemptId in ["attempt-1", "attempt-1", "attempt-1", "attempt-2"] {
+                live.lookForOnchain(address: address, attemptId: attemptId)
+            }
+
+            await fulfillment(of: [looked], timeout: count == 0 ? 0.5 : 5)
+            await fulfillment(of: [lookedAgain], timeout: 0.5)
+        }
+
+        await assertLooks(2, [], "one look for each payment")
+        await assertLooks(2, [Self.unconfirmedPayment(.outbound)], "a payment of the wallet's own isn't the payer's")
+        await assertLooks(0, [Self.unconfirmedPayment(.inbound)], "only its block is missing, which no look brings")
+    }
+
     func testNoOtherCoinsPayWhatThePickedOnesCant() async {
         node.inputs = [coin, OnchainSendInput(txid: String(repeating: "cd", count: 32), vout: 2)]
         await assertNotSent("on-chain send not prepared") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
@@ -1154,6 +1187,13 @@ final class PaykitOnchainRailTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private nonisolated static func unconfirmedPayment(_ direction: LDKNode.PaymentDirection) -> LDKNode.PaymentDetails {
+        LDKNode.PaymentDetails(
+            id: "aa", kind: .onchain(txid: "aa", status: .unconfirmed), amountMsat: 1_500_000,
+            feePaidMsat: 0, direction: direction, status: .pending, latestUpdateTimestamp: 1
+        )
+    }
 
     private nonisolated static func confirmedPayment(_ txid: String) -> LDKNode.PaymentDetails {
         LDKNode.PaymentDetails(

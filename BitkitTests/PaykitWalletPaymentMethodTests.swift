@@ -86,6 +86,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainLookupGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (address: String, paidSats: UInt64, at: UInt64)?
+        private var _lookedFor: [String] = []
         private var _onchainLookupError: Error?
         private var _lightningLookupError: Error?
         private var _lightningSends: [LightningSend] = []
@@ -253,6 +254,11 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         func setReceivedOnchain(address: String, paidSats: UInt64, at: UInt64) {
             locked { _receivedOnchain = (address, paidSats, at) }
+        }
+
+        /// The address and attempt of each payment the wallet was asked to look for.
+        var lookedFor: [String] {
+            locked { _lookedFor }
         }
 
         func spendableSats() -> (lightning: UInt64, onchain: UInt64) {
@@ -464,6 +470,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 guard let received = _receivedOnchain, address == received.address, sats <= received.paidSats else { return nil }
                 return PaykitOnchainReceived(confirmedAtMs: received.at, txids: ["aa"])
             }
+        }
+
+        func lookForOnchain(address: String, attemptId: String) {
+            locked { _lookedFor.append("\(address) \(attemptId)") }
         }
     }
 
@@ -4209,6 +4219,31 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     /// The proof of a payment to this suite's address.
     private func onchainProof(address: String? = nil, txid: String? = nil) -> Data {
         PaykitBitcoin.Proof.onchain(script: PaykitBitcoin.script(ofAddress: address ?? self.address) ?? "", txid: txid).json
+    }
+
+    func testVerifyHasTheWalletLookForARequestsPaymentThatHasntArrivedAndProvesNothingByIt() async throws {
+        func verify(proofJson: Data, paidFor: PaidFor = .request) async throws -> UInt64? {
+            var proof = MethodProof(
+                endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a", proofJson: proofJson
+            )
+            proof.paidFor = paidFor
+            return try await method().verify(proof: proof)
+        }
+
+        let ofAnother = try await verify(proofJson: onchainProof(address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"))
+        let unrequested = try await verify(proofJson: onchainProof(), paidFor: .unrequested)
+        XCTAssertNil(ofAnother)
+        XCTAssertNil(unrequested)
+        XCTAssertEqual(rails.lookedFor, [], "Only the payment of a request is looked for")
+
+        let missing = try await verify(proofJson: onchainProof())
+        XCTAssertNil(missing)
+        XCTAssertEqual(rails.lookedFor, ["\(address) a"])
+
+        rails.setReceivedOnchain(address: address, paidSats: 1500, at: 1234)
+        let arrived = try await verify(proofJson: onchainProof())
+        XCTAssertEqual(arrived, 1234)
+        XCTAssertEqual(rails.lookedFor.count, 1, "It has arrived")
     }
 
     func testVerifyAcceptsThePaidAddressAndRejectsAnother() async throws {
