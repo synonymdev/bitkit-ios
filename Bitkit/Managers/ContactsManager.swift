@@ -1168,7 +1168,11 @@ class ContactsManager: ObservableObject {
         }
         let unsaved = await contactsHost.saveContacts(publicKeys: publicKeys.filter { failures[$0] == nil }, new: new) { await isCurrent() }
         failures.merge(unsaved) { first, _ in first }
-        let surelyUnsaved = unsaved.filter { !PaykitWalletService.mayTakeEffect($0.value) }.keys
+        let surelyUnsaved = unsaved.filter { _, error in
+            // Among many, an answer such as `Storage` can come for one whose save does take effect.
+            !(PaykitWalletService.mayTakeEffect(error)
+                || (!PaykitWalletPause.isRefusal(error) && PaykitWalletService.mayTakeEffectAmongMany(error)))
+        }.keys
         if let owner, !surelyUnsaved.isEmpty, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent() {
             for publicKey in surelyUnsaved where !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
                 legacyPaykitImport.remember(publicKey, of: owner)

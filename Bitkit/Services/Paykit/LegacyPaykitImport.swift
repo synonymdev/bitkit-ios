@@ -431,7 +431,8 @@ final class LegacyPaykitImport {
             // Those saved show, also beside one that failed.
             await contactsSaved()
             failure = failure ?? some.lazy.compactMap { failures[$0] }.first
-            if let failure, ContactsManager.endsImport(failure) {
+            // Any of them, as one that ends it can come after another's own failure.
+            if failures.values.contains(where: ContactsManager.endsImport) {
                 break
             }
         }
