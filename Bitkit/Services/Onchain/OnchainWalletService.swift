@@ -1354,13 +1354,20 @@ actor OnchainWalletService: OnchainBackend {
     func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64 {
         let open = try wallet()
         do {
-            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
-        } catch OnchainWalletError.FeeEstimateUnavailable {
-            guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.FeeEstimateUnavailable }
-            Logger.info("The server has no fee estimate, using the app's rate for the boost", context: Self.context)
-            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRateForTarget(
-                parentTxid: parentTxid, targetFeeRate: Self.feeRate(satsPerVByte: ownSatsPerVByte), destinationAddress: nil
-            ))
+            do {
+                return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
+            } catch OnchainWalletError.FeeEstimateUnavailable {
+                guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.FeeEstimateUnavailable }
+                Logger.info("The server has no fee estimate, using the app's rate for the boost", context: Self.context)
+                return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRateForTarget(
+                    parentTxid: parentTxid, targetFeeRate: Self.feeRate(satsPerVByte: ownSatsPerVByte), destinationAddress: nil
+                ))
+            }
+        } catch OnchainWalletError.TransactionFeeUnknown {
+            // No rate for both together can be told, so the child pays the app's rate for itself
+            guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.TransactionFeeUnknown }
+            Logger.info("The fee of the received payment is not known, boosting it at the app's rate", context: Self.context)
+            return ownSatsPerVByte
         }
     }
 

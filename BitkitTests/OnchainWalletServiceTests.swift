@@ -2548,12 +2548,36 @@ final class OnchainWalletServiceTests: XCTestCase {
             XCTAssertEqual(wallet.calls.last, "cpfpRate \(txid) urgent")
         }
 
-        wallet.cpfpRateError = .TransactionFeeUnknown
+        wallet.cpfpRateError = .TransactionAlreadyConfirmed
         do {
             _ = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: 4)
             XCTFail("Another error is not for the app's rate")
-        } catch OnchainWalletError.TransactionFeeUnknown {}
+        } catch OnchainWalletError.TransactionAlreadyConfirmed {}
         XCTAssertEqual(wallet.calls.last, "cpfpRate \(txid) urgent")
+    }
+
+    /// A payment whose inputs the server did not hand out. bitkit-core names no rate for it, and takes the one it is given.
+    func testABoostOfAPaymentWithAnUnknownFeePaysTheAppsRate() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let txid = String(repeating: "ab", count: 32)
+        wallet.cpfpRateError = .TransactionFeeUnknown
+
+        let rate = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: 4)
+        XCTAssertEqual(rate, 4)
+        XCTAssertEqual(wallet.calls.last, "cpfpRate \(txid) urgent", "a target rate would be refused for the same reason")
+        for own in [nil, 0] as [UInt64?] {
+            do {
+                _ = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: own)
+                XCTFail("There is no rate to use")
+            } catch OnchainWalletError.TransactionFeeUnknown {}
+        }
+
+        // Without an estimate the target is asked for first, and refused
+        wallet.cpfpRateError = .FeeEstimateUnavailable
+        wallet.cpfpTargetError = .TransactionFeeUnknown
+        let unestimated = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: 4)
+        XCTAssertEqual(unestimated, 4)
     }
 
     func testFeeRatesConvertBetweenVirtualBytesAndWeight() {
@@ -2983,6 +3007,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var setServerError: Error?
     /// What the server's estimate for a boost answers instead of a rate.
     var cpfpRateError: OnchainWalletError?
+    var cpfpTargetError: OnchainWalletError?
     var addAccountErrors: [UInt32: Error] = [:]
     var walletBalance: (total: UInt64, spendable: UInt64) = (0, 0)
     var accountBalances: [String: (total: UInt64, spendable: UInt64)] = [:]
@@ -3495,7 +3520,12 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     func calculateCpfpFeeRateForTarget(
         parentTxid: String, targetFeeRate: OnchainFeeRate, destinationAddress _: String?
     ) async throws -> OnchainFeeRate {
-        try call("cpfpRate \(parentTxid) @\(targetFeeRate.satPerKwu)") { _ in OnchainFeeRate(satPerKwu: 2 * targetFeeRate.satPerKwu + 1) }
+        try call("cpfpRate \(parentTxid) @\(targetFeeRate.satPerKwu)") { _ in
+            if let cpfpTargetError {
+                throw cpfpTargetError
+            }
+            return OnchainFeeRate(satPerKwu: 2 * targetFeeRate.satPerKwu + 1)
+        }
     }
 }
 
