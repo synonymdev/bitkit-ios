@@ -389,11 +389,15 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
 
     func matchesOnchainPayment(_ proof: PendingPaykitPaymentProof, amountSats: UInt64? = nil) -> Bool {
         guard let method = PublicPaykitService.MethodId(rawValue: proof.paymentEndpointIdentifier),
-              let amount = amountSats ?? proof.onchainAmountSats,
-              let payment = try? payment(using: method, quoteId: proof.conversionQuoteId),
-              payment.amount.asset == .btc, payment.isValid(at: Date())
+              let amount = amountSats ?? proof.onchainAmountSats
         else { return false }
-        return payment.amount.atomic == amount
+        return matchesOnchainPayment(amountSats: amount, method: method, quoteId: proof.conversionQuoteId)
+    }
+
+    func matchesOnchainPayment(amountSats: UInt64, method: PublicPaykitService.MethodId, quoteId: String?) -> Bool {
+        guard let payment = try? payment(using: method, quoteId: quoteId), payment.amount.asset == .btc, payment.isValid(at: Date())
+        else { return false }
+        return payment.amount.atomic == amountSats
     }
 
     func acceptsLightningInvoiceAmount(milliSatoshis: UInt64?, paymentTerms: PaykitRequestPricing.Payment? = nil, at date: Date = Date()) -> Bool {
@@ -2077,14 +2081,16 @@ final class PaykitPaymentRequestManager {
     }
 
     func ensureOnchainRecoveryAllowed(
-        _ attempt: OnchainSendAttempt, proofService: PaykitPaymentProofService
+        _ attempt: OnchainSendAttempt, isClosed: Bool = false, proofService: PaykitPaymentProofService
     ) async throws -> (request: PaykitPaymentRequest, paymentDeadline: PaykitPreciseInstant?) {
         let generation = stateGeneration
         guard let identity = activeIdentity,
               PubkyPublicKeyFormat.matches(identity, attempt.recoveryContext?.paymentIdentity)
         else { throw PaykitPaymentRequestError.requestUnavailable }
         // Durable original-payment authorization replaces only the lost process-local approval.
-        let authorization = try await proofService.authorizeOnchainRecovery(attempt)
+        let authorization = isClosed
+            ? try await proofService.authorizeClosedOnchainPayment(attempt)
+            : try await proofService.authorizeOnchainRecovery(attempt)
         let request = authorization.request
         try await service.ensurePaymentAllowed(request)
         guard generation == stateGeneration, PubkyPublicKeyFormat.matches(activeIdentity, identity),

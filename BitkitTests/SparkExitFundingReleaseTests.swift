@@ -45,13 +45,33 @@ final class SparkExitFundingReleaseTests: XCTestCase {
     func testARetryIsOfferedAtARateTheWalletCanBuildItAt() {
         var send = attempt()
         send.recoveryContext?.candidateFeeRates = nil
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil), 3, "the first transaction paid 2")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 3, "the first transaction paid 2")
         send.recoveryContext?.candidateFeeRates = ["first": 2, "second": 7]
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil), 8)
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 12), 12, "the wallet named it")
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5), 8, "a higher one was sent since")
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5000), 999, "the field takes no more")
-        XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil), 1)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 8)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 12, openPayments: []), 12, "the wallet named it")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5, openPayments: []), 8, "a higher one was sent since")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5000, openPayments: []), 999, "the field takes no more")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil, openPayments: []), 1)
+    }
+
+    func testADroppedPaymentIsOfferedAtItsOwnRateSoThatItIsSentAsItIs() {
+        let second = String(repeating: "cd", count: 32)
+        var send = attempt()
+        send.recoveryContext?.candidateTxids = [candidate, second]
+        send.recoveryContext?.candidateFeeRates = [candidate: 2, second: 7]
+        func offered(_ state: OnchainOpenPayment.State, txid: String, refusedMinimum: UInt64? = nil) -> UInt32 {
+            let open = OnchainOpenPayment(txids: [candidate, second], txid: txid, state: state, source: .attempt)
+            return SendPendingScreen.retryFeeRate(send, refusedMinimum: refusedMinimum, openPayments: [open])
+        }
+        XCTAssertEqual(offered(.dropped, txid: second), 7)
+        XCTAssertEqual(offered(.dropped, txid: candidate), 2, "the newest one the wallet tracks")
+        XCTAssertEqual(offered(.unknown, txid: second), 8)
+        XCTAssertEqual(offered(.dropped, txid: second, refusedMinimum: 12), 12, "the wallet named it")
+        XCTAssertEqual(offered(.dropped, txid: second, refusedMinimum: 7), 7, "a lower rate was refused")
+        XCTAssertEqual(offered(.dropped, txid: String(repeating: "ee", count: 32)), 8, "a transaction whose rate is not known")
+
+        let other = OnchainOpenPayment(txids: ["aa"], txid: "aa", state: .dropped, source: .entry)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: [other]), 8, "another payment")
     }
 
     func testPayingAgainOnlyWhileTheExitStillAsks() {
