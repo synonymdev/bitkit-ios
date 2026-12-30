@@ -2179,6 +2179,24 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testARemovalOfAllStaysNotedWhereTheWalletCouldNotTellThoughAReadStillListsTheContact() async throws {
+        let failure = PaykitFakeFailure(code: "transport_no_answer")
+        for error in [WalletError.Storage(failure: .Unknown), .Recovery(failure: failure), .Closed] {
+            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+            let host = FakeContactsHost(saved: [aliceKey])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            try await manager.loadContacts(for: ownerKey)
+            await host.failRemovals(of: [aliceKey], with: error)
+
+            do {
+                try await manager.deleteAllContacts()
+                XCTFail("The removal failed")
+            } catch {}
+
+            XCTAssertTrue(DeletedContacts().contains(aliceKey, of: ownerKey), "\(error)")
+        }
+    }
+
     func testAFailedRemovalStaysNotedWhileTheWalletCantTellIfItHasTheContact() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))

@@ -1582,13 +1582,14 @@ class ContactsManager: ObservableObject {
 
     /// Throws what the failed removal of `key` means.
     private func removalFailed(
-        of key: String, of owner: String?, removal: UUID, with error: Error, isCurrent: @MainActor () -> Bool
+        of key: String, of owner: String?, removal: UUID, with error: Error, amongMany: Bool = false, isCurrent: @MainActor () -> Bool
     ) async throws {
         let id = [owner ?? "", key]
         // One that failed before the wallet was asked changed nothing.
         guard walletRemovals[id]?.running.contains(removal) == true else { throw error }
-        let mayArrive = PaykitWalletService.mayTakeEffect(error)
         let isPaused = PaykitWalletPause.isRefusal(error)
+        let mayArrive = PaykitWalletService.mayTakeEffect(error)
+            || (amongMany && !isPaused && PaykitWalletService.mayTakeEffectAmongMany(error))
         // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
         let stays = if owner == nil || mayArrive || !isCurrent() {
             false
@@ -1632,7 +1633,7 @@ class ContactsManager: ObservableObject {
                 continue
             }
             do {
-                try await removalFailed(of: key, of: owner, removal: removal, with: error, isCurrent: isCurrent)
+                try await removalFailed(of: key, of: owner, removal: removal, with: error, amongMany: true, isCurrent: isCurrent)
             } catch {
                 failures[key] = error
             }
