@@ -145,6 +145,7 @@ final class StartupHandlerTests: XCTestCase {
             XCTAssertEqual(error as? WalletSeedError, .refused)
         }
         XCTAssertFalse(wallet.isRestoringWallet)
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped, "nothing is being set up")
         XCTAssertNil(UserDefaults.standard.string(forKey: "addressTypesToMonitor"))
         XCTAssertFalse(try Keychain.exists(key: seed))
 
