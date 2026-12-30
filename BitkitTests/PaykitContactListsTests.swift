@@ -964,24 +964,21 @@ final class PaykitContactListsTests: XCTestCase {
             await lists.afterReceive(wallet)
             await fulfillment(of: [isPublishing], timeout: 5)
 
-            let check = Task {
+            // Over before the first eight are out, so the ninth goes out only if the lists go on after it.
+            do {
                 try await PaykitWalletService.requireDeletableProfile(
-                    endsSubscriptions: false,
+                    endsSubscriptions: false, within: .zero,
                     found: {
                         guard isAnswered else { throw PaykitRequestsError.walletUnavailable }
                         return nil
                     },
                     lists: lists
                 )
-            }
-            try await Task.sleep(for: .milliseconds(100))
-            await wallet.releasePublish()
-            do {
-                try await check.value
                 XCTAssertTrue(isAnswered)
             } catch {
                 XCTAssertFalse(isAnswered, "\(error)")
             }
+            await wallet.releasePublish()
 
             await eventually("the ninth contact got a list") {
                 await Set(wallet.published.map(\.recipient)) == Set(people.map(\.bytes))
@@ -1002,10 +999,9 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.contactRemoved(alice.publicKey, wallet: wallet)
         try await wallet.removeKeptPeer(peer: alice.bytes)
         await lists.removalEnded(alice.publicKey)
-        let room = Task { await lists.makeRoom(within: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(100))
+        await lists.makeRoom(within: .zero)
         await wallet.releasePublish()
-        await room.value
+        await lists.passEnded()
         await lists.endMakingRoom()
         await lists.passEnded()
         let takenBack = await wallet.withdrawn.count
@@ -1377,7 +1373,9 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 3, "A backup for each group of 8, 24 and 8")
         let listCalls = await wallet.listCalls
         XCTAssertEqual(listCalls, [8, 8, 8, 8, 8], "Eight in each call, so a sign-out waits for one at most")
-        XCTAssertEqual(source.update { Array($0.usedAddressChecks.prefix(4)) }, [8, 8, 8, 8], "The history is read before each call")
+        XCTAssertEqual(
+            source.update { Array($0.usedAddressChecks.prefix(listCalls.count)) }, listCalls, "The history is read before each call"
+        )
     }
 
     func testAContactRemovedElsewhereBeforeTheirGroupGetsNoFirstList() async throws {
