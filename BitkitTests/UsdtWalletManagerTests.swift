@@ -573,12 +573,10 @@ final class UsdtWalletManagerTests: XCTestCase {
             XCTAssertEqual(manager.balance, laterFails ? nil : 3)
 
             wallet.heldBalances = []
-            if laterFails {
-                await eventually("the read after the payment shows") { manager.balance == 5 }
-            } else {
-                try await Task.sleep(for: .milliseconds(100))
-                XCTAssertEqual(manager.balance, 3)
-            }
+            // Waits until the held read is over, so its answer was shown or dropped.
+            await manager.pauseForRecoveryRestore()
+            XCTAssertEqual(manager.balance, laterFails ? 5 : 3)
+            XCTAssertEqual(manager.balanceIsStale, laterFails)
             XCTAssertEqual(wallet.balanceReads, 2)
         }
     }

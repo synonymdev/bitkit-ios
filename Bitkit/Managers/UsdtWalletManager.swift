@@ -602,6 +602,8 @@ final class UsdtWalletManager {
         if read > balanceRead {
             balance = current
             balanceRead = read
+            // And it can know of a payment this one doesn't.
+            balanceIsStale = read != balanceReads
         }
     }
 
