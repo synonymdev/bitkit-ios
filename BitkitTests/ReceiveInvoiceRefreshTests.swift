@@ -388,6 +388,22 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertNotEqual(wallet.bolt11, "ln-paid")
     }
 
+    func testThePublicInvoiceIsPublishedOnlyOnceTheNextQrShows() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let paid = PaykitPublicEndpoints.StoredInvoice(bolt11: "ln-public", paymentHash: "paid", expiresAt: UInt64.max)
+        try defaults.set(JSONEncoder().encode(paid), forKey: PaykitPublicEndpoints.invoiceKey)
+        let wallet = GatedReceiveWallet()
+        wallet.publicEndpoints = PaykitPublicEndpoints(defaults: defaults)
+        var showsQrAtPublication: [Bool] = []
+        wallet.publishPublicEndpoints = { [unowned wallet] in
+            showsQrAtPublication.append(wallet.hasCoherentReceiveInvoice && !wallet.isReceiveInvoiceUpdating)
+        }
+
+        await wallet.refreshAfterPaymentReceived(paymentHash: "paid")
+
+        XCTAssertEqual(showsQrAtPublication, [true], "Publishing can take long, and Receive doesn't wait for it")
+    }
+
     func testFailedBackgroundForcedRefreshKeepsValidQr() async {
         let wallet = GatedReceiveWallet()
         seedReusableInvoice(wallet)
