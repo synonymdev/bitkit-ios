@@ -2754,7 +2754,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 give(held, to: index)
             }
         }
-        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
+        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid. A receipt that doesn't
+        // name the transfer takes it from a copy with the same receipt only.
         func rank(_ entry: (index: Int, copy: PaykitSentRequest, isPaid: Bool)) -> (Int, Int, String, String) {
             let order = result[entry.index]
             return (
@@ -2763,7 +2764,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             )
         }
         for entry in copies.sorted(by: { rank($0) < rank($1) }) {
-            give(entry.copy.usdtReceived, to: entry.index)
+            guard let transfer = entry.copy.usdtReceived else { continue }
+            let receipt = result[entry.index].receipt
+            if receipt == nil || receipt?.msgId == entry.copy.receipt?.msgId || receipt?.payments?.contains(transfer.transfer) == true {
+                give(transfer, to: entry.index)
+            }
         }
         return result
     }
