@@ -4946,6 +4946,25 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
     }
 
+    func testOnlyAProfileDeletionLeavesTheIdentityAsOne() async throws {
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in },
+            identityLeaves: { _ in recorder.record("sign-out") },
+            deletedProfileLeaves: { _ in recorder.record("deletion") },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+
+        await lifecycle.start()
+        await lifecycle.shutdown(identityLeaves: true)
+        await lifecycle.start()
+        try await lifecycle.shutdown(identityLeaves: true, appLeaves: true) {}
+
+        XCTAssertEqual(recorder.events, ["sign-out", "deletion"])
+    }
+
     func testAnAppThatLeavesItsIdentityForGoodIsNotClosedAsWell() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -6521,6 +6540,38 @@ final class PaykitWalletServiceTests: XCTestCase {
             try keepListsToWithdraw(2)
             await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }
             XCTAssertEqual(wallet.calls, calls)
+            wallet.release()
+        }
+    }
+
+    func testTheSignOutThatEndsADeletionWaitsOnlyForWhatItLeftOfTheTimeToSend() async throws {
+        try isolatePaykitStorage()
+        // How long the deletion's send takes to answer, if it does, then the sign-out: its own, or the next one where the deletion was
+        // cancelled before that.
+        let cases: [(answersAfter: Duration?, isItsOwn: Bool, isLostNext: Bool, least: Duration, most: Duration)] = [
+            (nil, true, false, .zero, .seconds(1)),
+            (.seconds(1), true, false, .milliseconds(1500), .milliseconds(2800)),
+            (nil, false, false, .seconds(3), .seconds(5)),
+            // A second deletion takes nothing back, the account being lost.
+            (nil, true, true, .seconds(3), .seconds(5)),
+        ]
+        for (answersAfter, isItsOwn, isLostNext, least, most) in cases {
+            let wallet = ResetWallet(flushTime: answersAfter ?? .zero, holdsFlushesFrom: answersAfter == nil ? 1 : 2)
+            let lists = PaykitContactLists()
+            try keepListsToWithdraw(2)
+            let isDone = await lists.takeBackForDeletion(wallet, within: .seconds(30), sendingFor: PaykitWalletService.deletionListSendLimit)
+            XCTAssertTrue(isDone)
+            if isLostNext {
+                try await PaykitWalletService.takeBackListsBeforeProfileDeletion(lists: lists, isAccountLost: { true })
+            }
+            let start = ContinuousClock.now
+
+            await PaykitWalletService.takeBackAtSignOut(from: wallet, lists: lists, endsDeletion: isItsOwn) { try? await $0.unregisterPush() }
+
+            let waited = start.duration(to: .now)
+            XCTAssertGreaterThanOrEqual(waited, least, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn)")
+            XCTAssertLessThan(waited, most, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn)")
+            try await waitUntil { wallet.calls.count(where: { $0 == "flush" }) == 2 }
             wallet.release()
         }
     }
@@ -8919,6 +8970,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     /// The withdrawal, from 1, that is the first to end with it.
     private let failsFromWithdrawal: Int
     private let flushError: WalletError?
+    private let flushTime: Duration
+    private let holdsFlushesFrom: Int?
     private let endpointsError: WalletError?
     private let readError: WalletError?
     /// How long a withdrawal and the sending of all take.
@@ -8931,7 +8984,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     init(
         pause: WalletPause? = nil, isSilent: Bool = false, waitError: Error? = nil, holdsWithdrawals: Bool = false,
         holdsEndpoints: Bool = false, withdrawalError: Error? = nil, failsFromWithdrawal: Int = 1, flushError: WalletError? = nil,
-        endpointsError: WalletError? = nil, readError: WalletError? = nil, callTime: Duration = .zero
+        endpointsError: WalletError? = nil, readError: WalletError? = nil, callTime: Duration = .zero, flushTime: Duration = .zero,
+        holdsFlushesFrom: Int? = nil
     ) {
         self.pause = pause
         self.isSilent = isSilent
@@ -8944,6 +8998,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         self.endpointsError = endpointsError
         self.readError = readError
         self.callTime = callTime
+        self.flushTime = flushTime
+        self.holdsFlushesFrom = holdsFlushesFrom
         super.init(noPointer: NoPointer())
     }
 
@@ -9026,6 +9082,10 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     override func flush() async throws {
         note("flush")
         try await Task.sleep(for: callTime)
+        if let holdsFlushesFrom, calls.count(where: { $0 == "flush" }) >= holdsFlushesFrom {
+            try await waitForRelease()
+        }
+        try await Task.sleep(for: flushTime)
         if let flushError {
             throw flushError
         }
