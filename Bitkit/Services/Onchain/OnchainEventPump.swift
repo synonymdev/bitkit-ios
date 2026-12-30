@@ -128,6 +128,8 @@ struct OnchainEventDrainResult: Equatable, Sendable {
     var applied = 0
     /// The transactions of events that were given up after `maxAttempts`.
     var skippedTxids: [String] = []
+    /// The wallet was closed meanwhile, or had more events than one drain reads.
+    var leftSome = false
 }
 
 /// The app's own part of the activity work, as calls a test can stand in for.
@@ -353,7 +355,10 @@ actor OnchainEventPump {
         var shown: Set<String> = []
         for _ in 0 ..< Self.maxBatches {
             let more = try await turn.withTurn {
-                guard await isOpen() else { return false }
+                guard await isOpen() else {
+                    result.leftSome = true
+                    return false
+                }
                 let events = try await wallet.listPendingEvents(limit: Self.batchSize)
                 guard let last = events.last else { return false }
                 shown.formUnion(environment.shownAddresses())
@@ -384,8 +389,9 @@ actor OnchainEventPump {
                 giveReceived()
                 return true
             }
-            guard more else { break }
+            guard more else { return result }
         }
+        result.leftSome = true
         return result
     }
 

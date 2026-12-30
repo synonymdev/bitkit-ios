@@ -379,10 +379,6 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func scan(_ open: OpenedWallet, stopGap: UInt32) async throws {
-        // Asked before the scan pays for it: an event that an earlier drain could not apply is from before its end
-        let owedRestoreLook = await (try? owesRestoreLook(open)) ?? false
-        open.work.restoreLooks += owedRestoreLook ? 1 : 0
-        defer { open.work.restoreLooks -= owedRestoreLook ? 1 : 0 }
         do {
             // Cleared once the result is on record and before the events are applied, which syncs need not wait for
             defer { open.work.isScanning = false }
@@ -427,12 +423,15 @@ actor OnchainWalletService: OnchainBackend {
             let loaded = try await Self.loadedAccounts(wallet)
             try updateFloors(open) {
                 var floors = $0.scanned(stopGap: stopGap, accounts: covered).synced(synced)
+                // Also for an event of before that an earlier drain could not apply
+                floors.scanEventsUnread = $0.owesRestoreLook(of: loaded)
                 // In the same write: a wallet that owes no scan and is not complete would never become complete
                 if !loaded.contains(where: floors.isScanOwed) {
                     floors.completeOnce = true
                 }
                 return floors.withRestoreTip(result.tipHeight)
             }
+            open.work.scansRecorded += 1
             Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
     }
@@ -504,20 +503,32 @@ actor OnchainWalletService: OnchainBackend {
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
-        // Asked before anything suspends: the scan that ends meanwhile may have stored the events that are read next
-        let runsLook = open.work.restoreLooks > 0
+        let scansBefore = open.work.scansRecorded
         let owesLook = try await owesRestoreLook(open)
-        return try await pump.drain(
-            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: runsLook || owesLook
+        let result = try await pump.drain(
+            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: owesLook
         ) { [weak self] in
             await self?.isOpen(open.wallet) == true
         }
+        // A scan recorded meanwhile can have left more. Its own drain ends the mark, or the next one when this write fails
+        if !result.leftSome, open.work.scansRecorded == scansBefore, (try? floors(open).scanEventsUnread) == true {
+            do {
+                try updateFloors(open) {
+                    var floors = $0
+                    floors.scanEventsUnread = false
+                    return floors
+                }
+            } catch {
+                Logger.warn("Failed to record that the events of a scan were read: \(Self.redacted(error))", context: Self.context)
+            }
+        }
+        return result
     }
 
     private func owesRestoreLook(_ open: OpenedWallet) async throws -> Bool {
         let floors = try floors(open)
         // Nothing more is asked of any other wallet
-        guard floors.isRestored, !floors.unlistedHidden else { return false }
+        guard floors.isRestored, !floors.unlistedHidden || floors.scanEventsUnread else { return false }
         return try await floors.owesRestoreLook(of: Self.loadedAccounts(open.wallet))
     }
 
@@ -1988,9 +1999,8 @@ private struct OpenedWallet {
 /// What runs on the network for one opened wallet. Only the service reads and changes it.
 private final class NetworkWork: @unchecked Sendable {
     var isScanning = false
-    /// Scans that began while the look of the restore was owed. Each counts until its events are applied, also when its
-    /// result is on record already: another drain can read them first.
-    var restoreLooks = 0
+    /// Counts the scans on record, for a drain that has to know of one that ended meanwhile.
+    var scansRecorded = 0
     /// Syncs that began and did not end, also those that wait for the import.
     var syncs = 0
     var serverChanges = 0
