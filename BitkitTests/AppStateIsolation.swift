@@ -44,6 +44,27 @@ extension XCTestCase {
         addTeardownBlock { defaults.setPersistentDomain(snapshot, forName: domain) }
     }
 
+    /// Files as the React Native app leaves them, beside others, in a temporary directory.
+    static let oldAppFiles: Set<String> = [
+        ".bitkit_installed", "ldk.txt", "ldk/wallet0bitcoinRegtestldkaccountv3/seed", "ldk2/file", "mmkv.default", "mmkv/mmkv.default",
+    ]
+
+    func makeOldAppFiles() throws -> URL {
+        let documents = FileManager.default.temporaryDirectory.appendingPathComponent("OldAppFiles.\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: documents) }
+        for file in Self.oldAppFiles {
+            let url = documents.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: url)
+        }
+        return documents
+    }
+
+    /// The ones that are left.
+    func oldAppFiles(in documents: URL) throws -> Set<String> {
+        Self.oldAppFiles.filter { FileManager.default.fileExists(atPath: documents.appendingPathComponent($0).path) }
+    }
+
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent
     /// now. Use when the code under test has no seam for injected defaults.
     func snapshotAppDefaults(_ keys: String...) {

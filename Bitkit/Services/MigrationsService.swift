@@ -22,7 +22,7 @@ enum RNKeychainKey {
 }
 
 /// Imports the seed, passphrase and PIN of the old React Native app from this phone's keychain. Nothing else of that app is
-/// read, and its files stay on the phone.
+/// read, and its files stay on the phone until a wipe.
 ///
 /// Earlier versions imported more and kept what was left to do under other `rn...` keys (`rnNeedsPostMigrationSync` and
 /// the pending ones). Nothing reads those keys, so nothing waits for them.
@@ -39,15 +39,24 @@ class MigrationsService {
     /// Throws when this app's keychain cannot be read.
     private let hasSeed: () throws -> Bool
     private let savePin: (String) throws -> Void
+    private let documentsUrl: URL
 
     init(
         userDefaults: UserDefaults = .standard,
+        documentsUrl: URL = MigrationsService.sandboxDocumentsUrl,
         hasSeed: @escaping () throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: 0)) },
         savePin: @escaping (String) throws -> Void = { try Keychain.upsert(key: .securityPin, data: Data($0.utf8)) }
     ) {
         self.userDefaults = userDefaults
         self.hasSeed = hasSeed
         self.savePin = savePin
+        self.documentsUrl = documentsUrl
+    }
+
+    /// Tests get their own directory, as for `InstallationMarker`: a wipe deletes files here.
+    private static var sandboxDocumentsUrl: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return Env.isUnitTest ? documents.appendingPathComponent("unit-tests") : documents
     }
 
     private var rnNetworkString: String {
@@ -161,10 +170,6 @@ extension MigrationsService {
         let isSaved = try hasSeed()
         markMigrationChecked()
         return isSaved
-    }
-
-    private var documentsUrl: URL {
-        fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
     func hasRNMmkvData() -> Bool {
@@ -333,5 +338,36 @@ extension MigrationsService {
             return
         }
         cleanupRNKeychain()
+    }
+
+    /// For a wipe and nothing else: deletes the files of the React Native app, among them the key of its Lightning node.
+    /// They stay while its phrase is in the keychain or that cannot be read. Without them the phrase and its passphrase would
+    /// count as orphaned and be deleted too, and this app may not have the same ones. A file that cannot be deleted is
+    /// logged and does not hold up the wipe.
+    func deleteOldAppFiles(oldPhrase: (() throws -> Data?)? = nil) {
+        do {
+            let phrase: Data? = if let oldPhrase {
+                try oldPhrase()
+            } else {
+                try loadFromRNKeychain(key: .mnemonic(walletName: rnWalletName))
+            }
+            guard phrase == nil else {
+                Logger.warn("Kept the RN files: the RN keychain still holds a phrase", context: "Migration")
+                return
+            }
+        } catch {
+            Logger.warn("Kept the RN files: the RN keychain cannot be read", context: "Migration")
+            return
+        }
+        for name in ["mmkv", "ldk"] {
+            let folder = documentsUrl.appendingPathComponent(name)
+            guard fileManager.fileExists(atPath: folder.path) else { continue }
+            do {
+                try fileManager.removeItem(at: folder)
+                Logger.info("Deleted the RN folder \(name)", context: "Migration")
+            } catch {
+                Logger.error("Failed to delete the RN folder \(name): \((error as NSError).code)", context: "Migration")
+            }
+        }
     }
 }

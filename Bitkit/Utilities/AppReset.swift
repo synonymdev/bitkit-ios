@@ -221,6 +221,7 @@ final class AppReset: WipeStepExecutor {
             SettingsViewModel.shared.resetToDefaults()
             // Prevent RN migration from triggering after wipe
             MigrationsService.shared.markMigrationChecked()
+            MigrationsService.shared.deleteOldAppFiles()
             if Env.network == .regtest {
                 try Self.wipeLogs()
             }

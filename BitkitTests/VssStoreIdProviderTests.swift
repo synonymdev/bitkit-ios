@@ -247,13 +247,13 @@ final class VssStoreIdProviderTests: XCTestCase {
     /// The import as `AppScene` runs it. Uses the real React Native entries, so it skips where there are any.
     func testImportingAReactNativeWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
         let defaults = try makeIsolatedDefaults()
-        let migrations = Bitkit.MigrationsService(userDefaults: defaults)
+        let documents = try makeOldAppFiles()
+        let migrations = Bitkit.MigrationsService(userDefaults: defaults, documentsUrl: documents)
         let mnemonicKey = Bitkit.RNKeychainKey.mnemonic(walletName: "wallet0")
         let passphraseKey = Bitkit.RNKeychainKey.passphrase(walletName: "wallet0")
         for key in [mnemonicKey, passphraseKey, .pin] {
             try XCTSkipIf(migrations.loadFromRNKeychain(key: key) != nil, "This simulator holds a React Native wallet")
         }
-        try XCTSkipIf(migrations.hasRNLdkData() || migrations.hasRNMmkvData(), "This simulator holds React Native files")
 
         let provider = Bitkit.VssStoreIdProvider.shared
         addTeardownBlock {
@@ -300,5 +300,9 @@ final class VssStoreIdProviderTests: XCTestCase {
         for key in [mnemonicKey, passphraseKey] {
             XCTAssertNil(try migrations.loadFromRNKeychain(key: key), "A copy left behind would outlive a wipe")
         }
+        // The launches after it
+        XCTAssertEqual(try migrations.checkNativeWallet(), .found)
+        migrations.removeImportedRNKeychain()
+        XCTAssertEqual(try oldAppFiles(in: documents), Self.oldAppFiles, "only a wipe deletes files")
     }
 }

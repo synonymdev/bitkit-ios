@@ -12,9 +12,9 @@ final class RNMigrationCleanupTests: XCTestCase {
     /// RN wallet name used by the migration service
     private let rnWalletName = "wallet0"
 
-    /// Sandbox Documents directory (where RN stored its data)
+    /// The directory `MigrationsService` uses in tests instead of Documents, where RN stored its data
     private var sandboxDocuments: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("unit-tests")
     }
 
     private var rnMmkvPath: URL {
@@ -31,7 +31,6 @@ final class RNMigrationCleanupTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        // `cleanupRNTestData` deletes the real ~/Documents/mmkv and ~/Documents/ldk, and
         // `cleanupRNKeychain` deletes RN keychain items by service with no access-group filter. On a
         // device mid-migration from React-Native Bitkit that is the migration source, so unlike the
         // native keychain this cannot be namespaced away — it has to be opted into.

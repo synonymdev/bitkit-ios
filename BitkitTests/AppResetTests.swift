@@ -111,4 +111,86 @@ final class AppResetTests: XCTestCase {
         XCTAssertNotEqual(defaults.string(forKey: "selectedAddressType"), "taproot")
         withExtendedLifetime((app, wallet, session)) {}
     }
+
+    // MARK: - Files of the React Native app
+
+    private static let neighbours = oldAppFiles.filter { !$0.hasPrefix("ldk/") && !$0.hasPrefix("mmkv/") }
+
+    func testAWipeDeletesTheTwoFoldersOfTheOldAppAndTheLockoutDoesToo() async throws {
+        let old = Bitkit.MigrationsService.shared
+        try XCTSkipIf(old.loadFromRNKeychain(key: .mnemonic(walletName: "wallet0")) != nil, "This simulator holds a React Native wallet")
+        addTeardownBlock { Bitkit.MigrationsService.shared = old }
+        snapshotAppDefaultsDomain()
+        let app = AppViewModel()
+        let wallet = WalletViewModel()
+        let session = SessionManager()
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: HwWalletManager())
+
+        for isLockout in [false, true] {
+            let documents = try makeOldAppFiles()
+            Bitkit.MigrationsService.shared = Bitkit.MigrationsService(documentsUrl: documents)
+            let store = FakePinLockoutStore()
+            store.pin = "1234"
+            let coordinator = WipeCoordinator(store: store, makeExecutor: { SettingsStepOnly() }, retryDelays: [])
+            if isLockout {
+                store.failedAttempts = Env.pinAttempts
+                _ = await coordinator.prepareForLaunch()
+                XCTAssertEqual(store.intentReason, .pinAttemptsExceeded)
+            } else {
+                try coordinator.begin(.userReset)
+                await coordinator.waitForCurrentAttempt()
+            }
+            XCTAssertEqual(try oldAppFiles(in: documents), Self.neighbours, "lockout: \(isLockout)")
+            XCTAssertTrue(Bitkit.MigrationsService.shared.isMigrationChecked)
+
+            // A wipe that was cut short runs the step again
+            try? await XCTUnwrap(AppReset.attached()).run(.resetSettings)
+            XCTAssertEqual(try oldAppFiles(in: documents), Self.neighbours)
+        }
+        withExtendedLifetime((app, wallet, session)) {}
+    }
+
+    /// Without the files the next launch takes the phrase for one of a deleted app and deletes it with its passphrase.
+    func testAWipeKeepsTheFilesWhileTheOldPhraseIsThereOrUnknown() throws {
+        let documents = try makeOldAppFiles()
+        let migrations = Bitkit.MigrationsService(documentsUrl: documents)
+        for phrase in [{ Data("words".utf8) }, { Data([0xFF, 0xFE]) }, { throw KeychainError.failedToLoad }] as [() throws -> Data?] {
+            migrations.deleteOldAppFiles(oldPhrase: phrase)
+            XCTAssertEqual(try oldAppFiles(in: documents), Self.oldAppFiles)
+        }
+        migrations.deleteOldAppFiles(oldPhrase: { nil })
+        XCTAssertEqual(try oldAppFiles(in: documents), Self.neighbours)
+    }
+
+    func testAnOldFileThatCannotBeDeletedDoesNotHoldTheWipe() throws {
+        let documents = try makeOldAppFiles()
+        let manager = FileManager.default
+        try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: documents.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: documents.path) }
+
+        Bitkit.MigrationsService(documentsUrl: documents).deleteOldAppFiles(oldPhrase: { nil })
+
+        XCTAssertTrue(manager.fileExists(atPath: documents.appendingPathComponent("mmkv").path))
+        XCTAssertTrue(manager.fileExists(atPath: documents.appendingPathComponent("ldk").path))
+    }
+}
+
+/// Runs the real settings step, and none that deletes a keychain or a database.
+@MainActor
+private struct SettingsStepOnly: WipeStepExecutor {
+    func withWipeScope(permitsRemoteCleanup _: Bool, _ steps: () async throws -> Void) async throws {
+        try await steps()
+    }
+
+    func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws {
+        try await steps()
+    }
+
+    func run(_ step: WipeStep) async throws {
+        guard step == .resetSettings else { return }
+        // It ends with checks of the Paykit state, which other tests may have left
+        try? await AppReset.attached()?.run(step)
+    }
+
+    func finish(reason _: WipeReason?) {}
 }
