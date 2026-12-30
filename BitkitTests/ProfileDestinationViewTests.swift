@@ -432,10 +432,34 @@ final class ProfileDestinationViewTests: XCTestCase {
         // Save reads the profile again instead of creating one.
         for reads in 2 ... 3 {
             await eventually("Save can be pressed") { element("CreateProfileSave", in: window) != nil }
+            ToastWindowManager.shared.hideToast()
             XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), true)
-            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+            // The read says again that it failed, which ends what this Save does.
+            await eventually("Save read the profile again") {
+                await lookups.keys.count == reads && ToastWindowManager.shared.currentToast != nil
+            }
         }
+        XCTAssertEqual(manager.creations, 0)
         XCTAssertEqual(looks, 1)
+    }
+
+    func testCreateProfileSaysNothingOfAReadThatFailsAfterThePageWasLeft() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let read = ProfileOperationGate(name: "Profile read")
+        let manager = SignedInProfileManager(remoteProfileResolver: { _ in
+            read.markStarted()
+            for await _ in read.stream {}
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = hostCreateProfile(manager)
+        await fulfillment(of: [read.started], timeout: 5)
+
+        close(window)
+        read.finish()
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
     func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
@@ -726,9 +750,29 @@ private actor ProfileLookups {
 @MainActor
 private final class SignedInProfileManager: PubkyProfileManager {
     static let pubky = "pubky" + String(repeating: "y", count: 52)
+    private(set) var creations = 0
 
     override func activePublicKey() async throws -> String {
         Self.pubky
+    }
+
+    override func createIdentity(
+        name _: String,
+        bio _: String,
+        links _: [PubkyProfileLink],
+        tags _: [String],
+        existingImageUrl _: String?,
+        baseRevision _: String?,
+        baseTagsUnread _: Bool,
+        avatarImage _: UIImage?,
+        onlyFor _: String?,
+        maySignIn _: Bool,
+        loadStoredSecretKey _: () async throws -> String?,
+        publicKeyOfSecretKey _: (String) throws -> String,
+        signIn _: (String, Int) async throws -> String,
+        signUp _: @escaping @Sendable (String, Int) async throws -> Void
+    ) async throws {
+        creations += 1
     }
 }
 

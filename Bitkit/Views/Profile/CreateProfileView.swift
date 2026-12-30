@@ -206,10 +206,13 @@ private struct CreateProfileForm: View {
     // MARK: - Data Loading
 
     private func loadInitialData() async {
+        // A visit that was left applies and shows nothing, also one that Save started, which leaving doesn't cancel.
+        let visit = newPubkyLook.visit
+        guard newPubkyLook.isOn(visit) else { return }
+
         isLoading = true
-        // A visit that was left doesn't end the loading of the one after it.
         defer {
-            if !Task.isCancelled {
+            if newPubkyLook.isOn(visit) {
                 isLoading = false
             }
         }
@@ -224,12 +227,12 @@ private struct CreateProfileForm: View {
                     try await pubkyProfile.activePublicKey()
                 }
             }
-            try Task.checkCancellation()
+            guard newPubkyLook.isOn(visit) else { return }
             let publicKey = derivedPublicKey
 
             // Restore existing profile if one is found on the network
             let remote = await remoteProfile(publicKey: publicKey)
-            try Task.checkCancellation()
+            guard newPubkyLook.isOn(visit) else { return }
             if let remote {
                 username = remote.name
                 existingProfile = remote
@@ -241,6 +244,7 @@ private struct CreateProfileForm: View {
         } catch is CancellationError {
             return
         } catch {
+            guard newPubkyLook.isOn(visit) else { return }
             Logger.error("Failed to derive pubky keys: \(error)", context: "CreateProfileView")
             app.toast(type: .error, title: t("profile__create_error_title"), description: AppViewModel.toastDescription(for: error))
             navigation.navigateBack()
@@ -265,22 +269,24 @@ private struct CreateProfileForm: View {
 
     /// The profile of a pubky that has signed up. A failed lookup holds the form until another one.
     private func profileToRestore(publicKey: String) async -> PubkyProfile? {
+        let visit = newPubkyLook.visit
         do {
             let profile = try await pubkyProfile.loadProfileToRestore(publicKey: publicKey)
-            // A visit that was left doesn't end the hold of the one after it.
-            if !Task.isCancelled {
-                remoteLookupFailed = false
-            }
+            guard newPubkyLook.isOn(visit) else { return nil }
+            remoteLookupFailed = false
             return profile
         } catch PubkyServiceError.profileNotFound {
-            if !Task.isCancelled {
+            if newPubkyLook.isOn(visit) {
                 remoteLookupFailed = false
             }
             return nil
         } catch is CancellationError {
-            remoteLookupFailed = true
+            if newPubkyLook.isOn(visit) {
+                remoteLookupFailed = true
+            }
             return nil
         } catch {
+            guard newPubkyLook.isOn(visit) else { return nil }
             Logger.warn("Failed to look up the existing profile: \(error)", context: "CreateProfileView")
             remoteLookupFailed = true
             app.toast(type: .error, title: t("profile__create_error_title"), description: AppViewModel.toastDescription(for: error))
@@ -348,10 +354,13 @@ final class NewPubkyLook {
     private let now: () -> ContinuousClock.Instant
     /// When the look that found no record answered, until the answer is renewed once or the page is left.
     private var foundNoneAt: ContinuousClock.Instant?
+    /// Numbers the looks of every form. Core keeps only the latest one's answer, so only its form may discard it.
+    private static var latestLook = 0
+
     /// Counts the visits to the page.
     private var visits = 0
     /// The visit the page is on, nil once it is left: no look starts then and no answer is kept.
-    private var visit: Int? = 0
+    private(set) var visit: Int? = 0
 
     init(
         setUp: @escaping () async throws -> Void = { try await PubkyService.configureClient() },
@@ -370,6 +379,11 @@ final class NewPubkyLook {
         visit = visits
     }
 
+    /// Whether the page is still on the visit `asked`.
+    func isOn(_ asked: Int?) -> Bool {
+        asked != nil && asked == visit
+    }
+
     /// The profile `read` finds, without reading when the pubky has no record. `read` is told whether the look found
     /// one. A look that fails reads too. Nothing is read for a visit that was left meanwhile.
     func profile(publicKey: String, read: (_ hasRecord: Bool) async -> PubkyProfile?) async -> PubkyProfile? {
@@ -379,7 +393,7 @@ final class NewPubkyLook {
         do {
             if try await answer(publicKey, for: asked) {
                 // The minute the sign-up takes the answer for begins with the answer.
-                if asked == visit, asked != nil {
+                if isOn(asked) {
                     foundNoneAt = now()
                 }
                 return nil
@@ -389,7 +403,7 @@ final class NewPubkyLook {
         } catch {
             Logger.warn("Failed to look up the new pubky's record: \(error)", context: "CreateProfileView")
         }
-        guard asked == visit, asked != nil else { return nil }
+        guard isOn(asked) else { return nil }
         return await read(hasRecord)
     }
 
@@ -414,9 +428,11 @@ final class NewPubkyLook {
     /// discarded, as a sign-up link could still use it.
     private func answer(_ publicKey: String, for asked: Int?) async throws -> Bool {
         try await setUp()
-        guard asked == visit, asked != nil else { throw CancellationError() }
+        guard isOn(asked) else { throw CancellationError() }
+        Self.latestLook += 1
+        let number = Self.latestLook
         defer {
-            if visit == nil {
+            if visit == nil, number == Self.latestLook {
                 discard()
             }
         }
