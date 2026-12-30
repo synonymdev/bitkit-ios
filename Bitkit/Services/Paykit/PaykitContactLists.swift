@@ -243,7 +243,7 @@ actor PaykitContactLists {
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
         var isTheirsAlone: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
         /// Asked right before a list goes out, with the same answer; from then on the address stays theirs.
-        var startSending: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
+        var startSending: @Sendable (_ sendings: [(address: String, contact: String, isBackedUp: Bool)]) async -> [Bool]
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
         /// Whether the last read of the wallet's feed went to its end, so Paykit knows what other devices changed by then.
@@ -347,6 +347,7 @@ actor PaykitContactLists {
     private var isAdding: Bool {
         !added.keys.allSatisfy(unclear.contains)
     }
+
     /// Making a list failed in this run of the pass, so it makes no more: the next contact's would fail the same way.
     private var hasFailedToMake = false
     /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
@@ -1364,12 +1365,12 @@ actor PaykitContactLists {
         for start in stride(from: 0, to: unsent.count, by: size) {
             try attempt.check()
             let cut = Array(unsent[start ..< min(start + size, unsent.count)])
-            try await sendListsInOneCall(to: cut, areAdded: areAdded, wallet, attempt)
+            try await readyAndSendLists(to: cut, areAdded: areAdded, wallet, attempt)
         }
     }
 
-    /// Readies each contact's list, gives all of them to Paykit in one call and keeps what it answered for each.
-    private func sendListsInOneCall(
+    /// Readies each contact's list, then gives them to Paykit, `listsPerCall` in each call.
+    private func readyAndSendLists(
         to contacts: [String], areAdded: Bool, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
         var readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
@@ -1387,17 +1388,33 @@ actor PaykitContactLists {
             }
             readied.removeAll { used.contains($0.list.address) }
         }
-        // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since. Only
-        // once all are ready, and nothing slow comes after it, so no address can go to another contact before the call.
+        for start in stride(from: 0, to: readied.count, by: Self.listsPerCall) {
+            // Looked at between the calls, so a sign-out or a run that saves many waits for one call at most. Those left are
+            // sent by a later pass.
+            if start > 0 {
+                try attempt.check()
+                guard holds.isEmpty else { return }
+            }
+            let part = Array(readied[start ..< min(start + Self.listsPerCall, readied.count)])
+            try await sendListsInOneCall(part, wallet, attempt)
+        }
+    }
+
+    private func sendListsInOneCall(
+        _ readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)],
+        _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
+    ) async throws {
+        // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since. For
+        // all of the call at once and with nothing slow after it, so no address can go to another contact before the call.
+        let isTheirs = await sources.startSending(readied.map { (address: $0.list.address, contact: $0.contact, isBackedUp: $0.list.isBackedUp) })
+        try attempt.check()
         var due: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
-        for (contact, kept, list) in readied {
-            let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
-            try attempt.check()
+        for (sending, isTheirs) in zip(readied, isTheirs) {
             guard isTheirs else {
-                try drop(list, of: contact, because: "another phone reserved its address")
+                try drop(sending.list, of: sending.contact, because: "another phone reserved its address")
                 continue
             }
-            due.append((contact, kept, list))
+            due.append(sending)
         }
         // Removed while the others were readied.
         due = try due.filter {
@@ -1636,7 +1653,7 @@ extension PaykitContactLists.Sources {
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }
         },
         isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1, isBackedUp: $2) },
-        startSending: { await ReceiveAddressReservationStore.shared.startSending($0, to: $1, isBackedUp: $2) },
+        startSending: { await ReceiveAddressReservationStore.shared.startSending($0) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
         wasReadToEnd: { PaykitWalletRequests.shared.wasReadToEnd($0) },
         sendQueued: { PaykitWalletService.sendPasses.ask() },

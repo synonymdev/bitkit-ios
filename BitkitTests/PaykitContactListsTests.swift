@@ -402,6 +402,7 @@ final class PaykitContactListsTests: XCTestCase {
             var duringBackup: (@Sendable () async -> Void)?
             var taken: Set<String> = []
             var sendingsStarted = 0
+            var takenAfterSendingStarts: Set<String>?
             /// How many sendings had started as each invoice was asked for.
             var sendingsAtInvoices: [Int] = []
             /// How often the feed was asked to send.
@@ -480,10 +481,15 @@ final class PaykitContactListsTests: XCTestCase {
                 receivedPaymentHashes: { onRail in self.update { $0.unreadHashes.contains(onRail) ? nil : $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
-                startSending: { address, _, isBackedUp in
-                    self.update {
-                        $0.sendingsStarted += 1
-                        return isBackedUp || !$0.taken.contains(address)
+                startSending: { sendings in
+                    self.update { state in
+                        state.sendingsStarted += sendings.count
+                        let answers = sendings.map { $0.isBackedUp || !state.taken.contains($0.address) }
+                        // Another claim that comes right after this one.
+                        if let taken = state.takenAfterSendingStarts {
+                            state.taken.formUnion(taken)
+                        }
+                        return answers
                     }
                 },
                 backUp: {
@@ -1216,7 +1222,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(Set(published.compactMap(\.address)).count, 40)
         XCTAssertEqual(source.update { $0.backups }, 3, "A backup for each group of 8, 24 and 8")
         let listCalls = await wallet.listCalls
-        XCTAssertEqual(listCalls, [8, 24, 8], "One call for each group")
+        XCTAssertEqual(listCalls, [8, 8, 8, 8, 8], "Eight in each call, so a sign-out waits for one at most")
     }
 
     func testAContactRemovedElsewhereBeforeTheirGroupGetsNoFirstList() async throws {
@@ -2134,7 +2140,7 @@ final class PaykitContactListsTests: XCTestCase {
         var sources = source.sources
         sources.newAddress = { try await store.newAddress(for: $0, isForList: true, isCurrent: $1) }
         sources.isTheirsAlone = { await store.isHeld($0, onlyBy: $1, isBackedUp: $2) }
-        sources.startSending = { await store.startSending($0, to: $1, isBackedUp: $2) }
+        sources.startSending = { await store.startSending($0) }
         return sources
     }
 
@@ -2218,6 +2224,21 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.sendingsStarted }, 2)
         let published = await wallet.published
         XCTAssertEqual(Set(published.map(\.recipient)), [alice.bytes, bob.bytes])
+    }
+
+    func testNoOtherClaimComesBetweenTheAddressesOfOneCall() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        source.update {
+            // Without a backup of the addresses, another phone's claim counts.
+            $0.failsBackup = true
+            $0.takenAfterSendingStarts = ["bcrt1qlist1", "bcrt1qlist2"]
+        }
+
+        await receive(makeLists(), wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.address)), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
     func testAnInvoiceSentBeforeStillNamesTheContactHoweverLongTheNextListCantBeSent() async throws {

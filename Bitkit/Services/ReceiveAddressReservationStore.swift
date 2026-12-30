@@ -593,6 +593,11 @@ actor ReceiveAddressReservationStore {
         return true
     }
 
+    /// `startSending` of many at once, so no join of another phone's records comes between them.
+    func startSending(_ sendings: [(address: String, contact: String, isBackedUp: Bool)]) -> [Bool] {
+        sendings.map { startSending($0.address, to: $0.contact, isBackedUp: $0.isBackedUp) }
+    }
+
     /// The contact who got these addresses, all paid by one transaction, in a list or a request. Nil when none did, and when
     /// more than one did, as two phones on one wallet can give one address to two contacts before their records join.
     func contact(forAddresses addresses: [String]) async -> String? {
