@@ -778,6 +778,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed)
         // What the test wallet loads
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+        XCTAssertEqual(wallet.feeRateSpeeds, [SettingsViewModel.shared.defaultTransactionSpeed])
     }
 
     /// The switch to a hardware wallet ends the load the switch to Savings started, and its review loads none of its own.

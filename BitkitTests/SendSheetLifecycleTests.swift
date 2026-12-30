@@ -729,6 +729,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         rates.open()
         let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
         FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Without a first sync the sync overlay covers Confirm
+        wallet.hasSyncedOnchainSinceStart = true
         // Navigation transitions need a scene-backed window.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         defer { close(sheets, window) }
@@ -762,6 +764,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         rates.open()
         let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
         FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Without a first sync the sync overlay covers Confirm
+        wallet.hasSyncedOnchainSinceStart = true
         // Navigation transitions need a scene-backed window.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         defer {
@@ -772,8 +776,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
         try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
         XCTAssertFalse(flow.isSetupPending)
-        // Without a first sync the sync overlay covers Confirm
-        wallet.hasSyncedOnchainSinceStart = true
 
         wallet.resetSendState(speed: .normal)
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
