@@ -1357,6 +1357,7 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func close(_ end: () async throws -> Void) async {
+        PaykitWalletRequests.shared.endRetries()
         let signingWallet = openSigningWallet.withLock { open in
             defer { open = nil }
             return open
