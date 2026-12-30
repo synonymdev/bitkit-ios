@@ -823,10 +823,14 @@ actor PaykitContactLists {
         let due = try file.load().withdrawing.subtracting(contacts)
             .filter { added[$0] == nil && !removed.contains($0) && canTry($0) }
             .sorted()
-        let failures = await withdrawLists(of: due, wallet)
-        try attempt.check()
-        for contact in due {
-            retries[contact] = failures[contact] == nil ? nil : Retry(after: retries[contact], now: sources.now())
+        // Some in each call, as the other withdrawals, so a sign-out or a deletion goes before the next ones.
+        for start in stride(from: 0, to: due.count, by: Self.withdrawalsPerCall) where holds.isEmpty {
+            let cut = due[start ..< min(start + Self.withdrawalsPerCall, due.count)].filter { added[$0] == nil && !removed.contains($0) }
+            let failures = await withdrawLists(of: cut, wallet)
+            try attempt.check()
+            for contact in cut {
+                retries[contact] = failures[contact] == nil ? nil : Retry(after: retries[contact], now: sources.now())
+            }
         }
     }
 
