@@ -701,6 +701,39 @@ actor OnchainSendAttemptService {
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                using: lightningService, address: address, amountSats: amountSats, satsPerVbyte: satsPerVbyte,
+                utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount, requestId: requestId, orderId: orderId,
+                paymentIdentity: paymentIdentity, followupContext: followupContext, transferContext: transferContext,
+                isSparkFunding: isSparkFunding, approvedMiningFeeSats: approvedMiningFeeSats,
+                reviewedMiningFeeSats: reviewedMiningFeeSats, reapprovedCandidateTxid: reapprovedCandidateTxid,
+                paymentDeadline: paymentDeadline, beforeBroadcastAttempt: beforeBroadcastAttempt,
+                onPreDispatchFailure: onPreDispatchFailure
+            )
+        }
+    }
+
+    private func sendBound(
+        using lightningService: any OnchainSending,
+        address: String,
+        amountSats: UInt64,
+        satsPerVbyte: UInt32,
+        utxosToSpend: [SpendableUtxo]?,
+        isMaxAmount: Bool,
+        requestId: PaykitPaymentRequest.ID?,
+        orderId: String?,
+        paymentIdentity: String?,
+        followupContext: OnchainSendFollowupContext?,
+        transferContext: OnchainSendTransferContext?,
+        isSparkFunding: Bool,
+        approvedMiningFeeSats: UInt64?,
+        reviewedMiningFeeSats: UInt64?,
+        reapprovedCandidateTxid: String?,
+        paymentDeadline: PaykitPreciseInstant?,
+        beforeBroadcastAttempt: () async throws -> Void,
+        onPreDispatchFailure: (Error) async throws -> Void
+    ) async throws -> OnchainSendResult {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         let walletIndex = lightningService.currentWalletIndex
         let dispatchNode = lightningService.onchainDispatchNode

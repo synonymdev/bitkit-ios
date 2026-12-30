@@ -112,6 +112,10 @@ struct SpendingConfirm: View {
     }
 
     private func onConfirm() async throws {
+        try await WalletSessions.shared.carried { try await confirmCarried() }
+    }
+
+    private func confirmCarried() async throws {
         // A funding of this transfer resolved while another screen showed, so it is followed, not sent again.
         if flow.txid != nil {
             navigation.navigate(.settingUp)

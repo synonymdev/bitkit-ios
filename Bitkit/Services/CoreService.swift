@@ -2272,6 +2272,10 @@ class ActivityService {
     }
 
     func boostOnchainTransaction(activityId: String, feeRate: UInt32) async throws -> String {
+        try await WalletSessions.shared.bound { try await boostBoundOnchainTransaction(activityId: activityId, feeRate: feeRate) }
+    }
+
+    private func boostBoundOnchainTransaction(activityId: String, feeRate: UInt32) async throws -> String {
         return try await ServiceQueue.background(.core) {
             // Get the existing activity
             guard let existingActivity = try getActivityById(walletId: WalletScope.default, activityId: activityId) else {

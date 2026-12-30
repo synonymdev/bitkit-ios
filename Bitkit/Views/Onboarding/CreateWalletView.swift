@@ -47,6 +47,7 @@ struct CreateWalletView: View {
                 CustomButton(
                     title: t("onboarding__restore"),
                     variant: .secondary,
+                    isDisabled: isCreatingWallet,
                     destination: MultipleWalletsView()
                 )
                 .accessibilityIdentifier("RestoreWallet")

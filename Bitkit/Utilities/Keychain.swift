@@ -75,6 +75,7 @@ class Keychain {
     }
 
     class func save(key: KeychainEntryType, data: Data) throws {
+        try WalletSession.requireCallerActive()
         #if DEBUG
             try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
         #endif
@@ -133,6 +134,7 @@ class Keychain {
     }
 
     class func update(key: KeychainEntryType, data: Data) throws {
+        try WalletSession.requireCallerActive()
         #if DEBUG
             try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
         #endif
@@ -182,6 +184,7 @@ class Keychain {
     }
 
     class func delete(key: KeychainEntryType) throws {
+        try WalletSession.requireCallerActive()
         #if DEBUG
             try ProfileRemovalTestFault.check("\(key.storageKey):delete")
         #endif
@@ -212,6 +215,7 @@ class Keychain {
 
     /// Inserts or updates a keychain entry in one keychain call each, with no delete in between, so the entry never goes missing.
     class func upsert(key: KeychainEntryType, data: Data) throws {
+        try WalletSession.requireCallerActive()
         #if DEBUG
             try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "write")
         #endif

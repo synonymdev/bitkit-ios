@@ -427,6 +427,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
     }
 
     private func lockedWriteLedger(_ ledger: QuickPayLedger) {
+        // The ledger is the next wallet's once the caller's is wiped.
+        guard !WalletSession.isCallerEnded else { return }
         defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.ledgerDefaultsKey)
     }
 

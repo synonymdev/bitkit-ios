@@ -1130,7 +1130,12 @@ struct SendConfirmationView: View {
         }
     }
 
+    /// Bound to the wallet confirmed with, so nothing it awaits, from its checks to its retries, pays from a later one.
     private func submitPayment(isAutomatic: Bool = false) async throws {
+        try await WalletSessions.shared.carried { try await submitCarriedPayment(isAutomatic: isAutomatic) }
+    }
+
+    private func submitCarriedPayment(isAutomatic: Bool) async throws {
         guard !isSubmittingPayment else { return }
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.

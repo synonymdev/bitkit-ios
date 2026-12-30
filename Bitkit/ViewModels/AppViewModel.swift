@@ -714,7 +714,8 @@ extension AppViewModel {
         accessibilityIdentifier: String? = nil,
         interruptible: Bool = true
     ) {
-        guard !ToastWindowManager.areToastsDisabled() else { return }
+        // A wiped wallet's work has nothing left to tell.
+        guard !ToastWindowManager.areToastsDisabled(), !WalletSession.isCallerEnded else { return }
 
         switch type {
         case .error:
@@ -742,7 +743,7 @@ extension AppViewModel {
     }
 
     func toast(_ error: Error) {
-        if error is CancellationError || error.isHwUserCancellation() {
+        if error is CancellationError || error.isHwUserCancellation() || ((error as? AppError)?.underlyingError ?? error) is WalletSessionEnded {
             return
         }
         guard !showHardwareSendScanError(error) else { return }

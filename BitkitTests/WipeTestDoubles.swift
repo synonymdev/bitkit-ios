@@ -88,6 +88,7 @@ final class RecordingWipeExecutor: WipeStepExecutor {
     /// Throws right after this step has done its work, as a process killed there would leave it.
     var killedAfter: WipeStep?
     private(set) var ranSteps: [WipeStep] = []
+    private(set) var ranAsWipedWallet = false
     private(set) var scopeEntries = 0
     private(set) var remoteCleanupPermissions: [Bool] = []
     private(set) var localScopeEntries = 0
@@ -126,6 +127,7 @@ final class RecordingWipeExecutor: WipeStepExecutor {
         }
 
         ranSteps.append(step)
+        ranAsWipedWallet = ranAsWipedWallet || Bitkit.WalletSession.isCallerEnded
         switch step {
         case .wipeKeychain:
             device.deletions.append("mnemonic")

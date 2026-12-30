@@ -4,12 +4,21 @@ import SwiftUI
 class StartupHandler {
     private init() {}
 
+    /// Waits until nothing of the wiped wallet runs, then opens the session of the wallet that is about to exist. The wipe told
+    /// that work to stop, so it is normally over long before; the caller shows its loading state meanwhile.
+    static func waitForPreviousWallet(sessions: WalletSessions = .shared) async throws {
+        try await sessions.waitUntilOver()
+        sessions.open()
+    }
+
     /// Creates a new mnemonic and saves it to the keychain
     /// - Parameters:
     ///  - bip39Passphrase: optional bip39 passphrase
     ///  - walletIndex: wallet index, defaults to zero for first entry
     ///  - Returns: The generated mnemonic
     static func createNewWallet(bip39Passphrase: String?, walletIndex: Int = 0) async throws -> String {
+        try await waitForPreviousWallet()
+
         let mnemonic = generateEntropyMnemonic(wordCount: .words12)
 
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
@@ -44,6 +53,8 @@ class StartupHandler {
         guard words.count == 12 || words.count == 24 else {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
         }
+
+        try await waitForPreviousWallet()
 
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
 

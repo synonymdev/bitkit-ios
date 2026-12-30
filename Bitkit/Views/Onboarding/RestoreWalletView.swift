@@ -270,6 +270,14 @@ struct RestoreWalletView: View {
     private func restoreWallet() async {
         guard !isRestoringWallet else { return }
         isRestoringWallet = true
+        // Before the restore's flags are set, so an app closed during the wait leaves none behind for another wallet.
+        do {
+            try await StartupHandler.waitForPreviousWallet()
+        } catch {
+            isRestoringWallet = false
+            app.toast(error)
+            return
+        }
         wallet.nodeLifecycleState = .initializing
         wallet.isRestoringWallet = true
 

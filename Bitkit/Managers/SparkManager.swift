@@ -94,7 +94,7 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var sendsRecordedWithoutFee: Set<String> = []
     /// Payments whose activity failed to save, written again at the next refresh.
     @ObservationIgnored private var unsavedPayments: Set<String> = []
-    @ObservationIgnored private var sdk: BreezSdk?
+    @ObservationIgnored var sdk: BreezSdk?
     /// The connected wallet's `SparkSendKey.secret`, derived once at connect.
     @ObservationIgnored private var sendKeySecret: Data?
     /// Whether a wallet sync ended since this run connected, so the SDK's sync error describes this run.
@@ -412,6 +412,10 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     func start(walletIndex: Int) async {
+        try? await WalletSessions.shared.bound { await startBound(walletIndex: walletIndex) }
+    }
+
+    private func startBound(walletIndex: Int) async {
         guard let network = Self.sparkNetwork, !isWiping else { return }
         // A retry reads as connecting until it fails again.
         hasStartFailed = false
@@ -480,6 +484,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private func connect(walletIndex: Int, network: BreezSdkSpark.Network, generation: Int) async throws {
         guard !isWiping else { throw CancellationError() }
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
         guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: walletIndex)) else {
             throw CustomServiceError.mnemonicNotFound
         }
@@ -497,12 +502,13 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         syncedThisRun = false
         let connected = try await builder.build()
-        guard generation == connectGeneration, !isWiping else {
+        guard generation == connectGeneration, !isWiping, !session.isEnded else {
             try? await connected.disconnect()
             throw CancellationError()
         }
         listenerId = await connected.addEventListener(listener: SparkEventListener { [weak self] event in
-            await self?.onSdkEvent(event)
+            // An event the SDK delivers late still belongs to the wallet it was connected for.
+            try? await WalletSessions.shared.within(session) { await self?.onSdkEvent(event) }
         })
         sdk = connected
         sendKeySecret = secret
@@ -762,7 +768,8 @@ final class SparkManager: ChannelFreeLightningRail {
                     return try await Self.sendRetryingLeafSelection(canRetry: {
                         await Self.canRetrySend(recheckBeforeSubmission: recheckBeforeSubmission, beforeSubmission: beforeSubmission)
                     }) {
-                        try await sdk.sendPayment(request: SendPaymentRequest(
+                        try WalletSession.requireCallerActive()
+                        return try await sdk.sendPayment(request: SendPaymentRequest(
                             prepareResponse: prepared,
                             options: Self.bolt11SendOptions,
                             idempotencyKey: idempotencyKey
@@ -858,7 +865,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 retries += 1
                 Logger.info("Retrying a Spark send as Spark could not select its leaves", context: "SparkManager")
                 try? await Task.sleep(for: retryDelay)
-                guard !Task.isCancelled, await canRetry() else { throw error }
+                guard !Task.isCancelled, !WalletSession.isCallerEnded, await canRetry() else { throw error }
             }
         }
     }
@@ -1029,6 +1036,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Accepts the early claim of `offer`, capped at `ceilingSats`, the fee the user approved. The cap stays on the
     /// deposit, so an early claim not offered at this depth is still made once the provider offers it within the cap.
     func claimEarly(_ offer: SparkClaimOffer, ceilingSats: UInt64) async throws -> SparkEarlyClaim {
+        try await WalletSessions.shared.bound { try await claimEarlyBound(offer, ceilingSats: ceilingSats) }
+    }
+
+    private func claimEarlyBound(_ offer: SparkClaimOffer, ceilingSats: UInt64) async throws -> SparkEarlyClaim {
         guard case let .choice(earlyFeeSats, _, _, _) = offer.kind else { return .claimed }
         let request = ClaimDepositRequest(
             txid: offer.txid,
@@ -1050,17 +1061,24 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Moves the whole Spark balance to the on-chain `address`, fees included, for Spending to Savings. Refuses before
     /// sending when the fee is above `maxFeeSats`, the fee the confirm screen showed.
     func withdrawAll(to address: String, maxFeeSats: UInt64) async throws {
+        try await WalletSessions.shared.bound { try await withdrawAllBound(to: address, maxFeeSats: maxFeeSats) }
+    }
+
+    private func withdrawAllBound(to address: String, maxFeeSats: UInt64) async throws {
         do {
             let prepared = try await prepareWithdrawAll(to: address)
             try Self.checkWithdrawalFee(Self.withdrawalFeeSats(prepared), shownFeeSats: maxFeeSats)
             let sdk = try await requireSdk()
             // Preparing suspends, so an exit can start meanwhile.
             let response = try await spends.run {
-                try await sdk.sendPayment(request: SendPaymentRequest(
+                try WalletSession.requireCallerActive()
+                return try await sdk.sendPayment(request: SendPaymentRequest(
                     prepareResponse: prepared,
                     options: .bitcoinAddress(confirmationSpeed: .medium)
                 ))
             }
+            // Sent by a wallet that was wiped meanwhile: the state below is another one's.
+            try WalletSession.requireCallerActive()
             preparedWithdrawal = nil
             if case let .withdraw(txId, _, _) = response.payment.details {
                 sentWithdrawalTxIds.insert(txId)
@@ -1069,7 +1087,9 @@ final class SparkManager: ChannelFreeLightningRail {
             withdrewAllAt = response.payment.status == .failed ? nil : Self.nowSecs()
             try await Self.settleWithdrawal(status: response.payment.status) { try await self.refresh() }
         } catch {
-            withdrawalFailedAt = Self.nowSecs()
+            if !WalletSession.isCallerEnded {
+                withdrawalFailedAt = Self.nowSecs()
+            }
             throw error
         }
     }
@@ -1095,7 +1115,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// The fee `withdrawAll(to:maxFeeSats:)` pays at its speed, which comes out of the balance it moves.
     func withdrawAllFeeSats(to address: String) async throws -> UInt64 {
-        try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
+        try await WalletSessions.shared.bound { try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address)) }
     }
 
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) -> UInt64 {
@@ -1152,6 +1172,7 @@ final class SparkManager: ChannelFreeLightningRail {
             return preparedWithdrawal.response
         }
         let response = try await prepareSend(paymentRequest: address, amountSats: balanceSats, feePolicy: .feesIncluded)
+        try WalletSession.requireCallerActive()
         if case let .bitcoinAddress(_, feeQuote) = response.paymentMethod {
             let quote = SparkWithdrawalQuote(address: address, balanceSats: balanceSats, expiresAt: feeQuote.expiresAt)
             preparedWithdrawal = (quote, response)
@@ -1220,6 +1241,28 @@ final class SparkManager: ChannelFreeLightningRail {
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeSend: () async throws -> Void = {}
     ) async throws -> String {
+        do {
+            return try await WalletSessions.shared.bound {
+                try await withdrawBound(
+                    to: address, amountSats: amountSats, contact: contact, request: request, tags: tags, maxFeeSats: maxFeeSats,
+                    paymentDeadline: paymentDeadline, beforeSend: beforeSend
+                )
+            }
+        } catch let error as WalletSessionEnded {
+            throw SparkWithdrawalNotSent(underlying: error)
+        }
+    }
+
+    private func withdrawBound(
+        to address: String,
+        amountSats: UInt64,
+        contact: String?,
+        request: SparkContactWithdrawal.PaykitRequest?,
+        tags: [String],
+        maxFeeSats: UInt64?,
+        paymentDeadline: PaykitPreciseInstant?,
+        beforeSend: () async throws -> Void
+    ) async throws -> String {
         // Everything before the journal is written sends nothing, so a refusal here says so to the caller.
         let sdk: BreezSdk
         let prepared: PrepareSendPaymentResponse
@@ -1276,7 +1319,8 @@ final class SparkManager: ChannelFreeLightningRail {
         let response = try await Self.sendJournaledWithdrawal(
             spends: spends,
             send: {
-                try await sdk.sendPayment(request: SendPaymentRequest(
+                try WalletSession.requireCallerActive()
+                return try await sdk.sendPayment(request: SendPaymentRequest(
                     prepareResponse: prepared,
                     options: .bitcoinAddress(confirmationSpeed: .medium),
                     idempotencyKey: idempotencyKey
@@ -1287,7 +1331,7 @@ final class SparkManager: ChannelFreeLightningRail {
             },
             settleLater: {
                 let failedAt = UInt64(Date().timeIntervalSince1970)
-                Task {
+                WalletSessions.shared.launch { @MainActor in
                     await Self.settleAfterFailedWithdrawal(
                         failedAt: failedAt,
                         syncWallet: {
@@ -1615,6 +1659,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 .flatMap { try? JSONDecoder().decode(SparkContactWithdrawal.self, from: $0) }
         }
         set {
+            guard !WalletSession.isCallerEnded else { return }
             if let newValue, let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: pendingContactWithdrawalKey)
             } else {
@@ -1626,7 +1671,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Withdrawals paid to contacts, which stay sent payments rather than transfers to Savings.
     nonisolated static var contactWithdrawalTxIds: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: contactWithdrawalTxIdsKey) ?? []) }
-        set { UserDefaults.standard.set(Array(newValue), forKey: contactWithdrawalTxIdsKey) }
+        set {
+            guard !WalletSession.isCallerEnded else { return }
+            UserDefaults.standard.set(Array(newValue), forKey: contactWithdrawalTxIdsKey)
+        }
     }
 
     /// What a unilateral exit needs if the Spark operators stop cooperating; it can reach several MB.
@@ -1760,6 +1808,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// counts as failed, so a deposit is found even when Orchestra's order was never saved on it. Another send for the
     /// sheet opening `sendID` is refused, unless the first one surely paid nothing (see `UsdtSendAttempts`).
     func sendCrossChain(_ quote: SparkCrossChainQuote, sendID: UUID? = nil) async throws -> BreezSdkSpark.Payment {
+        try await WalletSessions.shared.bound { try await sendCrossChainBound(quote, sendID: sendID) }
+    }
+
+    private func sendCrossChainBound(_ quote: SparkCrossChainQuote, sendID: UUID?) async throws -> BreezSdkSpark.Payment {
         guard !isExiting, !isWiping else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
         // A wipe while this send runs moves on to another wallet: its journal, guard and activity are left alone, and
         // the send ends as cancelled.
@@ -1815,7 +1867,8 @@ final class SparkManager: ChannelFreeLightningRail {
         let payment = try await Self.sendLookingUpOnFailure(
             send: {
                 try await self.spends.run {
-                    try await sdk.sendPayment(request: SendPaymentRequest(
+                    try WalletSession.requireCallerActive()
+                    return try await sdk.sendPayment(request: SendPaymentRequest(
                         prepareResponse: quote.prepared, options: nil, idempotencyKey: attempt.paymentId
                     ))
                 }.payment
@@ -1828,7 +1881,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 mayHaveSent = false
             },
             settleLater: {
-                Task {
+                WalletSessions.shared.launch { @MainActor in
                     guard isCurrent() else { return }
                     let synced = await (try? self.requireSdk().syncWallet(request: SyncWalletRequest())) != nil
                     guard synced, isCurrent() else { return }
@@ -2073,6 +2126,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Writes `value` to `url`, or removes the file when it is nil.
     private nonisolated static func writeCrossChainState(_ value: (some Encodable)?, to url: URL) throws {
+        try WalletSession.requireCallerActive()
         guard let value else { return try removeIfPresent(url) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
@@ -2130,28 +2184,32 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private nonisolated func requireSdk() async throws -> BreezSdk {
-        guard let sdk = await sdk else {
+        let connected = await sdk
+        // Checked after the read, so a wiped wallet's work never gets the SDK of the wallet connected next.
+        try WalletSession.requireCallerActive()
+        guard let connected else {
             throw AppError(message: "wallet__payment_failed_description", debugMessage: "Spark wallet is not connected")
         }
-        return sdk
+        return connected
     }
 
     /// Reads the Spark balance and deposits again, for pull to refresh.
     /// Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
     /// minute-long background sync; Spark's own deposit state replaces it once listed.
     func onDepositBroadcast(txid: String, amountSats: UInt64, walletId: String? = nil) {
+        guard !WalletSession.isCallerEnded else { return }
         broadcastDeposits[txid] = amountSats
         SparkSentDeposits().record(txid: txid, amountSats: amountSats, walletId: walletId)
         applyBroadcastDeposits()
         onStateChanged?()
-        Task {
+        WalletSessions.shared.launch { @MainActor in
             do {
-                _ = try await requireSdk().syncWallet(request: SyncWalletRequest())
-                syncedThisRun = true
+                _ = try await self.requireSdk().syncWallet(request: SyncWalletRequest())
+                self.syncedThisRun = true
             } catch {
                 Logger.warn("Failed to sync Spark after deposit \(txid): \(error)", context: "SparkManager")
             }
-            await refreshState()
+            await self.refreshState()
         }
     }
 
@@ -2284,7 +2342,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Looks the payouts up on chain off the refresh, so a slow Electrum server never holds a send that waits for it.
     private static func confirmMinedContactPayouts(_ payouts: [ContactPayout]) {
         guard !payouts.isEmpty else { return }
-        Task {
+        WalletSessions.shared.launch { @MainActor in
             await confirmMinedPayouts(
                 payouts,
                 needsConfirmation: { txId in

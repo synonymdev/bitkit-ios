@@ -162,6 +162,11 @@ struct HwSendSignView: View {
     }
 
     private func startSigning() {
+        // The send belongs to the wallet it was started in, so a wipe leaves nothing of it to record.
+        WalletSession.$ofCaller.withValue(WalletSessions.shared.current) { startCarriedSigning() }
+    }
+
+    private func startCarriedSigning() {
         guard signingTask == nil else { return }
         signingTask = Task { @MainActor in
             let paymentActivity = PaykitPaymentActivity.shared.begin()

@@ -636,7 +636,9 @@ class LightningService: NodeLifecycleService {
             resetOnchainSyncs()
         }
 
-        guard let startedLoop = listenForEvents(for: node) else {
+        // Whatever handles an event, also later, belongs to the wallet this node runs for.
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
+        guard let startedLoop = WalletSession.$ofCaller.withValue(session, operation: { listenForEvents(for: node) }) else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
@@ -1570,6 +1572,25 @@ class LightningService: NodeLifecycleService {
         expectedNode: AnyObject? = nil,
         beforeSubmission: @escaping () throws -> Void = {}
     ) async throws -> OnchainSendResult {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                address: address, sats: sats, satsPerVbyte: satsPerVbyte, utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
+                expectedWalletIndex: expectedWalletIndex, expectedNode: expectedNode, beforeSubmission: beforeSubmission
+            )
+        }
+    }
+
+    private func sendBound(
+        address: String,
+        sats: UInt64,
+        satsPerVbyte: UInt32,
+        utxosToSpend: [SpendableUtxo]?,
+        isMaxAmount: Bool,
+        expectedWalletIndex: Int?,
+        expectedNode: AnyObject?,
+        beforeSubmission: @escaping () throws -> Void
+    ) async throws -> OnchainSendResult {
+        try WalletSession.requireCallerActive()
         guard let node else {
             throw NodeError.NotRunning(message: "Node not set up")
         }
@@ -1612,6 +1633,25 @@ class LightningService: NodeLifecycleService {
         params: RouteParametersConfig? = nil,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
         beforeSubmission: @escaping () throws -> Void = {}
+    ) async throws -> PaymentHash {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                bolt11: bolt11, sats: sats, params: params, recheckBeforeSubmission: recheckBeforeSubmission,
+                beforeSubmission: {
+                    // The last check before either rail sends, and before anything of the attempt is recorded.
+                    try WalletSession.requireCallerActive()
+                    try beforeSubmission()
+                }
+            )
+        }
+    }
+
+    private func sendBound(
+        bolt11: String,
+        sats: UInt64?,
+        params: RouteParametersConfig?,
+        recheckBeforeSubmission: @escaping () async throws -> Void,
+        beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1863,7 +1903,7 @@ class LightningService: NodeLifecycleService {
     /// A retry of a kept hash moves it to the newest end, so a trim working from a listing read before the retry
     /// drops older hashes first.
     private func recordAttempt(paymentHash: String?, expiresAt: Int?, key: String) {
-        guard let paymentHash = paymentHash?.lowercased() else { return }
+        guard !WalletSession.isCallerEnded, let paymentHash = paymentHash?.lowercased() else { return }
         eventCallbackLock.withLock {
             var hashes = railAttemptsStore.stringArray(forKey: key) ?? []
             hashes.removeAll { $0 == paymentHash }
@@ -1984,6 +2024,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.railAttemptsKey))
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
+            pendingChannelFreeRailEvents = []
         }
         railInvoicesLock.withLock { railInvoices.removeAll() }
     }
@@ -2248,6 +2289,7 @@ class LightningService: NodeLifecycleService {
     /// which a later failure of its call leaves as it is. That time is past the clock margin after any failed attempt
     /// Spark dated for the hash so far, so that failure reads as an earlier attempt's, also after a relaunch.
     private func markRailSendUncertain(paymentHash: String, since mark: AttemptMark) {
+        guard !WalletSession.isCallerEnded else { return }
         let hash = paymentHash.lowercased()
         let now = Int64(max(0, now().timeIntervalSince1970))
         eventCallbackLock.withLock {
@@ -3091,6 +3133,7 @@ extension LightningService {
     /// Spark runs before the node starts, so its events wait until the node's event callback is set rather than being lost.
     /// `paymentCreatedAt` is when Spark created the payment the event is about, in seconds since 1970.
     func emitChannelFreeRailEvent(_ event: Event, paymentCreatedAt: UInt64? = nil) {
+        guard !WalletSession.isCallerEnded else { return }
         switch event {
         case let .paymentFailed(_, paymentHash?, _):
             // An attempt before the send Spark hasn't settled yet ended: that send may still pay, so nothing changes.
@@ -3123,6 +3166,7 @@ extension LightningService {
 
     /// Passes `event` to the app without settling any hold, as for a send whose hold already ended.
     private func deliverChannelFreeRailEvent(_ event: Event) {
+        guard !WalletSession.isCallerEnded else { return }
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
                 pendingChannelFreeRailEvents.append(event)

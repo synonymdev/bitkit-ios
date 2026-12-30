@@ -175,6 +175,7 @@ struct SparkSentDeposits {
     }
 
     private func save(_ deposits: [String: SparkSentDeposit]) {
+        guard !WalletSession.isCallerEnded else { return }
         guard !deposits.isEmpty else { return clear() }
         guard let data = try? JSONEncoder().encode(deposits) else { return }
         defaults.set(data, forKey: Self.key)
@@ -623,7 +624,7 @@ final class SparkTransferFlow {
         let attempts = max(pollAttempts, 1)
         // Not awaited: the SDK call ignores cancellation and can take a while. Tried again while another claim of the
         // deposit, such as Spark's own sync, leaves the cap in place.
-        Task { [weak self] in
+        WalletSessions.shared.launch { @MainActor [weak self] in
             for attempt in 1 ... attempts {
                 if await operations.releaseEarlyClaim(offer) {
                     if self?.claimedOffers[txid] == offer {
@@ -648,7 +649,7 @@ final class SparkTransferFlow {
 
     private func watch(txid: String) {
         watchTasks[txid]?.cancel()
-        watchTasks[txid] = Task { [weak self] in
+        watchTasks[txid] = WalletSessions.shared.launch { @MainActor [weak self] in
             await self?.pollDeposit(txid: txid)
             self?.watchTasks[txid] = nil
         }
