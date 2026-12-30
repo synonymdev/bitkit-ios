@@ -704,6 +704,11 @@ struct SendConfirmationView: View {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
+                // A hardware wallet pays without a rate here, so leaving it for Savings can find none. The source stays
+                // on-chain, so nothing else loads one.
+                if asksForFeeRate, !wallet.feeRateLoadFailed {
+                    Task { await wallet.loadMissingFeeRate() }
+                }
             }
             .alert(
                 t("security__bio_error_title"),

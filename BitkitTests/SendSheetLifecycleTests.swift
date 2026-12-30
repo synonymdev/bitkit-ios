@@ -713,6 +713,35 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
     }
 
+    /// A hardware wallet pays without the sheet's rate, and Savings is on-chain like it, so no change of source loads one.
+    func testLeavingAHardwareWalletForSavingsOnConfirmAsksForTheMissingFeeRate() async throws {
+        let rates = Gate()
+        rates.open()
+        let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer { close(sheets, window) }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+        let hwSend = try XCTUnwrap(flow.hwSend)
+
+        wallet.resetSendState(speed: .normal)
+        hwSend.selectWallet(HwWalletId.derive(xpubs: ["nativeSegwit": "zpubSend"]), initialAvailableSats: 49000)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm]
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte, "The hardware wallet's Confirm loads no rate of its own")
+
+        hwSend.selectWallet(nil)
+
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+    }
+
     func testAFeeRateThatEndsAfterAnotherSpeedWasPickedIsDropped() async throws {
         let rates = Gate()
         let wallet = makeWallet { _ in
