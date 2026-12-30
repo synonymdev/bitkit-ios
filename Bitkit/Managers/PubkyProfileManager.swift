@@ -468,8 +468,9 @@ class PubkyProfileManager: ObservableObject {
             else { return }
             let nextDelay: Duration
             if sessionRestorationDeferred, deferredRetries < 8 {
+                // What defers a restore is often gone within a second, so the first retry comes soon.
+                nextDelay = min(retryDelay, .seconds(deferredRetries == 0 ? 1 : 5))
                 deferredRetries += 1
-                nextDelay = min(retryDelay, .seconds(5))
             } else {
                 nextDelay = delay
                 delay = min(delay * 2, maximumDelay)

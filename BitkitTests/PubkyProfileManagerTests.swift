@@ -2218,8 +2218,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
             )
 
-            let expected = Array(repeating: 5.0, count: 8) + [10, 20, 40]
-            XCTAssertEqual(delays, expected.map { .seconds($0 * multiplier) })
+            let expected: [Double] = [1] + Array(repeating: 5.0, count: 7) + [10, 20, 40]
+            XCTAssertEqual(delays, expected.map { Duration.seconds($0) * multiplier })
             XCTAssertEqual(manager.publicKey, "existing-identity")
             XCTAssertFalse(manager.sessionRestorationFailed)
         }
@@ -2242,7 +2242,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
             }
         )
-        XCTAssertEqual(delays, [.seconds(5), .seconds(10)])
+        XCTAssertEqual(delays, [.seconds(1), .seconds(10)])
         XCTAssertEqual(manager.publicKey, "existing-identity")
     }
 
