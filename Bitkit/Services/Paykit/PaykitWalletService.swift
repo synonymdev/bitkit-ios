@@ -722,8 +722,6 @@ final class PaykitWalletService: Sendable {
     /// The identity's reminders, its Allowances' notifications and the allowance state kept in memory go with it; the requests
     /// screens, the header's count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState(keepsPause: Bool = false) async {
-        await forgetReminders()
-        await PaykitAllowanceNotifier.removeAll().value
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         if !keepsPause {
@@ -733,6 +731,9 @@ final class PaykitWalletService: Sendable {
         await PaykitPushRegistration.shared.forgetRegistration()
         leavesLostAccount.withLock { $0 = false }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        // Last, as iOS can answer once the next wallet is open, whose state stays.
+        await forgetReminders()
+        await PaykitAllowanceNotifier.removeAll().value
     }
 
     /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed

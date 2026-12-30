@@ -130,6 +130,38 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(shown, ["first", "second", "the next identity's"])
     }
 
+    /// Asks again as each toast is gone, as the app's scene does.
+    @MainActor
+    func testTheNextMessageWaitsForTheUnlockOnceTheOneBeforeItIsGone() async {
+        await hideToasts()
+        addTeardownBlock { await self.hideToasts() }
+        let toasts = ToastWindowManager.shared
+        let messages = ["first", "second", "third"].map { Bitkit.Toast(type: .success, title: $0, autoHide: false, interruptible: false) }
+        var message = PaykitAllowanceMessage()
+        for toast in messages {
+            message.wait { toasts.showToast(toast) }
+        }
+        var (isUnlocked, gone) = (true, 0)
+        let scene = toasts.becameFree.sink {
+            gone += 1
+            message.show(if: isUnlocked)
+        }
+        defer { scene.cancel() }
+
+        message.show(if: isUnlocked)
+        XCTAssertEqual(toasts.currentToast, messages[0])
+        isUnlocked = false
+        toasts.hideToast()
+        await eventually("the first one is gone") { gone == 1 }
+        XCTAssertNil(toasts.currentToast)
+
+        isUnlocked = true
+        message.show(if: isUnlocked)
+        XCTAssertEqual(toasts.currentToast, messages[1])
+        toasts.hideToast()
+        await eventually("the third one follows by itself") { toasts.currentToast == messages[2] }
+    }
+
     @MainActor
     func testTheNotificationsOfAnAllowanceGoWithTheIdentityTheyAreFor() async {
         let center = useNoticeCenter()
@@ -223,6 +255,30 @@ final class ForegroundNotificationTests: XCTestCase {
         await PaykitWalletService.shared.shutdown(identityLeaves: true)
 
         XCTAssertEqual(center.shown, ["spark-exit-1"])
+    }
+
+    @MainActor
+    func testTheStateOfAnIdentityGoesBeforeIOSAnswersAndThatOfTheNextOneStays() async throws {
+        try isolatePaykitStorage()
+        let center = useNoticeCenter()
+        await postNotice()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        center.answers = answers
+        let pause = PaykitWalletPause.shared
+        addTeardownBlock { pause.set(false) }
+        pause.set(true)
+
+        let closing = Task { await PaykitWalletService.shared.shutdown(identityLeaves: true) }
+        await eventually("the pause goes") { !pause.stands }
+        // The next identity's.
+        pause.set(true)
+        XCTAssertEqual(center.shown.count, 1)
+
+        answer.finish()
+        await closing.value
+        XCTAssertTrue(pause.stands)
+        XCTAssertEqual(center.shown, [])
     }
 
     /// An opening closes the wallet of a pubky that isn't signed in any more.
