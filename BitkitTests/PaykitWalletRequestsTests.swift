@@ -9635,6 +9635,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer), copy(5, holding: credited),
             ], [(7, credited), (5, nil), (6, other)]),
             ("Its receipt's payments can't be read", [unreadable], [(7, nil)]),
+            ("A later one claims the replacement too", [
+                copy(7, holding: other, isPaid: true), copy(6, holding: other, isPaid: true), copy(5, holding: credited),
+            ], [(7, other), (6, nil), (5, credited)]),
         ]
         // Here the request with hash 6 holds `other` besides.
         let casesOfTwo: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
@@ -9644,6 +9647,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("Two copies of a request, one paid with what another holds", [
                 copy(7, holding: other, isPaid: true), copy(7, holding: third),
             ], [(7, credited), (6, other)]),
+            ("A receipt gives the other holder another", [
+                copy(6, holding: third, receiptFor: third.transfer), copy(7, holding: other, isPaid: true), copy(5, holding: credited),
+            ], [(7, other), (6, third), (5, credited)]),
+            ("Two want the same one", [
+                copy(7, holding: third, isPaid: true), copy(6, holding: third, isPaid: true),
+            ], [(7, credited), (6, third)]),
             ("Two would swap", [
                 copy(7, holding: other, isPaid: true), copy(6, holding: credited, isPaid: true),
             ], [(7, credited), (6, other)]),
