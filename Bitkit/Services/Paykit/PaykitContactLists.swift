@@ -415,11 +415,14 @@ actor PaykitContactLists {
         }
     }
 
-    /// The user saves a contact in `wallet`: their list is made and backed up beside the save, and goes out once that ended.
-    func contactSaving(_ publicKey: String, in wallet: PaykitContactsWallet) {
+    /// A contact is being saved in `wallet`: their list is made and backed up beside the save, and goes out once that ended.
+    /// One saved `byHand`, not with many others, goes ahead of them.
+    func contactSaving(_ publicKey: String, in wallet: PaykitContactsWallet, byHand: Bool = false) {
         guard isOpen(wallet) else { return }
         added[Self.key(publicKey)] = false
-        addedByHand.insert(Self.key(publicKey))
+        if byHand {
+            addedByHand.insert(Self.key(publicKey))
+        }
         startPass()
     }
 

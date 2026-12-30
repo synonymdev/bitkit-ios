@@ -114,7 +114,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
-            await lists.contactSaving(publicKey, in: wallet)
+            await lists.contactSaving(publicKey, in: wallet, byHand: true)
             do {
                 let list = isNew ? nil : try await Self.listBeforeChange(wallet)
                 let isBlocked = list?.deny.contains(peer) == true

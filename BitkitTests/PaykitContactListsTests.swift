@@ -1219,7 +1219,14 @@ final class PaykitContactListsTests: XCTestCase {
         let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
-        await saveMany(imported, in: wallet, into: lists)
+        // Saved as an import saves them, all in one call.
+        await receive(lists, wallet)
+        let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: imported.map(\.bytes))
+        let publicKeys = imported.map(\.publicKey)
+        let failures = await contacts.saveContacts(publicKeys: publicKeys, new: Set(publicKeys)) { true }
+        XCTAssertTrue(failures.isEmpty)
+        await lists.endSavingMany(hold)
         await fulfillment(of: [isPublishing], timeout: 5)
 
         try await contacts.saveContact(publicKey: byHand.publicKey)
