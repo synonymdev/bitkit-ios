@@ -739,12 +739,12 @@ final class PaykitWalletService: Sendable {
     /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
     /// read schedules them again.
     private static func forgetReminders() async {
-        await PaykitSubscriptionReminders.removeAll()
-        await PaykitPushWake.clearDelivered()
         await MainActor.run {
             PaykitSubscriptionReminders.Tap.shared.due = nil
             PaykitPushTap.Pending.shared.tap = nil
         }
+        await PaykitSubscriptionReminders.removeAll()
+        await PaykitPushWake.clearDelivered()
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
