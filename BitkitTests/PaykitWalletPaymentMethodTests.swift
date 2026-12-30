@@ -1398,6 +1398,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .pending, "In doubt, never failed: the outcome is read once the wallet opens again")
         XCTAssertEqual(rails.lightningSends.count, 1)
+        XCTAssertEqual(rails.nodeLookups, 0, "The close isn't held for the wait, which begins with a look")
     }
 
     func testLightningPaymentIsJournaledBeforeItIsSubmitted() async throws {
@@ -1883,13 +1884,18 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let ends = PassthroughSubject<String, Never>()
         let news = PaykitPaymentNewsWait(ends.eraseToAnyPublisher(), paymentHash: preimageHash)
         let queue = OneQueue()
-        let pause = Task(executorPreference: queue) { try await news.next(orAfter: Self.day) }
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let pause = Task(executorPreference: queue) {
+            defer { isOver.withLock { $0 = true } }
+            try await news.next(orAfter: Self.day)
+        }
         // A pause that one of the two doesn't end is ended by the other.
         defer {
             pause.cancel()
             ends.send(preimageHash)
         }
         queue.untilItWaits()
+        XCTAssertFalse(isOver.withLock { $0 }, "It pauses until something ends it")
 
         interrupt(ends, pause)
         return await withDeadline(.seconds(60)) { await pause.result }
