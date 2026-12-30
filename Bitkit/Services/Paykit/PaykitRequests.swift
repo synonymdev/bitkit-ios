@@ -66,16 +66,27 @@ enum PaykitInvoiceHashes {
         return cache
     }()
 
+    private static let lock = NSLock()
+    /// A parse that began before a removal keeps nothing.
+    private nonisolated(unsafe) static var removals = 0
+
     static func removeAll() {
-        parsed.removeAllObjects()
+        lock.withLock {
+            removals += 1
+            parsed.removeAllObjects()
+        }
     }
 
     static func hash(of invoice: String) -> String? {
         if let hash = parsed.object(forKey: invoice as NSString) {
             return hash.length == 0 ? nil : hash as String
         }
+        let before = lock.withLock { removals }
         let hash = (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
-        parsed.setObject((hash ?? "") as NSString, forKey: invoice as NSString)
+        lock.withLock {
+            guard removals == before else { return }
+            parsed.setObject((hash ?? "") as NSString, forKey: invoice as NSString)
+        }
         return hash
     }
 }

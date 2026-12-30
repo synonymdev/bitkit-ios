@@ -202,6 +202,8 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 
     private static let lock = NSLock()
     private nonisolated(unsafe) static var kept: [URL: (stamp: Stamp, requests: [PaykitSentRequest])] = [:]
+    /// A load that began before a removal keeps nothing.
+    private nonisolated(unsafe) static var removals = 0
 
     let url: URL
     var decode: @Sendable (Data) throws -> [PaykitSentRequest] = { try JSONDecoder().decode([PaykitSentRequest].self, from: $0) }
@@ -212,7 +214,10 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 
     /// Drops what was decoded of every file, as for a store that was removed.
     static func removeKept() {
-        lock.withLock { kept = [:] }
+        lock.withLock {
+            removals += 1
+            kept = [:]
+        }
     }
 
     func load() throws -> [PaykitSentRequest] {
@@ -221,11 +226,17 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
         if let stamp, let kept = Self.lock.withLock({ Self.kept[url] }), kept.stamp == stamp {
             return kept.requests
         }
-        Self.lock.withLock { Self.kept[url] = nil }
+        let removals = Self.lock.withLock {
+            Self.kept[url] = nil
+            return Self.removals
+        }
         do {
             let requests = try decode(Data(contentsOf: url))
             if let stamp {
-                Self.lock.withLock { Self.kept[url] = (stamp, requests) }
+                Self.lock.withLock {
+                    guard Self.removals == removals else { return }
+                    Self.kept[url] = (stamp, requests)
+                }
             }
             return requests
         } catch CocoaError.fileReadNoSuchFile {
