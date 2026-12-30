@@ -120,6 +120,28 @@ struct SendEnterManuallyView: View {
         feeRate == nil && selectedSpeed == defaultSpeed
     }
 
+    /// Continue's own look-up of the default rate. One that fails while the Continue still runs is loaded again behind it,
+    /// which marks a rate that cannot be read, as a hardware wallet's Confirm asks for none itself.
+    @MainActor
+    static func loadContinueFeeRate(
+        _ wallet: WalletViewModel, speed: TransactionSpeed, isCurrentContinue: () -> Bool, loadAgain: () -> Void
+    ) async {
+        do {
+            try await wallet.setFeeRate(speed: speed) {
+                isCurrentContinue() || abandonedLookupFillsRate(
+                    feeRate: wallet.selectedFeeRateSatsPerVByte,
+                    selectedSpeed: wallet.selectedSpeed,
+                    defaultSpeed: speed
+                )
+            }
+        } catch {
+            Logger.error("Failed to set default fee rate: \(error)")
+            if isCurrentContinue() {
+                loadAgain()
+            }
+        }
+    }
+
     /// Loads a rate a Continue cleared and left missing: its abandoned lookup failed, or it did not wait for one.
     private func reloadClearedFeeRate(isSameSend: @escaping () -> Bool) {
         Task { await wallet.loadMissingFeeRate(isCurrentSend: isSameSend) }
@@ -183,6 +205,8 @@ struct SendEnterManuallyView: View {
         wallet.resetSendState(speed: defaultSpeed)
         // The next reset of the send or pick of a speed ends this choice, and with it the reloads of this Continue
         let choice = wallet.beginFeeRateChoice(defaultSpeed)
+        // The default is not the payer's pick, so there is nothing to take back
+        wallet.keepFeeRateChoice(choice, speed: defaultSpeed)
         let isSameSend = {
             sheets.activeSheetConfiguration?.presentationID == presentationID && wallet.isCurrentFeeRateChoice(choice, speed: defaultSpeed)
         }
@@ -191,16 +215,8 @@ struct SendEnterManuallyView: View {
             if ScannedPaymentRequest.isPaidByLightningOnly(uri) {
                 reloadClearedFeeRate(isSameSend: isSameSend)
             } else {
-                do {
-                    try await wallet.setFeeRate(speed: defaultSpeed) {
-                        isCurrentContinue() || Self.abandonedLookupFillsRate(
-                            feeRate: wallet.selectedFeeRateSatsPerVByte,
-                            selectedSpeed: wallet.selectedSpeed,
-                            defaultSpeed: defaultSpeed
-                        )
-                    }
-                } catch {
-                    Logger.error("Failed to set default fee rate: \(error)")
+                await Self.loadContinueFeeRate(wallet, speed: defaultSpeed, isCurrentContinue: isCurrentContinue) {
+                    reloadClearedFeeRate(isSameSend: isSameSend)
                 }
             }
 
