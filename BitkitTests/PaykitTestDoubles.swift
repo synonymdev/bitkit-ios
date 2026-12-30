@@ -497,6 +497,19 @@ extension AllowanceView {
     }
 }
 
+extension PaykitPushContext {
+    /// One whose alerts all have the same text.
+    init(
+        identity: String, appId: Data, includesUsdt: Bool, names: [String: String], title: String, body: String, isLinkedFromRing: Bool = false
+    ) {
+        let text = Text(title: title, body: body)
+        self.init(
+            identity: identity, appId: appId, includesUsdt: includesUsdt, names: names, request: text, subscription: text, allowance: text,
+            isLinkedFromRing: isLinkedFromRing
+        )
+    }
+}
+
 /// The payer and the payee of Paykit's USDT proof fixtures.
 enum PaykitTestIdentity {
     static let payerId = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"

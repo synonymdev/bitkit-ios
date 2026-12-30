@@ -2295,7 +2295,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAnAskFromTheAlloweeOpensItsReviewOnceAndAnOfferNever() async throws {
+        var blocked = try view(5, status: .proposed, proposedHere: false)
+        blocked.blocked = true
         try await wallet.set(views: [
+            blocked,
             view(1, role: .allowee, status: .proposed, proposedHere: false),
             view(2, status: .proposed, proposedHere: true),
             view(3, status: .accepted, proposedHere: false),
@@ -2760,6 +2763,43 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await relaunched.afterReceive(wallet)
 
         XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
+    }
+
+    /// The contact can have been blocked since.
+    func testAnAskListedOnlyBeforeDoesNotOpenByItself() async throws {
+        try await wallet.set(views: [view(4, status: .proposed, proposedHere: false)])
+        let host = host()
+        let listed = try await host.allowances()
+        XCTAssertEqual(listed.map(\.record), [Data([4])])
+
+        await wallet.leaveOut([Data([4])])
+        let hidden = try await host.proposalForPresentation()
+        XCTAssertNil(hidden)
+
+        await wallet.leaveOut([])
+        let proposal = try await host.proposalForPresentation()
+        XCTAssertEqual(proposal?.record, Data([4]))
+    }
+
+    func testATappedAlertGetsTheAllowancesListedNowAndNoneOfAnEarlierList() async throws {
+        try await wallet.set(views: [offer()])
+        let host = host()
+        var now = try await host.allowancesNow()
+        XCTAssertEqual(now.entries.map(\.record), [Data([1])])
+        XCTAssertTrue(now.isWhole)
+
+        await wallet.leaveOut([Data([1])])
+        now = try await host.allowancesNow()
+        XCTAssertTrue(now.entries.isEmpty)
+        XCTAssertFalse(now.isWhole)
+        let shown = try await host.shownAllowancesAndPause().list
+        XCTAssertEqual(shown.entries.map(\.record), [Data([1])], "The screens keep it")
+
+        await wallet.leaveOut([])
+        await wallet.set(isComplete: false)
+        now = try await host.allowancesNow()
+        XCTAssertEqual(now.entries.map(\.record), [Data([1])])
+        XCTAssertFalse(now.isWhole)
     }
 
     func testAListThatIsntCompleteAcceptsNoOfferAndForgetsNone() async throws {
@@ -3476,7 +3516,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             amountLimit: PaykitBitcoin.amount(sats: 50000), paymentCountLimit: nil, period: .anchored(
                 every: 1,
                 unit: "day",
-                anchor: PaykitWalletAllowances.monthAnchor
+                anchor: AllowanceTerms.bitkitMonthAnchor
             )
         )]
         var otherMonths = own

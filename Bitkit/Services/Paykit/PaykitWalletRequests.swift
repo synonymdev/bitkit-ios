@@ -695,7 +695,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         })
-        await partRead(.oneTime, PaykitShownList(entries: addingPaidEndpoints(listed(oneTime, hiding: isHidden)), refusal: list.refusal))
+        await partRead(.oneTime, PaykitShownList(
+            entries: addingPaidEndpoints(listed(oneTime, hiding: isHidden)), refusal: list.refusal, isWhole: list.isWhole
+        ))
         let subscriptions = try await recurring
         let all = try await listed(shownPeriods(of: subscriptions, wallet) + oneTime, hiding: isHidden)
         // With a subscription the periods have just read them.
@@ -794,8 +796,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
-        reads.expire()
+        forgetLists()
         return try await incomingRequests()
+    }
+
+    func forgetLists() {
+        reads.expire()
     }
 
     func listedRequests() async throws -> Set<RequestId>? {
@@ -931,6 +937,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func shownIncomingSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         try await paidSubscriptions(openWallet()).list
+    }
+
+    /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
+    func incomingSubscriptionsNow() async throws -> PaykitShownList<PaykitSubscription> {
+        let wallet = try await openWallet()
+        let askedAt = reads.changes
+        let list = try await wallet.recurringRequests()
+        let blocked = try await wallet.blockedCounterparties()
+        let ended = lock.withLock { shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt) }
+        let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) && !ended.contains($0.id) }.compactMap { request in
+            (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
+        }
+        return PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole)
     }
 
     private func paidSubscriptions(
