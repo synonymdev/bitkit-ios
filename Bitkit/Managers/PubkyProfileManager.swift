@@ -2318,8 +2318,8 @@ class PubkyProfileManager: ObservableObject {
         setProfileSetupPending(false)
         hasUnrestoredSession = false
         clearAuthenticatedState()
-        // The wallet, which takes them away too, may still be closing.
-        await PaykitAllowanceNotifier.removeAll().value
+        // The wallet, which takes them away too, may still be closing. Where iOS answers later than this, they go then.
+        _ = await withDeadline(.seconds(3)) { await PaykitAllowanceNotifier.removeAll().value }
     }
 
     // MARK: - Cached Profile Metadata

@@ -106,9 +106,22 @@ final class ForegroundNotificationTests: XCTestCase {
         _ = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
             message.tell(if: true, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
         }
-        message.show(if: true) {}
-        message.show(if: true) {}
-        XCTAssertEqual(shown, ["first", "second"], "In the order they came, each once")
+        var reads = 0
+        message.show(if: true) { reads += 1 }
+        message.show(if: false) { reads += 1 }
+        XCTAssertEqual(shown, ["first"], "The next one waits, as the app can be locked again once this one is gone")
+        ToastWindowManager.shared.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
+        message.show(if: true) { reads += 1 }
+        XCTAssertEqual(shown, ["first"], "Behind another message it could come up on the PIN screen")
+        await hideToasts()
+        message.show(if: true) { reads += 1 }
+        XCTAssertEqual(shown, ["first", "second"], "In the order they came")
+        XCTAssertEqual(reads, 0)
+        for _ in 0 ..< 2 {
+            message.show(if: true) { reads += 1 }
+        }
+        XCTAssertEqual(shown, ["first", "second"], "Each once")
+        XCTAssertEqual(reads, 1, "The payment comes after them")
 
         message.wait { shown.append("third") }
         ToastWindowManager.shared.removePaymentToasts()
@@ -149,6 +162,39 @@ final class ForegroundNotificationTests: XCTestCase {
 
     @MainActor
     func testASignOutLeavesNoNotificationOfAnAllowanceWhileTheWalletStillCloses() async throws {
+        let center = useNoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await postNotice()
+
+        try await signOutWhileTheWalletCloses()
+
+        XCTAssertEqual(center.shown, ["spark-exit-1"])
+    }
+
+    @MainActor
+    func testASignOutEndsWhileIOSDoesNotAnswerAndTheNotificationsGoOnceItDoes() async throws {
+        let center = useNoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await postNotice()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        center.answers = answers
+        let signedOut = expectation(description: "Signed out while iOS doesn't answer")
+
+        let signOut = Task {
+            try await signOutWhileTheWalletCloses()
+            signedOut.fulfill()
+        }
+        await fulfillment(of: [signedOut], timeout: 10)
+        XCTAssertEqual(center.shown.count, 2)
+
+        answer.finish()
+        try await signOut.value
+        await eventually("the notification goes") { center.shown == ["spark-exit-1"] }
+    }
+
+    @MainActor
+    private func signOutWhileTheWalletCloses() async throws {
         snapshotAppDefaultsDomain()
         TeardownSeams.stub()
         let (closed, close) = AsyncStream<Void>.makeStream()
@@ -157,18 +203,14 @@ final class ForegroundNotificationTests: XCTestCase {
             TeardownSeams.restore()
         }
         PubkyProfileManager.stopPaykitWallet = { _ in
-            for await _ in closed {}
+            await Task.detached {
+                for await _ in closed {}
+            }.value
         }
-        let center = useNoticeCenter()
-        center.shown = ["spark-exit-1"]
-        await postNotice()
-
         try await PubkyProfileManager().signOutOrForget(
             allowDuringProfileDeletion: false, deadline: .now.advanced(by: .milliseconds(50)),
             forgetSessionAccess: {}, signOutRestored: {}
         )
-
-        XCTAssertEqual(center.shown, ["spark-exit-1"])
     }
 
     @MainActor
@@ -229,6 +271,8 @@ final class ForegroundNotificationTests: XCTestCase {
         var showsWhileAsked = false
         /// Runs before a notification shows.
         var whileAdding: @MainActor () -> Void = {}
+        /// It answers which ones it has only once this ends.
+        var answers: AsyncStream<Void>?
 
         func add(_ request: UNNotificationRequest) async throws {
             await whileAdding()
@@ -245,6 +289,9 @@ final class ForegroundNotificationTests: XCTestCase {
         }
 
         func pendingIds() async -> [String] {
+            if let answers {
+                for await _ in answers {}
+            }
             defer { answered() }
             return pending
         }

@@ -55,7 +55,8 @@ final class PaykitNoticeDelivery: Equatable, Sendable {
     }
 }
 
-/// The messages about Allowances in the order they came, until the app can show them. Each goes with the identity it is for.
+/// The messages about Allowances in the order they came, until the app can show them, one at a time. Each goes with the identity it is
+/// for.
 struct PaykitAllowanceMessage {
     private var waiting: [(removals: Int, show: @MainActor () -> Void)] = []
     private var isReadDue = false
@@ -79,19 +80,18 @@ struct PaykitAllowanceMessage {
         waiting.append((ToastWindowManager.paymentToastRemovals, show))
     }
 
-    /// `isVisible` is false behind the PIN screen and while the app isn't in front, where nobody would read them. A feed whose payment
-    /// wasn't told pauses as after a read that failed.
+    /// Shows the next message, or else asks for the payment that couldn't be told. The app calls it again once that message is gone, as it
+    /// can be locked by then. `isVisible` is false behind the PIN screen and while the app isn't in front, where nobody would read it. A feed
+    /// whose payment wasn't told pauses as after a read that failed.
     @MainActor
     mutating func show(if isVisible: Bool, readFeed: () -> Void = { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }) {
-        guard isVisible else { return }
-        if isReadDue {
+        waiting.removeAll { $0.removals != ToastWindowManager.paymentToastRemovals }
+        guard isVisible, ToastWindowManager.shared.canShowNow else { return }
+        if !waiting.isEmpty {
+            waiting.removeFirst().show()
+        } else if isReadDue {
             isReadDue = false
             readFeed()
-        }
-        let messages = waiting
-        waiting = []
-        for message in messages where message.removals == ToastWindowManager.paymentToastRemovals {
-            message.show()
         }
     }
 }

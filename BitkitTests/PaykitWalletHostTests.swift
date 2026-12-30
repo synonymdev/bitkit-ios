@@ -5896,6 +5896,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                     message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) {}
                 }
                 XCTAssertFalse(isTold)
+                await self.hideToasts()
                 message.show(if: true)
             }),
         ]
