@@ -8,6 +8,7 @@ import struct Paykit.ListEndpoint
 import enum Paykit.MethodOutcome
 import struct Paykit.MethodPayment
 import struct Paykit.OneTimeRequest
+import enum Paykit.OneTimeRequestStatus
 import struct Paykit.PeriodView
 import struct Paykit.Recurrence
 import struct Paykit.RecurringRequest
@@ -661,6 +662,10 @@ final class PaykitOnchainRailTests: XCTestCase {
         let ends: [(PaykitReviewedRequest, (InterruptedPayment) -> Void)] = [
             (expiring, { _ in isExpired.withLock { $0 = true } }), (cancelled, { _ in cancelled.close() }),
             (PaykitReviewedRequest(expiresAtMs: nil), { $0.identity = nil }),
+            // What no read of the feed has told yet.
+            (PaykitReviewedRequest(expiresAtMs: nil), { $0.requests = [$0.paid] }),
+            (PaykitReviewedRequest(expiresAtMs: nil), { $0.requests = [$0.expired] }),
+            (PaykitReviewedRequest(expiresAtMs: nil), { $0.readError = URLError(.timedOut) }),
             (PaykitReviewedRequest(expiresAtMs: nil), { _ in PaykitWalletPause.shared.set(true) }),
         ]
         defer { PaykitWalletPause.shared.set(false) }
@@ -724,6 +729,12 @@ final class PaykitOnchainRailTests: XCTestCase {
         payment.requests = [payment.request]
         hasCheck = await isChecked()
         XCTAssertTrue(hasCheck)
+
+        var hurried = retry
+        hurried.lastReadLimit = .milliseconds(50)
+        let lastCheck = try await hurried.submissionCheck(attempt)
+        payment.readTime = .seconds(2)
+        XCTAssertThrowsError(try lastCheck(), "The node's queue isn't held up for longer")
     }
 
     // MARK: Spending
@@ -1179,22 +1190,26 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     let expired = InterruptedPayment.request(expiresAtMs: 1)
     let openUntilTomorrow = InterruptedPayment.request(expiresAtMs: Date().addingTimeInterval(24 * 60 * 60).paykitMs)
     let divergent = InterruptedPayment.request(expiresAtMs: nil, isDivergent: true)
+    let paid = InterruptedPayment.request(expiresAtMs: nil, status: .paid)
     lazy var requests = [request]
     /// Nil once the user signed out.
     var identity: Data? = Data([1])
     var readError: Error?
+    var readTime: Duration?
     lazy var reviewed = PaykitReviewedRequest(expiresAtMs: nil)
 
     func review(_: PaykitIncomingRequest) -> PaykitReviewedRequest {
         reviewed
     }
 
-    private static func request(expiresAtMs: UInt64?, isDivergent: Bool = false) -> PaykitIncomingRequest {
+    private static func request(
+        expiresAtMs: UInt64?, isDivergent: Bool = false, status: OneTimeRequestStatus = .open
+    ) -> PaykitIncomingRequest {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: expiresAtMs,
-                status: .open, held: nil, manualOnly: true, divergent: isDivergent, receipt: nil
+                status: status, held: nil, manualOnly: true, divergent: isDivergent, receipt: nil
             ),
             payee: "payee"
         )
@@ -1218,6 +1233,9 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
+        if let readTime {
+            try await Task.sleep(for: readTime)
+        }
         if let readError {
             throw readError
         }

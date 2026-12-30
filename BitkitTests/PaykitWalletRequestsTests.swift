@@ -3636,8 +3636,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         // The first check only needs the request to be there still, the one right before the broadcast judges its status too.
         let submission: () async throws -> Void = { _ = try await retry.submissionCheck(attempt) }
         let authorization: () async throws -> Void = { try await retry.authorize(attempt) }
+        // The last one is made while the request is open, and asked in the node's queue.
+        await wallet.set(requests: [request(.open)])
+        let lastCheck = try await retry.submissionCheck(attempt)
+        let last: () async throws -> Void = { try await Bitkit.ServiceQueue.background(.ldk) { try lastCheck() } }
         let ends: [(String, OneTimeRequestStatus, () async throws -> Void)] = [
             ("submission", .blocked, submission), ("authorization", .blocked, authorization), ("authorization", .cancelled, authorization),
+            ("last check", .blocked, last), ("last check", .cancelled, last), ("last check", .paid, last),
         ]
 
         for (name, end, check) in ends {
@@ -3651,7 +3656,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(isAllowed, [true, false], "\(name), \(end)")
         }
 
-        for (name, check) in [("submission", submission), ("authorization", authorization)] {
+        for (name, check) in [("submission", submission), ("authorization", authorization), ("last check", last)] {
             await wallet.set(blocked: [])
             await wallet.set(requestsLeftOut: 1)
             await wallet.set(requests: [request(.open)])
