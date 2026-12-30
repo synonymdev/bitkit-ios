@@ -15,7 +15,7 @@ struct OnchainAddressTypeWork {
     /// The wallet has found every payment from before this moment. See `OnchainReadiness.isHistoryComplete`.
     var isHistoryComplete: () async throws -> Bool = {
         let facts = try await OnchainWalletService.shared.facts()
-        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.importOwed
+        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed
     }
 
     /// Called when a change begins. The answer tells whether the app still has the wallet of that moment.

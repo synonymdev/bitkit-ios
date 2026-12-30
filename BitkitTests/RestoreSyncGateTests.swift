@@ -16,10 +16,7 @@ final class RestoreSyncGateTests: XCTestCase {
         let source = OnchainReadinessSource()
         let app = try makeApp(source)
 
-        for change in [{ $0.isOpen = false }, { $0.syncedOnce = false }, { $0.scanOwed = true },
-                       { $0.importOwed = true }] as [(inout OnchainReadiness)
-            -> Void]
-        {
+        for change in [{ $0.isOpen = false }, { $0.syncedOnce = false }, { $0.scanOwed = true }] as [(inout OnchainReadiness) -> Void] {
             var readiness = OnchainReadiness.ready
             change(&readiness)
             source.current = readiness

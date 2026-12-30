@@ -536,8 +536,8 @@ actor OnchainWalletService: OnchainBackend {
         await pump.setEffects(effects)
     }
 
-    /// Once per store of a seed that was used before, when every loaded account has had its scan and its import:
-    /// the wallet's list is then everything the seed has, and an unconfirmed activity that is not in it belongs to a
+    /// Once per store of a seed that was used before, when every loaded account has had its scan: the
+    /// wallet's list is then everything the seed has, and an unconfirmed activity that is not in it belongs to a
     /// transaction that is gone, see `OnchainEventPump.hideUnlisted`. The store keeps what its full scan found, so
     /// the list is as complete after a later sync, and a step that failed or that the app did not live to run is
     /// made up for then. Nothing else depends on it: a failure is logged and leaves the mark unset.
@@ -548,7 +548,8 @@ actor OnchainWalletService: OnchainBackend {
                 let floors = try floors(open)
                 guard floors.requiredGap != nil, !floors.unlistedHidden else { return }
                 let loaded = try await Self.loadedAccounts(open.wallet)
-                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) || floors.isSyncOwed($0) }) else { return }
+                // An owed import holds nothing back, it may never be read. It asks for a look of its own when it raises a floor
+                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isSyncOwed($0) }) else { return }
                 // The same for an address type that handed out addresses and is switched off now: the wallet looks once
                 // the type is loaded again
                 let reserved = try environment.reservedIndexes()

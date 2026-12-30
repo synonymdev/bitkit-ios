@@ -2293,7 +2293,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(wallet.electrumUrl, settings.electrumUrl)
     }
 
-    func testNothingIsHiddenWhileAScanOrTheImportIsOwed() async throws {
+    func testNothingIsHiddenWhileAScanIsOwedAndAnImportThatFailsHoldsNothingBack() async throws {
         let wallet = try await openUsedSeed()
         settings.ldkReadError = OnchainWalletError.Connection(reason: "down")
         wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
@@ -2303,17 +2303,13 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         } catch {}
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
 
-        // The scan ran, the import has no answer yet
-        wallet.fullScanError = nil
-        try await service.runOwedScan()
-        XCTAssertEqual(activities.activity(2)?.doesExist, true)
         XCTAssertEqual(try floorRecord().unlistedHidden, false)
         XCTAssertFalse(wallet.eventCalls.contains("transactions"))
 
-        // The import and the scan it owes are through
-        settings.ldkReadError = nil
-        try await service.importLdkIndexes()
-        try await service.syncAndScan()
+        // The scan ran, the import has no answer and may never get one. It stays owed
+        wallet.fullScanError = nil
+        try await service.runOwedScan()
+        XCTAssertTrue(try floorRecord().importOwed)
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
         XCTAssertEqual(try floorRecord().unlistedHidden, true)
     }
