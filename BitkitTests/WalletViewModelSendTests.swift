@@ -58,6 +58,13 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(wallet.selectedSpeed, .normal, "A later choice stands")
         wallet.dropFeeRateChoice(failed, speed: .normal)
         XCTAssertEqual(wallet.selectedSpeed, .fast)
+
+        // A speed set without a choice is the one the next failed choice goes back to.
+        _ = wallet.beginFeeRateChoice(.slow)
+        wallet.selectedSpeed = .instant
+        let afterInstant = wallet.beginFeeRateChoice(.normal)
+        wallet.dropFeeRateChoice(afterInstant, speed: .normal)
+        XCTAssertEqual(wallet.selectedSpeed, .instant)
     }
 
     func testFeeRateChoiceEndsWhenTheSpeedIsSetWithoutAChoice() async throws {

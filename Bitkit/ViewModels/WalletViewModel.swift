@@ -110,9 +110,12 @@ class WalletViewModel: ObservableObject {
     @Published var selectedFeeRateSatsPerVByte: UInt32?
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
-    @Published var selectedSpeed: TransactionSpeed = .normal
+    @Published var selectedSpeed: TransactionSpeed = .normal {
+        didSet { speedBeforeChoice = nil }
+    }
+
     private var feeRateChoice: UUID?
-    /// The speed picked before the choices whose rate has not arrived.
+    /// The speed to go back to while choices wait for their rate; setting a speed any other way ends it.
     private var speedBeforeChoice: TransactionSpeed?
     @Published var selectedUtxos: [SpendableUtxo]? {
         didSet { selectionPredatesSync = false }
@@ -2519,8 +2522,9 @@ class WalletViewModel: ObservableObject {
     /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
     /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
-        speedBeforeChoice = speedBeforeChoice ?? selectedSpeed
+        let earlier = speedBeforeChoice ?? selectedSpeed
         selectedSpeed = speed
+        speedBeforeChoice = earlier
         let choice = UUID()
         feeRateChoice = choice
         return choice
@@ -2535,12 +2539,10 @@ class WalletViewModel: ObservableObject {
     func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
         guard isCurrentFeeRateChoice(choice, speed: speed), let speedBeforeChoice else { return }
         selectedSpeed = speedBeforeChoice
-        self.speedBeforeChoice = nil
     }
 
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
-        speedBeforeChoice = nil
         sendAmountSats = nil
         sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
