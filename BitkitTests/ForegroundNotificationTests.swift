@@ -97,66 +97,61 @@ final class ForegroundNotificationTests: XCTestCase {
     @MainActor
     func testAMessageWaitsUntilItCanBeReadAndGoesWithItsIdentity() async {
         await hideToasts()
-        var shown = [String]()
-        var message = PaykitAllowanceMessage()
-        message.wait { shown.append("first") }
-        message.show(if: false)
+        var (shown, reads, isUnlocked) = ([String](), 0, false)
+        let message = PaykitAllowanceMessage { reads += 1 }
+        message.tell(if: isUnlocked) { shown.append("first") }
         XCTAssertEqual(shown, [], "Behind the PIN screen, or with the app not in front")
-        message.wait { shown.append("second") }
+        message.tell(if: isUnlocked) { shown.append("second") }
         // Behind the others it would only be queued.
+        isUnlocked = true
         _ = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
-            message.tell(if: true, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
+            message.tell(if: isUnlocked, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
         }
-        var reads = 0
-        message.show(if: true) { reads += 1 }
-        message.show(if: false) { reads += 1 }
+        isUnlocked = false
+        message.show(if: true)
+        message.show(if: false)
         XCTAssertEqual(shown, ["first"], "The next one waits, as the app can be locked again once this one is gone")
         ToastWindowManager.shared.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
-        message.show(if: true) { reads += 1 }
+        message.show(if: true)
         XCTAssertEqual(shown, ["first"], "Behind another message it could come up on the PIN screen")
         await hideToasts()
-        message.show(if: true) { reads += 1 }
+        message.show(if: true)
         XCTAssertEqual(shown, ["first", "second"], "In the order they came")
         XCTAssertEqual(reads, 0)
         for _ in 0 ..< 2 {
-            message.show(if: true) { reads += 1 }
+            message.show(if: true)
         }
         XCTAssertEqual(shown, ["first", "second"], "Each once")
         XCTAssertEqual(reads, 1, "The payment comes after them")
 
-        message.wait { shown.append("third") }
+        message.tell(if: isUnlocked) { shown.append("third") }
         ToastWindowManager.shared.removePaymentToasts()
-        message.wait { shown.append("the next identity's") }
+        message.tell(if: isUnlocked) { shown.append("the next identity's") }
         message.show(if: true)
         XCTAssertEqual(shown, ["first", "second", "the next identity's"])
 
         _ = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
-            message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
+            message.tell(if: isUnlocked, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
         }
         ToastWindowManager.shared.removePaymentToasts()
-        message.show(if: true) { reads += 1 }
+        message.show(if: true)
         XCTAssertEqual(reads, 1, "Nor is the next identity's feed read for it")
     }
 
-    /// Asks again as each toast is gone, as the app's scene does.
     @MainActor
     func testTheNextMessageWaitsForTheUnlockOnceTheOneBeforeItIsGone() async {
         await hideToasts()
         addTeardownBlock { await self.hideToasts() }
         let toasts = ToastWindowManager.shared
         let messages = ["first", "second", "third"].map { Bitkit.Toast(type: .success, title: $0, autoHide: false, interruptible: false) }
-        var message = PaykitAllowanceMessage()
-        for toast in messages {
-            message.wait { toasts.showToast(toast) }
-        }
         var (isUnlocked, gone) = (true, 0)
-        let scene = toasts.becameFree.sink {
-            gone += 1
-            message.show(if: isUnlocked)
-        }
-        defer { scene.cancel() }
+        let message = PaykitAllowanceMessage()
+        let ends = toasts.becameFree.sink { gone += 1 }
+        defer { ends.cancel() }
 
-        message.show(if: isUnlocked)
+        for toast in messages {
+            message.tell(if: isUnlocked) { toasts.showToast(toast) }
+        }
         XCTAssertEqual(toasts.currentToast, messages[0])
         isUnlocked = false
         toasts.hideToast()
@@ -168,6 +163,27 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(toasts.currentToast, messages[1])
         toasts.hideToast()
         await eventually("the third one follows by itself") { toasts.currentToast == messages[2] }
+    }
+
+    @MainActor
+    func testTheMessagesOfOneIdentityStayInOrderHoweverLongIOSTakes() async {
+        _ = useNoticeCenter()
+        var shown = [String]()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        let first = PaykitAllowanceNotifier.post(title: "Limit", body: "Alex", authorization: {
+            for await _ in answers {}
+            return .denied
+        }) { shown.append("first") }
+        let second = PaykitAllowanceNotifier.post(title: "Accepted", body: "Alex", authorization: { .denied }) { shown.append("second") }
+
+        try? await Task.sleep(for: PaykitAllowanceNotifier.waitLimit + .milliseconds(500))
+        XCTAssertEqual(shown, [])
+        answer.finish()
+        await first?.value
+        await second?.value
+
+        XCTAssertEqual(shown, ["first", "second"])
     }
 
     @MainActor
@@ -206,7 +222,7 @@ final class ForegroundNotificationTests: XCTestCase {
         center.shown = ["spark-exit-1"]
         await postNotice()
 
-        try await signOutWhileTheWalletCloses()
+        try await signOutWhileTheWalletCloses(PubkyProfileManager())
 
         XCTAssertEqual(center.shown, ["spark-exit-1"])
     }
@@ -222,7 +238,7 @@ final class ForegroundNotificationTests: XCTestCase {
         let signedOut = expectation(description: "Signed out while iOS doesn't answer")
 
         let signOut = Task {
-            try await signOutWhileTheWalletCloses()
+            try await signOutWhileTheWalletCloses(PubkyProfileManager())
             signedOut.fulfill()
         }
         await fulfillment(of: [signedOut], timeout: 10)
@@ -234,7 +250,51 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
-    private func signOutWhileTheWalletCloses() async throws {
+    func testTheAppShowsAsSignedOutOnlyOnceTheNotificationsAreGone() async throws {
+        try isolateKeychain(.paykitSession, .pubkySecretKey)
+        snapshotAppDefaultsDomain()
+        AdoptedPubkyReference.current = nil
+        UserDefaults.standard.set("Alex", forKey: "pubky_profile_name")
+        let manager = PubkyProfileManager()
+        let center = useNoticeCenter()
+        await postNotice()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        center.answers = answers
+
+        let signOut = Task { try await signOutWhileTheWalletCloses(manager) }
+        await eventually("iOS is asked for them") { center.isAsked }
+        XCTAssertEqual(ProfileDestinationView.destination(for: manager, hasSeenIntro: true), .profile)
+        answer.finish()
+        try await signOut.value
+
+        XCTAssertEqual(center.shown, [])
+        XCTAssertEqual(ProfileDestinationView.destination(for: manager, hasSeenIntro: true), .pubkyChoice)
+    }
+
+    /// The wallet closes as in the app.
+    @MainActor
+    func testTheWalletsCloseAndTheSignOutWaitOnlyOnceForNotifications() async throws {
+        try isolatePaykitStorage()
+        snapshotAppDefaultsDomain()
+        let center = useNoticeCenter()
+        await postNotice()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        center.answers = answers
+        TeardownSeams.stub()
+        addTeardownBlock { @MainActor in TeardownSeams.restore() }
+        PubkyProfileManager.stopPaykitWallet = { _ in await PaykitWalletService.shared.shutdown(identityLeaves: true) }
+
+        let start = ContinuousClock.now
+        try await PubkyProfileManager().signOutOrForget(allowDuringProfileDeletion: false, forgetSessionAccess: {}, signOutRestored: {})
+
+        XCTAssertTrue(center.isAsked)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), "Each on its own takes three")
+    }
+
+    @MainActor
+    private func signOutWhileTheWalletCloses(_ manager: PubkyProfileManager) async throws {
         snapshotAppDefaultsDomain()
         TeardownSeams.stub()
         let (closed, close) = AsyncStream<Void>.makeStream()
@@ -247,7 +307,7 @@ final class ForegroundNotificationTests: XCTestCase {
                 for await _ in closed {}
             }.value
         }
-        try await PubkyProfileManager().signOutOrForget(
+        try await manager.signOutOrForget(
             allowDuringProfileDeletion: false, deadline: .now.advanced(by: .milliseconds(50)),
             forgetSessionAccess: {}, signOutRestored: {}
         )
@@ -374,6 +434,7 @@ final class ForegroundNotificationTests: XCTestCase {
         var whileAdding: @MainActor () -> Void = {}
         /// It answers which ones it has only once this ends.
         var answers: AsyncStream<Void>?
+        private(set) var isAsked = false
 
         func add(_ request: UNNotificationRequest) async throws {
             await whileAdding()
@@ -390,6 +451,7 @@ final class ForegroundNotificationTests: XCTestCase {
         }
 
         func pendingIds() async -> [String] {
+            isAsked = true
             if let answers {
                 for await _ in answers {}
             }

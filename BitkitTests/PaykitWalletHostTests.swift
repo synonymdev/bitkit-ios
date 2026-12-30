@@ -5590,6 +5590,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testTheListsEmptyOnceTheIdentityLeaves() async {
+        addTeardownBlock { PaykitNoticeDelivery.walletClosed() }
         PaykitWalletService.feedReads.opened(identity: "pubkya")
         let told = [PaykitWalletRequests.changedNotification, PaykitWalletAllowances.changedNotification].map {
             expectation(forNotification: $0, object: nil)
@@ -5607,7 +5608,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         let automatic = PaykitAutomaticPayments.shared
         automatic.walletOpened()
-        addTeardownBlock { automatic.reset() }
+        addTeardownBlock {
+            automatic.reset()
+            PaykitNoticeDelivery.walletClosed()
+        }
         let wallet = FeedWallet(allowance: AllowanceView(
             record: Data([1]), counterparty: payee, role: .allower,
             terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), acceptanceCreatedAtMs: 1, status: .accepted,
@@ -5891,7 +5895,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let asks: [(name: String, ask: @MainActor () async -> Void)] = [
             ("the account's start", { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }),
             ("an untold payment", {
-                var message = PaykitAllowanceMessage()
+                let message = PaykitAllowanceMessage()
                 let isTold = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
                     message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) {}
                 }

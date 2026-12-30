@@ -1181,8 +1181,9 @@ final class PaykitWalletService: Sendable {
         identityLeaves: { await takeBackAtSignOut(from: $0) },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
-            // more, and none starts.
+            // more, none starts, and none is told.
             PaykitPushContext.suspend(identity: openWalletIdentity)
+            PaykitNoticeDelivery.identityLeaves()
             PaykitAutomaticPayments.shared.identityLeaves()
             PaykitScreenReads.shared.identityLeaves()
             feedReads.closed()
@@ -1257,6 +1258,7 @@ final class PaykitWalletService: Sendable {
         await PaykitWalletAllowances.shared.changesSettled()
         await PaykitAutomaticPayments.shared.ended()
         await toldPayments.settled()
+        PaykitNoticeDelivery.walletClosed()
         PaykitPaymentWaits.setClosing(false)
     }
 
