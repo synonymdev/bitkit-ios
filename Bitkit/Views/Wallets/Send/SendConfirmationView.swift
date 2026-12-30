@@ -142,6 +142,12 @@ struct SendConfirmationView: View {
         isSetupPending && app.contactPaymentContext?.incomingPaymentRequest != nil
     }
 
+    /// Whether this screen has to load the rate itself: Savings pays its own send, none is there and nothing else is
+    /// loading one.
+    private var asksForFeeRate: Bool {
+        preparingRequest == nil && !isSetupPending && walletSwitchContext == nil && isFeeRateMissing && ownsSend()
+    }
+
     private var requiresAmountReview: Bool {
         hasShownAmountReview || isAmountReviewRequired
     }
@@ -504,7 +510,7 @@ struct SendConfirmationView: View {
 
             if preparingRequest == nil, isFeeRateMissing, wallet.feeRateLoadFailed {
                 CustomButton(title: t("common__try_again"), size: .small) {
-                    await retryFeeRate()
+                    await wallet.loadMissingFeeRate()
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.bottom, 16)
@@ -558,6 +564,11 @@ struct SendConfirmationView: View {
                 Task {
                     await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
                 }
+            }
+            // A payment from Savings can open here with no rate, which would leave the swipe loading.
+            .task(id: asksForFeeRate) {
+                guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
+                await wallet.loadMissingFeeRate()
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -1170,7 +1181,7 @@ struct SendConfirmationView: View {
             try await openManualCoinSelection()
         }
         if isFeeRateMissing {
-            try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
+            try await wallet.setFeeRate(speed: wallet.selectedSpeed)
         }
 
         // A link opened meanwhile has its own review, so no step of this swipe shows or approves anything for it.
@@ -1476,16 +1487,6 @@ struct SendConfirmationView: View {
             title: t("wallet__send_fee_rate_unavailable_title"),
             description: t("wallet__send_fee_rate_unavailable_text")
         )
-    }
-
-    private func retryFeeRate() async {
-        do {
-            try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed)
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.error("Failed to retry fee rate: \(error)")
-        }
     }
 
     static func requireManualCoinSelection(
@@ -2470,7 +2471,7 @@ struct SendConfirmationView: View {
 
         if wallet.selectedFeeRateSatsPerVByte == nil {
             do {
-                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed, isCurrentSend: isCurrentSend)
+                try await wallet.setFeeRate(speed: wallet.selectedSpeed, isCurrentSend: isCurrentSend)
             } catch {
                 guard isCurrentSend(), !(error is CancellationError) else { return }
                 Logger.error("Failed to set fee rate when switching to on-chain: \(error)")

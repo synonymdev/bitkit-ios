@@ -689,6 +689,62 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
     }
 
+    /// A payment by hand clears the rate, and one left before its own lookup ends marks no failure, so Confirm of the next
+    /// recipient has to ask.
+    func testConfirmOfASavingsPaymentWithoutAFeeRateAsksForIt() async throws {
+        let rates = Gate()
+        rates.open()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer { close(sheets, window) }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+
+        wallet.resetSendState(speed: .normal)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm]
+
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+    }
+
+    func testAFeeRateThatEndsAfterAnotherSpeedWasPickedIsDropped() async throws {
+        let rates = Gate()
+        let wallet = makeWallet { _ in
+            await rates.wait()
+            return FeeRates(fast: 3, mid: 2, slow: 1)
+        }
+        wallet.resetSendState(speed: .normal)
+        let tryAgain = Task { await wallet.loadMissingFeeRate() }
+        try await waitUntil { rates.isWaitedOn }
+
+        _ = wallet.beginFeeRateChoice(.slow)
+        rates.open()
+        await tryAgain.value
+
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte, "The rate of the speed asked for would stand under the one picked")
+        XCTAssertFalse(wallet.feeRateLoadFailed)
+    }
+
+    func testAMissingFeeRateIsAskedForTwiceBeforeItIsMarkedFailed() async {
+        var freshAsks = 0
+        let wallet = makeWallet { refresh in
+            freshAsks += refresh ? 1 : 0
+            return nil
+        }
+        wallet.resetSendState(speed: .normal)
+
+        await wallet.loadMissingFeeRate(retryDelay: .milliseconds(1))
+
+        XCTAssertEqual(freshAsks, 2)
+        XCTAssertTrue(wallet.feeRateLoadFailed)
+    }
+
     func testARequestPaidFromSavingsWaitsForTheFeeRates() async throws {
         let rates = Gate()
         let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
@@ -1449,6 +1505,16 @@ final class SendSheetLifecycleTests: XCTestCase {
                      commentAllowed: nil, allowsNostr: false, nostrPubkey: nil)
     }
 
+    /// A wallet that gets its fee rates from `fetch`, whatever the developer settings keep.
+    private func makeWallet(feeRates fetch: @escaping (_ refresh: Bool) async throws -> FeeRates?) -> WalletViewModel {
+        snapshotAppDefaultsDomain()
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        return WalletViewModel(
+            transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(fetch: fetch)
+        )
+    }
+
     private func makeHost(
         scanPaymentOperations: ScanPaymentOperations? = nil, hardware: HwWalletManager? = nil, tags: TagManager? = nil,
         feeRatesAfter feeRates: Gate? = nil, requests: PaymentRequestsModel? = nil
@@ -1531,6 +1597,9 @@ private struct SendPresentationHarness: View {
 private final class Gate {
     private var isOpen = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    var isWaitedOn: Bool {
+        !waiting.isEmpty
+    }
 
     func wait() async {
         guard !isOpen else { return }

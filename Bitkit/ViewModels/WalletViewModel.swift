@@ -977,6 +977,21 @@ class WalletViewModel: ObservableObject {
         }
     }
 
+    /// Fills a missing rate at the selected speed. It writes the rate, or marks the failure, only while the rate is still
+    /// missing and that speed is still selected, so a load that ends late replaces nothing chosen since.
+    func loadMissingFeeRate(retryDelay: Duration = WalletViewModel.feeRateRetryDelay) async {
+        guard selectedFeeRateSatsPerVByte == nil else { return }
+        let speed = selectedSpeed
+        do {
+            try await loadFeeRateWithRetry(speed: speed, retryDelay: retryDelay, isCurrentSend: {
+                self.selectedSpeed == speed && self.selectedFeeRateSatsPerVByte == nil
+            })
+        } catch is CancellationError {
+        } catch {
+            Logger.error("Failed to load the fee rate: \(error)")
+        }
+    }
+
     /// Runs `operation` up to `attempts` times, waiting `delay` between failures. Cancellation is never retried.
     static func retry(attempts: Int, delay: Duration, operation: () async throws -> Void) async throws {
         var attempt = 1
