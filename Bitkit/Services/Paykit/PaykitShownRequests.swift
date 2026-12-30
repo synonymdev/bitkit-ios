@@ -13,6 +13,7 @@ struct PaykitShownRequests: Sendable {
     }
 
     func markShown(_ ids: Set<PaykitIncomingRequest.ID>, identity: String) {
+        guard !ids.isEmpty else { return }
         let shown = load(identity)
         guard !ids.isSubset(of: shown) else { return }
         save(shown.union(ids), identity)

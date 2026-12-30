@@ -976,6 +976,33 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testADeletionCancelledBeforeTheListsAreTakenBackGivesThemAgain() async throws {
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer { PubkyProfileManager.startPaykitWallet = savedStart }
+        PubkyProfileManager.startPaykitWallet = {}
+        try await withEmptyIdentityStorage {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let manager = PubkyProfileManager(
+                profileDeleter: { _ in XCTFail("The profile's files stay") },
+                requireDeletable: { _ in withUnsafeCurrentTask { $0?.cancel() } },
+                takeBackLists: { steps.withLock { $0.append("lists back") } },
+                giveListsAgain: { steps.withLock { $0.append("lists again") } }
+            )
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+
+            do {
+                try await Task { try await manager.deleteProfile() }.value
+                XCTFail("Expected the deletion to fail")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+
+            XCTAssertEqual(steps.withLock { $0 }, ["lists again"])
+        }
+    }
+
+    @MainActor
     func testADeletionEndsSubscriptionsOnlyWhereTheUserWasToldAndBeforeTheProfileGoes() async throws {
         try await withEmptyIdentityStorage {
             for endsSubscriptions in [true, false] {
@@ -1088,7 +1115,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 requireDeletable: { [self] _ in
                     _ = try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
                         isOpen: { self.isOpen }, hasWallet: hasWallet, isOfRing: { false },
-                        readNow: { _ in throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
+                        readNow: { _, _ in throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
                     )
                 }
             )

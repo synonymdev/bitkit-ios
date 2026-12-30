@@ -38,6 +38,14 @@ protocol PaykitContactsHost: Sendable {
     func keptOrBlocked() async throws -> Set<String>?
     /// As `saveContact`, of one who wasn't in `keptOrBlocked` when the run read it, without another read of the list.
     func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
+    /// `saveContact` of many at once. Those in `new` weren't in `keptOrBlocked`. Answers with why each that wasn't saved failed;
+    /// one holds up no other, and what refuses all is every one's failure.
+    func saveContacts(publicKeys: [String], new: Set<String>, isStillCurrent: @escaping @Sendable () async -> Bool) async -> [String: Error]
+    /// `removeContact` of many at once. Answers with why each that wasn't removed failed; one holds up no other.
+    func removeContacts(
+        publicKeys: [String], isStillCurrent: @escaping @Sendable () async -> Bool,
+        willRemove: @escaping @Sendable (String) async throws -> Void
+    ) async -> [String: Error]
 }
 
 extension PaykitContactsHost {
@@ -53,6 +61,52 @@ extension PaykitContactsHost {
 
     func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+    }
+
+    func saveContacts(publicKeys: [String], new: Set<String>, isStillCurrent: @escaping @Sendable () async -> Bool) async -> [String: Error] {
+        await saveEach(publicKeys, new: new, isStillCurrent: isStillCurrent)
+    }
+
+    /// One after the other, for a host without a call for many.
+    func saveEach(_ publicKeys: [String], new: Set<String>, isStillCurrent: @escaping @Sendable () async -> Bool) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        for (index, publicKey) in publicKeys.enumerated() {
+            do {
+                try Task.checkCancellation()
+                guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
+                if new.contains(publicKey) {
+                    try await saveNewContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+                } else {
+                    try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+                }
+            } catch {
+                failures[publicKey] = error
+                guard ContactsManager.endsImport(error) else { continue }
+                for later in publicKeys.dropFirst(index + 1) {
+                    failures[later] = error
+                }
+                break
+            }
+        }
+        return failures
+    }
+
+    /// One after the other, for a host without a call for many.
+    func removeContacts(
+        publicKeys: [String], isStillCurrent: @escaping @Sendable () async -> Bool,
+        willRemove: @escaping @Sendable (String) async throws -> Void
+    ) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        for publicKey in publicKeys {
+            do {
+                try Task.checkCancellation()
+                guard await isStillCurrent() else { throw CancellationError() }
+                try await removeContact(publicKey: publicKey, isStillCurrent: isStillCurrent) { try await willRemove(publicKey) }
+            } catch {
+                failures[publicKey] = error
+            }
+        }
+        return failures
     }
 }
 
@@ -89,3 +143,6 @@ enum PaykitContactsError: LocalizedError, Equatable {
         }
     }
 }
+
+/// A call for many got another number of answers than it had asks, so none of them counts, like a lost answer.
+struct PaykitAnswersMiscounted: Error {}

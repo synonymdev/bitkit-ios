@@ -1725,9 +1725,10 @@ class PubkyProfileManager: ObservableObject {
     ) async throws {
         try requireCurrentSession(session)
         try await requireDeletable(endsSubscriptions)
-        try Self.requireNotTakenOver()
-        try requireCurrentSession(session)
+        // From here the lists wait for this deletion, so every way out of it gives them again.
         do {
+            try Self.requireNotTakenOver()
+            try requireCurrentSession(session)
             try await takeBackLists()
             // The send can take long enough for another phone to take over meanwhile.
             try Self.requireNotTakenOver()

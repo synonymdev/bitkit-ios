@@ -197,7 +197,14 @@ struct DeletedContacts {
     }
 
     func remove(_ publicKey: String, of owner: String) {
-        if update([owner], { _, keys in keys.remove(Self.normalized(publicKey)) }) {
+        remove([publicKey], of: owner)
+    }
+
+    /// Removes all of them in one write.
+    func remove(_ publicKeys: [String], of owner: String) {
+        guard !publicKeys.isEmpty else { return }
+        let removed = Set(publicKeys.map(Self.normalized))
+        if update([owner], { _, keys in keys.subtract(removed) }) {
             Self.changed.send()
         }
     }

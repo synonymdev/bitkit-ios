@@ -959,11 +959,13 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// After a deletion that failed past `takeBackListsBeforeProfileDeletion`.
+    /// After a deletion that failed or was cancelled past `requireDeletableProfile`.
     static func giveListsAgainAfterFailedDeletion(
         lists: PaykitContactLists = .shared, wallet: () async -> PaykitListsWallet? = { await shared.nativeWallet }
     ) async {
         await lists.forgetSendTime()
+        // The take-back may not have got as far as the wallet.
+        await lists.endMakingRoom()
         guard let wallet = await wallet() else { return }
         await lists.giveListsAgain(wallet)
     }
@@ -982,19 +984,32 @@ final class PaykitWalletService: Sendable {
         },
         lists: PaykitContactLists = .shared
     ) async throws {
-        // The wallet answers one call at a time, and the check gives up on one that stays silent.
+        // The wallet answers one call at a time, and the check gives up on one that stays silent. Where it lets the deletion go on,
+        // the room lasts until the take-back of the lists has the wallet, so no list goes out in between.
         await lists.makeRoom(within: timeout)
-        let check: Result<PaykitBeforeProfileDeletion?, Error>
         do {
-            check = try await .success(found())
+            let hasWallet = try await endBeforeProfileDeletion(
+                endsSubscriptions: endsSubscriptions, within: timeout, found: found, requests: requests, flush: flush
+            )
+            // Without one nothing takes the lists back.
+            if !hasWallet {
+                await lists.endMakingRoom()
+            }
         } catch {
-            check = .failure(error)
+            await lists.endMakingRoom()
+            throw error
         }
-        await lists.endMakingRoom()
-        guard let found = try check.get() else { return }
+    }
+
+    /// What `requireDeletableProfile` does. False where there is no wallet to read.
+    private static func endBeforeProfileDeletion(
+        endsSubscriptions: Bool, within timeout: Duration, found: () async throws -> PaykitBeforeProfileDeletion?,
+        requests: PaykitWalletRequests, flush: @escaping @Sendable () async -> Void
+    ) async throws -> Bool {
+        guard let found = try await found() else { return false }
         let toEnd = try found.toEnd()
         guard toEnd.isEmpty || endsSubscriptions else { throw PaykitContactsError.subscriptionsToEnd }
-        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return }
+        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return true }
         // Tasks of their own, so what began to end does also when nobody waits for it any more. All beside each other, and so are the
         // messages to the contacts: one whose server stays silent holds up no other.
         let ends = toEnd.map { subscription in
@@ -1029,6 +1044,7 @@ final class PaykitWalletService: Sendable {
             throw areOver.withLock { $0 } ? PaykitRequestsError.walletUnavailable : PaykitContactsError.activeSubscription(endsAt: nil)
         }
         try ended.get()
+        return true
     }
 
     private static func requireAllEnded(_ requests: PaykitWalletRequests, canEnd: Bool) async throws {
@@ -1053,15 +1069,15 @@ final class PaykitWalletService: Sendable {
     }
 
     /// The subscriptions still running, for the deletion of the profile: by a read of the feed made for it, and nil where this phone
-    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in time, or stands still
-    /// as another phone took over.
+    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end, goes on for `timeout`
+    /// without a read of the feed finishing, or stands still as another phone took over.
     static func subscriptionsBeforeProfileDeletion(
         isOpen: () async -> Bool = { await shared.nativeWallet != nil },
         hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
         isOfRing: () -> Bool = { AdoptedPubkyReference.current != nil },
         within timeout: Duration = deletionLimit,
-        readNow: @escaping (_ canEnd: Bool) async throws -> PaykitBeforeProfileDeletion = {
-            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0)
+        readNow: @escaping (_ canEnd: Bool, _ finishedRead: @escaping @Sendable () -> Void) async throws -> PaykitBeforeProfileDeletion = {
+            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0, finishedRead: $1)
         },
         held: () async throws -> PaykitRunningSubscriptions = { try await PaykitWalletRequests.shared.runningSubscriptions() },
         wakeFeed: () -> Void = { feedWaker.wake() }
@@ -1071,9 +1087,17 @@ final class PaykitWalletService: Sendable {
             return nil
         }
         let canEnd = !isOfRing()
-        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(timeout) {
+        // A long feed takes many reads, so only the wait since the last one that finished counts.
+        let lastRead = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(until: {
+            var end = lastRead.withLock { $0 } + timeout
+            while ContinuousClock.now < end {
+                try await Task.sleep(until: end, clock: .continuous)
+                end = lastRead.withLock { $0 } + timeout
+            }
+        }) {
             do {
-                return try await .success(readNow(canEnd))
+                return try await .success(readNow(canEnd) { lastRead.withLock { $0 = .now } })
             } catch {
                 return .failure(error)
             }
@@ -2468,7 +2492,19 @@ final class PaykitWalletService: Sendable {
         if case WalletError.OutcomeUnknown = error {
             return true
         }
+        if error is PaykitAnswersMiscounted {
+            return true
+        }
         return isKept(error)
+    }
+
+    /// `mayTakeEffect` of a contact of `keepPeers` or `removePeers`, where more errors leave open whether it was done: the
+    /// answer is missing, or the wallet stopped before it could tell.
+    static func mayTakeEffectAmongMany(_ error: Error) -> Bool {
+        switch error {
+        case WalletError.Storage, WalletError.Recovery, WalletError.Closed: true
+        default: mayTakeEffect(error)
+        }
     }
 
     /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.

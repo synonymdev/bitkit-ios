@@ -127,6 +127,38 @@ final class OnchainActivitySyncTests: XCTestCase {
         }
     }
 
+    func testSharedAddressChecksReadTheHistoryAgainOnlyOnceATransactionIsStored() async throws {
+        let utility = Bitkit.CoreService.shared.utility
+        let addresses = ["bcrt1qsharedfirst", "bcrt1qsharedsecond"]
+        func details(_ index: Int) -> BitkitCore.TransactionDetails {
+            BitkitCore.TransactionDetails(
+                walletId: WalletScope.default, txId: String(repeating: index == 0 ? "a" : "b", count: 64), amountSats: 5000, inputs: [],
+                outputs: [
+                    TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: addresses[index], value: 5000, n: 0),
+                ]
+            )
+        }
+        let history = Bitkit.PaidOutputsRead()
+        func used() async throws -> Set<String> {
+            try await Bitkit.PaidOutputsRead.$current.withValue(history) { try await utility.usedAddresses(among: Set(addresses)) }
+        }
+        let before = try await used()
+        XCTAssertEqual(before, [])
+
+        // Written past the app's own store, only to show that the kept read is used.
+        let first = details(0)
+        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [first]) }
+        let kept = try await used()
+        XCTAssertEqual(kept, [])
+        let alone = try await utility.usedAddresses(among: Set(addresses))
+        XCTAssertEqual(alone, [addresses[0]])
+
+        let second = details(1)
+        try await Bitkit.ServiceQueue.background(.core) { try Bitkit.PaidOutputsRead.store([second]) }
+        let after = try await used()
+        XCTAssertEqual(after, Set(addresses))
+    }
+
     func testPaymentsToAnEarlierListShowItsContactAlsoOnceTheyHoldANewerOne() async throws {
         let contact = "pubky" + String(repeating: "y", count: 52)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "OnchainActivitySyncTests"))

@@ -1152,6 +1152,31 @@ class ContactsManager: ObservableObject {
         }
     }
 
+    /// `savePicked` of many in one call. Answers with why each that wasn't saved failed.
+    private func savePicked(
+        _ publicKeys: [String], new: Set<String>, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool
+    ) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        if let owner {
+            for publicKey in publicKeys {
+                do {
+                    try legacyPaykitImport.forget(publicKey, of: owner)
+                } catch {
+                    failures[publicKey] = error
+                }
+            }
+        }
+        let unsaved = await contactsHost.saveContacts(publicKeys: publicKeys.filter { failures[$0] == nil }, new: new) { await isCurrent() }
+        failures.merge(unsaved) { first, _ in first }
+        let surelyUnsaved = unsaved.filter { !PaykitWalletService.mayTakeEffect($0.value) }.keys
+        if let owner, !surelyUnsaved.isEmpty, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent() {
+            for publicKey in surelyUnsaved where !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+                legacyPaykitImport.remember(publicKey, of: owner)
+            }
+        }
+        return failures
+    }
+
     /// Runs `body`, reading its failure as a cancellation once the session it began in has ended.
     private func overtaken<T>(unless isCurrent: @MainActor () -> Bool, _ body: () async throws -> T) async throws -> T {
         do {
@@ -1174,7 +1199,7 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Import Contacts
 
-    /// Saves the selected contacts one by one, skipping those already listed, and remembers the profiles it saves for this
+    /// Saves the selected contacts in one call, skipping those already listed, and remembers the profiles it saves for this
     /// session, so the Contacts list shows them at once rather than only their placeholders. A placeholder for a follow whose
     /// lookup failed is not remembered, so that profile is still looked up. A contact whose save fails doesn't stop the
     /// others; what `endsImport` names does, and so does a cancellation. The contacts saved are listed either way, and the
@@ -1209,18 +1234,16 @@ class ContactsManager: ObservableObject {
                 failure = error
             }
         }
-        for contact in failure == nil ? candidates : [] {
-            guard isCurrent() else { break }
+        if failure == nil, isCurrent() {
             do {
                 try Task.checkCancellation()
-                let isNew = listed.map { !$0.contains(contact.publicKey) } ?? false
-                try await savePicked(contact.publicKey, of: owner, isNew: isNew, while: isCurrent)
-                imported.append(contact)
+                let publicKeys = candidates.map(\.publicKey)
+                let new = Set(publicKeys.filter { key in listed.map { !$0.contains(key) } ?? false })
+                let failures = await savePicked(publicKeys, new: new, of: owner, while: isCurrent)
+                imported = candidates.filter { failures[$0.publicKey] == nil }
+                failure = publicKeys.lazy.compactMap { failures[$0] }.first
             } catch {
-                failure = failure ?? error
-                if Self.endsImport(error) {
-                    break
-                }
+                failure = error
             }
         }
         // Who is a contact now. Nil when that can't be read, and the pass over the payment lists then reads it itself.
@@ -1240,11 +1263,11 @@ class ContactsManager: ObservableObject {
             saved?.contains(contact.publicKey) == false || isRemoving(publicKey: contact.publicKey)
                 || contactRemovals[contact.publicKey] != removalsBefore[contact.publicKey]
         }
+        if let owner {
+            deletedContacts.remove(imported.map(\.publicKey), of: owner)
+        }
         for contact in imported {
             removedContactKeys.remove(contact.publicKey)
-            if let owner {
-                deletedContacts.remove(contact.publicKey, of: owner)
-            }
             rememberResolvedProfile(contact.profile, for: contact.publicKey)
         }
         let currentKeys = Set(contacts.map(\.publicKey))
@@ -1264,7 +1287,7 @@ class ContactsManager: ObservableObject {
 
     /// Whether the saves after the one that failed with `error` would fail too: the wallet is closed or another phone took
     /// it over, the identity changed, or its server can't be reached or asks to wait.
-    private nonisolated static func endsImport(_ error: Error) -> Bool {
+    nonisolated static func endsImport(_ error: Error) -> Bool {
         switch error {
         case is CancellationError, PaykitContactsError.walletUnavailable, PubkyServiceError.identityChanged,
              PubkyServiceError.sessionNotActive, WalletError.Closed:
@@ -1520,6 +1543,8 @@ class ContactsManager: ObservableObject {
         }
     }
 
+    private static let removalsPerCall = 8
+
     /// The wallet's removals of each contact of an identity that run at once, as from two screens, and whether the contact stays
     /// noted as deleted when the last of them fails.
     private var walletRemovals: [[String]: (running: Set<UUID>, staysNoted: Bool)] = [:]
@@ -1538,37 +1563,82 @@ class ContactsManager: ObservableObject {
         }
         do {
             try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: { [self] in
-                try await MainActor.run {
-                    guard isCurrent() else { throw CancellationError() }
-                    let wasNoted = owner.map { deletedContacts.contains(key, of: $0) } ?? false
-                    if let owner {
-                        try deletedContacts.add(key, of: owner)
-                    }
-                    walletRemovals[id, default: ([], wasNoted)].running.insert(removal)
-                }
+                try await noteRemoving(key, of: owner, removal: removal, isCurrent: isCurrent)
             })
             walletRemovals[id]?.staysNoted = true
-        } catch where walletRemovals[id]?.running.contains(removal) == true {
-            let mayArrive = PaykitWalletService.mayTakeEffect(error)
-            let isPaused = PaykitWalletPause.isRefusal(error)
-            // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
-            let stays = if owner == nil || mayArrive || !isCurrent() {
-                false
-            } else if isPaused {
-                true
-            } else {
-                await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
-            }
-            if !stays {
-                walletRemovals[id]?.staysNoted = true
-            }
-            if let owner, let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
-                deletedContacts.remove(key, of: owner)
-            }
-            guard mayArrive, !isPaused else { throw error }
-            Logger.warn("A contact may still be removed: \(PaykitWalletService.describe(error))", context: "ContactsManager")
-            throw PaykitContactsError.unconfirmed
+        } catch {
+            try await removalFailed(of: key, of: owner, removal: removal, with: error, isCurrent: isCurrent)
         }
+    }
+
+    private func noteRemoving(_ key: String, of owner: String?, removal: UUID, isCurrent: @MainActor () -> Bool) throws {
+        guard isCurrent() else { throw CancellationError() }
+        let wasNoted = owner.map { deletedContacts.contains(key, of: $0) } ?? false
+        if let owner {
+            try deletedContacts.add(key, of: owner)
+        }
+        walletRemovals[[owner ?? "", key], default: ([], wasNoted)].running.insert(removal)
+    }
+
+    /// Throws what the failed removal of `key` means.
+    private func removalFailed(
+        of key: String, of owner: String?, removal: UUID, with error: Error, amongMany: Bool = false, isCurrent: @MainActor () -> Bool
+    ) async throws {
+        let id = [owner ?? "", key]
+        // One that failed before the wallet was asked changed nothing.
+        guard walletRemovals[id]?.running.contains(removal) == true else { throw error }
+        let isPaused = PaykitWalletPause.isRefusal(error)
+        let mayArrive = PaykitWalletService.mayTakeEffect(error)
+            || (amongMany && !isPaused && PaykitWalletService.mayTakeEffectAmongMany(error))
+        // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
+        let stays = if owner == nil || mayArrive || !isCurrent() {
+            false
+        } else if isPaused {
+            true
+        } else {
+            await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
+        }
+        if !stays {
+            walletRemovals[id]?.staysNoted = true
+        }
+        if let owner, let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
+            deletedContacts.remove(key, of: owner)
+        }
+        guard mayArrive, !isPaused else { throw error }
+        Logger.warn("A contact may still be removed: \(PaykitWalletService.describe(error))", context: "ContactsManager")
+        throw PaykitContactsError.unconfirmed
+    }
+
+    /// `removeFromWallet` of many in one call. Answers with why each that wasn't removed failed.
+    private func removeFromWallet(
+        _ keys: [String], of owner: String?, isCurrent: @escaping @MainActor () -> Bool
+    ) async -> [String: Error] {
+        let removal = UUID()
+        let ids = keys.map { [owner ?? "", $0] }
+        defer {
+            for id in ids {
+                walletRemovals[id]?.running.remove(removal)
+                if walletRemovals[id]?.running.isEmpty == true {
+                    walletRemovals[id] = nil
+                }
+            }
+        }
+        var failures = await contactsHost.removeContacts(
+            publicKeys: keys, isStillCurrent: { await isCurrent() },
+            willRemove: { [self] key in try await noteRemoving(key, of: owner, removal: removal, isCurrent: isCurrent) }
+        )
+        for key in keys {
+            guard let error = failures[key] else {
+                walletRemovals[[owner ?? "", key]]?.staysNoted = true
+                continue
+            }
+            do {
+                try await removalFailed(of: key, of: owner, removal: removal, with: error, amongMany: true, isCurrent: isCurrent)
+            } catch {
+                failures[key] = error
+            }
+        }
+        return failures
     }
 
     /// Stops the running profile refresh and every lookup a screen started first: every contact is going, their reads would
@@ -1596,16 +1666,21 @@ class ContactsManager: ObservableObject {
         var deletedKeys = Set<String>()
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
-        for key in keys where isCurrent() && !Task.isCancelled {
-            contactLeaving(key, true)
-            defer { contactLeaving(key, false) }
-            do {
-                try await removeFromWallet(key, of: owner, isCurrent: isCurrent)
-                deletedKeys.insert(key)
-                contactRemoved()
-            } catch {
-                guard isCurrent() else { break }
-                failure = failure ?? error
+        // Some in each call, so `contactRemoved` shows that it goes on.
+        for start in stride(from: 0, to: keys.count, by: Self.removalsPerCall) where isCurrent() && !Task.isCancelled {
+            let cut = Array(keys[start ..< min(start + Self.removalsPerCall, keys.count)])
+            cut.forEach { contactLeaving($0, true) }
+            defer { cut.forEach { contactLeaving($0, false) } }
+            let failures = await removeFromWallet(cut, of: owner, isCurrent: isCurrent)
+            for key in cut {
+                if let error = failures[key] {
+                    if isCurrent() {
+                        failure = failure ?? error
+                    }
+                } else {
+                    deletedKeys.insert(key)
+                    contactRemoved()
+                }
             }
         }
         guard isCurrent() else {
