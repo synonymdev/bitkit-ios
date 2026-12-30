@@ -49,6 +49,14 @@ final class AppResetTests: XCTestCase {
             let limit = Duration.seconds(60) - Duration.milliseconds(200 * steps)
             XCTAssertLessThanOrEqual(left, limit, "One limit in total, not one for each step: \(steps) before")
         }
+
+        let spent = RemoteCleanup(limit: .milliseconds(200))
+        await spent.run { _ in
+            await Task.detached { try? await Task.sleep(for: .seconds(10)) }.value
+        }
+        var left = Duration.zero
+        await spent.run { deadline in left = deadline - ContinuousClock.now }
+        XCTAssertLessThanOrEqual(left, .zero, "A step that used the limit up leaves the next one none")
     }
 
     func testARemoteStepWithoutAnAnswerLeavesTheNextOneItsTime() async {

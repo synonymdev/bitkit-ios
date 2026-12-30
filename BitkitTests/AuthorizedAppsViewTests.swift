@@ -118,6 +118,8 @@ final class AuthorizedAppsViewTests: XCTestCase {
         let takeover = PaykitManageHere.start(managing)
         let list = AsyncStream.makeStream(of: Void.self)
         let isReading = expectation(description: "The apps are read")
+        // The screen stays a while after the test, and reads again when a later one brings the app back to the front
+        isReading.assertForOverFulfill = false
         let apps = PaykitAuthorizedApps(
             approval: FakeAppHost().approval(secretKeyHex: String(repeating: "11", count: 32)),
             ownAppId: {

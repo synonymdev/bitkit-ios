@@ -4299,8 +4299,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let failure = await lifecycle.start()
         XCTAssertNotNil(failure)
 
-        _ = await withDeadline(.seconds(60)) { await Tap.$opens.withValue(true) { await lifecycle.startOnTap() } }
+        let answered: Void? = await withDeadline(.seconds(60)) { await Tap.$opens.withValue(true) { await lifecycle.startOnTap() } }
 
+        XCTAssertNotNil(answered, "The tap ends before the limit")
         let wallet = await lifecycle.wallet
         XCTAssertEqual(wallet, "wallet")
         await lifecycle.shutdown()

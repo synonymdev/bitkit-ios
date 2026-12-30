@@ -45,14 +45,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _invoiceMsats: [String: UInt64] = [:]
         private var _lightningSendError: Error?
         private var _storedLightningPayment: PaykitRailPayment?
-        private var _end: (payment: PaykitRailPayment, news: String?)?
-        /// Read by each look at the payment, under `lock`: with `_end` set, its news goes out and the next look finds that end.
+        private var _end: (payment: PaykitRailPayment, news: String?, openLooks: Int)?
+        /// Read by each look at the payment, under `lock`: with `_end` set, its news goes out, and the look after the last open one
+        /// finds that end.
         private var _lightningPayment: PaykitRailPayment? {
             get {
                 let found = _storedLightningPayment
-                if let end = _end {
-                    _end = nil
-                    _storedLightningPayment = end.payment
+                if var end = _end {
+                    end.openLooks -= 1
+                    if end.openLooks == 0 {
+                        _end = nil
+                        _storedLightningPayment = end.payment
+                    } else {
+                        _end = end
+                    }
                     end.news.map { ends.send($0) }
                 }
                 return found
@@ -66,9 +72,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             ends.eraseToAnyPublisher()
         }
 
-        /// The next look still finds the payment open and comes with `news` of that hash; from then on it ended as `payment`.
-        func end(_ payment: PaykitRailPayment, afterALookWithNewsOf news: String?) {
-            locked { _end = (payment, news) }
+        /// The next `openLooks` looks still find the payment open and each comes with `news` of that hash; from then on it ended as
+        /// `payment`.
+        func end(_ payment: PaykitRailPayment, afterALookWithNewsOf news: String?, openLooks: Int = 1) {
+            locked { _end = (payment, news, openLooks) }
         }
 
         private var _lightningFailureReason: PaymentFailureReason?
@@ -1834,11 +1841,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         return outcome.withLock { $0 }
     }
 
-    /// An invoice whose payment is open at the first look, which comes with news of `hash`, and ended as `end` at the second.
-    private func invoice(endingAs end: PaykitRailPayment, firstLookWithNewsOf hash: String?) -> MethodPayment {
+    /// An invoice whose payment is open at the first `openLooks` looks, which come with news of `hash`, and ended as `end` at the
+    /// one after.
+    private func invoice(endingAs end: PaykitRailPayment, firstLookWithNewsOf hash: String?, openLooks: Int = 1) -> MethodPayment {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 42)
-        rails.end(end, afterALookWithNewsOf: hash)
+        rails.end(end, afterALookWithNewsOf: hash, openLooks: openLooks)
         return payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
     }
 
@@ -1848,7 +1856,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     @available(iOS 18, *)
     func testNewsOfTheEndEndsTheWaitAtOnce() {
-        let outcome = outcomeWithoutAPause(of: invoice(endingAs: lightningPaid(), firstLookWithNewsOf: preimageHash))
+        let outcome = outcomeWithoutAPause(of: invoice(endingAs: lightningPaid(), firstLookWithNewsOf: preimageHash, openLooks: 2))
 
         XCTAssertEqual(outcome, paidOutcome)
     }
@@ -1866,7 +1874,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testNewsOfAFailedPaymentEndsTheWaitToo() {
         let failed = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 42)
 
-        let outcome = outcomeWithoutAPause(of: invoice(endingAs: failed, firstLookWithNewsOf: preimageHash))
+        let outcome = outcomeWithoutAPause(of: invoice(endingAs: failed, firstLookWithNewsOf: preimageHash, openLooks: 2))
 
         XCTAssertEqual(outcome, .failed)
     }
