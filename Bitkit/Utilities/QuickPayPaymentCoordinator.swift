@@ -26,6 +26,8 @@ final class QuickPayPaymentCoordinator {
         /// attached to it since.
         var ownerSendStateGeneration: UUID?
         var paymentId: String?
+        /// Set once this run's own send leaves, nil while there is none.
+        var submission: SubmissionMark?
         var dispatched = false
         var emitted = false
         var runActive = false
@@ -206,6 +208,10 @@ final class QuickPayPaymentCoordinator {
             return .none
         }
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
+        // Nothing of this send left yet, so the failure is an earlier attempt's.
+        if !success, op?.submission?.isSet == false {
+            return .none
+        }
         if !success, !Self.isAttributedFailure(
             record: record,
             dispatched: op?.dispatched == true,
@@ -406,11 +412,21 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        let beforeSubmission = app.quickPaySubmissionCheck()
+        let check = app.quickPaySubmissionCheck()
+        let submission = SubmissionMark()
+        op.submission = submission
         op.dispatched = true
         do {
-            let paymentId = try await submit(bolt11, beforeSubmission)
-            store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
+            let paymentId = try await submit(bolt11) {
+                try check()
+                submission.set()
+            }
+            if submission.isSet {
+                store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
+            } else {
+                // An earlier payment settled the invoice, so nothing was sent that counts.
+                store.releaseBound(paymentHash: invoiceHash)
+            }
             op.paymentId = paymentId
             if !paymentId.isEmpty, paymentId != invoiceHash {
                 operations[paymentId] = op
@@ -439,7 +455,8 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        if store.record(matching: invoiceHash) == nil || op.terminalSuccess == true {
+        // An earlier payment's fee isn't known yet, so that one is looked up below.
+        if op.terminalSuccess == true || (submission.isSet && store.record(matching: invoiceHash) == nil) {
             applyFee(op, app: app, wallet: wallet)
             emitSuccess(op)
             return

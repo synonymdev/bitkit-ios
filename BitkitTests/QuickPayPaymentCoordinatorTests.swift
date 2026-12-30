@@ -465,6 +465,54 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 1012)
     }
 
+    /// The send finds the invoice paid, as after a restart, and returns without its submission check.
+    func testAnInvoiceThatWasPaidBeforeGoesToSuccessWithItsFeeWithoutCountingAgain() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let wallet = WalletViewModel()
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, _ in invoiceHash }, listRows: { [] })
+        defer { coordinator.detach() }
+        var route: SendRoute?
+        coordinator.pay(
+            app: appWithInvoice, wallet: wallet, settings: settings,
+            currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            presentation: presentation(onRoute: { route = $0 }, onConfirm: { _ in })
+        )
+        await eventually("the payment is looked up") { !wallet.watchSendContinuations.isEmpty }
+
+        XCTAssertNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), 0)
+        wallet.notifyEventHandlers(
+            .paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: 12000)
+        )
+        await eventually("its screen opens") { route != nil }
+
+        guard case .success = route else {
+            return XCTFail("Expected success, got \(String(describing: route))")
+        }
+        XCTAssertEqual(wallet.sendAmountSats, 1012)
+    }
+
+    func testAFailureToldBeforeTheSendLeavesDoesntEndIt() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission in
+            // An earlier attempt's.
+            let outcome = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+            XCTAssertEqual(outcome, QuickPayCompletionOutcome.none)
+            try beforeSubmission()
+            _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
+            return invoiceHash
+        }, listRows: { [] })
+        holder.coordinator = coordinator
+
+        let route = await firstRoute(from: coordinator)
+
+        guard case .success = route else {
+            return XCTFail("Expected success, got \(String(describing: route))")
+        }
+        XCTAssertGreaterThan(store.spentCentsToday(), 0, "It counts")
+    }
+
     func testAnOpenRecordOfAnInvoiceReportedPaidGoesToSuccessWithTheReportedFee() async throws {
         let invoiceHash = try Self.invoiceHash
         let failed = QuickPayReconcileRow(paymentId: "pid", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: .failed)
