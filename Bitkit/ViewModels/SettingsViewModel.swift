@@ -749,16 +749,27 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and
-    /// the selected type stay, and every type while the node has a channel. Answers whether it looked at every type, so that
-    /// it need not run again.
+    /// the selected type stay, and every type while the node has a channel or money of a closed one on its way. Answers whether
+    /// it looked at every type, so that it need not run again.
     @discardableResult
     func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
-        guard !isChangingAddressType, !addressTypeWork.isNodeStarting(), addressTypeWork.hasNoChannels() else { return false }
+        guard !isChangingAddressType, !addressTypeWork.isNodeStarting(), addressTypeWork.isDoneWithChannels() else { return false }
 
         let isSameWallet = addressTypeWork.sameWallet()
         let onchainBackend = backend ?? onchainBackend
-        // Asked again right before the balances: owing nothing can have ended since the readiness said so
         guard await (try? addressTypeWork.isHistoryComplete()) == true else { return false }
+        do {
+            // The money of the last channel may have arrived since the last sync. The first one can join a sync that
+            // already runs, so only the second surely began after the node was done
+            try await onchainBackend.sync()
+            try await onchainBackend.sync()
+        } catch {
+            Logger.warn("Address types stay for now, the sync before their cleanup failed: \(error)")
+            return false
+        }
+        // Asked again right before the balances: the syncs can have taken long
+        guard isSameWallet(), addressTypeWork.isDoneWithChannels(),
+              await (try? addressTypeWork.isHistoryComplete()) == true else { return false }
         var empty: Set<AddressScriptType> = []
         var didReadAll = true
 
@@ -776,7 +787,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         // The user can have changed the types while the balances were read: only the empty ones leave the list as it is now
-        guard !Task.isCancelled, !isChangingAddressType, isSameWallet() else { return false }
+        guard !Task.isCancelled, !isChangingAddressType, isSameWallet(), addressTypeWork.isDoneWithChannels() else { return false }
         do {
             // No change of the user begins until the types are removed. The sync after it has no time limit
             isChangingAddressType = true

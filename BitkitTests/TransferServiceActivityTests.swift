@@ -1755,7 +1755,12 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
 
     var onSync: (@MainActor () async -> Void)?
 
+    var syncError: Error?
+
     func sync() async throws {
         await onSync?()
+        if let syncError {
+            throw syncError
+        }
     }
 }

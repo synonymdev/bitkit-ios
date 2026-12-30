@@ -31,7 +31,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
             settings.resetToDefaults()
             // These tests are about ldk-node, so it stands in for the on-chain wallet too
             settings.addressTypeWork = OnchainAddressTypeWork(
-                wallet: { LdkOnchainBackend.shared }, node: LdkOnchainBackend.shared, hasNode: { false }, hasNoChannels: { true },
+                wallet: { LdkOnchainBackend.shared }, node: LdkOnchainBackend.shared, hasNode: { false }, isDoneWithChannels: { true },
                 isHistoryComplete: { true }, accountAdded: {}
             )
         }
