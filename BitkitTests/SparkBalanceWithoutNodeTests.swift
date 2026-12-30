@@ -46,6 +46,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         // Another test can have left a deposit on its way.
         try? await spark.wipe(walletIndex: 97)
         spark.sdk = sdk
+        // An update still running as the test before ended can have stored what that one's node reported.
+        defaults.removeObject(forKey: WalletViewModel.satsWithoutSparkKey)
         node.setCachedBalancesForTesting(nil)
         node.railAttemptsStore = try makeIsolatedDefaults()
     }
