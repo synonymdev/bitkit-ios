@@ -340,6 +340,13 @@ actor PaykitContactLists {
     private var added: [String: Bool] = [:]
     /// Those of them the user added one at a time, who go in the next group.
     private var addedByHand: Set<String> = []
+    /// Those this pass found removed or blocked on another device, and those of `added` it can't tell of. Neither get a list in it.
+    private var leftOut: Set<String> = []
+    private var unclear: Set<String> = []
+    /// Whether contacts just added still wait for their first list.
+    private var isAdding: Bool {
+        !added.keys.allSatisfy(unclear.contains)
+    }
     /// Making a list failed in this run of the pass, so it makes no more: the next contact's would fail the same way.
     private var hasFailedToMake = false
     /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
@@ -420,6 +427,8 @@ actor PaykitContactLists {
     func contactSaving(_ publicKey: String, in wallet: PaykitContactsWallet, byHand: Bool = false) {
         guard isOpen(wallet) else { return }
         added[Self.key(publicKey)] = false
+        leftOut.remove(Self.key(publicKey))
+        unclear.remove(Self.key(publicKey))
         if byHand {
             addedByHand.insert(Self.key(publicKey))
         }
@@ -436,6 +445,8 @@ actor PaykitContactLists {
     func contactSaved(_ publicKey: String, in wallet: PaykitContactsWallet) {
         if isOpen(wallet) {
             added[Self.key(publicKey)] = true
+            leftOut.remove(Self.key(publicKey))
+            unclear.remove(Self.key(publicKey))
         }
         removed.remove(Self.key(publicKey))
         unsettledRemovals[Self.key(publicKey)] = nil
@@ -528,6 +539,8 @@ actor PaykitContactLists {
         isPassOwed = false
         added = [:]
         addedByHand = []
+        leftOut = []
+        unclear = []
         removed = []
         removedInCall = []
         endedRemovals = []
@@ -933,6 +946,8 @@ actor PaykitContactLists {
         // Saves of many can have begun meanwhile.
         guard holds.isEmpty else { return }
         hasFailedToMake = false
+        leftOut = []
+        unclear = []
         try await sendFirstLists(wallet, attempt)
         sendQueued()
         removed.subtract(endedRemovals)
@@ -941,8 +956,8 @@ actor PaykitContactLists {
         let unsettled = Set(unsettledRemovals.keys)
         // The end of the save starts the pass that sends the list just made, so nothing else holds that one up. Nor do the saves of
         // many, whose end starts a pass too.
-        guard added.isEmpty, holds.isEmpty else { return }
-        var contacts = try await readContacts(wallet).filter { !unsettled.contains($0) }
+        guard !isAdding, holds.isEmpty else { return }
+        var contacts = try await readContacts(wallet).filter { !unsettled.contains($0) && !leftOut.contains($0) && !unclear.contains($0) }
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
         contacts = try await endLists(contacts, waiting: waiting, wallet, attempt)
@@ -1016,7 +1031,6 @@ actor PaykitContactLists {
     /// ended by the time the list is backed up gets it once the save ended.
     private func sendFirstLists(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         var unsaved: Set<String> = []
-        var unclear: Set<String> = []
         var size = Self.firstGroupOfAdded
         while holds.isEmpty {
             // Taken anew for each group, as contacts are added and removed meanwhile.
@@ -1025,7 +1039,7 @@ actor PaykitContactLists {
             }
             let next = Array(waiting.prefix(size))
             guard !next.isEmpty else { return }
-            let group = try await stillContacts(next, unclear: &unclear, wallet, attempt)
+            let group = try await stillContacts(next, wallet, attempt)
             guard !group.isEmpty else { continue }
             let outdated = try await renewLists(group, areAdded: true, waiting: [], wallet, attempt)
             let ready = group.filter { !outdated.contains($0) }
@@ -1044,11 +1058,9 @@ actor PaykitContactLists {
     }
 
     /// Those of `contacts` who may get their list. Another device can have removed one since the save here, which this device's
-    /// copy of the lists tells: they wait no longer. One it can't tell of joins `unclear` and waits for the next pass. Those
-    /// whose save is under way are not asked about, as their list only goes out once that ended.
-    private func stillContacts(
-        _ contacts: [String], unclear: inout Set<String>, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
-    ) async throws -> [String] {
+    /// copy of the lists tells: they wait no longer, and the contacts read before are not gone by. One it can't tell of waits for
+    /// the next pass. Those whose save is under way are not asked about, as their list only goes out once that ended.
+    private func stillContacts(_ contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws -> [String] {
         var still: [String] = []
         for contact in contacts {
             guard added[contact] == true else {
@@ -1071,6 +1083,8 @@ actor PaykitContactLists {
                 if changes == contactChanges {
                     added[contact] = nil
                     addedByHand.remove(contact)
+                    leftOut.insert(contact)
+                    contactsChanged()
                 }
             case .unknown:
                 unclear.insert(contact)
@@ -1200,7 +1214,7 @@ actor PaykitContactLists {
     /// Whether the contact still gets a list in this pass: not once they are being removed or their save failed, nor while
     /// another one is being added, whose list goes first.
     private func isStillDue(_ contact: String, areAdded: Bool) -> Bool {
-        holds.isEmpty && !removed.contains(contact) && (areAdded ? added[contact] != nil : added.isEmpty)
+        holds.isEmpty && !removed.contains(contact) && (areAdded ? added[contact] != nil : !isAdding)
     }
 
     /// Nil while the wallet can't take Lightning, or payers would find no way to it.
@@ -1359,7 +1373,7 @@ actor PaykitContactLists {
         to contacts: [String], areAdded: Bool, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
         var readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
-        for contact in contacts where holds.isEmpty && !removed.contains(contact) && (areAdded || added.isEmpty) {
+        for contact in contacts where holds.isEmpty && !removed.contains(contact) && (areAdded || !isAdding) {
             guard let kept = try file.load().lists[contact], !kept.isSent else { continue }
             let list = try await withFreshInvoice(kept, of: contact, attempt)
             readied.append((contact, kept, list))

@@ -1246,6 +1246,50 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(Set(published.map(\.recipient)), Set(others + [unclear.bytes]), "The next pass makes that one's")
     }
 
+    func testAContactRemovedElsewhereGetsNoListFromTheContactsReadBeforeTheGroups() async throws {
+        let people = try (1 ... 12).map { try key(UInt8($0)) }.sorted { $0.publicKey < $1.publicKey }
+        let (removed, blocked) = (people[8], people[9])
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await receive(lists, wallet)
+        let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: people.map(\.bytes))
+        for person in people {
+            await lists.contactSaved(person.publicKey, in: wallet)
+        }
+        // As an import reads them once all are saved.
+        _ = try await contacts.contacts()
+        await lists.endSavingMany(hold)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        await wallet.set(contacts: people.map(\.bytes).filter { $0 != removed.bytes }, denied: [blocked.bytes])
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        let published = await wallet.published
+        let others = people.map(\.bytes).filter { ![removed.bytes, blocked.bytes].contains($0) }
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(others))
+    }
+
+    func testAContactPaykitCantTellOfHoldsUpNoOtherNewList() async throws {
+        let (old, unclear) = try (key(1), key(2))
+        let wallet = try makeWallet([old])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.paid = ["bcrt1qlist1"] }
+        await wallet.set(contacts: [old.bytes, unclear.bytes])
+        await wallet.set(standing: .unknown, of: unclear.bytes)
+
+        await lists.contactSaved(unclear.publicKey, in: wallet)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [old.bytes, old.bytes], "The paid list is replaced")
+    }
+
     func testAContactAddedByHandGoesFirstInTheNextGroup() async throws {
         let sorted = try (1 ... 41).map { try key(UInt8($0)) }.sorted { $0.publicKey < $1.publicKey }
         let (imported, byHand) = (Array(sorted.dropLast()), sorted[40])
