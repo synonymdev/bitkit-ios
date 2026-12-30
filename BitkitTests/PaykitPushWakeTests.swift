@@ -242,11 +242,11 @@ final class PaykitPushWakeTests: XCTestCase {
 
     private func subscription(
         _ status: RecurringRequestStatus = .open, hash: UInt8 = 1, expiresAt: Date? = nil, endsAt: Date? = nil,
-        asset: String = PaykitBitcoin.asset
+        amount: Amount = Amount(asset: PaykitBitcoin.asset, value: "0.000015")
     ) -> PaykitPushOffer? {
         PaykitPushOffer(RecurringRequest(
             id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)),
-            amount: Amount(asset: asset, value: "0.000015"), paymentReference: "Private note", proposalExpiresAtMs: expiresAt?.paykitMs,
+            amount: amount, paymentReference: "Private note", proposalExpiresAtMs: expiresAt?.paykitMs,
             acceptanceCreatedAtMs: nil, status: status,
             recurrence: Recurrence(every: 1, unit: .month, anchor: 1, startsAt: 1, endsAt: endsAt?.paykitMs)
         ), contact: payee)
@@ -330,11 +330,18 @@ final class PaykitPushWakeTests: XCTestCase {
         for status in [.held, .unrecorded, .divergent, .other] as [RecurringRequestStatus] {
             XCTAssertNil(subscription(status), "\(status)")
         }
-        XCTAssertNil(subscription(asset: "points"))
+        XCTAssertNil(subscription(amount: Amount(asset: "points", value: "5")))
+        XCTAssertNil(subscription(amount: Amount(asset: "usd", value: "5.001")))
         XCTAssertNil(allowance(role: .allowee), "The app accepts it by itself")
         XCTAssertNil(allowance(proposedHere: true))
         XCTAssertNil(allowance(.awaitingConflictCheck))
         XCTAssertNil(allowance(hasBitkitTerms: false), "The app doesn't show it")
+    }
+
+    func testASubscriptionHasAnAlertForEveryAmountTheAppShows() {
+        for (asset, value) in [("btc", "0.0000000015"), ("usd", "5"), ("usdt", "5.5")] {
+            XCTAssertNotNil(subscription(amount: Amount(asset: asset, value: value)), "\(value) \(asset)")
+        }
     }
 
     func testAnAlertsNameIsReadBackOnlyAsItWasWritten() {

@@ -208,6 +208,7 @@
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				FeatureFlags/PaykitFeatureFlags.swift,
 				Models/LnPeer.swift,
+				Models/PaykitAmount.swift,
 				Models/PubkyPublicKeyFormat.swift,
 				Models/Toast.swift,
 				Services/CoreService.swift,
