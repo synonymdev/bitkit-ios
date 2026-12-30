@@ -12868,6 +12868,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(decodes.withLock { $0 }, 2)
     }
 
+    func testAnInvoiceParsedAfterARemovalDuringTheLoadIsNotKept() {
+        let parse = PaykitInvoiceHashes.parse
+        defer {
+            PaykitInvoiceHashes.parse = parse
+            PaykitInvoiceHashes.removeAll()
+        }
+        let parsed = OSAllocatedUnfairLock(initialState: [String]())
+        PaykitInvoiceHashes.parse = { invoice in
+            parsed.withLock { $0.append(invoice) }
+            return "hash of \(invoice)"
+        }
+        PaykitInvoiceHashes.removeAll()
+        let orders = ["one", "two"].map { invoice in
+            PaykitSentRequest(id: UUID(), payer: invoice, sats: 20, note: "", createdAt: paidAt, expiresAt: nil, invoice: invoice, address: nil)
+        }
+
+        // The removal comes while the requests are loaded.
+        let load = {
+            PaykitInvoiceHashes.removeAll()
+            return orders
+        }
+
+        XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: "hash of two", in: load()), "two")
+        XCTAssertEqual(PaykitInvoiceHashes.hash(of: "two"), "hash of two")
+        XCTAssertEqual(parsed.withLock { $0 }, ["one", "two", "two"])
+    }
+
     /// Only its file number tells such a replacement apart.
     func testAReplacementOfTheSameSizeAndTimeIsReadAgain() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")

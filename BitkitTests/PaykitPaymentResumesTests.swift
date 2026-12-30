@@ -839,6 +839,19 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertEqual(clock.pauses.count, 2)
     }
 
+    /// A node that restarted meanwhile can be what failed it. One that fails again without that waits for its pause.
+    func testAResumeThatFailedAsTheNodeRestartedIsRepeatedAtOnceAndOnce() async throws {
+        payments.entries = [payment(.paying)]
+        payments.hold()
+        try await whileOpen {
+            payments.error = URLError(.notConnectedToInternet)
+            await restartNode()
+            payments.release()
+            try await expect(2)
+            XCTAssertTrue(resumes.isOwed)
+        }
+    }
+
     // MARK: After a read of the feed
 
     /// Such as one whose payee sent something that Paykit hasn't judged yet.
