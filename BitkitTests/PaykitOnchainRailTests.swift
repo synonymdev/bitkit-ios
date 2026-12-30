@@ -599,7 +599,9 @@ final class PaykitOnchainRailTests: XCTestCase {
         node.result = .rejected(txid: node.txid, reason: "refused")
         await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
         let attempt = try XCTUnwrap(journal.snapshot().first)
-        let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+        let retry = PaykitSavingsRetry(
+            host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false }, openAttempt: { payment.attempt }
+        )
         let cases: [(name: String, status: RecurringRequestStatus, isDivergent: Bool, isAskedFor: Bool)] = [
             ("running", .subscribed, false, true),
             ("ended", .ended, false, true),
@@ -639,7 +641,9 @@ final class PaykitOnchainRailTests: XCTestCase {
                 attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
                 paysFor: paysFor
             )]))
-            let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+            let retry = PaykitSavingsRetry(
+                host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false }, openAttempt: { payment.attempt }
+            )
             let lastCheck = try await retry.submissionCheck(attempt)
 
             for isPaused in [false, true, false] {
@@ -662,6 +666,8 @@ final class PaykitOnchainRailTests: XCTestCase {
         let ends: [(PaykitReviewedRequest, (InterruptedPayment) -> Void)] = [
             (expiring, { _ in isExpired.withLock { $0 = true } }), (cancelled, { _ in cancelled.close() }),
             (PaykitReviewedRequest(expiresAtMs: nil), { $0.identity = nil }),
+            // The app went to the background, and the wallet is still to close.
+            (PaykitReviewedRequest(expiresAtMs: nil), { $0.attempt = $0.attempt.interrupted() }),
             // What no read of the feed has told yet.
             (PaykitReviewedRequest(expiresAtMs: nil), { $0.requests = [$0.paid] }),
             (PaykitReviewedRequest(expiresAtMs: nil), { $0.requests = [$0.expired] }),
@@ -681,7 +687,9 @@ final class PaykitOnchainRailTests: XCTestCase {
             node.result = .rejected(txid: original, reason: "refused")
             await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
             let attempt = try XCTUnwrap(journal.snapshot().first)
-            let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+            let retry = PaykitSavingsRetry(
+                host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false }, openAttempt: { payment.attempt }
+            )
             node.txid = retried
             node.result = .accepted(txid: retried)
 
@@ -712,7 +720,9 @@ final class PaykitOnchainRailTests: XCTestCase {
         node.result = .rejected(txid: node.txid, reason: "refused")
         await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
         let attempt = try XCTUnwrap(journal.snapshot().first)
-        let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+        let retry = PaykitSavingsRetry(
+            host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false }, openAttempt: { payment.attempt }
+        )
 
         func isChecked() async -> Bool {
             await (try? retry.submissionCheck(attempt)) != nil
@@ -730,10 +740,15 @@ final class PaykitOnchainRailTests: XCTestCase {
         hasCheck = await isChecked()
         XCTAssertTrue(hasCheck)
 
+        payment.onRead = { payment.attempt = payment.attempt.interrupted() }
+        let checkOfTheClosed = try await retry.submissionCheck(attempt)
+        payment.onRead = nil
+        XCTAssertThrowsError(try checkOfTheClosed(), "The wallet closed during the read and opened again")
+
         var hurried = retry
         hurried.lastReadLimit = .milliseconds(50)
         let lastCheck = try await hurried.submissionCheck(attempt)
-        payment.readTime = .seconds(2)
+        payment.onRead = { try await Task.sleep(for: .seconds(2)) }
         XCTAssertThrowsError(try lastCheck(), "The node's queue isn't held up for longer")
     }
 
@@ -1195,7 +1210,9 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     /// Nil once the user signed out.
     var identity: Data? = Data([1])
     var readError: Error?
-    var readTime: Duration?
+    var onRead: (() async throws -> Void)?
+    /// The one its wallet opened in.
+    var attempt = PaykitOpenAttempt()
     lazy var reviewed = PaykitReviewedRequest(expiresAtMs: nil)
 
     func review(_: PaykitIncomingRequest) -> PaykitReviewedRequest {
@@ -1233,9 +1250,7 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
-        if let readTime {
-            try await Task.sleep(for: readTime)
-        }
+        try await onRead?()
         if let readError {
             throw readError
         }

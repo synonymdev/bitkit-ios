@@ -13,6 +13,12 @@ struct PaykitSavingsRetry {
         try await LightningService.shared.onchainCandidatesNeverReachedNetwork($0)
     }
 
+    /// The attempt the open wallet opened in, which ends as soon as that wallet is to close. One that opens again is waited for.
+    var openAttempt: () async -> PaykitOpenAttempt? = {
+        guard await PaykitWalletService.shared.nativeWallet != nil else { return nil }
+        return await PaykitWalletService.shared.lifecycle.openWallet()?.1
+    }
+
     /// How long the last check waits for its read of the request, as the node does nothing else meanwhile.
     var lastReadLimit: DispatchTimeInterval = .seconds(5)
 
@@ -35,21 +41,25 @@ struct PaykitSavingsRetry {
 
     /// The last check of the retry, which runs right before the broadcast as the first send's does: the request can end, or
     /// another phone take over, while the transaction waits for the node. It reads the request once more, as the reads of the feed tell
-    /// of an end only once they are over, and not when the lists can't be read then.
+    /// of an end only once they are over, and not when the lists can't be read then. A request's payment also stays with the wallet it was
+    /// begun in, as one sent for the first time does.
     func submissionCheck(_ attempt: OnchainSendAttempt) async throws -> () throws -> Void {
         guard attempt.paykitAttemptId != nil else { return {} }
         guard let payment = payment(attempt) else { throw OnchainSendAttemptError.retryUnavailable }
         let payer = host.identity
         var reviewed: PaykitReviewedRequest?
+        var opened: PaykitOpenAttempt?
         if let paysFor = payment.paysFor {
+            // Asked first, so a close while the request is read counts too.
+            opened = await openAttempt()
             guard let request = await request(paysFor, among: host.incomingRequestsNow) else { throw OnchainSendAttemptError.retryUnavailable }
             reviewed = host.review(request)
         }
-        return { [reviewed] in
+        return { [reviewed, opened] in
             let isStillOpen = isOpenNow(attempt)
             // After a sign-out nothing tells any more that the request ended.
-            let isSignedOut = reviewed != nil && host.identity != payer
-            if !isStillOpen || isSignedOut || reviewed?.refusal != nil || PaykitWalletPause.shared.stands {
+            let isClosed = reviewed != nil && (host.identity != payer || opened?.isCurrent != true)
+            if !isStillOpen || isClosed || reviewed?.refusal != nil || PaykitWalletPause.shared.stands {
                 throw OnchainSendAttemptError.retryUnavailable
             }
         }

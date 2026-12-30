@@ -3627,7 +3627,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             inputs: [OnchainSendInput(txid: String(repeating: "ef", count: 32), vout: 0)], satsPerVbyte: 2, paymentIdentity: nil,
             candidateTxids: [txid]
         )
-        let retry = PaykitSavingsRetry(host: host(), journal: journal, sends: sends, neverReachedNetwork: { _ in false })
+        let opened = PaykitOpenAttempt()
+        let retry = PaykitSavingsRetry(
+            host: host(), journal: journal, sends: sends, neverReachedNetwork: { _ in false }, openAttempt: { opened }
+        )
         // Whether the screen offers it, and whether each of the checks before the broadcast lets it go out.
         func allowed(_ check: () async throws -> Void) async -> [Bool] {
             let isOffered = await retry.isOffered(attempt)
