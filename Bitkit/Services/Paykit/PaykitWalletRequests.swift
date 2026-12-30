@@ -61,6 +61,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// As `messageDelivery`, once Paykit tried a message that it just kept, which it does right after the call that sends it.
     func messageDeliveryAfterTry(msgId: String) async throws -> MessageDelivery?
+    func notices() async throws -> [WalletNotice]
     /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
@@ -99,7 +100,13 @@ enum PaykitFeedReadEnd {
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
         try await PaykitFeedReadEnd(PaykitWalletRequests.shared.reading(self) { onAnswer in
-            try await readFeed(waitsForPause: false, onAnswer: onAnswer)
+            try await readFeed(waitsForPause: false) { report in
+                onAnswer(report)
+                // Paykit is asked after the feed's next read or before a payment under an Allowance, as it would hold up one by hand.
+                if report.leavesNothing {
+                    _ = PaykitPaymentResumes.shared.feedAnswered()
+                }
+            }
         })
     }
 }
@@ -131,6 +138,11 @@ extension WalletReceiveReport {
                 false
             }
         }
+    }
+
+    /// Whether it got to the end of the feed with every record listed and no message left waiting, so Paykit can tell of more payments.
+    var leavesNothing: Bool {
+        !more && !stopped && recordsUnlisted == nil && !hasDeferred
     }
 
     /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
@@ -374,6 +386,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     /// As `storeChanged` for a request that Paykit kept.
     private let requestKept: @Sendable () -> Void
+    /// Has the notices of a payment that Paykit credited nothing for backed up.
+    private let noticesStand: @Sendable ([WalletNotice]) -> Void
     private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let resumes: PaykitPaymentResumes
     private let accountLoss: PaykitAccountLoss
@@ -456,8 +470,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         weak var wallet: AnyObject?
         let end: PaykitFeedReadEnd
         let at: Date
-        /// How often the app had come back as it began.
-        let returns: Int
+        /// How often the app had come back as it began. Nil once a read after it failed, which may have missed something new.
+        var returns: Int?
     }
 
     /// How often the app came back to the front or online.
@@ -531,6 +545,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         storeChanged: @escaping @Sendable () -> Void = { PaykitWalletService.callEnded() },
         callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
         requestKept: @escaping @Sendable () -> Void = { PaykitWalletService.callKept() },
+        noticesStand: @escaping @Sendable ([WalletNotice]) -> Void = { PaykitStoreBackups.shared.noticesStand($0) },
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         resumes: PaykitPaymentResumes = .shared,
         accountLoss: PaykitAccountLoss = .shared,
@@ -556,6 +571,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.storeChanged = storeChanged
         self.callFailed = callFailed
         self.requestKept = requestKept
+        self.noticesStand = noticesStand
         self.locksReaders = locksReaders
         self.resumes = resumes
         self.accountLoss = accountLoss
@@ -1815,7 +1831,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Reads the feed to its end right before a payment, unless it was just read, so a request cancelled meanwhile isn't
-    /// paid. With `sinceReturn` one from before the app came back doesn't count. Throws why it couldn't be read.
+    /// paid. With `sinceReturn` one from before the app came back or another read failed doesn't count. Throws why it couldn't be read.
     private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet, sinceReturn: Bool = false) async throws -> PaykitFeedReadEnd {
         let isFresh = lock.withLock {
             guard let lastRead, isNew(lastRead, of: wallet) else { return false }
@@ -1827,6 +1843,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             for _ in 0 ..< Self.maxFeedReads where end == .more {
                 end = try await wallet.catchUp()
                 await stopEndedPayments(wallet)
+            }
+            if sinceReturn {
+                // Has Paykit asked at once, as nobody waits for this payment.
+                resumes.feedWasRead(resumes.wholeReads)
             }
             return end
         } catch {
@@ -1841,7 +1861,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a payment under an Allowance may go by the last read of the feed: whom the user keeps as a contact and what the Allowance
-    /// allows can have changed elsewhere since an older one, and while the app was away.
+    /// allows can have changed elsewhere since an older one, while the app was away and since a read that failed.
     private func hasNewRead(of wallet: PaykitRequestsWallet) -> Bool {
         lock.withLock { lastRead.map { isNew($0, of: wallet) && $0.returns == returns } == true }
     }
@@ -2830,8 +2850,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             readsBegun += 1
             return (keptEnds, keptCancels, self.returns)
         }
+        var isAnswered = false
         defer {
             let over: [AsyncStream<Void>.Continuation] = lock.withLock {
+                if !isAnswered {
+                    lastRead?.returns = nil
+                }
                 let others = (readsUnderWay[id] ?? 1) - 1
                 readsUnderWay[id] = others > 0 ? others : nil
                 guard others <= 0 else { return [] }
@@ -2840,7 +2864,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             over.forEach { $0.finish() }
         }
-        let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore) }
+        let report = try await read {
+            isAnswered = true
+            noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore)
+        }
         if report.showsWhatWasDone {
             lock.withLock {
                 // Not what a read meanwhile found sent already, as its record may have been read since.
@@ -3253,8 +3280,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         // After the payments among them, whose outcomes can still be handled when they end.
         await outcomesHandled()
-        // A payment can arrive before the next one opens.
-        lock.withLock { isReceivedCheckOwed = true }
+        lock.withLock {
+            uncredited = [:]
+            // A payment can arrive before the next one opens.
+            isReceivedCheckOwed = true
+        }
         reads.expire()
         locksReaders().walletClosed()
     }
@@ -3476,7 +3506,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Before their payments are credited and named, so those find them. Until the feed is read whole a record can still be of an
         // order whose send ended unclear.
         try list(isReadWhole ? records : records.filter(\.recurring), wallet)
-        var changed = false
+        var (wasAsked, changed) = (false, false)
         var isTold = false
         // The screens hear of a credited payment also when a step below fails.
         defer {
@@ -3488,6 +3518,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             && !isLeftUnconfirmed(record.record, reading: record, wallet)
         {
             let asked = UnconfirmedCredit(record: record, wallet: wallet as AnyObject, reconciliation: reconciliation)
+            wasAsked = true
             do {
                 if try await confirmPayment(of: record, asked, wallet) {
                     changed = true
@@ -3502,6 +3533,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             && !isLeftUnconfirmed(period.record, reading: period, wallet)
         {
             let asked = UnconfirmedCredit(record: period, wallet: wallet as AnyObject, reconciliation: reconciliation)
+            wasAsked = true
             do {
                 if try await credit(period.record, asked, wallet).isNew {
                     changed = true
@@ -3510,6 +3542,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 leaveUnconfirmed(error, period.record, asked, isReadWhole: isReadWhole)
                 Logger.warn("Paykit subscription payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
+        }
+        if wasAsked {
+            await checkNotices(wallet)
         }
         let newest = changed ? try await ownActivity(wallet) : activity
         let current = newest.records
@@ -3531,8 +3566,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     }
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if record.recurring {
-                        orders[index].paidPeriods = record.periods.filter(\.credited).map { .init($0.billingPeriod) }
-                        orders[index].submittedPeriods = record.periods.filter { $0.paid && !$0.credited }.map { .init($0.billingPeriod) }
+                        // Another call can have credited one since these records were read, also one they don't have yet.
+                        var paid = Set(orders[index].paidPeriods ?? [])
+                        paid.formUnion(record.periods.filter(\.credited).map { PaykitSentRequest.PaidPeriod($0.billingPeriod) })
+                        orders[index].paidPeriods = paid.sorted { $0.startsAt < $1.startsAt }
+                        let submitted = record.periods.filter(\.paid).map { PaykitSentRequest.PaidPeriod($0.billingPeriod) }
+                        orders[index].submittedPeriods = submitted.filter { !paid.contains($0) }
                         orders[index].keepReceipts(of: record.periods, payments: verified)
                     }
                 }
@@ -3565,6 +3604,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         try await keepMissedReceipts(of: current, wallet)
         try await followReceipts(wallet)
+    }
+
+    /// Right after Paykit was asked, as the wallet can close, with its last backup, before another read of the feed.
+    private func checkNotices(_ wallet: PaykitRequestsWallet) async {
+        do {
+            try await noticesStand(wallet.notices())
+        } catch {
+            Logger.warn("Paykit notices not read: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     private func isLeftUnconfirmed(_ key: Data, reading record: AnyHashable, _ wallet: PaykitRequestsWallet) -> Bool {
@@ -3635,7 +3683,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> (receiptMsgId: String?, isNew: Bool) {
         var isNew = true
         let receiptMsgId = try await sending(isRepeated: true, didNothing: { receiptMsgId in
-            isNew = receiptMsgId != nil || lock.withLock { uncredited.updateValue(asked, forKey: key)?.isSame(as: asked) != true }
+            isNew = lock.withLock {
+                guard receiptMsgId == nil else {
+                    uncredited[key] = nil
+                    return true
+                }
+                return uncredited.updateValue(asked, forKey: key)?.isSame(as: asked) != true
+            }
             return !isNew
         }) { try await wallet.confirmPayment(record: key, details: nil) }
         return (receiptMsgId, isNew)
