@@ -223,13 +223,12 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     func load() throws -> [PaykitSentRequest] {
         // Taken before the read, so a write during it is read the next time.
         let stamp = stamp()
-        if let stamp, let kept = Self.lock.withLock({ Self.kept[url] }), kept.stamp == stamp {
+        // The count is taken with the look-up, so no removal falls between the two.
+        let (kept, removals) = Self.lock.withLock { (Self.kept[url], Self.removals) }
+        if let stamp, let kept, kept.stamp == stamp {
             return kept.requests
         }
-        let removals = Self.lock.withLock {
-            Self.kept[url] = nil
-            return Self.removals
-        }
+        Self.lock.withLock { Self.kept[url] = nil }
         do {
             let requests = try decode(Data(contentsOf: url))
             if let stamp {

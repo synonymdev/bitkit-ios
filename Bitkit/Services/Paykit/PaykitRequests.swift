@@ -78,10 +78,10 @@ enum PaykitInvoiceHashes {
     }
 
     static func hash(of invoice: String) -> String? {
+        let before = lock.withLock { removals }
         if let hash = parsed.object(forKey: invoice as NSString) {
             return hash.length == 0 ? nil : hash as String
         }
-        let before = lock.withLock { removals }
         let hash = (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
         lock.withLock {
             guard removals == before else { return }
