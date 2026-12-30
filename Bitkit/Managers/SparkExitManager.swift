@@ -26,7 +26,13 @@ final class SparkExitManager {
     private static let reconnectTimeoutSeconds: TimeInterval = 20
 
     private(set) var record: SparkExitRecord? {
-        didSet { noteBalanceInputs() }
+        didSet {
+            // Only the node tells what the exit brought to Savings, or what comes back there after a cancel.
+            if oldValue?.isActive == true, record?.isActive == false {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+            noteBalanceInputs()
+        }
     }
 
     private(set) var quote: SparkExitQuote?

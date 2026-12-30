@@ -1499,6 +1499,7 @@ struct AppScene: View {
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
         if returnedFromBackground {
             paymentRequestPresenter.forgetFailed()
+            SparkManager.shared.appReturnedFromBackground()
         }
 
         if newPhase == .active {
@@ -1510,6 +1511,7 @@ struct AppScene: View {
         if newPhase == .background {
             // A failed start is never retried in the background; the return to the foreground retries it.
             failedStartRetry.appEnteredBackground()
+            SparkManager.shared.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 paymentRequestPreparation?.suspendForAppLock(sheets: sheets)

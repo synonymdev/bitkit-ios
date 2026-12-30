@@ -1101,11 +1101,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard await !PubkyProfileManager.isProfileDeletionInFlight, !automaticPayments().isBeingDeleted(id.payee) else {
             throw PaykitRequestsError.walletUnavailable
         }
+        let subject = PaykitActionsUnderWay.Subject.subscription(.incoming(id))
         let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
+            // The sheet waits anew after each step: here Paykit's turn has come.
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             let proposal = try? await wallet.recurringRequestNow(id)
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             let held = isHoldShown ? proposal?.held : nil
             let due = await duePeriod(of: proposal, held: held)
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             do {
                 let sent = try await sending {
                     try await wallet.acceptSubscription(
@@ -1258,6 +1263,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await readFeedForReview(wallet)
         } else {
             try await readFeedByHand(wallet)
+            // Only an acceptance asks without a review.
+            await PaykitActionsUnderWay.shared.finishedStep(on: .subscription(.incoming(id)))
         }
         let paysFor = PaykitIncomingRequest.ID(request: id, periodStart: period.startsAt).journalKey
         return try await destinations(PaykitPreview(hasRates: hasRates, paysFor: paysFor), held: held, isReviewed: isReviewed) {
@@ -1894,6 +1901,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             confirmed.append(doubt)
             shown = try await ways(confirmed)
         }
+        await PaykitActionsUnderWay.shared.finishedStepOfCall()
         let reviewable = shown.filter { $0.confirmations.allSatisfy(PaykitDestination.isShownInReview) }
         guard shown.isEmpty || !reviewable.isEmpty else {
             throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused"))
@@ -1914,7 +1922,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var payable: [PaykitDestination] = []
         for destination in destinations {
             if destination.kind == .lnurl {
-                guard let limits = try? await lnurl.limits(destination.payload) else { continue }
+                let limits = try? await lnurl.limits(destination.payload)
+                await PaykitActionsUnderWay.shared.finishedStepOfCall()
+                guard let limits else { continue }
                 if judgesAmount, let msats = PaykitBitcoin.msats(destination.amount), limits.refusal(amountMsats: msats) != nil {
                     continue
                 }

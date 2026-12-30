@@ -886,6 +886,18 @@ struct SendSheet: View {
         return !hasUsableChannels
     }
 
+    /// Whether a request Spark surely can't send over Lightning is refused before the node runs. One that also takes an address
+    /// waits, as only the node's sync tells of a deposit that came while the app was closed. So does one while a transfer runs,
+    /// as the node may find its channel open, and one while Spark hasn't synced since the app was away. A channel the node read
+    /// counts also before its number is saved.
+    static func refusesWithoutNode(
+        takesAddress: Bool, takesUsdt: Bool, sparkDepositSats: UInt64, isSparkExiting: Bool, isSparkBalanceOld: Bool,
+        hasKnownChannel: Bool, hasActiveTransfer: Bool
+    ) -> Bool {
+        !takesAddress && !takesUsdt && sparkDepositSats == 0 && !isSparkExiting && !isSparkBalanceOld && !hasKnownChannel
+            && !hasActiveTransfer
+    }
+
     /// Whether a contact's payment waits before its review, nil when the rules for every payment decide. One read while the
     /// node was off is read again first. Amount, where the source is picked, waits only for the node, which tells what each
     /// source can send.
@@ -1100,6 +1112,12 @@ struct SendSheet: View {
         }
         .onChange(of: canReadHeldPayment, initial: true) {
             readHeldPayment()
+        }
+        .onChange(of: heldRequestTooLow, initial: true) { _, amountSats in
+            guard let amountSats else { return }
+            Logger.info("A payment request is refused without the node", context: "SendSheet")
+            // The same words as once the node runs.
+            showInsufficientSpendingToast(invoiceAmount: amountSats, spendingBalance: SparkManager.shared.balanceSats)
         }
         .onChange(of: wallet.nodeLifecycleState) { _, state in
             runDeferredSpendingRecheck()
@@ -1461,6 +1479,30 @@ struct SendSheet: View {
             ignoreChannelWait: flow.channelWaitExpired,
             sparkAlonePays: sparkAlonePaysHeldRequest(context)
         )
+    }
+
+    /// The amount of a held request that the node's start can't make payable, so it is refused at once.
+    private var heldRequestTooLow: UInt64? {
+        guard app.contactPaymentAwaitsNode, wallet.nodeLifecycleState != .running, !flow.isReadingHeldPayment,
+              !app.isHandlingScannedData, flow.didStartSetup, isCurrentPresentation, !isPreparingRequest, !hasSubmittedPayment,
+              !flow.isResumingAcceptedOrdinarySend, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot),
+              let context = app.contactPaymentContext, context.incomingPaymentRequest != nil,
+              let amountSats = [PaykitDestinationKind.bolt11, .lnurl].compactMap({ context.requestedSats($0) }).min()
+        else { return nil }
+        let spark = SparkManager.shared
+        // Asked for here so it is observed: until Spark connects, `LightningService` has no rail to observe.
+        _ = (spark.isReady, spark.balanceSats, spark.canPayAlone)
+        guard Self.refusesWithoutNode(
+            takesAddress: context.destination(.onchain) != nil,
+            takesUsdt: context.destination(.usdt) != nil && settings.isUsdtEnabled,
+            sparkDepositSats: spark.pendingDepositSats,
+            isSparkExiting: spark.isExiting,
+            isSparkBalanceOld: spark.isBalanceFromBeforeAway,
+            hasKnownChannel: wallet.channels?.isEmpty == false,
+            hasActiveTransfer: (try? TransferStorage.shared.getActiveTransfers().isEmpty) != true
+        ), LightningService.shared.sparkAloneCannotPay(amountSats: amountSats, bolt11: context.destination(.bolt11)?.value)
+        else { return nil }
+        return amountSats
     }
 
     /// Reads a contact's payment that was opened while the node was off again, as if it was opened now, since what can pay
@@ -1842,8 +1884,12 @@ struct SendSheet: View {
             if !canSend {
                 // For unified invoices, fall back to onchain
                 if let onchainInvoice = app.scannedOnchainInvoice {
-                    if request == nil, Self.defersSavingsRefusal(
-                        invoiceAmount: onchainInvoice.amountSatoshis,
+                    let savingsAmount = request == nil
+                        ? onchainInvoice.amountSatoshis
+                        : app.contactPaymentContext?.requestedSats(.onchain) ?? onchainInvoice.amountSatoshis
+                    // A request below the on-chain minimum is refused on its amount alone
+                    if request == nil || savingsAmount >= Env.dustLimit, Self.defersSavingsRefusal(
+                        invoiceAmount: savingsAmount,
                         onchainBalance: currentOnchainBalanceSats,
                         hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart
                     ) {

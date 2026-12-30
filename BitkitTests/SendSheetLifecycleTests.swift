@@ -885,6 +885,89 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
     }
 
+    /// The node's start can't change that, and it is said in the words used once it runs.
+    func testARequestSparkCantCoverIsRefusedAndItsSheetClosedWithoutTheNode() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.balanceSats = 100
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
+        defer { close(sheets, window) }
+        connect(spark)
+        await knowNoChannel()
+        ToastWindowManager.shared.hideToast()
+
+        try await showWithoutNode(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice)]), route: .confirm, app: app,
+            sheets: sheets, wallet: wallet
+        )
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("other__pay_insufficient_spending"))
+        XCTAssertEqual(node.reads, 1)
+        withExtendedLifetime(spark) {}
+    }
+
+    /// Savings can hold a deposit that only the node's sync tells of.
+    func testARequestThatAlsoTakesAnAddressWaitsForTheNodeAlsoWhereSparkCantCoverIt() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.balanceSats = 100
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
+        defer { close(sheets, window) }
+        connect(spark)
+        await knowNoChannel()
+        ToastWindowManager.shared.hideToast()
+
+        let flow = try await openHeldPayment(
+            requestContext(sats: 1500, on: [
+                (PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice), ("btc-regtest-p2wpkh", "bcrt1qrequest"),
+            ]),
+            app: app, sheets: sheets, wallet: wallet
+        )
+        // Send is set up, which is when it looks whether to refuse.
+        XCTAssertTrue(flow.didStartSetup)
+        try await Task.sleep(for: .seconds(1))
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        XCTAssertTrue(app.contactPaymentAwaitsNode)
+        withExtendedLifetime(spark) {}
+    }
+
+    /// The node ran, listed no channel and all its sends, and the invoice is still valid.
+    private func knowNoChannel() async {
+        // The refusal also reads the app's own Spark, where an earlier test can have left a deposit on its way. A wipe
+        // clears it, and also deletes from the app's preferences.
+        snapshotAppDefaultsDomain()
+        let spark = SparkManager.shared
+        let (connected, stateChanged) = (spark.sdk, spark.onStateChanged)
+        (spark.sdk, spark.onStateChanged) = (nil, nil)
+        try? await spark.wipe(walletIndex: 97)
+        (spark.sdk, spark.onStateChanged) = (connected, stateChanged)
+        XCTAssertFalse(SparkManager.shared.isBalanceFromBeforeAway, "The app went to the background")
+        XCTAssertEqual(SparkManager.shared.pendingDepositSats, 0)
+        XCTAssertFalse(SparkManager.shared.isExiting)
+        let service = Bitkit.LightningService.shared
+        let (attempts, storedCount, now) = (service.railAttemptsStore, service.storedChannelCount, service.now)
+        let store = UserDefaults(suiteName: "SendSheetLifecycleTests")!
+        store.set(1, forKey: "ldkAttemptedPaymentHashesListedAt")
+        service.railAttemptsStore = store
+        service.storedChannelCount = { 0 }
+        // Other tests can leave a transfer under way behind, for which a request waits.
+        let transfers = UserDefaults.standard.data(forKey: "transfers")
+        UserDefaults.standard.removeObject(forKey: "transfers")
+        let created = (try? Bolt11Invoice.fromStr(invoiceStr: ChannelFreeRailTests.invoice))?.secondsSinceEpoch() ?? 0
+        service.now = { Date(timeIntervalSince1970: TimeInterval(created) + 1) }
+        addTeardownBlock { @MainActor in
+            store.removePersistentDomain(forName: "SendSheetLifecycleTests")
+            UserDefaults.standard.set(transfers, forKey: "transfers")
+            service.railAttemptsStore = attempts
+            service.storedChannelCount = storedCount
+            service.now = now
+        }
+    }
+
     /// Without channels and without Spark nothing pays it, which the node then says as before.
     func testARequestSparkNeverGetsReadyForIsReadAgainWithTheNode() async throws {
         let node = NodeStub()
