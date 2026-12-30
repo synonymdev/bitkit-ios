@@ -593,11 +593,12 @@ final class SendSheetLifecycleTests: XCTestCase {
         let node = NodeStub()
         let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(spark: spark))
         defer { close(sheets, window) }
-        let flow = try await openHeldPayment(context, route: .lnurlPayConfirm, app: app, sheets: sheets, wallet: wallet)
+        _ = try await openHeldPayment(context, route: .lnurlPayConfirm, app: app, sheets: sheets, wallet: wallet)
         node.lnurlLimits = (1000, 500_499)
-        await waitForReread(node, flow: flow) { node.start(wallet) }
-        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "LnurlPayAmountTooHighToast")
+        node.start(wallet)
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
         XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "LnurlPayAmountTooHighToast")
     }
 
     /// Savings hasn't synced yet and Spending is empty, so only the LNURL's checks could close the review now.
