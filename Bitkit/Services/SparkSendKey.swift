@@ -65,11 +65,12 @@ enum SparkSendAttempts {
         lock.withLock { stored[paymentHash.lowercased()]?.amountSats }
     }
 
-    /// Keeps `attempt`, sending `amountSats`, as the latest at the invoice with `paymentHash`, which expires at
-    /// `expiresAt`, and drops the attempts of invoices expired before `now`, both in epoch seconds.
+    /// Keeps `attempt`, sending `amountSats`, as the latest at the invoice with `paymentHash` until `expiresAt`, or until
+    /// the expiry kept so far if that is later, and drops the attempts that expired before `now`, all in epoch seconds.
     static func set(paymentHash: String, attempt: UInt32, amountSats: UInt64, expiresAt: UInt64, now: UInt64) {
         lock.withLock {
             var attempts = stored.filter { $0.value.expiresAt >= now }
+            let expiresAt = max(expiresAt, attempts[paymentHash.lowercased()]?.expiresAt ?? 0)
             attempts[paymentHash.lowercased()] = Attempt(attempt: attempt, expiresAt: expiresAt, amountSats: amountSats)
             stored = attempts
         }
@@ -80,6 +81,7 @@ enum SparkSendAttempts {
     static func restore(paymentHash: String, attempt: UInt32?, amountSats: UInt64?, expiresAt: UInt64) {
         lock.withLock {
             var attempts = stored
+            let expiresAt = max(expiresAt, attempts[paymentHash.lowercased()]?.expiresAt ?? 0)
             attempts[paymentHash.lowercased()] = attempt.map { Attempt(attempt: $0, expiresAt: expiresAt, amountSats: amountSats) }
             stored = attempts
         }
