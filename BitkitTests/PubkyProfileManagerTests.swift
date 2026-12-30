@@ -3529,6 +3529,36 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// As at a first start offline, where only the saved key names the identity.
+    @MainActor
+    func testDisconnectOfAnIdentityThatNeverRestoredKeepsItsRemovalForTheNextSignIn() async throws {
+        let defaults = try makeIsolatedDefaults()
+        var tried: [String] = []
+        PubkyProfileManager.askForV01Removal = { PaykitV01Endpoints.askForRemoval(identity: $0, defaults: defaults) }
+        PubkyProfileManager.removeV01EndpointsOnce = { identity in
+            if let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: false, defaults: defaults) {
+                tried.append(owed)
+            }
+        }
+        try await withEmptyIdentityStorage {
+            let secretKeyHex = String(repeating: "01", count: 32)
+            let publicKey = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+            let manager = PubkyProfileManager(remoteProfileResolver: { _ in throw PubkyError.Transport(reason: "offline") })
+            await manager.initialize { .restorationDeferred }
+            await manager.loadProfile()
+            XCTAssertNil(manager.publicKey)
+            XCTAssertEqual(manager.publicKeyForDisplay, publicKey)
+
+            try await manager.signOutOrForget(allowDuringProfileDeletion: false, forgetSessionAccess: {}, signOutRestored: {})
+
+            await RecoveryProfileManager().initialize { .restored(publicKey: "pubky" + String(repeating: "b", count: 52)) }
+            XCTAssertEqual(tried, [])
+            await RecoveryProfileManager().initialize { .restored(publicKey: publicKey) }
+            XCTAssertEqual(tried, [publicKey])
+        }
+    }
+
     /// The user is signed out all the same.
     @MainActor
     func testASharedRecordThatASignOutCouldntRemoveGoesAtTheNextStart() async throws {
