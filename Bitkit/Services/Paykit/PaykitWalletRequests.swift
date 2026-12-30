@@ -2864,13 +2864,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             index(of: copy, in: result).map { (index: $0, copy: copy, isPaid: copy.status == .paid || copy.paidAtMs != nil) }
         }
         // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, if that one is still
-        // free, and unless two receipts name the one held, which then stays.
+        // free and no request holds it here, and unless two receipts name the one held, which then stays.
         for (index, order) in orders.enumerated() {
             guard let held = order.usdtReceived else { continue }
             let isReplaced = namings[held.transfer, default: 0] < 2 && order.status != .paid && order.paidAtMs == nil &&
                 copies.contains { entry in
                     guard entry.index == index, entry.isPaid, let other = entry.copy.usdtReceived?.transfer else { return false }
-                    return other != held.transfer && !given.contains(other)
+                    return !given.contains(other) && !orders.contains { $0.usdtReceived?.transfer == other }
                 }
             if !isReplaced {
                 give(held, to: index, from: order.receipt?.msgId)

@@ -9619,6 +9619,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         var unreadable = try copy(7)
         (unreadable.status, unreadable.receipt) = (.paid, PaykitSentReceipt(msgId: "unreadable", state: .sent))
+        let third = PaykitUsdtReceived(transfer: "0x12:1", units: 3_000_000, receivedAtMs: credited.receivedAtMs)
         // The request with hash 7 holds `credited` here, and nothing else does.
         let cases: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
             ("Its receipt names bitcoin, two others the transfer", [
@@ -9635,10 +9636,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ], [(7, credited), (5, nil), (6, other)]),
             ("Its receipt's payments can't be read", [unreadable], [(7, nil)]),
         ]
+        // Here the request with hash 6 holds `other` besides.
+        let casesOfTwo: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
+            ("What would replace it is held by another", [
+                copy(7, holding: other, isPaid: true), copy(5, holding: credited),
+            ], [(7, credited), (6, other), (5, nil)]),
+            ("Two copies of a request, one paid with what another holds", [
+                copy(7, holding: other, isPaid: true), copy(7, holding: third),
+            ], [(7, credited), (6, other)]),
+            ("Two would swap", [
+                copy(7, holding: other, isPaid: true), copy(6, holding: credited, isPaid: true),
+            ], [(7, credited), (6, other)]),
+        ]
+        let one = [usdtOrder(hash: 7, holding: credited)]
+        let two = one + [usdtOrder(hash: 6, holding: other)]
+        let all = cases.map { (here: one, $0) } + casesOfTwo.map { (here: two, $0) }
 
-        for (name, backup, kept) in cases {
-            for backedUp in [backup, Array(backup.reversed())] {
-                orders = PaykitMemorySentRequests([usdtOrder(hash: 7, holding: credited)])
+        for (here, (name, backup, kept)) in all {
+            for (present, backedUp) in [here, here.reversed()].flatMap({ present in
+                [backup, backup.reversed()].map { (Array(present), Array($0)) }
+            }) {
+                orders = PaykitMemorySentRequests(present)
                 let host = host()
 
                 for _ in 0 ..< 2 {
