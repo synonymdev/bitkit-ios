@@ -38,10 +38,16 @@ class MigrationsService {
     private let userDefaults: UserDefaults
     /// Throws when this app's keychain cannot be read.
     private let hasSeed: () throws -> Bool
+    private let savePin: (String) throws -> Void
 
-    init(userDefaults: UserDefaults = .standard, hasSeed: @escaping () throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: 0)) }) {
+    init(
+        userDefaults: UserDefaults = .standard,
+        hasSeed: @escaping () throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: 0)) },
+        savePin: @escaping (String) throws -> Void = { try Keychain.upsert(key: .securityPin, data: Data($0.utf8)) }
+    ) {
         self.userDefaults = userDefaults
         self.hasSeed = hasSeed
+        self.savePin = savePin
     }
 
     private var rnNetworkString: String {
@@ -230,11 +236,14 @@ extension MigrationsService {
         }
     }
 
+    /// A PIN that cannot be read or saved is not tried again: the import ends without it, and the old phrase and passphrase,
+    /// which would outlive a wipe, go all the same. The error is thrown after that.
     private func finishImport() throws {
-        try migratePin()
+        let pin = Result { try migratePin() }
         userDefaults.set(true, forKey: Self.rnMigrationCompletedKey)
         markMigrationChecked()
         removeImportedRNKeychain()
+        try pin.get()
         Logger.info("RN migration completed", context: "Migration")
     }
 
@@ -271,13 +280,9 @@ extension MigrationsService {
     }
 
     private func migratePin() throws {
-        guard let pin = try loadStringFromRNKeychain(key: .pin),
-              !pin.isEmpty
-        else {
-            return
-        }
-
-        try Keychain.upsert(key: .securityPin, data: Data(pin.utf8))
+        guard let data = try loadFromRNKeychain(key: .pin), !data.isEmpty else { return }
+        guard let pin = String(data: data, encoding: .utf8) else { throw KeychainError.failedToLoad }
+        try savePin(pin)
     }
 
     func markMigrationChecked() {

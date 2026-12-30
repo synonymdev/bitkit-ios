@@ -283,6 +283,54 @@ final class RNMigrationCleanupTests: XCTestCase {
         }
     }
 
+    func testAPinThatCannotBeImportedEndsTheImportAndKeepsNothingThisAppHas() async throws {
+        struct Full: Error {}
+        let passphraseKey = RNKeychainKey.passphrase(walletName: rnWalletName)
+        for isUnreadable in [true, false] {
+            for hasOtherPassphrase in [false, true] {
+                for diesBeforeThePin in [false, true] {
+                    let name = "unreadable: \(isUnreadable), other: \(hasOtherPassphrase), died: \(diesBeforeThePin)"
+                    migrations.cleanupRNKeychain()
+                    try? Keychain.wipeEntireKeychain()
+                    let defaults = try makeDefaults(isCompleted: false)
+                    let service = MigrationsService(userDefaults: defaults, savePin: { _ in throw Full() })
+                    createRNKeychainEntry(walletName: rnWalletName, mnemonic: importedWords)
+                    createRNKeychainEntry(walletName: passphraseKey.service, mnemonic: "mine")
+                    let pin: [String: Any] = [
+                        kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "pin", kSecAttrAccount as String: "pin",
+                        kSecValueData as String: isUnreadable ? Data([0xFF, 0xFE]) : Data("1234".utf8),
+                    ]
+                    XCTAssertEqual(SecItemAdd(pin as CFDictionary, nil), errSecSuccess, name)
+
+                    do {
+                        try await service.migrateFromReactNative { mnemonic, _, beforeSave in
+                            beforeSave()
+                            try Keychain.saveString(key: .bip39Passphrase(index: 0), str: hasOtherPassphrase ? "other" : "mine")
+                            try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: mnemonic)
+                            if diesBeforeThePin {
+                                throw CancellationError()
+                            }
+                        }
+                        XCTFail("The error is lost, \(name)")
+                    } catch {
+                        XCTAssertEqual(error is CancellationError, diesBeforeThePin, name)
+                    }
+                    if diesBeforeThePin {
+                        XCTAssertEqual(try service.checkNativeWallet(), .found, name)
+                    }
+
+                    XCTAssertTrue(service.isMigrationChecked, name)
+                    XCTAssertNil(defaults.object(forKey: "rnPinImportOwed"), "no further try, \(name)")
+                    XCTAssertFalse(try Keychain.exists(key: .securityPin), name)
+                    XCTAssertEqual(try Keychain.loadString(key: .bip39Mnemonic(index: 0)), importedWords, name)
+                    for key in [RNKeychainKey.mnemonic(walletName: rnWalletName), passphraseKey, .pin] {
+                        XCTAssertEqual(try service.loadFromRNKeychain(key: key) != nil, hasOtherPassphrase, "\(key.service), \(name)")
+                    }
+                }
+            }
+        }
+    }
+
     func testAWalletThatWasNotImportedNeverGetsTheOldPin() async throws {
         let defaults = try makeDefaults(isCompleted: false)
         let service = MigrationsService(userDefaults: defaults)
