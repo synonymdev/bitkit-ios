@@ -1,4 +1,6 @@
 @testable import Bitkit
+import struct LDKNode.BestBlock
+import struct LDKNode.NodeStatus
 import os
 import Paykit
 import XCTest
@@ -165,7 +167,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
     private let payments = Payments()
     private let clock = Clock()
-    private lazy var resumes = PaykitPaymentResumes { [clock] in try await clock.sleep($0) }
+    private lazy var resumes = PaykitPaymentResumes(
+        sleep: { [clock] in try await clock.sleep($0) }, isNodeRunning: { [payments] in payments.hasNode }
+    )
 
     private func payment(_ stage: PaymentStage, _ attemptId: String = "a1", paidByMethod: Bool = false) -> PaymentEntry {
         PaymentEntry(
@@ -255,6 +259,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
             payments.hold()
             payments.hasNode = true
+            XCTAssertTrue(resumes.isOwed, "A payment that begins before the start is told doesn't wait")
             resumes.nodeStarted()
             XCTAssertTrue(resumes.isOwed)
             try await expect(1)
@@ -340,19 +345,48 @@ final class PaykitPaymentResumesTests: XCTestCase {
             }
         }
 
-        // The node is back before Paykit answers, so the answer can be from the time without it.
-        resumes.forget()
-        payments.entries = [payment(.paying)]
-        payments.error = URLError(.notConnectedToInternet)
-        let pauses = clock.pauses.count
-        try await whileOpen {
-            try await waitUntil { clock.pauses.count > pauses }
-            payments.error = nil
-            payments.onResume = { [resumes] in resumes.nodeStarted() }
-            let before = payments.resumes
-            clock.endLast()
-            try await expect(before + 2)
-            XCTAssertFalse(resumes.isOwed)
+        // The node is back before Paykit answers, so the answer can be from the time without it. As after a change of the servers in the
+        // settings, nobody tells of that start.
+        for makesUpForAFailedOne in [true, false] {
+            resumes.forget()
+            payments.entries = [payment(.paying)]
+            if makesUpForAFailedOne {
+                payments.error = URLError(.notConnectedToInternet)
+            } else {
+                payments.hold()
+            }
+            let pauses = clock.pauses.count
+            try await whileOpen {
+                if makesUpForAFailedOne {
+                    try await waitUntil { clock.pauses.count > pauses }
+                    payments.error = nil
+                    payments.hold()
+                    let before = payments.resumes
+                    clock.endLast()
+                    try await expect(before + 1)
+                }
+                let before = payments.resumes
+                await restartNode()
+                payments.release()
+                try await expect(before + 1, "After a failed one: \(makesUpForAFailedOne)")
+                try await waitUntil { !resumes.isOwed }
+            }
+        }
+    }
+
+    /// As the app's node service reads it from the node, which here was never set up.
+    @MainActor
+    private func restartNode() {
+        let service = Bitkit.LightningService.shared
+        let status = service.status
+        addTeardownBlock { @MainActor in service.setCachedStatusForTesting(status) }
+        for isRunning in [false, true] {
+            service.setCachedStatusForTesting(NodeStatus(
+                isRunning: isRunning, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+                latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+                latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
+                latestChannelMonitorArchivalHeight: nil
+            ))
         }
     }
 

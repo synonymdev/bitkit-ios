@@ -303,32 +303,50 @@ class LightningService: NodeLifecycleService {
     @MainActor private var cachedStatus: NodeStatus? {
         didSet {
             let isRunning = cachedStatus?.isRunning == true
-            runningState.withLock { $0 = isRunning }
+            runningState.withLock { state in
+                if isRunning, !state.isRunning {
+                    state.starts += 1
+                }
+                state.isRunning = isRunning
+            }
         }
     }
 
-    private let runningState = OSAllocatedUnfairLock(initialState: false)
+    private let runningState = OSAllocatedUnfairLock(initialState: (isRunning: false, starts: 0))
 
     /// Whether there is a node and its cached status says that it runs, for callers off the main actor that can't wait for the
     /// LDK queue.
     var isRunning: Bool {
-        hasNode && runningState.withLock { $0 }
+        hasNode && runningState.withLock { $0.isRunning }
     }
 
-    private let sparkMoveCount = OSAllocatedUnfairLock(initialState: 0)
-
-    /// Rises as money begins and ends to move between Savings and Spark.
-    var sparkMoves: Int {
-        sparkMoveCount.withLock { $0 }
+    /// How often `isRunning` became true, whoever started the node, so that a caller can tell whether it was off in between.
+    var nodeStarts: Int {
+        runningState.withLock { $0.starts }
     }
 
-    /// What `sparkMoves` was before the cached balances were read.
-    @MainActor private(set) var sparkMovesBeforeBalances = 0
+    private static let lastSparkMoveKey = "lastSparkMove"
+    private static let sparkMoveBeforeBalancesKey = "sparkMoveBeforeBalances"
 
-    /// The balances cached until now are then from before the move.
+    /// Another one each time money begins or ends to move between Savings and Spark, nil before any did. Kept across
+    /// launches like `sparkMoveBeforeBalances`, as a node that doesn't start answers with what it knew in an earlier one.
+    var lastSparkMove: String? {
+        UserDefaults.standard.string(forKey: Self.lastSparkMoveKey)
+    }
+
+    /// What `lastSparkMove` was before a running node's balances were last read.
+    @MainActor private(set) var sparkMoveBeforeBalances: String? {
+        get { UserDefaults.standard.string(forKey: Self.sparkMoveBeforeBalancesKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.sparkMoveBeforeBalancesKey) }
+    }
+
+    /// The balances read until now are then from before the move.
     func noteSparkMove() {
-        sparkMoveCount.withLock { $0 += 1 }
+        UserDefaults.standard.set(UUID().uuidString, forKey: Self.lastSparkMoveKey)
     }
+
+    /// How many moves between Savings and Spark are under way. In memory only, as the app takes none up again.
+    let sparkMovesUnderWay = OSAllocatedUnfairLock(initialState: 0)
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
@@ -1991,6 +2009,8 @@ class LightningService: NodeLifecycleService {
         UserDefaults.standard.removeObject(forKey: "channelCount")
         // The key, not `WalletViewModel`, which the other targets that compile this file don't have.
         UserDefaults.standard.removeObject(forKey: "satsWithoutSpark")
+        UserDefaults.standard.removeObject(forKey: Self.lastSparkMoveKey)
+        UserDefaults.standard.removeObject(forKey: Self.sparkMoveBeforeBalancesKey)
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsSeededKey)
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
@@ -3219,7 +3239,9 @@ extension LightningService {
 
         do {
             let wipes = await MainActor.run { wipeCount }
-            let moves = sparkMoves
+            let move = lastSparkMove
+            // A report from during a move can miss the money, so it never counts, not even in the next launch
+            let isMoving = sparkMovesUnderWay.withLock { $0 > 0 }
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3237,8 +3259,8 @@ extension LightningService {
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if newStatus.isRunning {
-                    sparkMovesBeforeBalances = moves
+                if newStatus.isRunning, !isMoving {
+                    sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers
                 cachedChannels = newChannels
@@ -3277,7 +3299,7 @@ extension LightningService {
     /// Replaces the cached balances in tests, which have no node to read them from.
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        (cachedBalances, sparkMovesBeforeBalances) = (balances, sparkMoves)
+        (cachedBalances, sparkMoveBeforeBalances) = (balances, lastSparkMove)
     }
 
     /// Replaces the cached channels in tests, which have no node to read them from.

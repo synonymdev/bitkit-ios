@@ -487,9 +487,8 @@ class TransferViewModel: ObservableObject {
         }
         // On regtest Spark may read another chain than Savings, where Savings' address would take Spark's funds.
         guard sparkReadsSavingsChain() else { throw SparkReadsAnotherChain() }
-        // Also once the call has ended, however it ended, as the node may have reported while it ran.
-        WalletViewModel.forgetSatsWithoutSpark()
-        defer { WalletViewModel.forgetSatsWithoutSpark() }
+        WalletViewModel.sparkMoveBegins()
+        defer { WalletViewModel.sparkMoveEnds() }
         try await withdrawSpark(address, confirmedFeeSats)
         sparkWithdrawAddress = nil
         sparkFeeBalanceSats = nil

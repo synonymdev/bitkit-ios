@@ -159,7 +159,8 @@ enum PaykitSubscriptionReminders {
         private var tail: Task<Void, Never>?
 
         /// Counts one more and runs `operation` with that count after every earlier one, in one step, so nothing counted
-        /// later runs first.
+        /// later runs first. Returns while it still runs when iOS takes its time to answer, as a wallet that opens or closes waits for
+        /// this.
         func next(_ operation: @escaping @Sendable (Int) async -> Void) async {
             value += 1
             let started = value
@@ -169,7 +170,7 @@ enum PaykitSubscriptionReminders {
                 await operation(started)
             }
             tail = task
-            await task.value
+            _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) { await task.value }
         }
     }
 

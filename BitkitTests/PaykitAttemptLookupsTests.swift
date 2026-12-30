@@ -160,21 +160,61 @@ final class PaykitAttemptLookupsTests: XCTestCase {
     }
 
     @MainActor func testATransactionOfTheNodeHasTheOpenPaymentsLookedUp() async throws {
+        let (node, wallet) = (Bitkit.LightningService.shared, openWallet())
+        try await assertLooksUpOpenAttempts("received") { await node.onchainTransactionReceived?("txid") }
+        try await assertLooksUpOpenAttempts("confirmed") { await node.onchainTransactionConfirmed?("txid") }
+        withExtendedLifetime(wallet) {}
+    }
+
+    /// The scene can tell of the same start, during the look-up or after it.
+    @MainActor func testAStartOfTheNodeHasPaykitAskedOnceWhatItStillOwes() async throws {
+        let (resumes, wallet) = (PaykitPaymentResumes.shared, openWallet())
+        resumes.forget()
+        defer { resumes.forget() }
+        let (hasNode, asked) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: 0))
+        let (answer, answered) = AsyncStream<Void>.makeStream()
+        let asking = Task {
+            await resumes.run(isNodeRunning: { hasNode.withLock { $0 } }, payments: { [] }, resume: {
+                asked.withLock { $0 += 1 }
+                for await _ in answer {}
+                return PaykitResumedPayments(entries: [], uncertain: [], wholeReads: 0)
+            })
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(resumes.isOwed, "Paykit can't be asked without the node")
+
+        hasNode.withLock { $0 = true }
+        await Bitkit.LightningService.shared.nodeStarted?()
+        XCTAssertTrue(resumes.isOwed, "A payment that begins now doesn't wait")
+        try await waitUntil { asked.withLock { $0 } == 1 }
+        resumes.nodeStarted()
+        answered.finish()
+        try await waitUntil { !resumes.isOwed }
+        resumes.nodeStarted()
+        // Long enough for one too many.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(asked.withLock { $0 }, 1)
+        XCTAssertFalse(resumes.isOwed)
+
+        asking.cancel()
+        await asking.value
+        withExtendedLifetime(wallet) {}
+    }
+
+    /// Sets what the node's service tells of, until the test ends.
+    @MainActor private func openWallet() -> WalletViewModel {
         let (node, spark) = (Bitkit.LightningService.shared, SparkManager.shared)
         let (received, confirmed, stored) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
         let (started, urls, railSupported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
         let stateChanged = spark.onStateChanged
-        defer {
+        addTeardownBlock { @MainActor in
             (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, stored)
             (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, railSupported)
             spark.onStateChanged = stateChanged
         }
-        let wallet = WalletViewModel(
+        return WalletViewModel(
             transferService: Bitkit.TransferService(lightningService: node), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore())
         )
-        try await assertLooksUpOpenAttempts("received") { await node.onchainTransactionReceived?("txid") }
-        try await assertLooksUpOpenAttempts("confirmed") { await node.onchainTransactionConfirmed?("txid") }
-        withExtendedLifetime(wallet) {}
     }
 }

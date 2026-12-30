@@ -656,6 +656,7 @@ final class PaykitWalletService: Sendable {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
         let identity = Self.heldIdentity()
         let cleanup = await RemoteCleanup()
+        let hasLeft = OSAllocatedUnfairLock(initialState: false)
         await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: { wallet in
             await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }, installed: {
@@ -669,13 +670,16 @@ final class PaykitWalletService: Sendable {
                 PaykitPushContext.suspend(identity: identity)
                 Self.endRingSession(of: identity)
             }
-            if appLeaves {
+            let removal = Result<Void, Error> {
+                guard appLeaves else { return }
                 try KeychainPaykitEnrollmentStateStore().changing { try Self.removeLeftStore(of: identity) }
             }
+            hasLeft.withLock { $0 = Self.hasLeftForGood() }
+            // Within the close, as the state belongs to the next wallet once that opens.
+            await Self.forgetIdentityState(keepsPause: keepsPause)
+            try removal.get()
         })
-        let hasLeft = Self.hasLeftForGood()
-        await Self.forgetIdentityState(keepsPause: keepsPause)
-        return hasLeft
+        return hasLeft.withLock { $0 }
     }
 
     /// Whether the app that was to leave its identity did, and no other phone goes on with its wallet. Asked once per leave.
@@ -722,8 +726,6 @@ final class PaykitWalletService: Sendable {
     /// The identity's reminders, its Allowances' notifications and the allowance state kept in memory go with it; the requests
     /// screens, the header's count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState(keepsPause: Bool = false) async {
-        await forgetReminders()
-        await PaykitAllowanceNotifier.removeAll().value
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         if !keepsPause {
@@ -733,17 +735,23 @@ final class PaykitWalletService: Sendable {
         await PaykitPushRegistration.shared.forgetRegistration()
         leavesLostAccount.withLock { $0 = false }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        // Last, and only so long, as the next wallet may wait for this to open. What iOS answers later goes then.
+        let notices = await PaykitAllowanceNotifier.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) {
+            await forgetReminders()
+            await notices.value
+        }
     }
 
     /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
     /// read schedules them again.
     private static func forgetReminders() async {
-        await PaykitSubscriptionReminders.removeAll()
-        await PaykitPushWake.clearDelivered()
         await MainActor.run {
             PaykitSubscriptionReminders.Tap.shared.due = nil
             PaykitPushTap.Pending.shared.tap = nil
         }
+        await PaykitSubscriptionReminders.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) { await PaykitPushWake.clearDelivered() }
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
@@ -759,7 +767,7 @@ final class PaykitWalletService: Sendable {
         onlyTeardown: Bool = false,
         installed: @escaping PaykitWalletLifecycle<Wallet>.Installed = { nil },
         backUp: @escaping @Sendable () async -> Void = {},
-        then body: @escaping @Sendable () throws -> Void = {}
+        then body: @escaping @Sendable () async throws -> Void = {}
     ) async {
         async let ended: Void = ringSignIn.stop()
         let lastCalls: PaykitWalletLifecycle<Wallet>.Teardown = { wallet in
