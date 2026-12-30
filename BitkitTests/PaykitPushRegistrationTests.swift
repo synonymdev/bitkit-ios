@@ -475,7 +475,12 @@ final class PaykitPushRegistrationTests: XCTestCase {
             var mayOpen = false
             func open(_ read: () async throws -> PaykitOpenOffers) async {
                 await pending.openOffer(
-                    canOpen: { mayOpen }, read: read, open: { opened.append($0) }, onEnded: { _ in XCTFail("The offer still waits") }
+                    canOpen: { mayOpen },
+                    read: {
+                        XCTAssertEqual($0, subject)
+                        return try await read()
+                    },
+                    open: { opened.append($0) }, onEnded: { _, _ in XCTFail("The offer still waits") }
                 )
             }
             await open { XCTFail("Nothing is read behind the lock"); return offers }
@@ -506,13 +511,51 @@ final class PaykitPushRegistrationTests: XCTestCase {
                 let pending = try tapped(subject)
                 var told = [PaykitPushSubject]()
                 await pending.openOffer(
-                    canOpen: { true }, read: { offers }, open: { _ in XCTFail("Not another one") }, onEnded: { told.append($0) }
+                    canOpen: { true }, read: { _ in offers }, open: { _ in XCTFail("Not another one") },
+                    onEnded: { offer, isRead in
+                        XCTAssertTrue(isRead)
+                        told.append(offer)
+                    }
                 )
                 XCTAssertEqual(told, [subject])
                 XCTAssertNil(pending.tap)
                 store.forgetNotified([subject], for: context())
             }
         }
+    }
+
+    func testATapWhoseOfferCantBeReadEndsAfterAFewReads() async throws {
+        for subject in [tappedSubscription, tappedAllowance] {
+            let pending = try tapped(subject)
+            let tap = try XCTUnwrap(pending.tap)
+            for _ in 1 ... 2 {
+                var (reads, told) = (0, [PaykitPushSubject]())
+                while pending.tap != nil, reads < 10 {
+                    XCTAssertTrue(told.isEmpty)
+                    await pending.openOffer(
+                        canOpen: { true },
+                        read: { _ in
+                            reads += 1
+                            throw CancellationError()
+                        },
+                        open: { _ in XCTFail("Nothing was read") },
+                        onEnded: { offer, isRead in
+                            XCTAssertFalse(isRead)
+                            told.append(offer)
+                        }
+                    )
+                }
+                XCTAssertEqual(reads, 3)
+                XCTAssertEqual(told, [subject])
+                // A new tap on the same alert has as many again.
+                pending.tap = tap
+            }
+        }
+    }
+
+    func testAnAllowancesAlertOpensNothingWhileAllowancesAreOff() async throws {
+        let offers = try await PaykitOpenOffers.read(for: tappedAllowance, areAllowancesEnabled: false)
+        XCTAssertNil(offers.review(of: tappedAllowance))
     }
 
     func testOnlyTheReviewOfTheTappedOfferIsTheOneThatIsOpenAlready() throws {

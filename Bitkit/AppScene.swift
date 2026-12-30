@@ -126,6 +126,7 @@ struct AppScene: View {
     @State private var isContactRefreshForeground = false
     /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
     @State private var isSceneActive = false
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
     @State private var isSheetSlidingOut = false
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
     /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
@@ -422,6 +423,10 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
             .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
+            .onChange(of: allowancesOverride) {
+                Task { await updateRequestNotifications() }
+                clearSettledOffers()
+            }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
@@ -1712,13 +1717,13 @@ struct AppScene: View {
         }
         await pending.openOffer(
             canOpen: canOpen,
-            read: PaykitOpenOffers.read,
+            read: { try await PaykitOpenOffers.read(for: $0) },
             open: { sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: $0)) },
-            onEnded: tellOfferUnavailable
+            onEnded: { tellOfferUnavailable($0, isRead: $1) }
         )
     }
 
-    private func tellOfferUnavailable(_ offer: PaykitPushSubject) {
+    private func tellOfferUnavailable(_ offer: PaykitPushSubject, isRead: Bool = true) {
         if case .allowance = offer {
             app.toast(
                 type: .error, title: t("subscriptions__allowance_title"), description: t("subscriptions__allowance_error_unavailable"),
@@ -1726,7 +1731,8 @@ struct AppScene: View {
             )
         } else {
             app.toast(
-                type: .error, title: t("subscriptions__subscription"), description: t("subscriptions__unavailable"),
+                type: .error, title: t("subscriptions__subscription"),
+                description: isRead ? t("subscriptions__unavailable") : t("other__try_again"),
                 accessibilityIdentifier: "SubscriptionUnavailableToast"
             )
         }

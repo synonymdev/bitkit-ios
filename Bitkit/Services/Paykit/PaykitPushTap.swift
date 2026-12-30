@@ -42,20 +42,43 @@ struct PaykitPushTap: Equatable, Sendable {
     @Observable @MainActor
     final class Pending {
         static let shared = Pending()
-        var tap: PaykitPushTap?
+        /// How often what a tapped alert named is read, while that fails.
+        private static let maxReads = 3
 
-        /// Opens the review of the offer the tapped alert named, or tells `onEnded` that it no longer waits for an answer. The tap waits
-        /// while `canOpen` doesn't hold or the offers can't be read.
+        var tap: PaykitPushTap? {
+            didSet { failedReads = 0 }
+        }
+
+        @ObservationIgnored private var failedReads = 0
+
+        /// Nothing opens by itself while a tap waits, so it ends once what its alert named couldn't be read a few times. Whether it ended.
+        func readFailed() -> Bool {
+            failedReads += 1
+            guard failedReads >= Self.maxReads else { return false }
+            tap = nil
+            return true
+        }
+
+        /// Opens the review of the offer the tapped alert named, or tells `onEnded` that it no longer waits for an answer, or that it
+        /// couldn't be read. The tap waits while `canOpen` doesn't hold.
         func openOffer(
-            canOpen: () -> Bool, read: () async throws -> PaykitOpenOffers, open: (SubscriptionSheetItem.Route) -> Void,
-            onEnded: (PaykitPushSubject) -> Void
+            canOpen: () -> Bool, read: (PaykitPushSubject) async throws -> PaykitOpenOffers, open: (SubscriptionSheetItem.Route) -> Void,
+            onEnded: (_ offer: PaykitPushSubject, _ isRead: Bool) -> Void
         ) async {
-            guard let tap, canOpen(), let offers = try? await read(), self.tap == tap, canOpen() else { return }
+            guard let tap, canOpen() else { return }
+            let offers = try? await read(tap.subject)
+            guard self.tap == tap, canOpen() else { return }
+            guard let offers else {
+                if readFailed() {
+                    onEnded(tap.subject, false)
+                }
+                return
+            }
             self.tap = nil
             if let review = offers.review(of: tap.subject) {
                 open(review)
             } else {
-                onEnded(tap.subject)
+                onEnded(tap.subject, true)
             }
         }
     }
@@ -71,8 +94,13 @@ struct PaykitOpenOffers {
         self.allowances = allowances.filter(\.opensReview)
     }
 
-    static func read() async throws -> Self {
-        try await Self(subscriptions: PaykitWalletRequests.shared.subscriptions(), allowances: PaykitWalletAllowances.shared.allowances())
+    /// Reads only the list that `offer` is in. No Allowance waits while they are off.
+    static func read(for offer: PaykitPushSubject, areAllowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled) async throws -> Self {
+        switch offer {
+        case .subscription: try await Self(subscriptions: PaykitWalletRequests.shared.incomingSubscriptions(), allowances: [])
+        case .allowance where areAllowancesEnabled: try await Self(subscriptions: [], allowances: PaykitWalletAllowances.shared.allowances())
+        case .request, .allowance: Self(subscriptions: [], allowances: [])
+        }
     }
 
     /// Nil once it no longer waits.
@@ -85,10 +113,16 @@ struct PaykitOpenOffers {
     }
 
     /// Takes the alerts of offers away that wait no more. The offers are read only while there is such an alert.
-    static func clearSettled(of context: PaykitPushContext, read: () async throws -> Self = PaykitOpenOffers.read) async {
+    static func clearSettled(of context: PaykitPushContext) async {
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
         let offers = Set(delivered.compactMap { PaykitPushWake.subject(of: $0.request.content.userInfo, for: context.identity) }.filter(\.isOffer))
-        guard !offers.isEmpty, let open = try? await read() else { return }
-        await PaykitPushWake.clearSettled(offers.filter { open.review(of: $0) == nil }, of: context)
+        var settled = Set<PaykitPushSubject>()
+        for offer in offers {
+            if let open = try? await read(for: offer), open.review(of: offer) == nil {
+                settled.insert(offer)
+            }
+        }
+        guard !settled.isEmpty else { return }
+        await PaykitPushWake.clearSettled(settled, of: context)
     }
 }

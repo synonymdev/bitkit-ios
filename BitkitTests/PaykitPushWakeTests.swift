@@ -367,8 +367,18 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertTrue(shown.contains(.subscription(id)))
         XCTAssertFalse(shown.contains(.request(id)))
         XCTAssertTrue(shown.contains(.allowance(record: record, contact: id.payee)))
-        XCTAssertTrue(try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { nil }.allowances.isEmpty)
-        XCTAssertThrowsError(try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { throw CancellationError() })
+        XCTAssertEqual(try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { nil }.allowances, [])
+    }
+
+    func testABackupThatCantBeReadHoldsBackTheOffersButNoRequest() throws {
+        let (id, record) = (request().requestId, Data(repeating: 5, count: 32))
+        let backups: [() throws -> Data?] = [{ throw CancellationError() }, { Data("[]".utf8) }]
+        for backup in backups {
+            let shown = try PaykitPushShown.load(for: PaykitTestIdentity.payerId, backup: backup)
+            XCTAssertTrue(shown.contains(.subscription(id)))
+            XCTAssertTrue(shown.contains(.allowance(record: record, contact: id.payee)))
+            XCTAssertFalse(shown.contains(.request(id)))
+        }
     }
 
     func testUnsafeContactNameFallsBackToShortPublicKey() {

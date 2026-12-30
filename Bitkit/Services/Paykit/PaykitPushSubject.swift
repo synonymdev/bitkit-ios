@@ -108,10 +108,10 @@ struct PaykitPushOffer {
 /// wallet backup.
 struct PaykitPushShown {
     var requests: Set<PaykitIncomingRequest.ID> = []
-    /// By `RequestId.key`.
-    var subscriptions: Set<String> = []
-    /// By record, in hex.
-    var allowances: Set<String> = []
+    /// By `RequestId.key`. Nil where that can't be read.
+    var subscriptions: Set<String>? = []
+    /// By record, in hex. Nil where that can't be read.
+    var allowances: Set<String>? = []
 
     /// The parts of `PaykitWalletBackup` that say so.
     private struct Backup: Decodable {
@@ -123,25 +123,32 @@ struct PaykitPushShown {
         let allowances: [String: [String: Entry]]?
     }
 
-    /// Throws where that can't be read, which a wake must tell from an identity that was shown nothing yet.
+    /// Throws where the shown requests can't be read, which a wake must tell from an identity that was shown nothing yet. A backup that
+    /// can't be read holds back the offers alone.
     static func load(for identity: String, backup: () throws -> Data? = { try Keychain.load(key: .paykitWalletBackup) }) throws -> Self {
         var shown = try Self(requests: PaykitShownRequests.shown(for: identity))
-        guard let data = try backup() else { return shown }
-        let kept = try JSONDecoder().decode(Backup.self, from: data)
-        let key = try BitkitCore.pubkyPublicKeyToBytes(value: identity).hex
-        func presented(_ entries: [String: [String: Backup.Entry]]?) -> Set<String> {
-            Set((entries?[key] ?? [:]).filter { $0.value.presented == true }.keys)
+        do {
+            guard let data = try backup() else { return shown }
+            let kept = try JSONDecoder().decode(Backup.self, from: data)
+            let key = try BitkitCore.pubkyPublicKeyToBytes(value: identity).hex
+            func presented(_ entries: [String: [String: Backup.Entry]]?) -> Set<String> {
+                Set((entries?[key] ?? [:]).filter { $0.value.presented == true }.keys)
+            }
+            shown.subscriptions = presented(kept.subscriptions)
+            shown.allowances = presented(kept.allowances)
+        } catch {
+            shown.subscriptions = nil
+            shown.allowances = nil
         }
-        shown.subscriptions = presented(kept.subscriptions)
-        shown.allowances = presented(kept.allowances)
         return shown
     }
 
+    /// Also where that can't be read.
     func contains(_ subject: PaykitPushSubject) -> Bool {
         switch subject {
         case let .request(id): requests.contains(PaykitIncomingRequest.ID(request: id))
-        case let .subscription(id): subscriptions.contains(id.key)
-        case let .allowance(record, _): allowances.contains(record.hex)
+        case let .subscription(id): subscriptions?.contains(id.key) ?? true
+        case let .allowance(record, _): allowances?.contains(record.hex) ?? true
         }
     }
 }

@@ -317,9 +317,15 @@ final class PaymentRequestsModel {
     /// A request alert may be hours old. Only the exact request, checked again after unlocking, can open a review. Otherwise
     /// `onEnded` gets why it doesn't: one an Allowance may still pay, or that may be paid already, opens from the list alone.
     func openNotified(of pending: PaykitPushTap.Pending, canOpen: () -> Bool, onEnded: (PaymentRequestObstacle) -> Void) async {
-        guard let tap = pending.tap, case let .request(requestId) = tap.subject, canOpen(), await loadToOpenTapped(),
-              pending.tap == tap, canOpen()
-        else { return }
+        guard let tap = pending.tap, case let .request(requestId) = tap.subject, canOpen() else { return }
+        let isRead = await loadToOpenTapped()
+        guard pending.tap == tap, canOpen() else { return }
+        guard isRead else {
+            if pending.readFailed() {
+                onEnded(.waitingForDetails)
+            }
+            return
+        }
         let id = PaykitIncomingRequest.ID(request: requestId)
         pending.tap = nil
         if let obstacle = obstacle(toPaying: id, opensByItself: true) {

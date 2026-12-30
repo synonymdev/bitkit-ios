@@ -247,6 +247,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.isOpening(received(1).id))
     }
 
+    func testATapWhoseRequestCantBeReadEndsAfterAFewReads() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(1)]
+        host.failure = CancellationError()
+        var told = [PaymentRequestObstacle]()
+        while pending.tap != nil, host.reads < 10 {
+            XCTAssertTrue(told.isEmpty)
+            await model.openNotified(of: pending, canOpen: { true }, onEnded: { told.append($0) })
+        }
+        XCTAssertEqual(host.reads, 3)
+        XCTAssertEqual(told, [.waitingForDetails])
+        XCTAssertNil(model.opening)
+    }
+
     func testOldNotificationOpensNoOtherRequestAndTellsWhyItsOwnCantBePaid() async throws {
         var waiting = received(1)
         waiting.awaitsAutomaticPayment = true
