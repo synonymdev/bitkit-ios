@@ -3704,7 +3704,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         orders[index].receipt = receipt
-        orders[index].usdtReceived = transfer
+        // Paykit can name a receipt it sent without checking the payment again, which says nothing of what paid it.
+        orders[index].usdtReceived = receipt.payments == nil ? transfer ?? orders[index].usdtReceived : transfer
     }
 
     /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
@@ -3761,7 +3762,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard !states.isEmpty else { return }
         func followed(_ receipt: PaykitSentReceipt) -> PaykitSentReceipt {
             var receipt = receipt
-            receipt.state = states[receipt.msgId] ?? receipt.state
+            // Another refresh can have saved it as sent meanwhile.
+            receipt.state = receipt.state == .sent ? .sent : states[receipt.msgId] ?? receipt.state
             return receipt
         }
         try mutateOrders { orders in

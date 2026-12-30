@@ -9058,6 +9058,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
+    /// The backup carries no receipt that isn't known as sent, and Paykit can name it again without checking the payment.
+    func testARestoredUsdtPaymentStaysWhenPaykitNamesItsReceiptWithoutCheckingIt() async throws {
+        let received = transfer(units: 5_000_000)
+        var order = usdtOrder()
+        order.status = .paid
+        order.usdtReceived = received
+        order.receipt = PaykitSentReceipt(msgId: "receipt", state: .unknown, payments: [received.transfer])
+        orders = PaykitMemorySentRequests()
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]])
+        await wallet.set(receiptMsgId: "receipt")
+        let host = host()
+        try host.restore([XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))])
+
+        await host.afterReceive(wallet)
+
+        let saved = try XCTUnwrap(orders.saved.first)
+        XCTAssertEqual(saved.receipt?.msgId, "receipt")
+        XCTAssertEqual(saved.status, .paid)
+        XCTAssertEqual(saved.usdtReceived, received)
+    }
+
     func testAUsdtPaymentPaykitCreditedShowsThoughBitcoinArrivedForTheRequestToo() async throws {
         let received = transfer(units: 5_000_000)
         let order = usdtOrder(address: "bcrt1q")
