@@ -166,8 +166,13 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             _ = try await store.load(publicKey: newKey)
             XCTFail("Expected profileNotFound")
         } catch PubkyServiceError.profileNotFound {}
+        // The first load wrote the copy once itself.
+        let writesBeforeSave = await io.copyWrites.count
 
         try await assertSaveWaitsForItsCopy(store, io, newProfile())
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.dropFirst(writesBeforeSave).map(\.tags), [[]])
     }
 
     func testAProfileCreatedAfterItsTaggedCopyWasDeletedIsSavedBeforeItsCopyIsWritten() async throws {
@@ -183,6 +188,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let store = newProfileStore(io)
         _ = try await store.load(publicKey: newKey)
         try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        let writesBeforeSave = await io.copyWrites.count
         let copyWrite = await io.holdNextCopyWrite()
 
         let data = newProfile()
@@ -197,6 +203,8 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         copyWrite.open()
         try await saving.value
         await store.waitForCopyWrites(publicKey: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.dropFirst(writesBeforeSave).map(\.tags), [[]])
     }
 
     private actor Returned {

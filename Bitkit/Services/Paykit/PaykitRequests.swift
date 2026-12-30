@@ -551,6 +551,9 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
+    /// The same for the last look before money goes out: the lists are read one after the other, and what comes in between isn't in
+    /// those read before it, so they are read again until nothing did. Only the caller limits that.
+    func settledRequests() async throws -> [PaykitIncomingRequest]
     /// The next lists are the wallet's own then, not answers kept for the screens.
     func forgetLists()
     /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
@@ -577,8 +580,8 @@ protocol PaykitRequestsHost: Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     /// Pays `request`'s Billing Period exactly as the user approved it.
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment
-    /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
-    /// keeps it.
+    /// What a payment of `request` that is sent again asks right before it goes out: whether it can still be paid, for as long as
+    /// the payment keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
     /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
@@ -667,6 +670,10 @@ extension PaykitRequestsHost {
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
         try await incomingRequests()
+    }
+
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        try await incomingRequestsNow()
     }
 
     func listedRequests() async throws -> Set<RequestId>? {
