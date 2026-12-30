@@ -821,6 +821,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let payee = try PaykitWalletContacts.peer(publicKey)
             let requests = try await reads.requests(of: openWallet()).entries.filter { $0.id.payee == payee }
                 .map { PaykitIncomingRequest($0, payee: publicKey) }.filter { !$0.isOver || $0.status == .blocked }
+            guard !requests.isEmpty else { return }
             // The sheets note there what they show, too.
             await MainActor.run {
                 shown.markShown(Set(requests.map(\.id)), identity: identity)

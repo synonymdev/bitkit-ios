@@ -1165,6 +1165,8 @@ final class ContactsManagerTests: XCTestCase {
 
         let saved = await host.saveAttempts
         XCTAssertEqual(saved, prepared.map(\.publicKey))
+        let atOnce = await host.savedAtOnce
+        XCTAssertEqual(atOnce, [prepared.map(\.publicKey)], "One call saves all")
         XCTAssertEqual(Set(manager.contacts), Set(prepared))
     }
 
@@ -2074,6 +2076,11 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
+
+        // One import takes back the note of each it saved.
+        try await manager.deleteAllContacts()
+        try await manager.importContacts(contacts: [aliceKey, bobKey].map { makeContact(publicKey: $0) })
+        XCTAssertEqual(deleted.all, [:])
     }
 
     /// The wallet can be open before the identity is known.
@@ -2376,21 +2383,28 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     func testBestEffortDeleteGoesOnWhileContactsAreRemovedAndEndsOnceOneStalls() async throws {
-        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey, dianaKey])
+        // Three full calls and one more contact. The manager tells of its progress after each call for several.
+        let letters = "ybndrfg8ejkmcpqxot1uwisza"
+        let keys = letters.map { "pubky" + String(repeating: $0, count: 52) }
+        let host = FakeContactsHost(saved: keys)
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: ownerKey)
         await host.holdRemovals()
 
-        // Answers three removals after 2.5 s each and the last one not at all, or only so late that the test fails rather than
-        // hangs.
+        // Ends three calls after 2.5 s each and answers the last one's removal not at all, or only so late that the test
+        // fails rather than hangs.
         let answers = Task {
             for _ in 1 ... 3 {
-                while await host.heldRemovals < 1 {
-                    try Task.checkCancellation()
-                    await Task.yield()
+                for removal in 1 ... 8 {
+                    while await host.heldRemovals < 1 {
+                        try Task.checkCancellation()
+                        await Task.yield()
+                    }
+                    if removal == 8 {
+                        try await Task.sleep(for: .seconds(2.5))
+                    }
+                    await host.releaseNextRemoval()
                 }
-                try await Task.sleep(for: .seconds(2.5))
-                await host.releaseNextRemoval()
             }
             try await Task.sleep(for: .seconds(30))
             await host.releaseRemovals()
@@ -2402,8 +2416,8 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(held, 1, "The last removal is not answered")
         let saved = await host.savedKeys
         // The third answer is after the end of the limit that the first one renewed.
-        XCTAssertEqual(saved, [dianaKey], "Each removal renews the limit")
-        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey, dianaKey].sorted()])
+        XCTAssertEqual(saved, Array(keys.suffix(1)), "Each call renews the limit")
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: keys.sorted()])
         await host.releaseRemovals()
     }
 
@@ -3093,6 +3107,14 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
         defer { staleRead = nil }
         return (staleRead ?? savedKeys).filter { !unlisted.contains($0) }.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+    }
+
+    /// Those of each call that saves many.
+    private(set) var savedAtOnce: [[String]] = []
+
+    func saveContacts(publicKeys: [String], new: Set<String>, isStillCurrent: @escaping @Sendable () async -> Bool) async -> [String: Error] {
+        savedAtOnce.append(publicKeys)
+        return await saveEach(publicKeys, new: new, isStillCurrent: isStillCurrent)
     }
 
     /// What a run that saves many reads as listed; nil until set, as for a host without that read.

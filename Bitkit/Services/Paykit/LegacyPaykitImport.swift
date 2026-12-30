@@ -12,6 +12,36 @@ protocol LegacyPaykitImportHost: Sendable {
     func saveContactUnlessBlocked(
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool
+    /// `saveContactUnlessBlocked` of many at once. Answers with why each that failed did; one holds up no other, and what
+    /// refuses all is every one's failure.
+    func saveContactsUnlessBlocked(
+        publicKeys: [String], isDeleted: @escaping @Sendable (String) -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async -> [String: Error]
+}
+
+extension LegacyPaykitImportHost {
+    /// One after the other, for a host without a call for many.
+    func saveContactsUnlessBlocked(
+        publicKeys: [String], isDeleted: @escaping @Sendable (String) -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        for (index, publicKey) in publicKeys.enumerated() {
+            do {
+                try Task.checkCancellation()
+                _ = try await saveContactUnlessBlocked(
+                    publicKey: publicKey, isDeleted: { isDeleted(publicKey) }, isStillCurrent: isStillCurrent
+                )
+            } catch {
+                failures[publicKey] = error
+                guard ContactsManager.endsImport(error) else { continue }
+                for later in publicKeys.dropFirst(index + 1) {
+                    failures[later] = error
+                }
+                break
+            }
+        }
+        return failures
+    }
 }
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
@@ -391,20 +421,23 @@ final class LegacyPaykitImport {
         if new.isEmpty, !toBlock.isEmpty {
             await contactsSaved()
         }
-        do {
-            for (index, contact) in new.enumerated() {
-                try check()
-                _ = try await host.saveContactUnlessBlocked(
-                    publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
-                )
-                if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
-                    await contactsSaved()
-                }
-            }
-        } catch {
-            // Those saved before it show too.
+        var failure: Error?
+        for start in stride(from: 0, to: new.count, by: Self.reloadsEvery) {
+            try check()
+            let some = Array(new[start ..< min(start + Self.reloadsEvery, new.count)])
+            let failures = await host.saveContactsUnlessBlocked(
+                publicKeys: some, isDeleted: { [deleted] in deleted.contains($0, of: publicKey) }, isStillCurrent: isCurrent
+            )
+            // Those saved show, also beside one that failed.
             await contactsSaved()
-            throw error
+            failure = failure ?? some.lazy.compactMap { failures[$0] }.first
+            if let failure, ContactsManager.endsImport(failure) {
+                break
+            }
+        }
+        // Not all are in, so a later try goes on with those who aren't.
+        if let failure {
+            throw failure
         }
         try check()
 

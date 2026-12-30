@@ -603,6 +603,18 @@ final class PaykitShownRequestsKeychainTests: XCTestCase {
         XCTAssertEqual(shown.load(otherIdentity), [first, second])
     }
 
+    func testNoIdsToMarkReadNothing() {
+        let unread = PaykitShownRequests(
+            load: { _ in
+                XCTFail("Nothing to mark, so nothing to read")
+                return []
+            },
+            save: { _, _ in XCTFail("Nothing to save") }
+        )
+
+        unread.markShown([], identity: identity)
+    }
+
     func testAnUnreadableEntryIsNeverSavedOver() throws {
         let unreadable = Data("not json".utf8)
         try Keychain.upsert(key: .paykitShownPaymentRequests, data: unreadable)

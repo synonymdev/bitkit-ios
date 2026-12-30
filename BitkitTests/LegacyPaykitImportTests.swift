@@ -32,6 +32,24 @@ final class LegacyPaykitImportTests: XCTestCase {
         private var failure: Error = Dropped()
         private var listFailures: [Error] = []
         private(set) var reads = 0
+        /// How many contacts each call that keeps many had.
+        private(set) var keepCalls: [Int] = []
+
+        func keepPeers(peers: [Data]) async throws -> [PeerAnswer] {
+            keepCalls.append(peers.count)
+            var answers: [PeerAnswer] = []
+            for peer in peers {
+                do {
+                    try await keepPeer(peer: peer)
+                    answers.append(PeerAnswer(peer: peer, error: nil))
+                } catch {
+                    let error = error as? WalletError ?? .RetryLater(failure: PaykitFakeFailure(code: "internal"))
+                    answers.append(PeerAnswer(peer: peer, error: error))
+                }
+            }
+            return answers
+        }
+
         private var beforeNextBlock: (@Sendable () async -> Void)?
         private var duringNextKeep: (@Sendable () async -> Void)?
 
@@ -1594,6 +1612,8 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertLists(saved: [Self.robin], blocked: [Self.blocked])
         XCTAssertFalse(try isDone)
         XCTAssertEqual(reloads, 1, "Robin, saved before the failure, shows at once")
+        var keepCalls = await wallet.keepCalls
+        XCTAssertEqual(keepCalls, [2], "One call keeps both, and each counts by its own answer")
 
         await wallet.fail([])
         deletionsError = Dropped()
@@ -1604,6 +1624,8 @@ final class LegacyPaykitImportTests: XCTestCase {
         try await run(start())
         let writes = await wallet.writes
         XCTAssertEqual(writes, [.block(Self.blocked), .keep(Self.robin), .keep(Self.alex)], "Nobody twice")
+        keepCalls = await wallet.keepCalls
+        XCTAssertEqual(keepCalls, [2, 1], "Only the one who wasn't kept is tried again")
         XCTAssertTrue(try isDone)
     }
 

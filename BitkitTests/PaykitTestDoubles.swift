@@ -646,3 +646,37 @@ extension XCTestCase {
         XCTAssertTrue(try result.get(), message, line: line)
     }
 }
+
+/// The calls for many, one peer after the other, for the fake wallets that need nothing else of them.
+extension PaykitContactsWallet {
+    func keepPeers(peers: [Data]) async throws -> [PeerAnswer] {
+        var answers: [PeerAnswer] = []
+        for peer in peers {
+            do {
+                try await keepPeer(peer: peer)
+                answers.append(PeerAnswer(peer: peer, error: nil))
+            } catch {
+                let error = error as? WalletError ?? .RetryLater(failure: PaykitFakeFailure(code: "transport"))
+                answers.append(PeerAnswer(peer: peer, error: error))
+            }
+        }
+        return answers
+    }
+}
+
+/// The call that removes many, one peer after the other, for the fake wallets that need nothing else of it.
+extension PaykitContactsWallet {
+    func removePeers(peers: [Data]) async throws -> [PeerAnswer] {
+        var answers: [PeerAnswer] = []
+        for peer in peers {
+            do {
+                try await removeReply(peer: peer)
+                try await removeKeptPeer(peer: peer)
+                answers.append(PeerAnswer(peer: peer, error: nil))
+            } catch let error as WalletError {
+                answers.append(PeerAnswer(peer: peer, error: error))
+            }
+        }
+        return answers
+    }
+}

@@ -6,8 +6,12 @@ import Paykit
 protocol PaykitContactsWallet: Sendable {
     func allowList() async throws -> AllowList
     func keepPeer(peer: Data) async throws
+    /// `keepPeer` of many in one call, answering for each in the order given.
+    func keepPeers(peers: [Data]) async throws -> [PeerAnswer]
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
+    /// `removeKeptPeer` and `removeReply` of many in one call, answering for each in the order given.
+    func removePeers(peers: [Data]) async throws -> [PeerAnswer]
     func block(peer: Data) async throws
     func unblock(peer: Data) async throws
     func withdrawListFrom(recipient: Data) async throws
@@ -137,6 +141,76 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
+    func saveContacts(
+        publicKeys: [String], new: Set<String>, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async -> [String: Error] {
+        do {
+            let wallet = try await openWallet(while: isStillCurrent)
+            return try await turns.run { try await keep(publicKeys, new: new, in: wallet, isStillCurrent: isStillCurrent) }
+        } catch {
+            return Dictionary(publicKeys.map { ($0, error) }) { first, _ in first }
+        }
+    }
+
+    /// Saves many as `save` does one, with one call that keeps them all. Answers with why each that failed did.
+    private func keep(
+        _ publicKeys: [String], new: Set<String>, in wallet: PaykitContactsWallet, isStillCurrent: @Sendable () async -> Bool
+    ) async throws -> [String: Error] {
+        for publicKey in publicKeys {
+            await lists.contactSaving(publicKey, in: wallet)
+        }
+        do {
+            let list = publicKeys.allSatisfy(new.contains) ? nil : try await Self.listBeforeChange(wallet)
+            // Another change and the read can have taken long.
+            guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
+            var failures: [String: Error] = [:]
+            var peers: [(publicKey: String, peer: Data)] = []
+            for publicKey in publicKeys {
+                do {
+                    let peer = try Self.peer(publicKey)
+                    if let list, !new.contains(publicKey) {
+                        try noteReturn(of: peer, in: list)
+                    } else {
+                        try contactGone(peer, false)
+                    }
+                    peers.append((publicKey, peer))
+                } catch {
+                    failures[publicKey] = error
+                }
+            }
+            let answers = try await wallet.keepPeers(peers: peers.map(\.peer))
+            for ((publicKey, peer), answer) in zip(peers, answers) {
+                if let error = answer.error {
+                    failures[publicKey] = error
+                    continue
+                }
+                do {
+                    if list?.deny.contains(peer) == true {
+                        // Also after an answer that doesn't say whether it was changed.
+                        defer { denyListChanged() }
+                        try await wallet.unblock(peer: peer)
+                    }
+                    contactKept(peer)
+                } catch {
+                    failures[publicKey] = error
+                }
+            }
+            for publicKey in publicKeys {
+                if failures[publicKey] == nil {
+                    await lists.contactSaved(publicKey, in: wallet)
+                } else {
+                    await lists.contactNotSaved(publicKey)
+                }
+            }
+            return failures
+        } catch {
+            for publicKey in publicKeys {
+                await lists.contactNotSaved(publicKey)
+            }
+            throw error
+        }
+    }
+
     func beginSavingMany() async -> UUID {
         await lists.beginSavingMany()
     }
@@ -165,6 +239,54 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             await lists.contactSaved(publicKey, in: wallet)
             return true
         }
+    }
+
+    func saveContactsUnlessBlocked(
+        publicKeys: [String], isDeleted: @escaping @Sendable (String) -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async -> [String: Error] {
+        do {
+            let wallet = try await openWallet(while: isStillCurrent)
+            return try await turns.run { try await keepUnlessBlocked(publicKeys, isDeleted: isDeleted, in: wallet) }
+        } catch {
+            return Dictionary(publicKeys.map { ($0, error) }) { first, _ in first }
+        }
+    }
+
+    /// Saves many as `saveContactUnlessBlocked` does one, with one read of the list and one call that keeps them all.
+    private func keepUnlessBlocked(
+        _ publicKeys: [String], isDeleted: @Sendable (String) -> Bool, in wallet: PaykitContactsWallet
+    ) async throws -> [String: Error] {
+        let list = try await wallet.allowList()
+        var failures: [String: Error] = [:]
+        var peers: [(publicKey: String, peer: Data)] = []
+        for publicKey in publicKeys where !isDeleted(publicKey) {
+            do {
+                let peer = try Self.peer(publicKey)
+                guard !list.deny.contains(peer) else { continue }
+                try noteReturn(of: peer, in: list)
+                peers.append((publicKey, peer))
+            } catch {
+                failures[publicKey] = error
+                await lists.contactNotSaved(publicKey)
+            }
+        }
+        guard !peers.isEmpty else { return failures }
+        var errors: [Error?]
+        do {
+            errors = try await wallet.keepPeers(peers: peers.map(\.peer)).map(\.error)
+        } catch {
+            errors = peers.map { _ in error }
+        }
+        for ((publicKey, peer), error) in zip(peers, errors) {
+            if let error {
+                failures[publicKey] = error
+                await lists.contactNotSaved(publicKey)
+            } else {
+                contactKept(peer)
+                await lists.contactSaved(publicKey, in: wallet)
+            }
+        }
+        return failures
     }
 
     func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
@@ -237,6 +359,79 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 throw error
             }
         }
+    }
+
+    func removeContacts(
+        publicKeys: [String], isStillCurrent: @escaping @Sendable () async -> Bool,
+        willRemove: @escaping @Sendable (String) async throws -> Void
+    ) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        do {
+            let wallet = try await openWallet(while: isStillCurrent)
+            for publicKey in publicKeys {
+                do {
+                    try await PaykitContactsError.requireNoActiveSubscription(subscriptionEnds(publicKey))
+                } catch {
+                    failures[publicKey] = error
+                }
+            }
+            let free = publicKeys.filter { failures[$0] == nil }
+            let unremoved = try await turns.run { try await remove(free, from: wallet, willRemove: willRemove) }
+            failures.merge(unremoved) { first, _ in first }
+        } catch {
+            for publicKey in publicKeys where failures[publicKey] == nil {
+                failures[publicKey] = error
+            }
+        }
+        return failures
+    }
+
+    /// Removes many as `removeContact` does one, with one call for those the wallet keeps. Answers with why each that failed did.
+    private func remove(
+        _ publicKeys: [String], from wallet: PaykitContactsWallet, willRemove: @Sendable (String) async throws -> Void
+    ) async throws -> [String: Error] {
+        // Another may be open by its turn, and the lists kept here are then that one's.
+        guard try await (openWallet() as AnyObject) === (wallet as AnyObject) else { throw PaykitContactsError.walletUnavailable }
+        let list = try await Self.listBeforeChange(wallet)
+        var failures: [String: Error] = [:]
+        var kept: [(publicKey: String, peer: Data)] = []
+        for publicKey in publicKeys {
+            do {
+                let peer = try Self.peer(publicKey)
+                await requestsLeft(publicKey)
+                await lists.contactRemoved(publicKey, wallet: wallet)
+                try await willRemove(publicKey)
+                if list.peers.contains(where: { $0.pubky == peer && ($0.kept || $0.reply != nil) }) {
+                    kept.append((publicKey, peer))
+                } else {
+                    noteRemoval(of: peer)
+                    await lists.removalEnded(publicKey)
+                }
+            } catch {
+                failures[publicKey] = error
+                await lists.removalFailed(publicKey, with: error)
+            }
+        }
+        guard !kept.isEmpty else { return failures }
+        var errors: [Error?]
+        do {
+            errors = try await wallet.removePeers(peers: kept.map(\.peer)).map(\.error)
+        } catch {
+            errors = kept.map { _ in error }
+        }
+        for ((publicKey, peer), error) in zip(kept, errors) {
+            if let error {
+                if PaykitWalletService.mayTakeEffect(error) {
+                    noteRemoval(of: peer, isUnsent: true)
+                }
+                failures[publicKey] = error
+                await lists.removalFailed(publicKey, with: error)
+            } else {
+                noteRemoval(of: peer)
+                await lists.removalEnded(publicKey)
+            }
+        }
+        return failures
     }
 
     /// Of a read, an unknown outcome is a plain failure: the change wasn't begun, so it surely doesn't go through later.

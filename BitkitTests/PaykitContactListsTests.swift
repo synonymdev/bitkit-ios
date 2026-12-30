@@ -151,9 +151,18 @@ final class PaykitContactListsTests: XCTestCase {
             heldWithdrawal = nil
         }
 
+        private var queuesWithdrawals = false
+        private var queuedWithdrawals: [CheckedContinuation<Void, Never>] = []
+
+        func queueWithdrawalsBehindAHeldPublish() {
+            queuesWithdrawals = true
+        }
+
         func releasePublish() {
             heldPublish?.resume()
             heldPublish = nil
+            queuedWithdrawals.forEach { $0.resume() }
+            queuedWithdrawals = []
         }
 
         func identity() async throws -> Data {
@@ -170,6 +179,33 @@ final class PaykitContactListsTests: XCTestCase {
                 throw readFailures.removeFirst()
             }
             return AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
+        }
+
+        /// How many lists each call for many had.
+        private(set) var listCalls: [Int] = []
+
+        func queueLists(calls: [ListCall]) async throws -> [ListAnswer] {
+            listCalls.append(calls.count)
+            var answers: [ListAnswer] = []
+            for call in calls {
+                let recipient: Data
+                var failure: Error?
+                do {
+                    switch call {
+                    case let .publish(to, endpoints):
+                        recipient = to
+                        try await publishListTo(recipient: to, endpoints: endpoints)
+                    case let .withdraw(from):
+                        recipient = from
+                        try await withdrawListFrom(recipient: from)
+                    }
+                } catch {
+                    failure = error
+                }
+                let error = failure.map { $0 as? WalletError ?? .RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+                answers.append(ListAnswer(recipient: recipient, msgId: nil, error: error))
+            }
+            return answers
         }
 
         func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws {
@@ -218,6 +254,9 @@ final class PaykitContactListsTests: XCTestCase {
         }
 
         func withdrawListFrom(recipient: Data) async throws {
+            if queuesWithdrawals, heldPublish != nil {
+                await withCheckedContinuation { queuedWithdrawals.append($0) }
+            }
             if let withdrawalDelay {
                 try await Task.sleep(for: withdrawalDelay)
             }
@@ -487,6 +526,8 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(sent, Set(people.map(\.bytes)), "Every contact got the withdrawal")
         let withdrawn = await wallet.withdrawn
         XCTAssertEqual(withdrawn.count, 60, "One each")
+        let listCalls = await wallet.listCalls
+        XCTAssertEqual(listCalls, [60, 8, 8, 8, 8, 8, 8, 7], "Eight in each call of those still to take back, not one each")
         await receive(lists, wallet)
         let published = await wallet.published
         XCTAssertEqual(published.count, 60, "No list goes out any more")
@@ -695,17 +736,17 @@ final class PaykitContactListsTests: XCTestCase {
     }
 
     func testADeletionTakesAsLongAsItsStepsGoOn() async throws {
-        let people = try (1 ... 5).map { try key(UInt8($0)) }
+        let people = try (1 ... 24).map { try key(UInt8($0)) }
         let wallet = try makeWallet(people)
         let lists = makeLists()
         await receive(lists, wallet)
 
-        await wallet.set(withdrawalDelay: .milliseconds(300))
-        let isSent = await lists.takeBackForDeletion(wallet, within: .seconds(1))
+        await wallet.set(withdrawalDelay: .milliseconds(100))
+        let isSent = await lists.takeBackForDeletion(wallet, within: .milliseconds(1500))
 
         XCTAssertTrue(isSent, "Longer than the limit in all, never that long without a step")
         let sent = await wallet.sent
-        XCTAssertEqual(sent.count, 5)
+        XCTAssertEqual(sent.count, 24)
     }
 
     func testADeletionFailsWhenTheSendCantRun() async throws {
@@ -740,50 +781,48 @@ final class PaykitContactListsTests: XCTestCase {
         withdrawn = await wallet.withdrawn
         XCTAssertEqual(Set(withdrawn), [alice.bytes, bob.bytes])
         let published = await wallet.published
-        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes], "Both were in the call under way")
     }
 
     func testTheCheckBeforeADeletionIsNotReadBehindTheListsStillToGoOut() async throws {
-        // Also where the check fails, as at its limit.
-        for isRead in [true, false] {
-            // Each round starts without the lists of the one before.
-            try? FileManager.default.removeItem(at: file)
-            let (alice, bob) = try (key(1), key(2))
-            let wallet = try makeWallet([alice, bob])
-            let lists = makeLists()
-            let isPublishing = expectation(description: "A list is on its way out")
-            await wallet.holdNextPublish { isPublishing.fulfill() }
-            await lists.afterReceive(wallet)
-            await fulfillment(of: [isPublishing], timeout: 5)
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
 
-            let publishedBeforeRead = OSAllocatedUnfairLock<Int?>(initialState: nil)
-            let check = Task {
-                try await PaykitWalletService.requireDeletableProfile(
-                    endsSubscriptions: false,
-                    found: {
-                        let count = await wallet.published.count
-                        publishedBeforeRead.withLock { $0 = count }
-                        guard isRead else { throw PaykitRequestsError.walletUnavailable }
-                        return nil
-                    },
-                    lists: lists
-                )
-            }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertNil(publishedBeforeRead.withLock { $0 }, "Not behind the step in hand")
-            await wallet.releasePublish()
-            do {
-                try await check.value
-                XCTAssertTrue(isRead)
-            } catch {
-                XCTAssertFalse(isRead, "\(error)")
-            }
-
-            XCTAssertEqual(publishedBeforeRead.withLock { $0 }, 1, "No other list goes out first")
-            await lists.passEnded()
-            let published = await wallet.published
-            XCTAssertEqual(published.map(\.recipient), [alice.bytes, alice.bytes, bob.bytes], "The contacts get their lists afterwards")
+        let publishedBeforeRead = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let check = Task {
+            try await PaykitWalletService.requireDeletableProfile(
+                endsSubscriptions: false,
+                found: {
+                    let count = await wallet.published.count
+                    publishedBeforeRead.withLock { $0 = count }
+                    return PaykitBeforeProfileDeletion(running: PaykitRunningSubscriptions(subscriptions: [], isWhole: true), canEnd: true)
+                },
+                lists: lists
+            )
         }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(publishedBeforeRead.withLock { $0 }, "Not behind the call under way")
+        await wallet.releasePublish()
+        try await check.value
+
+        XCTAssertEqual(publishedBeforeRead.withLock { $0 }, 2, "Once the call under way is through")
+        await lists.passEnded()
+        var published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes], "Nor between the check and the take-back")
+
+        let isSent = await lists.takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertTrue(isSent)
+        published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes])
+        await lists.giveListsAgain(wallet)
+        await lists.passEnded()
+        published = await wallet.published
+        XCTAssertGreaterThan(published.count, 2, "The contacts get their lists after a failed deletion")
     }
 
     func testTheContactsGetListsAgainAlsoWhenAPassEndsAfterTheLimit() async throws {
@@ -802,7 +841,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.passEnded()
 
         let published = await wallet.published
-        XCTAssertEqual(published.map(\.recipient), [alice.bytes, alice.bytes, bob.bytes])
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes, alice.bytes, bob.bytes])
     }
 
     func testADeletionGoesOnWhereNothingGoesOutAgainAndWaitsBehindKeptWrites() async throws {
@@ -947,7 +986,8 @@ final class PaykitContactListsTests: XCTestCase {
 
     func testAWalletThatStandsStillGivesNoListsAgainAndADeletionThatFailsAsksNoMore() async throws {
         defer { PaykitWalletPause.shared.set(false) }
-        let people = try [key(1), key(2), key(3)]
+        // Nine take two calls.
+        let people = try (1 ... 9).map { try key(UInt8($0)) }
         let wallet = try makeWallet(people)
         let lists = makeLists()
         await receive(lists, wallet)
@@ -956,7 +996,7 @@ final class PaykitContactListsTests: XCTestCase {
         var isSent = await lists.takeBackForDeletion(wallet, within: .seconds(5))
         XCTAssertFalse(isSent)
         let withdrawn = await wallet.withdrawn
-        XCTAssertEqual(withdrawn.count, 1)
+        XCTAssertEqual(withdrawn.count, 8, "No call after the one that failed")
         await lists.passEnded()
 
         let before = await wallet.published.count
@@ -1000,6 +1040,16 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.invoice), ["lnbcrt1", "lnbcrt2"])
         XCTAssertTrue(published.flatMap(\.endpoints).allSatisfy(\.singleUse), "Each can be paid once, by this contact alone")
         XCTAssertEqual(source.update { $0.backups }, 1, "One backup for all the lists of a pass")
+        var listCalls = await wallet.listCalls
+        XCTAssertEqual(listCalls, [2], "One call for all the lists of a pass")
+
+        // Also more than one request of Paykit's holds. Another wallet, without the records of the one before, whose contacts
+        // it would else take the lists back from.
+        try FileManager.default.removeItem(at: file)
+        let nine = try makeWallet((11 ... 19).map { try key($0) })
+        await receive(makeLists(), nine)
+        listCalls = await nine.listCalls
+        XCTAssertEqual(listCalls, [9])
     }
 
     func testContactsSavedInOneRunGetTheirListsInOnePassAfterTheLast() async throws {
@@ -1033,19 +1083,22 @@ final class PaykitContactListsTests: XCTestCase {
         let people = try [key(1), key(2), key(3)]
         let wallet = try makeWallet(people)
         let lists = makeLists()
-        let isPublishing = expectation(description: "A list is on its way out")
-        await wallet.holdNextPublish { isPublishing.fulfill() }
-        await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        let hold = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+        // The run begins while the pass readies the lists, which it then gives to no call.
+        source.update {
+            $0.duringBackup = {
+                let taken = await lists.beginSavingMany()
+                hold.withLock { $0 = taken }
+            }
+        }
 
-        let hold = await lists.beginSavingMany()
-        await wallet.releasePublish()
-        await lists.passEnded()
+        await receive(lists, wallet)
 
         var published = await wallet.published
-        XCTAssertEqual(published.count, 1, "No other list goes out while contacts are saved")
+        XCTAssertEqual(published.count, 0, "No list goes out while contacts are saved")
 
-        await lists.endSavingMany(hold)
+        source.update { $0.duringBackup = nil }
+        try await lists.endSavingMany(XCTUnwrap(hold.withLock { $0 }))
         await lists.passEnded()
 
         published = await wallet.published
@@ -2684,7 +2737,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(Set(published.map(\.address)), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
-    func testAContactAddedWhileTheOthersGetNewListsGoesBeforeTheRestOfThem() async throws {
+    func testAContactAddedWhileTheOthersGetNewListsGoesAfterTheCallUnderWay() async throws {
         let (alice, bob, carol) = try (key(1), key(2), key(3))
         let wallet = try makeWallet([alice, bob])
         let lists = makeLists()
@@ -2703,7 +2756,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.passEnded()
 
         let published = await wallet.published
-        XCTAssertEqual(published.dropFirst(2).map(\.recipient), [first[0], carol.bytes, first[1]])
+        XCTAssertEqual(published.dropFirst(2).map(\.recipient), [first[0], first[1], carol.bytes])
     }
 
     func testASavedContactsListGoesOutWithoutABackupServer() async throws {
@@ -2882,7 +2935,7 @@ final class PaykitContactListsTests: XCTestCase {
         let removal = Task { try await contacts.removeContact(publicKey: alice.publicKey) }
         try await Task.sleep(for: .milliseconds(50))
         let withdrawnWhileSending = await wallet.withdrawn
-        XCTAssertEqual(withdrawnWhileSending, [], "The withdrawal must not be overtaken by the list")
+        XCTAssertEqual(withdrawnWhileSending, [alice.bytes], "The removal waits for no list on its way")
         await wallet.releasePublish()
         try await removal.value
         await lists.passEnded()
@@ -2890,7 +2943,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         let (tries, withdrawn) = await (wallet.tries, wallet.withdrawn)
         XCTAssertEqual(tries.count, 1)
-        XCTAssertEqual(withdrawn, [alice.bytes])
+        XCTAssertEqual(withdrawn, [alice.bytes, alice.bytes], "Again once the list is out, which may have followed the first")
         XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:])
         XCTAssertEqual(lists.contact(forPaymentHash: "hash1"), alice.publicKey, "A late payment still shows as theirs")
     }
@@ -2987,9 +3040,11 @@ final class PaykitContactListsTests: XCTestCase {
         )
         let sending = expectation(description: "Sending")
         await closed.holdNextPublish { sending.fulfill() }
+        // As Paykit runs one call after the other.
+        await closed.queueWithdrawalsBehindAHeldPublish()
         await lists.afterReceive(closed)
         await fulfillment(of: [sending], timeout: 5)
-        // The first removal waits for the send, the second for its turn.
+        // The first removal waits for its withdrawal, behind the send, and the second for its turn.
         let first = Task { try? await contacts.removeContact(publicKey: alice.publicKey) }
         try await Task.sleep(for: .milliseconds(50))
         let second = Task { try await contacts.removeContact(publicKey: bob.publicKey) }
@@ -3002,10 +3057,11 @@ final class PaykitContactListsTests: XCTestCase {
         await assertThrows { try await second.value }
 
         let withdrawn = await closed.withdrawn
-        XCTAssertEqual(withdrawn, [])
+        XCTAssertEqual(withdrawn, [alice.bytes], "Only the removal made before the close")
         await receive(lists, next)
         let published = await next.published
-        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "The lists they had, sent by the next wallet")
+        let bobs = published.filter { $0.recipient == bob.bytes }.map(\.address)
+        XCTAssertEqual(bobs, ["bcrt1qlist2"], "The list he had, sent by the next wallet")
     }
 
     private func assertThrows(_ operation: () async throws -> Void) async {
@@ -3067,20 +3123,26 @@ final class PaykitContactListsTests: XCTestCase {
 
     func testTheListOfAContactRemovedOrBlockedOnAnotherDeviceIsTakenBack() async throws {
         let (alice, bob) = try (key(1), key(2))
-        for isBlocked in [false, true] {
+        // Dropped: this phone keeps no list for them any more, and they may still hold the one it gave them.
+        for (isBlocked, isDropped) in [(false, false), (true, false), (false, true), (true, true)] {
+            let message = "isBlocked=\(isBlocked) isDropped=\(isDropped)"
             try? FileManager.default.removeItem(at: file)
             let wallet = try makeWallet([alice, bob])
-            let lists = makeLists()
+            var lists = makeLists()
             await receive(lists, wallet)
             await wallet.set(contacts: isBlocked ? [alice.bytes, bob.bytes] : [bob.bytes], denied: isBlocked ? [alice.bytes] : [])
             source.update { $0.now += PaykitContactLists.contactsReadPauseSecs }
+            if isDropped {
+                try PaykitContactListFile(url: file).update { $0.lists[alice.publicKey] = nil }
+                lists = makeLists()
+            }
 
             await receive(lists, wallet)
             await receive(lists, wallet)
 
             let (tries, withdrawn) = await (wallet.tries, wallet.withdrawn)
-            XCTAssertEqual(withdrawn, [alice.bytes], "isBlocked=\(isBlocked)")
-            XCTAssertEqual(tries.count, 2, "isBlocked=\(isBlocked)")
+            XCTAssertEqual(withdrawn, [alice.bytes], message)
+            XCTAssertEqual(tries.count, 2, message)
         }
     }
 
@@ -3313,7 +3375,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         let (withdrawn, tries) = await (wallet.withdrawn, wallet.tries)
         XCTAssertEqual(withdrawn, [])
-        XCTAssertEqual(tries.count, 1, "Nothing goes out through a closed wallet")
+        XCTAssertEqual(tries.count, 2, "Only those of the call under way when it closed")
 
         let reopened = try makeWallet([alice, bob])
         await receive(lists, reopened)
@@ -3455,14 +3517,16 @@ final class PaykitContactListsTests: XCTestCase {
 
     func testAWalletAnotherPhoneTookOverTakesNoListBack() async throws {
         defer { PaykitWalletPause.shared.set(false) }
-        let wallet = try makeWallet([key(1), key(2)])
+        // More than one call takes back.
+        let wallet = try makeWallet((11 ... 19).map { try key($0) })
         let lists = makeLists()
         await receive(lists, wallet)
         await wallet.standStill()
 
         await lists.withdrawAll(wallet)
-        let (asked, flushes) = await (wallet.withdrawn, wallet.flushes)
-        XCTAssertEqual(asked.count, 1, "The first refusal ends it")
+        let (asked, calls, flushes) = await (wallet.withdrawn, wallet.listCalls, wallet.flushes)
+        XCTAssertEqual(calls, [9, 8], "The first refusal ends it")
+        XCTAssertEqual(asked.count, 8)
         XCTAssertEqual(flushes, [])
     }
 
@@ -3513,7 +3577,7 @@ final class PaykitContactListsTests: XCTestCase {
         await leaving.value
 
         let (tries, withdrawn) = await (wallet.tries, wallet.withdrawn)
-        XCTAssertEqual(tries.map(\.recipient), [alice.bytes])
+        XCTAssertEqual(tries.map(\.recipient), [alice.bytes, bob.bytes], "Both were in the call under way")
         XCTAssertEqual(Set(withdrawn), [alice.bytes, bob.bytes])
         XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:])
     }

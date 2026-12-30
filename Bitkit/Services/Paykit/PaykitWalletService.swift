@@ -981,19 +981,32 @@ final class PaykitWalletService: Sendable {
         },
         lists: PaykitContactLists = .shared
     ) async throws {
-        // The wallet answers one call at a time, and the check gives up on one that stays silent.
+        // The wallet answers one call at a time, and the check gives up on one that stays silent. Where it lets the deletion go on,
+        // the room lasts until the take-back of the lists has the wallet, so no list goes out in between.
         await lists.makeRoom(within: timeout)
-        let check: Result<PaykitBeforeProfileDeletion?, Error>
         do {
-            check = try await .success(found())
+            let hasWallet = try await endBeforeProfileDeletion(
+                endsSubscriptions: endsSubscriptions, within: timeout, found: found, requests: requests, flush: flush
+            )
+            // Without one nothing takes the lists back.
+            if !hasWallet {
+                await lists.endMakingRoom()
+            }
         } catch {
-            check = .failure(error)
+            await lists.endMakingRoom()
+            throw error
         }
-        await lists.endMakingRoom()
-        guard let found = try check.get() else { return }
+    }
+
+    /// What `requireDeletableProfile` does. False where there is no wallet to read.
+    private static func endBeforeProfileDeletion(
+        endsSubscriptions: Bool, within timeout: Duration, found: () async throws -> PaykitBeforeProfileDeletion?,
+        requests: PaykitWalletRequests, flush: @escaping @Sendable () async -> Void
+    ) async throws -> Bool {
+        guard let found = try await found() else { return false }
         let toEnd = try found.toEnd()
         guard toEnd.isEmpty || endsSubscriptions else { throw PaykitContactsError.subscriptionsToEnd }
-        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return }
+        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return true }
         // Tasks of their own, so what began to end does also when nobody waits for it any more. All beside each other, and so are the
         // messages to the contacts: one whose server stays silent holds up no other.
         let ends = toEnd.map { subscription in
@@ -1028,6 +1041,7 @@ final class PaykitWalletService: Sendable {
             throw areOver.withLock { $0 } ? PaykitRequestsError.walletUnavailable : PaykitContactsError.activeSubscription(endsAt: nil)
         }
         try ended.get()
+        return true
     }
 
     private static func requireAllEnded(_ requests: PaykitWalletRequests, canEnd: Bool) async throws {

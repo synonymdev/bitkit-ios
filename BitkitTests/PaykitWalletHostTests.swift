@@ -6560,7 +6560,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             (ResetWallet(withdrawalError: lost), ["withdraw", "flush"]),
             (ResetWallet(withdrawalError: lost, failsFromWithdrawal: 2), ["withdraw", "withdraw", "flush"]),
         ] {
-            try keepListsToWithdraw(2)
+            // Nine take two calls.
+            try keepListsToWithdraw(9)
             await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }
             XCTAssertEqual(wallet.calls, calls)
             wallet.release()
@@ -6727,13 +6728,13 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// The lists of these contacts can't all be taken back in the time there is for them.
     func testAWipeOfAWalletWithManyContactsSendsWhatItTookBackInTime() async throws {
         try isolatePaykitStorage()
-        let calls = try await callsOfAWipe(ResetWallet(callTime: .milliseconds(1100)), contacts: 6)
+        let calls = try await callsOfAWipe(ResetWallet(callTime: .milliseconds(1100)), contacts: 17)
         XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush"])
     }
 
-    /// What a wipe calls in `wallet`, which so many contacts have a payment list of.
+    /// What a wipe calls in `wallet`, which so many contacts have a payment list of. Nine take two calls to take back.
     private func callsOfAWipe(
-        _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2, endpoints: (@Sendable () async -> Bool)? = nil
+        _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 9, endpoints: (@Sendable () async -> Bool)? = nil
     ) async throws -> [String] {
         try keepListsToWithdraw(count)
         await PaykitWalletService.takeBackOnce(
@@ -6749,7 +6750,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         let records = try PaykitContactListFile.live.load()
         addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
         let contacts = try (1 ... count).map {
-            try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
+            let secret = String(repeating: String(format: "%02x", $0), count: 32)
+            return try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: secret))
         }
         try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
     }
@@ -9118,6 +9120,12 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         if let withdrawalError, calls.count(where: { $0 == "withdraw" }) >= failsFromWithdrawal {
             throw withdrawalError
         }
+    }
+
+    /// The withdrawals come in one call for several, which goes as a single one does.
+    override func queueLists(calls: [ListCall]) async throws -> [ListAnswer] {
+        try await withdrawListFrom(recipient: Data())
+        return calls.map { _ in ListAnswer(recipient: Data(), msgId: nil, error: nil) }
     }
 
     override func flush() async throws {

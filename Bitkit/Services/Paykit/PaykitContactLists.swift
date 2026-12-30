@@ -10,6 +10,8 @@ protocol PaykitListsWallet: PaykitContactsWallet {
     func identity() async throws -> Data
     func appId() async throws -> Data
     func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws
+    /// `publishListTo` and `withdrawListFrom` of many in one call, answering for each in the order given.
+    func queueLists(calls: [ListCall]) async throws -> [ListAnswer]
     /// From the wallet's own copy of the contacts, so another device's change shows once a read of the feed brought it.
     func keptPeer(peer: Data) async throws -> KeptPeer
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
@@ -314,6 +316,8 @@ actor PaykitContactLists {
     private var queueing: Task<Withdrawals, Never>?
     /// No pass starts while a call the user waits for has the wallet.
     private var isMakingRoom = false
+    /// Several of Paykit's requests in each, as it takes so many at once.
+    static let withdrawalsPerCall = 8
     /// Paykit queued a list or a withdrawal since the last time they were sent.
     private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
@@ -330,7 +334,9 @@ actor PaykitContactLists {
     /// its answer was lost. Until a complete read of the feed that began after that, which sends what was kept, the server may
     /// still have them.
     private var unsettledRemovals: [String: Int] = [:]
-    private var sending: [String: Task<PaykitContactListRecords.List, Error>] = [:]
+    /// The contacts whose list is in the call to Paykit under way, and those of them removed meanwhile.
+    private var listsInCall: Set<String> = []
+    private var removedInCall: Set<String> = []
     private var retries: [String: Retry] = [:]
     /// What the server last said about the addresses of the current lists. Kept while the wallet is closed, as it is whenever
     /// the app is in the background.
@@ -453,18 +459,18 @@ actor PaykitContactLists {
         endedRemovals.remove(contact)
         added[contact] = nil
         contactsChanged()
-        if let send = sending[contact] {
-            let attempt = attempt
-            _ = await send.result
-            // The wallet closed meanwhile, so the lists kept here are the next one's.
-            guard attempt.isCurrent else { return }
-        }
         retries[contact] = nil
         // A deletion took every list back before it removes the contacts.
         guard wallet as AnyObject !== deletedWallet else { return }
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
         try? file.update {
             $0.endList(of: contact)
+        }
+        // Their list may go out after this withdrawal, and is taken back again once that call ended. Still noted as given in
+        // case the app stops before, so a later pass takes it back.
+        if listsInCall.contains(contact) {
+            removedInCall.insert(contact)
+            try? file.update { $0.given = ($0.given ?? []).union([contact]) }
         }
         await withdrawList(of: contact, wallet)
         sendQueued()
@@ -500,6 +506,7 @@ actor PaykitContactLists {
         isPassOwed = false
         added = [:]
         removed = []
+        removedInCall = []
         endedRemovals = []
         unsettledRemovals = [:]
         retries = [:]
@@ -546,6 +553,8 @@ actor PaykitContactLists {
         }
         deletedWallet = wallet as AnyObject
         deletionSendLeft = nil
+        // This wallet gets no pass now anyway.
+        isMakingRoom = false
         var isDone = await queueForDeletion(wallet, unlessStalledFor: limit)
         if isDone {
             isDone = await sendForDeletion(wallet, for: sendLimit ?? limit)
@@ -599,6 +608,7 @@ actor PaykitContactLists {
 
     /// After a deletion that didn't happen.
     func giveListsAgain(_ wallet: PaykitListsWallet) {
+        isMakingRoom = false
         forgetSendTime()
         guard wallet as AnyObject === deletedWallet else { return }
         deletedWallet = nil
@@ -608,8 +618,9 @@ actor PaykitContactLists {
         startPass()
     }
 
-    /// Stops the pass under way once its step in hand is through and starts none until `endMakingRoom`, so a call the user waits
-    /// for isn't behind the lists of many contacts. Those not sent yet go out with a later pass. Waits no longer than `limit`.
+    /// Stops the pass under way once its step in hand is through and starts none until `endMakingRoom` or a deletion's
+    /// take-back has the wallet, so a call the user waits for isn't behind the lists of many contacts. Those not sent yet go
+    /// out with a later pass. Waits no longer than `limit`.
     func makeRoom(within limit: Duration) async {
         isMakingRoom = true
         attempt.end()
@@ -664,7 +675,8 @@ actor PaykitContactLists {
         case noConnection
     }
 
-    /// Queues the withdrawal of every list, and calls `finishedStep` after each one that is done with.
+    /// Queues the withdrawal of every list, some in each call, and calls `finishedStep` after each call that has one which is
+    /// done with.
     private func queueWithdrawals(
         _ wallet: PaykitListsWallet, startsUntil end: ContinuousClock.Instant? = nil, forDeletion: Bool = false,
         finishedStep: @Sendable () -> Void = {}
@@ -709,14 +721,18 @@ actor PaykitContactLists {
         }
         await passEnded()
         var isHeldUp = false
-        for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands && (end.map { ContinuousClock.now < $0 } ?? true) {
-            let failure = await withdrawList(of: contact, wallet)
-            if let failure, PaykitWalletService.canPass(failure) {
-                isHeldUp = true
-            } else {
+        // In several calls, so a limit takes effect between them.
+        let cuts = stride(from: 0, to: contacts.count, by: Self.withdrawalsPerCall).map {
+            Array(contacts[$0 ..< min($0 + Self.withdrawalsPerCall, contacts.count)])
+        }
+        for cut in cuts where !Task.isCancelled && !PaykitWalletPause.shared.stands && (end.map { ContinuousClock.now < $0 } ?? true) {
+            let failures = await withdrawLists(of: cut, wallet)
+            let heldUp = failures.values.filter(PaykitWalletService.canPass)
+            isHeldUp = isHeldUp || !heldUp.isEmpty
+            if heldUp.count < cut.count {
                 finishedStep()
             }
-            if end != nil, let failure, PaykitWalletService.lacksConnection(failure) {
+            if end != nil, failures.values.contains(where: PaykitWalletService.lacksConnection) {
                 return .noConnection
             }
             // The deletion fails already, and gives the lists again.
@@ -779,14 +795,55 @@ actor PaykitContactLists {
 
     /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
     private func repeatWithdrawals(except contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        for contact in try file.load().withdrawing.subtracting(contacts).sorted() {
-            // Removed or being saved meanwhile, saves of many under way, or tried a moment ago.
-            guard holds.isEmpty, try file.load().withdrawing.contains(contact), added[contact] == nil, !removed.contains(contact), canTry(contact)
-            else { continue }
-            let isKept = await withdrawList(of: contact, wallet) == nil
-            try attempt.check()
-            retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
+        // Not the removed or those being saved meanwhile, nor one tried a moment ago, and none while saves of many are under way.
+        guard holds.isEmpty else { return }
+        let due = try file.load().withdrawing.subtracting(contacts)
+            .filter { added[$0] == nil && !removed.contains($0) && canTry($0) }
+            .sorted()
+        let failures = await withdrawLists(of: due, wallet)
+        try attempt.check()
+        for contact in due {
+            retries[contact] = failures[contact] == nil ? nil : Retry(after: retries[contact], now: sources.now())
         }
+    }
+
+    /// `withdrawList` of many in one call. Answers with why each that has to be tried again failed.
+    @discardableResult
+    private func withdrawLists(of contacts: [String], _ wallet: PaykitListsWallet) async -> [String: Error] {
+        let failures = await queueLists(of: contacts, wallet) { peer, _ in .withdraw(recipient: peer) }
+            // Kept before, and Paykit can't tell whether the contact got it.
+            .filter { Self.refusalCode($0.value) != "list_delivery_unknown" }
+        for failure in failures.values {
+            Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(failure))", context: Self.context)
+        }
+        let kept = contacts.filter { failures[$0] == nil }
+        if !kept.isEmpty {
+            hasQueued = true
+            try? file.update { $0.withdrawing.subtract(kept) }
+        }
+        return failures
+    }
+
+    /// Puts what `call` makes for each contact to Paykit at once, and answers with why each that failed did. One holds up no
+    /// other.
+    private func queueLists(
+        of contacts: [String], _ wallet: PaykitListsWallet, _ call: (_ peer: Data, _ contact: String) -> ListCall
+    ) async -> [String: Error] {
+        guard !contacts.isEmpty else { return [:] }
+        let version = PaykitWalletPause.shared.version
+        var failures: [String: Error] = [:]
+        do {
+            let calls = try contacts.map { try call(PaykitWalletContacts.peer($0), $0) }
+            for (contact, answer) in try await zip(contacts, wallet.queueLists(calls: calls)) {
+                failures[contact] = answer.error
+            }
+        } catch {
+            failures = Dictionary(contacts.map { ($0, error) }) { first, _ in first }
+        }
+        for failure in failures.values {
+            PaykitWalletPause.shared.isTold(by: failure, at: version)
+        }
+        return failures
     }
 
     private func canTry(_ contact: String) -> Bool {
@@ -1120,9 +1177,11 @@ actor PaykitContactLists {
         return fresh
     }
 
+    /// Readies each contact's list, gives all of them to Paykit in one call and keeps what it answered for each.
     private func sendLists(
         to contacts: [String], areAdded: Bool = false, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
+        var due: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
         for contact in contacts where holds.isEmpty && !removed.contains(contact) && (areAdded || added.isEmpty) {
             guard let kept = try file.load().lists[contact], !kept.isSent else { continue }
             let list = try await withFreshInvoice(kept, of: contact, attempt)
@@ -1133,48 +1192,45 @@ actor PaykitContactLists {
                 try drop(list, of: contact)
                 continue
             }
-            // Removed meanwhile. Saves of many that began since don't stop it: the record may have its fresh invoice already,
-            // and a list that Paykit kept from an earlier try would no longer match that. A deletion that began since does.
-            guard try file.load().lists[contact] == list, !removed.contains(contact), wallet as AnyObject !== deletedWallet else {
-                continue
+            due.append((contact, kept, list))
+        }
+        // Removed while the others were readied.
+        due = try due.filter {
+            try file.load().lists[$0.contact] == $0.list && !removed.contains($0.contact) && wallet as AnyObject !== deletedWallet
+        }
+        guard !due.isEmpty else { return }
+        let inCall = due.map(\.contact)
+        // Before they go out, so those whose answer is lost are taken back too.
+        try file.update { $0.given = ($0.given ?? []).union(inCall) }
+        listsInCall.formUnion(inCall)
+        defer { listsInCall.subtract(inCall) }
+
+        var lists = Dictionary(due.map { ($0.contact, $0.list) }) { first, _ in first }
+        var failures = await queueLists(of: inCall, wallet) { [lists] peer, contact in
+            .publish(recipient: peer, endpoints: lists[contact]?.endpoints ?? [])
+        }
+        try attempt.check()
+        // Paykit holds such a list since an earlier try, and takes it only unchanged.
+        let held = due.filter { $0.list != $0.kept && failures[$0.contact].map(Self.isEndpointReused) == true }
+        if !held.isEmpty {
+            for (contact, kept, _) in held where !removed.contains(contact) {
+                var list = kept
+                list.isHeld = true
+                try file.update { $0.lists[contact] = list }
+                lists[contact] = list
+                failures[contact] = nil
             }
-            // Before it goes out, so one whose answer is lost is taken back too.
-            try file.update { $0.given = ($0.given ?? []).union([contact]) }
-            let send = Task {
-                let peer = try PaykitWalletContacts.peer(contact)
-                do {
-                    try await wallet.publishListTo(recipient: peer, endpoints: list.endpoints)
-                    return list
-                } catch where list != kept && Self.isEndpointReused(error) {
-                    // Paykit holds the list since an earlier try, and takes it only unchanged.
-                    try attempt.check()
-                    var held = kept
-                    held.isHeld = true
-                    try file.update { $0.lists[contact] = held }
-                    try await wallet.publishListTo(recipient: peer, endpoints: held.endpoints)
-                    return held
-                }
+            let again = held.map(\.contact).filter { !removed.contains($0) }
+            let refused = await queueLists(of: again, wallet) { [lists] peer, contact in
+                .publish(recipient: peer, endpoints: lists[contact]?.endpoints ?? [])
             }
-            sending[contact] = send
-            let result = await send.result
-            sending[contact] = nil
+            failures.merge(refused) { _, later in later }
             try attempt.check()
-            switch result {
-            case let .success(sent):
-                hasQueued = true
-                retries[contact] = nil
-                try file.update { records in
-                    if records.lists[contact] == sent {
-                        records.lists[contact]?.isSent = true
-                        // Paykit replaced the one still to be taken back.
-                        records.withdrawing.remove(contact)
-                    }
-                    // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
-                    if sent.invoice != kept.invoice, let replaced = kept.invoice?.paymentHash {
-                        records.paymentHashes[contact]?.removeAll { $0 == replaced }
-                    }
-                }
-            case let .failure(error):
+        }
+
+        for (contact, kept, _) in due {
+            guard let sent = lists[contact] else { continue }
+            if let error = failures[contact] {
                 retries[contact] = Retry(after: retries[contact], now: sources.now())
                 if Self.isEndpointReused(error) {
                     // Paykit holds one of them in another list: the next pass takes new ones. It may hold their list, which stays
@@ -1182,8 +1238,37 @@ actor PaykitContactLists {
                     try file.update { $0.lists[contact] = nil }
                 }
                 Logger.warn("Private payment list not sent: \(PaykitWalletService.describe(error))", context: Self.context)
+                continue
+            }
+            hasQueued = true
+            retries[contact] = nil
+            try file.update { records in
+                if records.lists[contact] == sent {
+                    records.lists[contact]?.isSent = true
+                    // Paykit replaced the one still to be taken back.
+                    records.withdrawing.remove(contact)
+                }
+                // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
+                if sent.invoice != kept.invoice, let replaced = kept.invoice?.paymentHash {
+                    records.paymentHashes[contact]?.removeAll { $0 == replaced }
+                }
             }
         }
+        try await takeBackFromRemoved(inCall, wallet, attempt)
+    }
+
+    /// Takes the list back again from those removed while it was in the call, as it may have gone out after their withdrawal.
+    private func takeBackFromRemoved(_ inCall: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
+        let gone = removedInCall.intersection(inCall).sorted()
+        guard !gone.isEmpty else { return }
+        removedInCall.subtract(gone)
+        try file.update { records in
+            for contact in gone {
+                records.endList(of: contact)
+            }
+        }
+        await withdrawLists(of: gone, wallet)
+        try attempt.check()
     }
 
     // MARK: - Reads

@@ -18,6 +18,7 @@ extension PaykitContactsHost {
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
         case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data), withdrawList(Data)
+        case keepMany([Data]), removeMany([Data])
     }
 
     private actor FakeWallet: PaykitContactsWallet {
@@ -43,6 +44,11 @@ final class PaykitWalletContactsTests: XCTestCase {
             return list
         }
 
+        func removePeers(peers: [Data]) async throws -> [PeerAnswer] {
+            calls.append(.removeMany(peers))
+            return peers.map { PeerAnswer(peer: $0, error: nil) }
+        }
+
         private var saveDelay: Duration?
 
         func set(saveDelay: Duration) {
@@ -54,6 +60,11 @@ final class PaykitWalletContactsTests: XCTestCase {
                 try await Task.sleep(for: saveDelay)
             }
             calls.append(.keep(peer))
+        }
+
+        func keepPeers(peers: [Data]) async throws -> [PeerAnswer] {
+            calls.append(.keepMany(peers))
+            return peers.map { PeerAnswer(peer: $0, error: nil) }
         }
 
         private var removalError: Error?
@@ -229,6 +240,23 @@ final class PaykitWalletContactsTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, ["kept \(contact.bytes.hex)", "kept \(contact.bytes.hex)"], "They were one all along")
     }
 
+    func testManyAreRemovedInOneCallWithOnlyThoseTheWalletKeeps() async throws {
+        let (contact, answered, gone) = try (key(1), key(2), key(3))
+        let wallet = FakeWallet(peers: [
+            AllowedPeer(pubky: contact.bytes, kept: true, reply: nil), AllowedPeer(pubky: answered.bytes, kept: false, reply: reply),
+        ])
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] })
+
+        let failures = await contacts.removeContacts(
+            publicKeys: [contact, answered, gone].map(\.publicKey), isStillCurrent: { true }, willRemove: { _ in }
+        )
+
+        XCTAssertTrue(failures.isEmpty)
+        let calls = await wallet.calls
+        let changes = calls.filter { if case .withdrawList = $0 { false } else { true } }
+        XCTAssertEqual(changes, [.allowList, .removeMany([contact.bytes, answered.bytes])], "One call, and none for who is gone")
+    }
+
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {
         let denied = try key(1)
         let other = try key(2)
@@ -267,6 +295,13 @@ final class PaykitWalletContactsTests: XCTestCase {
             .allowList, .keep(blocked.bytes), .unblock(blocked.bytes),
         ])
         XCTAssertEqual(told.withLock { $0 }, [first, second, blocked].map { "gone \($0.bytes.hex)" })
+
+        // Many at once: one call keeps all, and none is removed again.
+        let people = try (11 ... 19).map { try key($0) }
+        let failures = await contacts.saveContacts(publicKeys: people.map(\.publicKey), new: Set(people.map(\.publicKey))) { true }
+        XCTAssertTrue(failures.isEmpty)
+        let later = await wallet.calls.dropFirst(calls.count)
+        XCTAssertEqual(Array(later), [.keepMany(people.map(\.bytes))])
     }
 
     func testABlockedPeerPaykitCantUnblockNowIsUnblockedByTheNextSave() async throws {
