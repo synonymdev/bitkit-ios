@@ -1124,7 +1124,7 @@ struct SendSheet: View {
             // A scan in flight has cleared the previous target and not yet set its own, so the miss is noted first.
             if state == .running, Self.notesMissedValidation(
                 route: flow.navigationPath.last ?? currentRoot,
-                isScanInFlight: app.isHandlingScannedData || app.isManualContinuePending
+                isScanInFlight: app.isDecidingSendTarget
             ) {
                 flow.missedValidationOnRecipientStep = true
             }
@@ -1156,7 +1156,7 @@ struct SendSheet: View {
             guard !Self.isRecipientStep(flow.navigationPath.last ?? currentRoot) else {
                 if Self.notesMissedValidation(
                     route: flow.navigationPath.last ?? currentRoot,
-                    isScanInFlight: app.isHandlingScannedData || app.isManualContinuePending
+                    isScanInFlight: app.isDecidingSendTarget
                 ) {
                     flow.missedValidationOnRecipientStep = true
                 }

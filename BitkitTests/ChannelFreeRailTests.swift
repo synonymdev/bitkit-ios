@@ -2854,6 +2854,75 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.notesMissedValidation(route: .confirm, isScanInFlight: true))
     }
 
+    func testAContinueLeftForANewerOneNeitherEndsItsWaitNorDropsItsNote() async {
+        let app = AppViewModel()
+        var isNoted = false
+        var decoded: [String] = []
+        var abandoned: [String] = []
+        var opened: [String] = []
+        // A Manual Continue as its screen runs it, decoded at once and then waiting for `lookup`
+        func continued(_ name: String, on visit: SendEnterManuallyView.Visit, lookup: AsyncStream<Void>) -> Task<Void, Never> {
+            Task {
+                await SendEnterManuallyView.runContinue(
+                    app: app,
+                    loadFeeRate: { for await _ in lookup {} },
+                    decode: { decoded.append(name) },
+                    waitsForFeeRate: { _ in true },
+                    isSameSend: { true },
+                    ownsVisit: { visit.isShowing },
+                    dropNote: { isNoted = false },
+                    abandon: { abandoned.append(name) },
+                    open: { opened.append(name) }
+                )
+            }
+        }
+        // As the screen does when the payer goes Back
+        func leave(_ visit: SendEnterManuallyView.Visit) {
+            visit.leave()
+            app.endManualContinue()
+        }
+        // The first Savings sync, as the sheet notes it on the Manual screen
+        func sync() {
+            isNoted = SendSheet.notesMissedValidation(route: .manual, isScanInFlight: app.isDecidingSendTarget)
+        }
+
+        let (firstLookup, answerFirst) = AsyncStream.makeStream(of: Void.self)
+        let (secondLookup, answerSecond) = AsyncStream.makeStream(of: Void.self)
+        let (firstVisit, secondVisit) = (SendEnterManuallyView.Visit(), SendEnterManuallyView.Visit())
+        let first = continued("first", on: firstVisit, lookup: firstLookup)
+        await eventually("the first is decoded") { decoded == ["first"] }
+        leave(firstVisit)
+        XCTAssertFalse(app.isDecidingSendTarget, "A Continue the payer left has nothing to note")
+        let second = continued("second", on: secondVisit, lookup: secondLookup)
+        await eventually("the second is decoded") { decoded == ["first", "second"] }
+        sync()
+        XCTAssertTrue(isNoted, "It still waits for its fee rate")
+
+        answerFirst.finish()
+        await first.value
+
+        XCTAssertEqual(abandoned, ["first"])
+        XCTAssertTrue(isNoted, "The note is the second one's")
+        XCTAssertTrue(app.isDecidingSendTarget)
+        answerSecond.finish()
+        await second.value
+        XCTAssertEqual(opened, ["second"])
+        XCTAssertFalse(app.isDecidingSendTarget)
+
+        // Left with no newer one, a Continue drops its own note
+        let (lastLookup, answerLast) = AsyncStream.makeStream(of: Void.self)
+        let lastVisit = SendEnterManuallyView.Visit()
+        let last = continued("last", on: lastVisit, lookup: lastLookup)
+        await eventually("the last is decoded") { decoded.last == "last" }
+        sync()
+        XCTAssertTrue(isNoted)
+        leave(lastVisit)
+        answerLast.finish()
+        await last.value
+        XCTAssertFalse(isNoted)
+        XCTAssertEqual(opened, ["second"])
+    }
+
     func testAChannelTimeoutWhoseFallbackWaitsForSavingsShowsConnectionIssues() {
         // The on-chain fallback waits for the first Savings sync, which may never land while Electrum is unreachable.
         XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))

@@ -129,16 +129,9 @@ struct SendEnterManuallyView: View {
         }
         .onDisappear {
             visit.leave()
-            app.isManualContinuePending = false
+            app.endManualContinue()
             app.invalidateManualEntryValidation()
         }
-    }
-
-    /// Runs once the abandoned Continue's own lookup has ended, so the reload never overlaps it. It covers a lookup that
-    /// failed before the payer left during decoding as well as one that failed after.
-    private func abandonContinue() {
-        onAbandonedContinue()
-        reloadClearedFeeRate()
     }
 
     /// Continue cleared the sheet's fee rate before its lookup. Abandoned, the lookup still fills that rate at the
@@ -190,6 +183,46 @@ struct SendEnterManuallyView: View {
         }
     }
 
+    /// Runs a Continue from its decode to the screen it opens, its fee rate loading beside it. Until it ends, a node start or
+    /// first sync is noted for it, also once it is decoded. A Continue the payer left is abandoned, and drops that note only while
+    /// no newer one has started, whose note it would be by then.
+    @MainActor
+    static func runContinue(
+        app: AppViewModel,
+        loadFeeRate: @escaping @MainActor () async -> Void,
+        decode: () async throws -> Void,
+        waitsForFeeRate: (_ isDecoded: Bool) -> Bool,
+        isSameSend: () -> Bool,
+        ownsVisit: () -> Bool,
+        dropNote: () -> Void,
+        abandon: () -> Void,
+        open: () -> Void
+    ) async {
+        let number = app.beginManualContinue()
+        defer { app.endManualContinue(number) }
+        var failure: Error?
+        do {
+            try await decodeBesideFeeRate(loadFeeRate: loadFeeRate, decode: decode, waitsForFeeRate: waitsForFeeRate)
+        } catch {
+            Logger.error(error, context: "Failed to read data from clipboard")
+            failure = error
+        }
+        // A lookup from before a lock, or for a sheet since replaced, is dropped without a toast
+        guard isSameSend() else { return }
+        guard ownsVisit() else {
+            if app.isNewestManualContinue(number) {
+                dropNote()
+            }
+            abandon()
+            return
+        }
+        if let failure {
+            app.toast(failure)
+        } else {
+            open()
+        }
+    }
+
     func handleContinue() async {
         let uri = app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
 
@@ -231,70 +264,53 @@ struct SendEnterManuallyView: View {
             visit.isCurrent(number) && Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath)
         }
         let isCurrentContinue = { isBeforeLock() && isSameSheet() && ownsVisit() }
-        // Its decode can end while this screen still waits for the fee rate, and a node start or first sync then is noted too
-        app.isManualContinuePending = true
-        defer {
-            if visit.isCurrent(number) {
-                app.isManualContinuePending = false
-            }
-        }
-        do {
-            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
+        wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
-            let defaultSpeed = settings.defaultTransactionSpeed
-            try await Self.decodeBesideFeeRate(
-                loadFeeRate: {
-                    do {
-                        try await wallet.setFeeRate(speed: defaultSpeed) {
-                            isCurrentContinue() || Self.abandonedLookupFillsRate(
-                                feeRate: wallet.selectedFeeRateSatsPerVByte,
-                                selectedSpeed: wallet.selectedSpeed,
-                                defaultSpeed: defaultSpeed
-                            )
-                        }
-                    } catch {
-                        Logger.error("Failed to set default fee rate: \(error)")
+        let defaultSpeed = settings.defaultTransactionSpeed
+        await Self.runContinue(
+            app: app,
+            loadFeeRate: {
+                do {
+                    try await wallet.setFeeRate(speed: defaultSpeed) {
+                        isCurrentContinue() || Self.abandonedLookupFillsRate(
+                            feeRate: wallet.selectedFeeRateSatsPerVByte,
+                            selectedSpeed: wallet.selectedSpeed,
+                            defaultSpeed: defaultSpeed
+                        )
                     }
-                },
-                decode: {
-                    try await app.handleScannedData(
-                        uri,
-                        scope: hwSend.isActive ? .onchainPayments : .unrestricted,
-                        alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-                        // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
-                        hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
-                        sendPresentationID: presentationID,
-                        isCurrentScan: isCurrentContinue
-                    )
-                },
-                // Spending needs no fee rate. An abandoned Continue waits, so that its reload never overlaps this lookup.
-                waitsForFeeRate: { isDecoded in
-                    !isCurrentContinue() || (isDecoded && (hwSend.isActive || app.selectedWalletToPayFrom != .lightning))
+                } catch {
+                    Logger.error("Failed to set default fee rate: \(error)")
                 }
-            )
-
-            guard isBeforeLock(), isSameSheet() else { return }
-            guard ownsVisit() else {
-                abandonContinue()
-                return
+            },
+            decode: {
+                try await app.handleScannedData(
+                    uri,
+                    scope: hwSend.isActive ? .onchainPayments : .unrestricted,
+                    alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                    // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
+                    hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
+                    sendPresentationID: presentationID,
+                    isCurrentScan: isCurrentContinue
+                )
+            },
+            // Spending needs no fee rate. An abandoned Continue waits, so that its reload never overlaps this lookup.
+            waitsForFeeRate: { isDecoded in
+                !isCurrentContinue() || (isDecoded && (hwSend.isActive || app.selectedWalletToPayFrom != .lightning))
+            },
+            isSameSend: { isBeforeLock() && isSameSheet() },
+            ownsVisit: { ownsVisit() },
+            dropNote: { onAbandonedContinue() },
+            abandon: { reloadClearedFeeRate() },
+            open: {
+                if let route = PaymentNavigationHelper.appropriateSendRoute(
+                    app: app,
+                    currency: currency,
+                    settings: settings
+                ) {
+                    navigationPath.append(route)
+                }
             }
-            if let route = PaymentNavigationHelper.appropriateSendRoute(
-                app: app,
-                currency: currency,
-                settings: settings
-            ) {
-                navigationPath.append(route)
-            }
-        } catch {
-            Logger.error(error, context: "Failed to read data from clipboard")
-            // A lookup from before a lock that fails after the unlock is dropped without a toast.
-            guard isBeforeLock(), isSameSheet() else { return }
-            guard ownsVisit() else {
-                abandonContinue()
-                return
-            }
-            app.toast(error)
-        }
+        )
     }
 }
 

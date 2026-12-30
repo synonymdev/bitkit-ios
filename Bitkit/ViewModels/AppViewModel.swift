@@ -569,8 +569,32 @@ class AppViewModel: ObservableObject {
         scannedDataHandlingId != nil
     }
 
-    /// A Continue of the manual entry has not opened its next screen yet, which its scan alone doesn't cover.
-    @Published var isManualContinuePending = false
+    /// Counts the Continues of the manual entry over all visits to its screen, whose own numbers start over.
+    private var manualContinueCount = 0
+    /// Whether the newest of them has yet to open its next screen. Its decode can end before that.
+    @Published private(set) var isManualContinuePending = false
+
+    /// Whether the payment's target is still being decided, so that a node start or first sync now is noted.
+    var isDecidingSendTarget: Bool {
+        isHandlingScannedData || isManualContinuePending
+    }
+
+    func beginManualContinue() -> Int {
+        manualContinueCount += 1
+        isManualContinuePending = true
+        return manualContinueCount
+    }
+
+    func isNewestManualContinue(_ number: Int) -> Bool {
+        number == manualContinueCount
+    }
+
+    /// Ends the wait of the Continue `number` names, unless a newer one has started. Without a number the screen goes away.
+    func endManualContinue(_ number: Int? = nil) {
+        if number == nil || number == manualContinueCount {
+            isManualContinuePending = false
+        }
+    }
 
     private var manualEntryValidationSequence: UInt64 = 0
 
