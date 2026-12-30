@@ -1911,5 +1911,9 @@
 "wallet__balance_updating" = "A atualizar o saldo…";
 "other__error_keychain" = "Problema de Ligação de Dados";
 "other__error_keychain_msg" = "Não foi possível carregar a chave principal do porta-chaves.";
+"notification__allowance_offer__body" = "{name} pede uma pré-aprovação. Abra a Bitkit para a rever.";
+"notification__allowance_offer__title" = "Novo pedido de pré-aprovação";
 "notification__payment_request__body" = "{name} pede um pagamento. Abra a Bitkit para pagar.";
 "notification__payment_request__title" = "Novo pedido de pagamento";
+"notification__subscription_offer__body" = "{name} propõe uma subscrição. Abra a Bitkit para a rever.";
+"notification__subscription_offer__title" = "Novo pedido de subscrição";

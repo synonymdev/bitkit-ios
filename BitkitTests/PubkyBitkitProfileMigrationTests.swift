@@ -446,6 +446,11 @@ actor ProfileIOStub {
     private(set) var signIns = 0
     private var isSessionEnded = false
     private var canSignIn = false
+    private var heldCopyWrite: AsyncGate?
+    private var signInEpoch = 0
+    private var isSigningOut = false
+    private var nextPublishError: Error?
+    private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
         self.copy = copy
@@ -456,14 +461,47 @@ actor ProfileIOStub {
     nonisolated func profileIO(signedIn: String?) -> PubkyAppProfileStore.ProfileIO {
         PubkyAppProfileStore.ProfileIO(
             currentPublicKey: { signedIn },
-            fetchPubkyProfile: { _ in await self.pubkyProfile },
-            publishPubkyProfile: { update, revision, identity in await self.publish(update, revision: revision, identity: identity) },
+            fetchPubkyProfile: { _ in await self.readProfile() },
+            publishPubkyProfile: { update, revision, identity in try await self.publish(update, revision: revision, identity: identity) },
             fetchBitkitProfile: { _ in try await self.readCopy() },
-            publishBitkitProfile: { data, _ in try await self.writeCopy(data) },
+            publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
-            reauthenticate: { _ in try await self.reauthenticate() }
+            reauthenticate: { _ in try await self.reauthenticate() },
+            admitSignIn: { try await self.admitSignIn() }
         )
+    }
+
+    /// Holds the next write of the copy until the gate is opened.
+    func holdNextCopyWrite() -> AsyncGate {
+        let gate = AsyncGate()
+        heldCopyWrite = gate
+        return gate
+    }
+
+    private func admitSignIn() throws -> Int {
+        guard !isSigningOut else { throw PubkyServiceError.identityChanged }
+        return signInEpoch
+    }
+
+    /// A sign-out, forget or wipe under way, which admits nothing.
+    func beginSignOut() {
+        isSigningOut = true
+    }
+
+    /// Makes the store's next publish to pubky.app fail with `error`.
+    func failNextPublish(_ error: Error) {
+        nextPublishError = error
+    }
+
+    /// A sign-out, forget or wipe, which ends what was admitted before it.
+    func signOut() {
+        signInEpoch += 1
+    }
+
+    private func readProfile() -> PubkyProfileSnapshot? {
+        profileReads += 1
+        return pubkyProfile
     }
 
     func currentCopy() throws -> PubkyProfileData? {
@@ -507,7 +545,14 @@ actor ProfileIOStub {
         return try copy.get()
     }
 
-    private func writeCopy(_ data: PubkyProfileData) throws {
+    private func writeCopy(_ data: PubkyProfileData, signIn: Int?) async throws {
+        if let gate = heldCopyWrite {
+            heldCopyWrite = nil
+            await gate.wait()
+        }
+        if let signIn, signIn != signInEpoch {
+            throw PubkyServiceError.identityChanged
+        }
         if let copyWriteError {
             throw copyWriteError
         }
@@ -515,7 +560,15 @@ actor ProfileIOStub {
         copy = .success(data)
     }
 
-    private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) -> PubkyProfileSnapshot {
+    private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) throws -> PubkyProfileSnapshot {
+        if let error = nextPublishError {
+            nextPublishError = nil
+            throw error
+        }
+        // As Core does, a profile is created only where there is none.
+        if revision == nil, pubkyProfile != nil {
+            throw PubkyError.ConcurrentUpdate(reason: "Pubky profile changed since it was read")
+        }
         published.append((update, revision))
         let current = pubkyProfile?.profile
         let snapshot = PubkyProfileSnapshot(

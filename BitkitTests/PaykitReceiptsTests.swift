@@ -39,6 +39,7 @@ final class PaykitReceiptsTests: XCTestCase {
             "A payment of its invoice, or another one to its address, wasn't credited"
         )
         XCTAssertEqual(PaykitReceipts.states(of: [order(invoice: invoice, address: "bcrt1qA")]), [:])
+        XCTAssertEqual(PaykitReceipts.states(of: [order(invoice: invoice, receipt: .unknown, payments: ["aa"])]), [:])
         XCTAssertEqual(PaykitReceipts.states(of: [order(status: .proofReceived, receipt: .sending, payments: ["aa"])]), [:])
     }
 
@@ -51,7 +52,8 @@ final class PaykitReceiptsTests: XCTestCase {
         let backup = try before.all(with: before.orders.load())
         XCTAssertEqual(backup, ["sent"], "Paykit withdraws a receipt still on its way at a restore")
 
-        let here = PaykitMemorySentRequests([order(receipt: .failed, payments: ["here"])])
+        // What a backup says was sent stays so where this wallet's own receipt can't be told.
+        let here = PaykitMemorySentRequests([order(receipt: .failed, payments: ["here"]), order(receipt: .unknown, payments: ["other"])])
         let after = PaykitRestoredReceipts(defaults: defaults, orders: here)
         after.restore(backup + ["here"])
         after.restore(["other"])

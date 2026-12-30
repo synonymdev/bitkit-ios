@@ -488,10 +488,75 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         order.status = .paid
         let sent = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
         // Paykit is asked again after a restore for one on its way, and for one whose payment isn't known.
-        let others = [PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"]), PaykitSentReceipt(msgId: "m", state: .sent)]
-        for (receipt, expected) in others.map({ ($0, nil) }) + [(sent, sent)] {
+        let unknown = PaykitSentReceipt(msgId: "m", state: .unknown, payments: ["hash"])
+        let others = [
+            PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"]),
+            PaykitSentReceipt(msgId: "m", state: .failed, payments: ["hash"]),
+            PaykitSentReceipt(msgId: "m", state: .sent),
+        ]
+        for (receipt, expected) in others.map({ ($0, nil) }) + [(sent, sent), (unknown, unknown)] {
             order.receipt = receipt
             XCTAssertEqual(PaykitBackedUpRequest(order)?.order(id: order.id)?.receipt, expected)
+        }
+    }
+
+    @MainActor
+    func testAReceiptOfUnknownDeliveryKeepsItsPaymentLineAndNeverReplacesASentOne() throws {
+        var unknown = try sampleOrder()
+        unknown.status = .paid
+        unknown.usdtReceived = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 1)
+        unknown.receipt = PaykitSentReceipt(msgId: "m", state: .unknown, payments: ["0xab:7"])
+        var sent = unknown
+        sent.receipt?.state = .sent
+
+        let restored = try XCTUnwrap(PaykitBackedUpRequest(unknown)?.order(id: unknown.id))
+
+        XCTAssertEqual(restored.usdtPaymentFit, .verified)
+        XCTAssertEqual(
+            PaymentRequestEntry.sent(restored).statusText,
+            t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
+        )
+        XCTAssertEqual(PaykitRestoredReceipts.sent(of: [restored]), [])
+        XCTAssertEqual(PaykitReceipts.states(of: [restored]), [:])
+        var here = sent
+        here.fill(from: restored)
+        XCTAssertEqual(here.receipt?.state, .sent)
+
+        let fields = try [unknown, sent].map { order in
+            try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))).object)
+        }
+        for (first, second, isUnknown) in [(0, 1, false), (1, 0, false), (0, 0, true)] {
+            let all = merged(fields[first], fields[second]).parts["sentRequests"]?.object?[identity.hex]?.object
+            let kept = try XCTUnwrap(all?[dollarRequest]?.object?["receipt"]?.object)
+            XCTAssertEqual(kept["msgId"], .string("m"))
+            XCTAssertEqual(kept["payments"], .array([.string("0xab:7")]))
+            XCTAssertEqual(kept["deliveryUnknown"], isUnknown ? .bool(true) : nil)
+        }
+    }
+
+    /// One phone kept a transfer that didn't pay the request, and Paykit named the receipt there without its payments.
+    func testTheTransferThatAReceiptNamesWinsOverAnotherOne() throws {
+        var other = try sampleOrder()
+        other.status = .paid
+        other.usdtReceived = PaykitUsdtReceived(transfer: "0xaa:1", units: 1_000_000, receivedAtMs: 1)
+        other.receipt = PaykitSentReceipt(msgId: "m", state: .sent)
+        var credited = other
+        credited.usdtReceived = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 2)
+        credited.receipt?.payments = ["0xab:7"]
+
+        var here = other
+        here.fill(from: credited)
+        XCTAssertEqual(here.usdtReceived, credited.usdtReceived)
+
+        // A backup can hold the receipt's payments beside the other transfer.
+        var mixed = credited
+        mixed.usdtReceived = other.usdtReceived
+        let fields = try [mixed, credited].map { order in
+            try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))).object)
+        }
+        for (first, second) in [(0, 1), (1, 0)] {
+            let all = merged(fields[first], fields[second]).parts["sentRequests"]?.object?[identity.hex]?.object
+            XCTAssertEqual(all?[dollarRequest]?.object?["usdtReceived"], fields[1]["usdtReceived"])
         }
     }
 

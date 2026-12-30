@@ -38,6 +38,18 @@ class WalletViewModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: satsWithoutSparkKey)
     }
 
+    /// Call right before money goes out between Savings and Spark, and `sparkMoveEnds` once that call has ended, however it
+    /// ended. What the node reports in between never counts, also where the app stops before the end.
+    nonisolated static func sparkMoveBegins() {
+        LightningService.shared.sparkMovesUnderWay.withLock { $0 += 1 }
+        forgetSatsWithoutSpark()
+    }
+
+    nonisolated static func sparkMoveEnds() {
+        forgetSatsWithoutSpark()
+        LightningService.shared.sparkMovesUnderWay.withLock { $0 -= 1 }
+    }
+
     /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.
     private static var balanceWipes = 0
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
@@ -301,7 +313,11 @@ class WalletViewModel: ObservableObject {
         // A sync stores receives whose event the app missed, such as one that arrived while it was closed.
         CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
         // Only a running node's channels say where the public invoice goes, whether or not the rail is ready.
-        lightningService.nodeStarted = { PaykitPublicEndpoints.railBecameReady() }
+        lightningService.nodeStarted = {
+            PaykitPublicEndpoints.railBecameReady()
+            // The scene can miss a restart, as one from the settings.
+            PaykitPaymentResumes.shared.nodeStarted()
+        }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
             await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
@@ -1801,7 +1817,7 @@ class WalletViewModel: ObservableObject {
             guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
-            let isCurrent = state.sparkMoves == lightningService.sparkMoves
+            let isCurrent = state.sparkMove == lightningService.lastSparkMove
             // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what
             // Spark holds beyond them stays in Spending.
             let outsideExitSats = SparkExitManager.shared.record.flatMap {
@@ -1821,11 +1837,17 @@ class WalletViewModel: ObservableObject {
                 satsWithoutSpark = beganExiting || state.countsSparkExit || isSparkExiting()
                     ? nil
                     : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
-                balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
-                balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
-                totalOnchainSats = Int(state.totalOnchainSats)
-                totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
-                totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+                // A move noted since the check forgot the last report before this one was stored. Checked again instead of
+                // under a lock, so no payment waits for it.
+                if state.sparkMove == lightningService.lastSparkMove {
+                    balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
+                    balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+                    totalOnchainSats = Int(state.totalOnchainSats)
+                    totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
+                    totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+                } else {
+                    satsWithoutSpark = nil
+                }
             }
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)

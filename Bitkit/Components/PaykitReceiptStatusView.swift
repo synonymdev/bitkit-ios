@@ -9,6 +9,7 @@ struct PaykitReceiptStatusView: View {
         case .sending: t("wallet__receipt_sending")
         case .sent: t("wallet__receipt_sent")
         case .failed: t("wallet__receipt_failed")
+        case .unknown: ""
         }
     }
 

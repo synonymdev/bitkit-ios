@@ -1986,5 +1986,9 @@
 "wallet__balance_updating" = "Ενημέρωση υπολοίπου…";
 "other__error_keychain" = "Πρόβλημα Σύνδεσης Δεδομένων";
 "other__error_keychain_msg" = "Δεν ήταν δυνατή η φόρτωση του κύριου κλειδιού από την κλειδοθήκη.";
+"notification__allowance_offer__body" = "Ο/Η {name} ζητά μια προέγκριση. Άνοιξε το Bitkit για να την ελέγξεις.";
+"notification__allowance_offer__title" = "Νέο αίτημα προέγκρισης";
 "notification__payment_request__body" = "Ο/Η {name} ζητά μια πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.";
 "notification__payment_request__title" = "Νέο αίτημα πληρωμής";
+"notification__subscription_offer__body" = "Ο/Η {name} προτείνει μια συνδρομή. Άνοιξε το Bitkit για να την ελέγξεις.";
+"notification__subscription_offer__title" = "Νέο αίτημα συνδρομής";

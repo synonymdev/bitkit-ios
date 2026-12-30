@@ -132,3 +132,18 @@ struct PaykitAmount: Codable, Hashable {
         return NSDecimalNumber(decimal: rounded).uint64Value
     }
 }
+
+extension PaykitAmount {
+    /// An amount in an asset Bitkit knows, a fraction of a sat rounded up as the wallet pays whole sats; nil for any other.
+    init?(_ amount: Amount) {
+        if let sats = PaykitBitcoin.sats(amount) ?? PaykitBitcoin.satsRoundedUp(amount) {
+            self.init(asset: .btc, atomic: sats)
+        } else if let asset = PaykitAsset(rawValue: amount.asset), asset != .btc,
+                  let known = try? PaykitAmount(asset: asset, value: amount.value)
+        {
+            self = known
+        } else {
+            return nil
+        }
+    }
+}
