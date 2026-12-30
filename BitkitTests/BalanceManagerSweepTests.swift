@@ -5,6 +5,28 @@ import XCTest
 final class BalanceManagerSweepTests: XCTestCase {
     private let channelId = "closed-channel"
 
+    func testUntrackedChannelReturnShowsOnlyWhileOurCloseIsLocked() {
+        func claim(_ source: BalanceSource, amount: UInt64 = 1000) -> LightningBalance {
+            .claimableAwaitingConfirmations(
+                channelId: channelId, counterpartyNodeId: "peer", amountSatoshis: amount, confirmationHeight: 100, source: source
+            )
+        }
+        func shows(_ claims: [LightningBalance], height: UInt32 = 99, synced: Bool = true, tracked: Int = 0) -> Bool {
+            WalletViewModel.showsPendingChannelReturn(balances: claims, height: height, synced: synced, inTransferToSavings: tracked)
+        }
+
+        let ourClose = claim(.holderForceClosed)
+        let otherClaims = [claim(.coopClose), claim(.htlc), claim(.counterpartyForceClosed)]
+        XCTAssertTrue(shows(otherClaims + [ourClose]))
+        XCTAssertFalse(shows(otherClaims))
+        XCTAssertFalse(shows([]))
+        XCTAssertFalse(shows([claim(.holderForceClosed, amount: 0)]))
+        XCTAssertFalse(shows([ourClose], height: 0))
+        XCTAssertFalse(shows([ourClose], height: 100))
+        XCTAssertFalse(shows([ourClose], synced: false))
+        XCTAssertFalse(shows([ourClose], tracked: 950))
+    }
+
     private func output(txid: String, vout: UInt32 = 0, sats: UInt64 = 389) -> SpendableUtxo {
         SpendableUtxo(outpoint: OutPoint(txid: txid, vout: vout), valueSats: sats)
     }

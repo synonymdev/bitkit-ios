@@ -16,7 +16,7 @@ struct HomeWalletView: View {
     }
 
     var hasActivity: Bool {
-        return activity.latestActivities?.isEmpty == false || !usdt.transfers.isEmpty
+        return activity.latestActivities?.isEmpty == false || !usdt.transfers.isEmpty || wallet.showsPendingChannelReturn
     }
 
     /// Headline total including watch-only hardware-wallet balances (keeps `totalBalanceSats`
