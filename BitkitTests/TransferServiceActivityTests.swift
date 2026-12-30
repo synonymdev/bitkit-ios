@@ -1751,6 +1751,18 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try await boost()
     }
 
+    /// The wallet's own transactions in no block. Nil when they cannot be read.
+    var entries: [OnchainBroadcastEntry]? = []
+
+    func pendingBroadcasts() async throws -> [OnchainBroadcastEntry] {
+        guard let entries else { throw OnchainSendAttemptError.retryUnavailable }
+        return entries
+    }
+
+    func rebroadcast(txid _: String) async throws -> OnchainRebroadcastOutcome {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
     var onSync: (@MainActor () async -> Void)?
 
     var syncError: Error?

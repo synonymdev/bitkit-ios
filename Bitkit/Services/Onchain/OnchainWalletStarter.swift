@@ -43,7 +43,7 @@ extension OnchainWalletService: OnchainStarterWallet {}
 /// Everything here is on the main actor and only starts work: nothing of the wallet runs there.
 @MainActor
 final class OnchainWalletStarter: ObservableObject {
-    static let shared = OnchainWalletStarter(wallet: OnchainWalletService.shared, environment: .live)
+    static let shared: OnchainWalletStarter = .init(wallet: OnchainWalletService.shared, environment: .live)
 
     /// The screens that hold an owed scan back.
     enum Hold: Hashable {

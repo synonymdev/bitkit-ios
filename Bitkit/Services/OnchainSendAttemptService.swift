@@ -28,6 +28,8 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case retryUnavailable
     /// The wallet builds the retry only at this rate or above.
     case retryFeeTooLow(minSatsPerVByte: UInt64)
+    /// The server did not take a transaction of the payment that it was given again. Another node may have it.
+    case retryRefused(reason: String)
     case preDispatch(Error)
     case preDispatchCleanupFailed
 
@@ -47,7 +49,7 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
             t("wallet__onchain_followup_failed")
         case .retryConstruction:
             t("wallet__onchain_retry_construction")
-        case .retryUnavailable, .retryFeeTooLow:
+        case .retryUnavailable, .retryFeeTooLow, .retryRefused:
             t("wallet__onchain_retry_unavailable")
         case let .preDispatch(error):
             error.localizedDescription
@@ -916,6 +918,7 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendOutcome
+        var refusal: Error?
         // Nothing of this retry was sent: only the transaction it added goes. One that was stored before stays, also
         // when it has the same ID, and so does the attempt.
         do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
@@ -932,6 +935,9 @@ actor OnchainSendAttemptService {
             throw OnchainSendAttemptError.preDispatch(failure.underlying)
         } catch {
             result = .unknown(txid: prepared.txid)
+            if case OnchainSendAttemptError.retryRefused = error {
+                refusal = error
+            }
         }
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }
@@ -939,7 +945,13 @@ actor OnchainSendAttemptService {
             // What the wallet learned while the broadcast was under way was not written then: read it once now.
             _ = try? await settleNow(using: sender, flight: original.id)
         }
-        return (try? winningResult(attemptId: original.id)) ?? result
+        if let winner = try? winningResult(attemptId: original.id) {
+            return winner
+        }
+        if let refusal {
+            throw refusal
+        }
+        return result
     }
 
     private func discardUnsubmittedRetryCandidate(_ txid: String, attemptId: UUID, wasAdded: Bool) throws {

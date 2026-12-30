@@ -1265,6 +1265,14 @@ actor OnchainWalletService: OnchainBackend {
         try await readySender().accelerateByCpfp(txid: txid, satsPerVByte: satsPerVByte, destination: destination)
     }
 
+    func pendingBroadcasts() async throws -> [OnchainBroadcastEntry] {
+        try await sender(requireOpen()).pendingBroadcasts()
+    }
+
+    func rebroadcast(txid: String) async throws -> OnchainRebroadcastOutcome {
+        try await readySender().rebroadcast(txid: txid)
+    }
+
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
         try await sender(requireOpen()).broadcastStatus(txids: txids)
     }
@@ -1305,7 +1313,8 @@ actor OnchainWalletService: OnchainBackend {
                 return try await cancelAddress(for: attempt, of: open.wallet)
             },
             storedDetails: environment.transactionDetails,
-            spenderMemory: spenderMemory
+            spenderMemory: spenderMemory,
+            requestSync: environment.requestSync
         )
     }
 
@@ -2102,6 +2111,7 @@ protocol OnchainWalletHandle: AnyObject, Sendable {
     ) async throws -> OnchainFeeRate
 
     func listPendingBroadcasts() async throws -> [OnchainPendingBroadcast]
+    func rebroadcastTransaction(txid: String) async throws -> OnchainRebroadcastResult
     func preparedSend(
         address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?
     ) async throws -> any PreparedOnchainSendProtocol
@@ -2241,7 +2251,10 @@ struct OnchainWalletEnvironment: Sendable {
         await CoreService.shared.activity.linkCpfpChild($0, parents: $1)
     }
 
-    static let live = OnchainWalletEnvironment(
+    /// Asks for a sync after a payment was handed over again, or was found not to be dropped any more.
+    var requestSync: @Sendable () -> Void = {}
+
+    static let live: OnchainWalletEnvironment = .init(
         // A unit test that does not bring its own wallet must not get the one of the simulator it runs on
         allowsOpen: { !Env.isUnitTest && WipeCoordinator.shared.allowsWalletWork },
         isRestorePending: { BackupService.shared.hasPendingWalletRestore() },
@@ -2257,7 +2270,8 @@ struct OnchainWalletEnvironment: Sendable {
         storeUrl: { OnchainWalletStorage.storeUrl(walletIndex: $0) },
         prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
         ldkNodeRan: { OnchainLdkIndexImport.ldkNodeLeftFiles(walletIndex: $0) },
-        readLdkIndexes: OnchainLdkIndexImport.liveReader
+        readLdkIndexes: OnchainLdkIndexImport.liveReader,
+        requestSync: { Task { @MainActor in OnchainWalletStarter.shared.requestSync(afterChange: true) } }
     )
 }
 
