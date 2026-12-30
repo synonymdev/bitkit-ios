@@ -2,6 +2,7 @@
 import BitkitCore
 import Foundation
 import Paykit
+import SwiftUI
 import UserNotifications
 import XCTest
 
@@ -376,7 +377,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         now = now.advanced(by: PaykitPushRegistration.retryPauses.first)
         try await registration.register(context(), token: "token", attempt: attempt) { calls += 1 }
         XCTAssertEqual(calls, 2)
-        let id = PaykitIncomingRequest.ID(request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)))
+        let id = PaykitPushSubject.request(RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)))
         XCTAssertEqual(store.claimFirst([id], for: context()), id)
         await registration.withdraw(context().installation) {
             XCTAssertNil(self.store.load())
@@ -396,7 +397,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertTrue(reopened.owesWithdrawal(old))
         let saved = try String(contentsOf: store.directory.appendingPathComponent("push.json"), encoding: .utf8)
         XCTAssertFalse(saved.contains("Alice"))
-        XCTAssertFalse(saved.contains(PaykitShownRequests.text(id)))
+        XCTAssertFalse(saved.contains(id.text))
         var ready = await restarted.finishWithdrawal(old) { throw URLError(.timedOut) }
         XCTAssertFalse(ready)
         XCTAssertTrue(reopened.owesWithdrawal(old))
@@ -469,8 +470,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let registration = PaykitPushRegistration(store: store)
         let attempt = PaykitOpenAttempt()
         try await registration.register(context(), token: "token", attempt: attempt) {}
-        let request = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
-        let id = PaykitIncomingRequest.ID(request: request)
+        let id = PaykitPushSubject.request(RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)))
         XCTAssertEqual(store.claimFirst([id], for: context()), id)
         let inputs = WakeRegistrationInputs(
             isNodeReady: false, pushToken: nil, authorizationStatus: status,
@@ -478,7 +478,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         )
         XCTAssertTrue(registration.applyPreferences(inputs, paykitEnabled: paykitEnabled))
         XCTAssertNil(store.load())
-        XCTAssertNil(store.notified(PaykitShownRequests.text(id), identity: context().identity))
+        XCTAssertNil(store.notified(id, identity: context().identity))
         let restarted = PaykitPushRegistration(store: .init(directory: store.directory))
         XCTAssertTrue(store.owesWithdrawal(context().installation))
         XCTAssertThrowsError(try store.save(context()), "No registration over an unfinished withdrawal")
@@ -524,8 +524,8 @@ final class PaykitPushRegistrationTests: XCTestCase {
     }
 
     func testOpeningTheAppKeepsOnlyClaimedRequestShortcutsWithoutAKnownResult() throws {
-        func request(_ hash: UInt8) -> PaykitIncomingRequest.ID {
-            PaykitIncomingRequest.ID(request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: hash, count: 32)))
+        func request(_ hash: UInt8) -> PaykitPushSubject {
+            .request(RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: hash, count: 32)))
         }
         let wallet = context()
         try store.save(wallet)
@@ -533,8 +533,8 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let pending = request(2)
         XCTAssertEqual(store.claimFirst([paid], for: wallet), paid)
         XCTAssertEqual(store.claimFirst([pending], for: wallet), pending)
-        func keep(_ id: PaykitIncomingRequest.ID) -> Bool {
-            let info = [PaykitPushContext.requestKey: PaykitShownRequests.text(id), PaykitPushContext.identityKey: wallet.identity]
+        func keep(_ id: PaykitPushSubject) -> Bool {
+            let info = [PaykitPushContext.requestKey: id.text, PaykitPushContext.identityKey: wallet.identity]
             return PaykitPushTap.keepDelivered(info, settled: [paid], store: store)
         }
         XCTAssertTrue(keep(pending))
@@ -547,16 +547,15 @@ final class PaykitPushRegistrationTests: XCTestCase {
 
     func testTapRequiresANotifiedRequestForThisInstallationAndSurvivesContactChanges() throws {
         let request = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
-        let id = PaykitIncomingRequest.ID(request: request)
-        let period = PaykitIncomingRequest.ID(request: request, periodStart: 4)
-        let info = [PaykitPushContext.requestKey: PaykitShownRequests.text(id), PaykitPushContext.identityKey: context().identity]
+        let id = PaykitPushSubject.request(request)
+        let info = [PaykitPushContext.requestKey: id.text, PaykitPushContext.identityKey: context().identity]
         // Nil without a tap, false for one that only says that its request is gone.
         func opens() -> Bool? {
-            PaykitPushTap(userInfo: info, store: store).map { $0.id == id && $0.matches(store.load()) }
+            PaykitPushTap(userInfo: info, store: store).map { $0.subject == id && $0.matches(store.load()) }
         }
         try store.save(context())
         XCTAssertEqual(opens(), false)
-        XCTAssertEqual(store.claimFirst([period, id], for: context()), id)
+        XCTAssertEqual(store.claimFirst([id], for: context()), id)
         try store.save(context(name: "Bob"))
         XCTAssertNil(store.claimFirst([id], for: context(name: "Bob")))
         XCTAssertEqual(opens(), true)
@@ -564,6 +563,9 @@ final class PaykitPushRegistrationTests: XCTestCase {
         var another = info
         another[PaykitPushContext.identityKey] = "another"
         XCTAssertNil(PaykitPushTap(userInfo: another, store: store))
+        another = info
+        another[PaykitPushContext.requestKey] = PaykitShownRequests.text(PaykitIncomingRequest.ID(request: request, periodStart: 4))
+        XCTAssertNil(PaykitPushTap(userInfo: another, store: store), "No alert names a Billing Period")
         store.forgetNotified([id], for: context(name: "Bob"))
         XCTAssertEqual(opens(), false)
         XCTAssertEqual(store.claimFirst([id], for: context(name: "Bob")), id)
@@ -574,5 +576,301 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(opens(), false)
         try store.suspend(context(app: 2).installation)
         XCTAssertNil(opens())
+    }
+
+    private func proposal(_ status: RecurringRequestStatus = .open, hash: UInt8 = 1) throws -> PaykitSubscription {
+        try XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: RequestId(payee: PaykitTestIdentity.payee, requestHash: Data(repeating: hash, count: 32)),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", acceptanceCreatedAtMs: nil, status: status,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: 1, startsAt: 1, endsAt: nil)
+        ), payee: "pubky" + PaykitTestIdentity.payeeId))
+    }
+
+    private func allowance(
+        _ status: AllowanceStatus = .proposed, record: UInt8 = 1, role: AllowanceRole = .allower, isBlocked: Bool = false
+    ) throws -> PaykitAllowance {
+        var view = AllowanceView(
+            record: Data(repeating: record, count: 32), counterparty: PaykitTestIdentity.payee, role: role, proposedHere: false,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 10000), status: status, consented: false
+        )
+        view.blocked = isBlocked
+        return try XCTUnwrap(PaykitAllowance(view))
+    }
+
+    private func tapped(_ subject: PaykitPushSubject, readLimit: Duration = .seconds(60)) throws -> PaykitPushTap.Pending {
+        try store.save(context())
+        XCTAssertEqual(store.claimFirst([subject], for: context()), subject)
+        let pending = PaykitPushTap.Pending(readLimit: readLimit)
+        pending.tap = try tap(on: subject)
+        XCTAssertEqual(pending.tap?.matches(store.load()), true)
+        return pending
+    }
+
+    private func tap(on subject: PaykitPushSubject) throws -> PaykitPushTap {
+        try XCTUnwrap(PaykitPushTap(
+            userInfo: [PaykitPushContext.requestKey: subject.text, PaykitPushContext.identityKey: context().identity], store: store
+        ))
+    }
+
+    private var tappedSubscription: PaykitPushSubject {
+        .subscription(RequestId(payee: PaykitTestIdentity.payee, requestHash: Data(repeating: 1, count: 32)))
+    }
+
+    private var tappedAllowance: PaykitPushSubject {
+        .allowance(record: Data(repeating: 1, count: 32), contact: PaykitTestIdentity.payee)
+    }
+
+    func testATappedOfferOpensItsOwnReviewOnceItMayAndTheOffersAreRead() async throws {
+        let offers = try PaykitOpenOffers(
+            subscriptions: [proposal(hash: 2), proposal()], allowances: [allowance(record: 2), allowance()]
+        )
+        for (subject, review) in try [(tappedSubscription, .review(proposal())), (tappedAllowance, .allowanceReview(allowance()))]
+            as [(PaykitPushSubject, SubscriptionSheetItem.Route)]
+        {
+            let pending = try tapped(subject)
+            var opened = [SubscriptionSheetItem.Route]()
+            var mayOpen = false
+            func open(_ read: () async throws -> PaykitOpenOffers) async {
+                await pending.openOffer(
+                    canOpen: { mayOpen },
+                    read: {
+                        XCTAssertEqual($0, subject)
+                        return try await read()
+                    },
+                    open: { opened.append($0) }, onEnded: { _ in XCTFail("The offer still waits") },
+                    onLetGo: { XCTFail("The tap isn't let go") }
+                )
+            }
+            await open { XCTFail("Nothing is read behind the lock"); return offers }
+            mayOpen = true
+            await open { throw CancellationError() }
+            await open { PaykitOpenOffers(subscriptions: [], allowances: [], isWhole: false) }
+            await open { mayOpen = false; return offers }
+            XCTAssertTrue(opened.isEmpty)
+            XCTAssertNotNil(pending.tap, "It waits")
+            mayOpen = true
+            await open { offers }
+            XCTAssertEqual(opened, [review])
+            XCTAssertNil(pending.tap)
+            await open { XCTFail("A tap opens once"); return offers }
+        }
+    }
+
+    func testATappedOfferThatNoLongerWaitsOpensNoOther() async throws {
+        let others = try (proposal(hash: 2), allowance(record: 2))
+        let ended: [PaykitOpenOffers] = try [
+            PaykitOpenOffers(subscriptions: [others.0], allowances: [others.1]),
+            PaykitOpenOffers(subscriptions: [others.0, proposal(.cancelled)], allowances: [others.1, allowance(.ended)]),
+            PaykitOpenOffers(subscriptions: [others.0, proposal(.subscribed)], allowances: [others.1, allowance(.accepted)]),
+            PaykitOpenOffers(subscriptions: [others.0, proposal(.expired)], allowances: [others.1, allowance(role: .allowee)]),
+            PaykitOpenOffers(subscriptions: [others.0], allowances: [others.1, allowance(isBlocked: true)]),
+        ]
+        for offers in ended {
+            for subject in [tappedSubscription, tappedAllowance] {
+                let pending = try tapped(subject)
+                var told = [PaykitPushSubject]()
+                await pending.openOffer(
+                    canOpen: { true }, read: { _ in offers }, open: { _ in XCTFail("Not another one") },
+                    onEnded: { told.append($0) }, onLetGo: { XCTFail("The tap isn't let go") }
+                )
+                XCTAssertEqual(told, [subject])
+                XCTAssertNil(pending.tap)
+                store.forgetNotified([subject], for: context())
+            }
+        }
+    }
+
+    func testAnOfferOpensAlsoFromAListThatLacksOthers() async throws {
+        let offers = try PaykitOpenOffers(subscriptions: [proposal()], allowances: [allowance()], isWhole: false)
+        for subject in [tappedSubscription, tappedAllowance] {
+            let pending = try tapped(subject)
+            var opened = 0
+            await pending.openOffer(
+                canOpen: { true }, read: { _ in offers }, open: { _ in opened += 1 }, onEnded: { _ in XCTFail("The offer still waits") },
+                onLetGo: { XCTFail("The tap isn't let go") }
+            )
+            XCTAssertEqual(opened, 1)
+            XCTAssertNil(pending.tap)
+        }
+    }
+
+    func testATapWaitsOnWhereNothingMayOpenOnceItsTimeIsOver() async throws {
+        let pending = try tapped(tappedSubscription, readLimit: .milliseconds(100))
+        let offers = try PaykitOpenOffers(subscriptions: [proposal()], allowances: [])
+        var (mayOpen, opened, letGo) = (true, 0, 0)
+        func open(_ read: () async throws -> PaykitOpenOffers) async {
+            await pending.openOffer(
+                canOpen: { mayOpen }, read: { _ in try await read() }, open: { _ in opened += 1 },
+                onEnded: { _ in XCTFail("The offer still waits") }, onLetGo: { letGo += 1 }
+            )
+        }
+        await open { mayOpen = false; return offers }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNotNil(pending.tap)
+        XCTAssertEqual(letGo, 0)
+        mayOpen = true
+        await open { throw CancellationError() }
+        XCTAssertNotNil(pending.tap)
+        await eventually("it has its time again from then") { letGo == 1 }
+        XCTAssertNil(pending.tap)
+        XCTAssertEqual(opened, 0)
+    }
+
+    func testTheSameAlertTappedAgainAsItsTimeEndsHasItsOwnTime() async throws {
+        let pending = try tapped(tappedSubscription, readLimit: .milliseconds(200))
+        var letGo = 0
+        func open() async {
+            await pending.openOffer(
+                canOpen: { true }, read: { _ in throw CancellationError() }, open: { _ in XCTFail("Nothing was read") },
+                onEnded: { _ in XCTFail("It isn't told") }, onLetGo: { letGo += 1 }
+            )
+        }
+        await open()
+        try await Task.sleep(for: .milliseconds(50))
+        // Its time ends while the main thread is busy, and the tap comes before that is told.
+        usleep(300_000)
+        pending.tap = try tap(on: tappedSubscription)
+        await open()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNotNil(pending.tap)
+        XCTAssertEqual(letGo, 0)
+        await eventually("the second one is let go too") { letGo == 1 }
+        XCTAssertNil(pending.tap)
+    }
+
+    /// Reads what the alert named with each tap, as the app's scene does.
+    private struct Scene: View {
+        let pending: PaykitPushTap.Pending
+        let open: @MainActor () async -> Void
+
+        var body: some View {
+            Color.clear.task(id: pending.tap) { await open() }
+        }
+    }
+
+    func testTheSameAlertTappedAgainWhileItIsReadIsReadAgainInItsOwnTime() async throws {
+        let pending = try tapped(tappedSubscription, readLimit: .milliseconds(500))
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        var (reads, letGo) = (0, 0)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: Scene(pending: pending) {
+            await pending.openOffer(
+                canOpen: { true },
+                read: { _ in
+                    reads += 1
+                    for await _ in answers {}
+                    throw CancellationError()
+                },
+                open: { _ in XCTFail("Nothing was read") }, onEnded: { _ in XCTFail("It isn't told") }, onLetGo: { letGo += 1 }
+            )
+        })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await eventually("the first tap has it read") { reads == 1 }
+
+        pending.tap = try tap(on: tappedSubscription)
+
+        await eventually("the second one too") { reads == 2 }
+        XCTAssertEqual(letGo, 0)
+        await eventually("the second one is let go") { letGo == 1 }
+        XCTAssertNil(pending.tap)
+    }
+
+    func testATapWhoseOfferCantBeReadIsLetGoAfterAWhile() async throws {
+        let reads: [() async throws -> PaykitOpenOffers] = [
+            { throw CancellationError() }, { PaykitOpenOffers(subscriptions: [], allowances: [], isWhole: false) },
+        ]
+        for read in reads {
+            let pending = try tapped(tappedSubscription, readLimit: .milliseconds(200))
+            var letGo = 0
+            func open() async {
+                await pending.openOffer(
+                    canOpen: { true }, read: { _ in try await read() }, open: { _ in XCTFail("Nothing was read") },
+                    onEnded: { _ in XCTFail("It isn't told") }, onLetGo: { letGo += 1 }
+                )
+            }
+            for _ in 1 ... 3 {
+                await open()
+                XCTAssertNotNil(pending.tap)
+            }
+            // A new tap on the same alert has its own time.
+            try await Task.sleep(for: .milliseconds(100))
+            pending.tap = try tap(on: tappedSubscription)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertNotNil(pending.tap)
+            XCTAssertEqual(letGo, 0)
+            await open()
+            await eventually("the tap is let go") { pending.tap == nil }
+            XCTAssertEqual(letGo, 1)
+            store.forgetNotified([tappedSubscription], for: context())
+        }
+    }
+
+    func testAnAllowancesAlertOpensNothingWhileAllowancesAreOff() async throws {
+        let list = try PaykitShownList(entries: [allowance()], refusal: nil)
+        for (before, after) in [(false, false), (true, false), (true, true)] {
+            var isOn = before
+            let offers = try await PaykitOpenOffers.read(
+                for: tappedAllowance, areAllowancesEnabled: { isOn },
+                allowances: {
+                    isOn = after
+                    return list
+                }
+            )
+            XCTAssertEqual(offers.review(of: tappedAllowance) != nil, after)
+            XCTAssertTrue(offers.isWhole)
+        }
+    }
+
+    func testAllowancesThatAreTurnedOffAreInNoAlertAtOnceAndEachIsNamedOnlyOnce() throws {
+        let registration = PaykitPushRegistration(store: store)
+        let inputs = WakeRegistrationInputs(
+            isNodeReady: false, pushToken: nil, authorizationStatus: .authorized, notificationsEnabled: true, pubkyPublicKey: nil
+        )
+        try store.save(context())
+        XCTAssertEqual(store.claimFirst([tappedAllowance], for: context()), tappedAllowance)
+        XCTAssertFalse(registration.applyPreferences(inputs, paykitEnabled: true, allowancesEnabled: true))
+        XCTAssertEqual(store.load(), context())
+
+        XCTAssertFalse(registration.applyPreferences(inputs, paykitEnabled: true, allowancesEnabled: false))
+        let off = try XCTUnwrap(store.load())
+        XCTAssertNil(off.text(for: tappedAllowance))
+        XCTAssertNotNil(off.text(for: tappedSubscription))
+
+        try store.save(context())
+        XCTAssertNil(store.claimFirst([tappedAllowance], for: context()))
+    }
+
+    func testAnAllowanceWhoseAlertGoesAsTheyAreTurnedOffIsNotNamedAgain() async throws {
+        try store.save(context())
+        XCTAssertEqual(store.claimFirst([tappedAllowance], for: context()), tappedAllowance)
+        for (before, after) in [(false, false), (true, false), (true, true)] {
+            var isOn = before
+            let settled = await PaykitOpenOffers.settled([tappedAllowance]) { offer in
+                try await PaykitOpenOffers.read(for: offer, areAllowancesEnabled: { isOn }, allowances: {
+                    isOn = after
+                    return PaykitShownList(entries: [], refusal: nil)
+                })
+            }
+            XCTAssertEqual(settled.all, [tappedAllowance], "Its alert goes")
+            // As long as the alerts still have their text.
+            store.forgetNotified(settled.over, for: context())
+            XCTAssertEqual(store.claimFirst([tappedAllowance], for: context()), after ? tappedAllowance : nil, "Only one that is over is forgotten")
+        }
+    }
+
+    func testOnlyTheReviewOfTheTappedOfferIsTheOneThatIsOpenAlready() throws {
+        let subscription = try XCTUnwrap(tapped(tappedSubscription).tap)
+        XCTAssertTrue(try subscription.isOf(.review(proposal())))
+        XCTAssertFalse(try subscription.isOf(.review(proposal(hash: 2))))
+        XCTAssertFalse(try subscription.isOf(.allowanceReview(allowance())))
+        let asked = try XCTUnwrap(tapped(tappedAllowance).tap)
+        XCTAssertTrue(try asked.isOf(.allowanceReview(allowance())))
+        XCTAssertFalse(try asked.isOf(.allowanceReview(allowance(record: 2))))
+        XCTAssertFalse(asked.isOf(.create))
     }
 }

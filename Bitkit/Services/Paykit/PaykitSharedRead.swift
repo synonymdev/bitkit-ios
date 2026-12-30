@@ -141,6 +141,14 @@ struct PaykitShownList<Entry: Sendable>: Sendable {
     let entries: [Entry]
     /// As `PaykitRecordList.refusal`, or why others that belong in the list can't be read.
     let refusal: Error?
+    /// As `PaykitRecordList.isWhole`.
+    let isWhole: Bool
+
+    init(entries: [Entry], refusal: Error?, isWhole: Bool = true) {
+        self.entries = entries
+        self.refusal = refusal
+        self.isWhole = isWhole && refusal == nil
+    }
 
     func listed() throws -> [Entry] {
         if let refusal {

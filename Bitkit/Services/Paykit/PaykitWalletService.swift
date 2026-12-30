@@ -233,7 +233,7 @@ final class PaykitWalletService: Sendable {
                 return nil
             }
             guard attempt.isCurrent else { return nil }
-            return await wake.openForWake(isCurrent: { attempt.isCurrent })
+            return await wake.openForWake(isCurrent: { attempt.isCurrent })?.requests
         }
     }
 

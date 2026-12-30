@@ -1546,6 +1546,53 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(lackedAgain, [false], "It doesn't come back")
     }
 
+    func testATappedAlertGetsTheSubscriptionsListedNowAndNoneOfAnEarlierList() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (first, second) = try (recurring(status: .open, payee: key(1).bytes), recurring(status: .open, payee: key(2).bytes))
+        await wallet.set(recurring: [first])
+        let host = host()
+        func now() async throws -> (ids: [RequestId?], isWhole: Bool) {
+            let list = try await host.incomingSubscriptionsNow()
+            return (list.entries.map(\.incomingRequest), list.isWhole)
+        }
+        var read = try await now()
+        XCTAssertEqual(read.ids, [first.id])
+        XCTAssertTrue(read.isWhole)
+        _ = try await host.shownIncomingSubscriptions()
+
+        await wallet.changesUntold(recurring: [second], leftOut: 1)
+        read = try await now()
+        XCTAssertEqual(read.ids, [second.id])
+        XCTAssertFalse(read.isWhole)
+        let shown = try await host.shownIncomingSubscriptions()
+        XCTAssertEqual(shown.entries.map(\.incomingRequest), [first.id], "The screens keep theirs")
+
+        await wallet.changesUntold(recurring: [first, second], leftOut: 0)
+        try await wallet.set(blocked: [key(2).bytes])
+        read = try await now()
+        XCTAssertEqual(read.ids, [first.id])
+        XCTAssertTrue(read.isWhole)
+
+        await wallet.set(isComplete: false)
+        read = try await now()
+        XCTAssertFalse(read.isWhole)
+    }
+
+    func testATappedAlertGetsASubscriptionWhoseDeclineTheServerRefused() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let proposal = try recurring(status: .open, payee: key(4).bytes)
+        await wallet.set(recurring: [proposal])
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let host = host()
+        try await host.decline(proposal.id)
+        var now = try await host.incomingSubscriptionsNow()
+        XCTAssertEqual(now.entries.count, 0, "Paykit still has to send it")
+
+        _ = await host.reading(wallet) { report() }
+        now = try await host.incomingSubscriptionsNow()
+        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id], "As its record says")
+    }
+
     /// Whether the payer accepted it only its own record says, whatever the received ones do.
     func testASentProposalWhoseRecordCantBeReadAsItExpiresStaysUntilItIs() async throws {
         let wallet = try XCTUnwrap(wallet)
