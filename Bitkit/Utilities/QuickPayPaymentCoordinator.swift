@@ -337,10 +337,11 @@ final class QuickPayPaymentCoordinator {
 
         if store.record(matching: invoiceHash) != nil {
             let op = InFlightOp(invoiceHash: invoiceHash, bolt11: bolt11, presentation: presentation)
+            op.ownerSendStateGeneration = sendStateGeneration
             op.dispatched = true
             op.runActive = true
             register(op)
-            await settleRecovered(op)
+            await settleRecovered(op, app: app, wallet: wallet)
             op.runActive = false
             return
         }
@@ -379,7 +380,7 @@ final class QuickPayPaymentCoordinator {
             ) != nil else {
                 if store.record(matching: invoiceHash) != nil {
                     op.dispatched = true
-                    await settleRecovered(op)
+                    await settleRecovered(op, app: app, wallet: wallet)
                     return
                 }
                 removeOp(op)
@@ -491,6 +492,7 @@ final class QuickPayPaymentCoordinator {
 
         switch applied {
         case .succeeded:
+            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash))
             emitSuccess(op)
         case .duplicateOfSucceededPayment, .failed, .unchanged:
             emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
@@ -498,8 +500,32 @@ final class QuickPayPaymentCoordinator {
         removeOp(op)
     }
 
-    private func settleRecovered(_ op: InFlightOp) async {
+    private func settleRecovered(_ op: InFlightOp, app: AppViewModel, wallet: WalletViewModel) async {
+        // Spark can report a payment before its record is settled, while its list still shows an earlier attempt or can't be read.
+        if let record = store.record(matching: op.invoiceHash), let feeSats = reportedPaidFeeSats(op.invoiceHash) {
+            _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
+            applyFee(op, app: app, wallet: wallet, feePaidSats: feeSats)
+            emitSuccess(op)
+            return
+        }
+        let reserved = store.record(matching: op.invoiceHash)
         let rows = await loadPaymentRows()
+        // The end can have arrived while the list was read, and taken the record with it.
+        // A payment reported paid beats the failure of an earlier attempt told before it.
+        if let success = reportedPaidFeeSats(op.invoiceHash) != nil ? true : op.terminalSuccess {
+            if success {
+                // That failure gave the amount back to the daily limit.
+                if op.terminalSuccess == false, let reserved {
+                    store.countAgain(reserved)
+                }
+                _ = complete(paymentId: op.paymentId, paymentHash: op.invoiceHash, success: true)
+                applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash))
+                emitSuccess(op)
+            } else {
+                emitRecoveredFailure(op)
+            }
+            return
+        }
         guard let record = store.record(matching: op.invoiceHash) else {
             emitPending(op)
             return
@@ -512,20 +538,21 @@ final class QuickPayPaymentCoordinator {
         case .failed:
             let outcome = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: false)
             if outcome.wasQuickPay {
-                emitFailure(
-                    op,
-                    error: AppError(
-                        message: t("wallet__payment_failed_description"),
-                        debugMessage: "Recovered QuickPay payment failed"
-                    ),
-                    routingCacheResetAttempted: op.presentation?.routingCacheResetAttempted ?? false
-                )
+                emitRecoveredFailure(op)
             } else {
                 emitPending(op)
             }
         default:
             emitPending(op)
         }
+    }
+
+    private func emitRecoveredFailure(_ op: InFlightOp) {
+        emitFailure(
+            op,
+            error: AppError(message: t("wallet__payment_failed_description"), debugMessage: "Recovered QuickPay payment failed"),
+            routingCacheResetAttempted: op.presentation?.routingCacheResetAttempted ?? false
+        )
     }
 
     private func applyAmbiguousLookup(

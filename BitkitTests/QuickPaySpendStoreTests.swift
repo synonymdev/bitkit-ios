@@ -146,6 +146,21 @@ final class QuickPaySpendStoreTests: XCTestCase {
         XCTAssertNil(sut.record(matching: "old"))
     }
 
+    func testAReleasedReservationIsCountedAgainOnlyWhileItsInvoiceIsNotReservedAnew() throws {
+        let released = try XCTUnwrap(
+            try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates)
+        )
+        sut.releaseBound(paymentHash: "abc")
+        sut.countAgain(released)
+        XCTAssertEqual(sut.spentCentsToday(), 500)
+
+        XCTAssertNotNil(try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        let spentCents = sut.spentCentsToday()
+        sut.countAgain(released)
+
+        XCTAssertEqual(sut.spentCentsToday(), spentCents)
+    }
+
     func testReconcileFailedReleasesRecoveredRecord() throws {
         XCTAssertNotNil(try sut.reserveBound(paymentHash: "inv", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
 

@@ -2628,7 +2628,9 @@ class LightningService: NodeLifecycleService {
         }
         let payments = await (try? channelFreeRailPayments()) ?? []
         let status = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)?.status
-        return status == .pending || status == .succeeded ? hash : nil
+        // Asked after the list is read: a success reported meanwhile ends the hold, and the list can still show only an earlier
+        // attempt.
+        return status == .pending || status == .succeeded || wasReportedPaid(paymentHash: hash) ? hash : nil
     }
 
     /// Ends the sends Spark lists a settled attempt of: a success, or a failure of the send's own attempt. Only the holds
