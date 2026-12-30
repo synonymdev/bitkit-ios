@@ -26,6 +26,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         private let pause: WalletPause?
         private let refusal: String?
         private(set) var calls = [String]()
+        var whenAsked: @Sendable () -> Void = {}
 
         init(pause: WalletPause? = nil, refusal: String? = nil) {
             self.pause = pause
@@ -38,7 +39,8 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
 
         override func paused() async throws -> WalletPause? {
-            pause
+            whenAsked()
+            return pause
         }
 
         override func registerPush(relay _: WalletPushRelay, relayUrl: String, deviceToken: String) async throws -> WalletPushRegistration {
@@ -105,10 +107,14 @@ final class PaykitPushRegistrationTests: XCTestCase {
     func testNoPushCallIsMadeOnceAnotherPhoneTookOverOrTheWalletClosed() async throws {
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
         let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
-        let cases = [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), true), (FakeWallet(), false)]
-        for (wallet, isCurrent) in cases {
+        // The wallet can also close between the two looks before a call.
+        for (wallet, currentLooks) in [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), 2), (FakeWallet(), 0), (FakeWallet(), 1)] {
+            var looks = 0
             do {
-                try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: { isCurrent }) { XCTFail("No call") }
+                try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: {
+                    looks += 1
+                    return looks <= currentLooks
+                }) { XCTFail("No call") }
                 XCTFail("The call was made")
             } catch is CancellationError {}
         }
@@ -145,18 +151,24 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let awaited = PaykitAwaitedPayments(limit: .milliseconds(50))
         let payments = PaykitAutomaticPayments(file: file, isEnabled: { false }, awaited: awaited)
         var calls = 0
+        let wallet = FakeWallet()
         func register() async throws {
             try await PaykitPushRegistration.callPushAfterPayments(
-                of: FakeWallet(), payments: payments, isUserPaying: { false }, isCurrent: { true }
+                of: wallet, payments: payments, isUserPaying: { false }, isCurrent: { true }
             ) { calls += 1 }
         }
-        awaited.pays(true)
-        do {
-            try await register()
-            XCTFail("The call was made")
-        } catch is CancellationError {}
-        XCTAssertEqual(calls, 0)
+        // The first comes up while the wallet answers, and is still under way at the next read.
+        for whenAsked in [{ awaited.pays(true) }, { XCTFail("The wallet is asked nothing meanwhile") }] as [@Sendable () -> Void] {
+            wallet.whenAsked = whenAsked
+            do {
+                try await register()
+                XCTFail("The call was made")
+            } catch is CancellationError {}
+            XCTAssertEqual(calls, 0)
+            XCTAssertNil(try file.load().hasMissedLook, "It counts as no read either")
+        }
 
+        wallet.whenAsked = {}
         await awaited.during {}
         try await register()
         XCTAssertEqual(calls, 1)
@@ -254,6 +266,30 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(calls, ["withdrew", "registered"])
     }
 
+    func testARegistrationThatFailsOnceTheUserOptedOutGivesTheWithdrawalNoPause() async throws {
+        let registration = PaykitPushRegistration(store: store)
+        let installation = context().installation
+        for isQueued in [true, false] {
+            var withdrawal: Task<Bool, Never>?
+            var (isAsked, sent) = (false, 0)
+            try await registration.register(context(), token: "token", attempt: PaykitOpenAttempt()) {
+                registration.suspend()
+                if isQueued {
+                    withdrawal = Task {
+                        isAsked = true
+                        return await registration.finishWithdrawal(installation) { sent += 1 }
+                    }
+                    await self.eventually("the withdrawal waits") { isAsked }
+                }
+                throw URLError(.timedOut)
+            }
+            let last = withdrawal ?? Task { await registration.finishWithdrawal(installation) { sent += 1 } }
+            let isReady = await last.value
+            XCTAssertTrue(isReady, "queued: \(isQueued)")
+            XCTAssertEqual(sent, 1, "queued: \(isQueued)")
+        }
+    }
+
     /// Each read of the feed goes by the settings again.
     func testAWithdrawalThatFailedKeepsItsPauseWhileNotificationsStayOff() async throws {
         var now = ContinuousClock.now
@@ -292,9 +328,13 @@ final class PaykitPushRegistrationTests: XCTestCase {
         try await registration.register(context(), token: "token", attempt: PaykitOpenAttempt()) {}
         registration.suspend()
         var second: Task<Bool, Never>?
+        var isAsked = false
         _ = await registration.finishWithdrawal(installation) {
-            second = Task { await registration.finishWithdrawal(installation) { XCTFail("Too soon") } }
-            try await Task.sleep(for: .milliseconds(50))
+            second = Task {
+                isAsked = true
+                return await registration.finishWithdrawal(installation) { XCTFail("Too soon") }
+            }
+            await self.eventually("the second one waits") { isAsked }
             throw URLError(.timedOut)
         }
 
@@ -378,14 +418,35 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(sent, 1)
     }
 
-    func testTheRegistrationOfAContextThatCantBeReadIsStillWithdrawn() async throws {
-        try store.save(context())
+    private func changeSaved(_ change: (inout [String: Any]) throws -> Void) throws {
         let url = store.directory.appendingPathComponent("push.json")
         var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        var kept = try XCTUnwrap(saved["context"] as? [String: Any])
-        kept["names"] = nil
-        saved["context"] = kept
+        try change(&saved)
         try JSONSerialization.data(withJSONObject: saved).write(to: url)
+    }
+
+    func testWhatWasNotifiedTakesNothingWithItWhenItCantBeRead() throws {
+        try store.save(context(app: 2))
+        try store.save(context())
+        try changeSaved { $0["notified"] = "all" }
+        XCTAssertEqual(store.load(), context())
+        XCTAssertFalse(store.owesWithdrawal(context().installation))
+        XCTAssertTrue(store.owesWithdrawal(context(app: 2).installation))
+
+        try store.suspend(context().installation)
+        try changeSaved { $0["notified"] = "all" }
+        for app in [1, 2] as [UInt8] {
+            XCTAssertTrue(store.owesWithdrawal(context(app: app).installation), "\(app)")
+        }
+    }
+
+    func testTheRegistrationOfAContextThatCantBeReadIsStillWithdrawn() async throws {
+        try store.save(context())
+        try changeSaved { saved in
+            var kept = try XCTUnwrap(saved["context"] as? [String: Any])
+            kept["names"] = nil
+            saved["context"] = kept
+        }
 
         XCTAssertNil(store.load())
         XCTAssertTrue(store.mayBeRegistered(context().installation))

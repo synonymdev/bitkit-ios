@@ -57,6 +57,29 @@ struct PaykitPayment: Equatable {
     var unreadAttemptId: String?
 }
 
+/// The payment hashes of invoices already parsed, as every look-up of a received payment compares them.
+enum PaykitInvoiceHashes {
+    /// An empty one stands for a text that is no invoice.
+    private nonisolated(unsafe) static let parsed: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 10000
+        return cache
+    }()
+
+    static func removeAll() {
+        parsed.removeAllObjects()
+    }
+
+    static func hash(of invoice: String) -> String? {
+        if let hash = parsed.object(forKey: invoice as NSString) {
+            return hash.length == 0 ? nil : hash as String
+        }
+        let hash = (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
+        parsed.setObject((hash ?? "") as NSString, forKey: invoice as NSString)
+        return hash
+    }
+}
+
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
 struct PaykitSentRequest: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
@@ -261,7 +284,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// The payment hash of its invoice.
     var paymentHash: String? {
-        invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
+        invoice.flatMap { PaykitInvoiceHashes.hash(of: $0) }
     }
 
     /// nil until Paykit credited its payment: one without a proof gets no receipt.

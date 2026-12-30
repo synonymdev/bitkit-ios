@@ -12448,6 +12448,91 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.releaseRecurring()
     }
 
+    func testTheSentRequestsFileIsDecodedAgainOnlyOnceItChanged() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decodes = OSAllocatedUnfairLock(initialState: 0)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            decodes.withLock { $0 += 1 }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 1)
+
+        try file.save([order, sentOrder()])
+        XCTAssertEqual(try file.load().count, 2, "Saved")
+        try JSONEncoder().encode([order]).write(to: url, options: .atomic)
+        XCTAssertEqual(try file.load(), [order], "Replaced")
+        try FileManager.default.removeItem(at: url)
+        XCTAssertEqual(try file.load(), [], "Deleted")
+        XCTAssertEqual(decodes.withLock { $0 }, 3)
+
+        try file.save([order])
+        XCTAssertEqual(try file.load(), [order])
+        PaykitSentRequestFile.removeKept()
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 5, "Nothing is kept once a store was removed")
+    }
+
+    /// Only its file number tells such a replacement apart.
+    func testAReplacementOfTheSameSizeAndTimeIsReadAgain() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = PaykitSentRequestFile(url: url)
+        var order = sentOrder()
+        // A whole second, which the file system keeps exactly.
+        let changedAt: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_000_000)]
+        try file.save([order])
+        try FileManager.default.setAttributes(changedAt, ofItemAtPath: url.path)
+        XCTAssertEqual(try file.load(), [order])
+        let before = try FileManager.default.attributesOfItem(atPath: url.path)
+
+        order.requestHash = Data(repeating: 6, count: 32)
+        try file.save([order])
+        try FileManager.default.setAttributes(changedAt, ofItemAtPath: url.path)
+
+        let after = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(after[.size] as? Int, before[.size] as? Int)
+        XCTAssertEqual(after[.modificationDate] as? Date, before[.modificationDate] as? Date)
+        XCTAssertEqual(try file.load(), [order])
+    }
+
+    func testEachInvoiceKeepsItsOwnPaymentHashAlsoAmongTextsThatAreNone() throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let orders = [Self.invoice, "lnbcrt1none", Self.invoice, nil, "lnbcrt1none"].map { invoice in
+            PaykitSentRequest(id: UUID(), payer: "a", sats: 20, note: "", createdAt: paidAt, expiresAt: nil, invoice: invoice, address: nil)
+        }
+
+        for _ in 0 ..< 2 {
+            XCTAssertEqual(orders.map(\.paymentHash), [hash, nil, hash, nil, nil])
+        }
+    }
+
+    func testAFailedReadOfTheSentRequestsIsNotKept() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let isFailing = OSAllocatedUnfairLock(initialState: true)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            if isFailing.withLock({ $0 }) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertThrowsError(try file.load())
+        isFailing.withLock { $0 = false }
+
+        XCTAssertEqual(try file.load(), [order])
+    }
+
     func testASavedOrderKeepsTheMessageOfItsCancelAndOneFromBeforeLoads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sent-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
