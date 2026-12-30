@@ -52,11 +52,11 @@ final class PaykitReceiptsTests: XCTestCase {
         let backup = try before.all(with: before.orders.load())
         XCTAssertEqual(backup, ["sent"], "Paykit withdraws a receipt still on its way at a restore")
 
-        // What a backup says was sent stays so where this wallet's own receipt can't be told.
-        // A receipt still on its way can also name a payment that was sent before.
+        // What a backup says was sent stays so, whatever this wallet's own receipt says.
+        // A receipt that failed or is still on its way can also name a payment that was sent before.
         let here = PaykitMemorySentRequests([
             order(receipt: .failed, payments: ["here"]), order(receipt: .unknown, payments: ["other"]),
-            order(receipt: .sending, payments: ["sent", "later"]),
+            order(receipt: .sending, payments: ["sent", "later"]), order(receipt: .failed, payments: ["sent", "stopped"]),
         ])
         let after = PaykitRestoredReceipts(defaults: defaults, orders: here)
         after.restore(backup + ["here"])
@@ -67,7 +67,8 @@ final class PaykitReceiptsTests: XCTestCase {
 
         XCTAssertEqual(receipts.state("SENT"), .sent)
         XCTAssertEqual(receipts.state("other"), .sent)
-        XCTAssertEqual(receipts.state("here"), .failed)
+        XCTAssertEqual(receipts.state("here"), .sent)
+        XCTAssertEqual(receipts.state("stopped"), .failed)
         isOn = false
         XCTAssertNil(receipts.state("other"), "Switched off, no payment shows its receipt")
         XCTAssertEqual(try after.all(with: here.load()), ["here", "other", "sent"], "The next backup carries the restored ones on")
