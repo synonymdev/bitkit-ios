@@ -2761,8 +2761,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 for other in orders.indices {
                     guard other != index, let transfer = copy.usdtReceived?.transfer, orders[other].usdtReceived?.transfer == transfer
                     else { continue }
-                    // One transfer shows with one order only: the one it was credited to.
-                    if copy.receipt != nil, orders[other].receipt == nil {
+                    // One transfer shows with one order only: the one it was credited to, which the receipt that names it says.
+                    if !orders[other].receiptNames(transfer), copy.receiptNames(transfer) || copy.receipt != nil && orders[other].receipt == nil {
                         orders[other].usdtReceived = nil
                     } else {
                         copy.usdtReceived = nil
@@ -3761,9 +3761,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     // One transfer shows with one order only. A paid order keeps what paid it, whatever an older proof names, and takes
                     // only the one its receipt names, which it can lack after a restore.
                     guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
-                          orders[index].receipt.map({ $0.payments?.contains(transfer.transfer) == true }) ?? !orders[index].isCredited,
-                          !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == transfer.transfer })
+                          orders[index].receipt.map({ $0.payments?.contains(transfer.transfer) == true }) ?? !orders[index].isCredited
                     else { return }
+                    // Another order keeps it, unless only this one's receipt names it.
+                    let isNamed = orders[index].receiptNames(transfer.transfer)
+                    let holders = orders.indices.filter { $0 != index && orders[$0].usdtReceived?.transfer == transfer.transfer }
+                    guard holders.allSatisfy({ isNamed && !orders[$0].receiptNames(transfer.transfer) }) else { return }
+                    for holder in holders {
+                        orders[holder].usdtReceived = nil
+                    }
                     isNew = orders[index].usdtReceived != transfer
                     orders[index].usdtReceived = transfer
                 }
@@ -3794,7 +3800,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         orders[index].receipt = receipt
-        orders[index].usdtReceived = transfer
+        // Paykit can name a receipt it sent without checking the payment again, which says nothing of what paid it.
+        orders[index].usdtReceived = receipt.payments == nil ? transfer ?? orders[index].usdtReceived : transfer
     }
 
     /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
@@ -3829,13 +3836,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func followReceipts(_ wallet: PaykitRequestsWallet) async throws {
         var states: [String: PaykitSentReceipt.State] = [:]
         let sent = try lock.withLock { try orders.load() }.flatMap { [$0.receipt].compactMap(\.self) + ($0.periodReceipts ?? []) }
-        for receipt in sent where receipt.state != .sent {
+        for receipt in sent where receipt.state != .sent && receipt.state != .unknown {
             do {
                 let state: PaykitSentReceipt.State = switch try await wallet.messageDelivery(msgId: receipt.msgId) {
                 case .accepted: .sent
                 case .failed: .failed
-                // Paykit forgets a delivery long after it was accepted, and at a restore.
-                case nil: receipt.state == .failed ? .failed : .sent
+                // Paykit forgets a delivery long after it was accepted, at a restore and as it gives one up.
+                case nil: receipt.state == .failed ? .failed : .unknown
                 default: .sending
                 }
                 if state != receipt.state {
@@ -3851,7 +3858,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard !states.isEmpty else { return }
         func followed(_ receipt: PaykitSentReceipt) -> PaykitSentReceipt {
             var receipt = receipt
-            receipt.state = states[receipt.msgId] ?? receipt.state
+            // Another refresh can have saved it as sent meanwhile.
+            receipt.state = receipt.state == .sent ? .sent : states[receipt.msgId] ?? receipt.state
             return receipt
         }
         try mutateOrders { orders in
