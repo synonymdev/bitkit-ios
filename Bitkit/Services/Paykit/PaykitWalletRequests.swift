@@ -2711,20 +2711,29 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The requests with `backedUp` merged in, where the receipts decide about the USDT transfers. One that a single kept receipt
-    /// names is that receipt's request's, so nothing else chooses it. One that two name stays where it is. `known` has the
-    /// transfers as they were before the merge.
+    /// names is that receipt's request's, so nothing else chooses it. One that two name stays where it is. No request shows one
+    /// that its own receipt doesn't name. `known` has the transfers as they were before the merge.
     private static func settled(
         _ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest], transfers known: [PaykitUsdtReceived]
     ) -> [PaykitSentRequest] {
         // A first merge says which receipts stay.
-        let namings = merged(backedUp, into: orders).reduce(into: [String: Int]()) { namings, order in
+        let receipted = merged(backedUp, into: orders)
+        let namings = receipted.reduce(into: [String: Int]()) { namings, order in
             for payment in Set(order.receipt?.payments ?? []) {
                 namings[payment, default: 0] += 1
             }
         }
         let decided = Set(namings.filter { $0.value == 1 }.keys)
-        // A backup moves nothing that two receipts name and a request here holds.
-        let staying = Set(orders.compactMap(\.usdtReceived?.transfer).filter { (namings[$0] ?? 0) > 1 })
+        func givingUp(_ order: PaykitSentRequest) -> PaykitSentRequest {
+            var order = order
+            if let transfer = order.usdtReceived?.transfer,
+               let payments = index(of: order, in: receipted).flatMap({ receipted[$0].receipt?.payments }),
+               !payments.isEmpty, !payments.contains(transfer)
+            {
+                order.usdtReceived = nil
+            }
+            return order
+        }
         func without(_ aside: Set<String>, _ order: PaykitSentRequest) -> PaykitSentRequest {
             var order = order
             if let transfer = order.usdtReceived?.transfer, aside.contains(transfer) {
@@ -2732,15 +2741,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return order
         }
-        var result = merged(backedUp.map { without(decided.union(staying), $0) }, into: orders.map { without(decided, $0) })
+        // What is given up goes first, so the copies merge the same way in any order, and again at the next restore.
+        let present = orders.map { givingUp(without(decided, $0)) }
+        // A backup moves nothing that two receipts name and a request here keeps.
+        let staying = Set(present.compactMap(\.usdtReceived?.transfer).filter { (namings[$0] ?? 0) > 1 })
+        var result = merged(backedUp.map { givingUp(without(decided.union(staying), $0)) }, into: present)
         let transfers = Dictionary(known.map { ($0.transfer, $0) }) { $1 }
         for index in result.indices {
-            let held = orders.first { $0.id == result[index].id }?.usdtReceived
+            let held = present.first { $0.id == result[index].id }?.usdtReceived
             if let named = result[index].receipt?.payments?.first(where: { decided.contains($0) && transfers[$0] != nil }) {
                 result[index].usdtReceived = transfers[named]
             } else if let held, staying.contains(held.transfer) {
                 result[index].usdtReceived = held
             }
+            result[index] = givingUp(result[index])
         }
         return result
     }

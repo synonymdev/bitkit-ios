@@ -9452,6 +9452,47 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARestoreGivesNoTransferToARequestWhoseReceiptNamesAnotherPayment() throws {
+        let credited = transfer(units: 5_000_000)
+        let holder = usdtOrder(hash: 7, holding: credited)
+        let restored = try [(holder, "bitcoin"), (usdtOrder(hash: 6), credited.transfer), (usdtOrder(hash: 4), credited.transfer)]
+            .map { order, payment in
+                var order = order
+                (order.status, order.usdtReceived) = (.paid, nil)
+                order.receipt = PaykitSentReceipt(msgId: "receipt \(order.payer)", state: .sent, payments: [payment])
+                return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+            }
+        orders = PaykitMemorySentRequests([holder])
+        let host = host()
+
+        for _ in 0 ..< 2 {
+            try host.restore(restored)
+
+            XCTAssertEqual(orders.saved.map(\.usdtReceived), [nil, nil, nil])
+        }
+    }
+
+    func testARestoreMovesATransferThatAReceiptGivesUpAlikeInAnyOrderOfTheCopies() throws {
+        let credited = transfer(units: 5_000_000)
+        let holder = usdtOrder(hash: 7, holding: credited)
+        var receipted = usdtOrder(hash: 7)
+        (receipted.status, receipted.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: ["bitcoin"]))
+        let restored = try [usdtOrder(hash: 6, holding: credited), receipted]
+            .map { try XCTUnwrap(PaykitBackedUpRequest($0)?.order(id: $0.id)) }
+
+        for backedUp in [restored, Array(restored.reversed())] {
+            orders = PaykitMemorySentRequests([holder])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertNil(orders.saved.first { $0.requestHash == receipted.requestHash }?.usdtReceived)
+                XCTAssertEqual(orders.saved.first { $0.requestHash == restored[0].requestHash }?.usdtReceived, credited)
+            }
+        }
+    }
+
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
         let order = usdtOrder()
         await start(order, .proofReceived)

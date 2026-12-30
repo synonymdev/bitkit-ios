@@ -547,8 +547,13 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         let fields = try [unknown, sent].map { order in
             try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))).object)
         }
-        for (first, second, isUnknown) in [(0, 1, false), (1, 0, false), (0, 0, true)] {
-            let all = merged(fields[first], fields[second]).parts["sentRequests"]?.object?[identity.hex]?.object
+        var explicit = fields[1]
+        var receipt = try XCTUnwrap(explicit["receipt"]?.object)
+        receipt["deliveryUnknown"] = .bool(false)
+        explicit["receipt"] = .object(receipt)
+        let pairs = [(fields[0], fields[1], false), (fields[1], fields[0], false), (fields[0], fields[0], true), (fields[0], explicit, false)]
+        for (first, second, isUnknown) in pairs {
+            let all = merged(first, second).parts["sentRequests"]?.object?[identity.hex]?.object
             let kept = try XCTUnwrap(all?[dollarRequest]?.object?["receipt"]?.object)
             XCTAssertEqual(kept["msgId"], .string("m"))
             XCTAssertEqual(kept["payments"], .array([.string("0xab:7")]))
