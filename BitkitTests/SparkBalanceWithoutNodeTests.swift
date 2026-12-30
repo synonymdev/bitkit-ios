@@ -757,6 +757,11 @@ private final class SetUpNode: Node, @unchecked Sendable {
         )
     }
 
+    /// The wallet model's own refresh can read what channels can be funded with while the node is set.
+    override func getBalanceForAddressType(addressType _: LDKNode.AddressType) throws -> AddressTypeBalance {
+        AddressTypeBalance(totalSats: 0, spendableSats: 0)
+    }
+
     override func listPeers() -> [PeerDetails] {
         []
     }
