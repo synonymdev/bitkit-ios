@@ -3525,6 +3525,13 @@ extension LightningService {
         noteEnd(event)
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
+                // Paid after all, so a failure of the invoice that still waits was an earlier attempt's. Its end is this event.
+                if case let .paymentSuccessful(_, paidHash, _, _) = event {
+                    pendingChannelFreeRailEvents.removeAll {
+                        guard case let .paymentFailed(paymentId, paymentHash, _) = $0 else { return false }
+                        return (paymentHash ?? paymentId)?.lowercased() == paidHash.lowercased()
+                    }
+                }
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback
