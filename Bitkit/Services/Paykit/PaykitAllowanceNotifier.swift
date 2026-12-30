@@ -52,6 +52,20 @@ final class PaykitNoticeDelivery: Equatable, Sendable {
 /// The latest message about an Allowance, until the app can show it. It goes with the identity it is for.
 struct PaykitAllowanceMessage {
     private var waiting: (removals: Int, show: @MainActor () -> Void)?
+    private var isReadDue = false
+
+    /// Shows a message at once or when the app next can. One with a `delivery` ends as not told instead of waiting, as the feed and a
+    /// wallet that closes wait for its answer. Paykit names its payment again with a read of the feed, which `show` asks for.
+    @MainActor
+    mutating func tell(if isVisible: Bool, delivery: PaykitNoticeDelivery? = nil, _ show: @escaping @MainActor () -> Void) {
+        if !isVisible, let delivery {
+            isReadDue = true
+            delivery.end(isTold: false)
+            return
+        }
+        wait(show)
+        self.show(if: isVisible)
+    }
 
     @MainActor
     mutating func wait(_ show: @escaping @MainActor () -> Void) {
@@ -60,8 +74,13 @@ struct PaykitAllowanceMessage {
 
     /// `isVisible` is false behind the PIN screen and while the app isn't in front, where nobody would read it.
     @MainActor
-    mutating func show(if isVisible: Bool) {
-        guard isVisible, let message = waiting else { return }
+    mutating func show(if isVisible: Bool, readFeed: () -> Void = { PaykitWalletService.readFeedNow() }) {
+        guard isVisible else { return }
+        if isReadDue {
+            isReadDue = false
+            readFeed()
+        }
+        guard let message = waiting else { return }
         waiting = nil
         guard ToastWindowManager.paymentToastRemovals == message.removals else { return }
         message.show()
@@ -78,7 +97,8 @@ enum PaykitAllowanceNotifier {
     @MainActor private static var tail: Task<Void, Never>?
 
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
-    /// already shows in-app. Nothing is told once the identity it is for has left.
+    /// already shows in-app. Nothing is told once the identity it is for has left. A `fallback` that can't show its message now ends the
+    /// `delivery` itself.
     @MainActor
     @discardableResult
     static func post(

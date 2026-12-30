@@ -1665,7 +1665,7 @@ struct AppScene: View {
                 ]
             )
             PaykitAllowanceNotifier.post(title: title, body: description, delivery: delivery) {
-                tellOfAllowance(.lightning, title: title, description: description, identifier: "AllowancePaidToast")
+                tellOfAllowance(.lightning, title: title, description: description, identifier: "AllowancePaidToast", delivery: delivery)
             }
         case let .limitReached(counterparty, sats):
             let title = t("subscriptions__allowance_limit_title")
@@ -1846,16 +1846,21 @@ struct AppScene: View {
     }
 
     /// Tells what an Allowance did in the app, at once or when it is next in front and unlocked.
-    private func tellOfAllowance(_ type: Toast.ToastType, title: String, description: String, identifier: String) {
-        allowanceMessage.wait {
+    private func tellOfAllowance(
+        _ type: Toast.ToastType, title: String, description: String, identifier: String, delivery: PaykitNoticeDelivery? = nil
+    ) {
+        allowanceMessage.tell(if: canShowAllowanceMessage(), delivery: delivery) {
             app.toast(type: type, title: title, description: description, accessibilityIdentifier: identifier, interruptible: false)
         }
-        showPendingAllowanceMessage()
+    }
+
+    private func showPendingAllowanceMessage(isActive: Bool? = nil) {
+        allowanceMessage.show(if: canShowAllowanceMessage(isActive: isActive))
     }
 
     /// By the live phase by default, as `showPendingSubscriptionsEndedToast`.
-    private func showPendingAllowanceMessage(isActive: Bool? = nil) {
-        allowanceMessage.show(if: (isActive ?? isSceneActive) && (isPinVerified || !settings.pinEnabled))
+    private func canShowAllowanceMessage(isActive: Bool? = nil) -> Bool {
+        (isActive ?? isSceneActive) && (isPinVerified || !settings.pinEnabled)
     }
 
     private func showPendingProfileUpdateToast() {

@@ -129,6 +129,23 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(center.shown, ["spark-exit-1"])
     }
 
+    /// An opening closes the wallet of a pubky that isn't signed in any more.
+    @MainActor
+    func testTheMessagesAboutPaymentsAreGoneOnceTheWalletOfAnotherIdentityIsClosed() async throws {
+        try isolatePaykitStorage()
+        let toasts = ToastWindowManager.shared
+        toasts.removePaymentToasts()
+        toasts.hideToast()
+        toasts.showToast(Bitkit.Toast(type: .lightning, title: "Paid", accessibilityIdentifier: "AllowancePaidToast"))
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "AllowancePaidToast")
+        let removals = ToastWindowManager.paymentToastRemovals
+
+        await PaykitWalletService.operations.otherClosed()
+
+        XCTAssertNil(toasts.currentToast)
+        XCTAssertGreaterThan(ToastWindowManager.paymentToastRemovals, removals, "One still on its way doesn't show either")
+    }
+
     @MainActor
     private func postNotice() async {
         await PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", authorization: { .authorized }) { XCTFail("It is a notification") }?.value

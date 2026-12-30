@@ -1140,6 +1140,8 @@ final class PaykitWalletService: Sendable {
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
         otherClosed: {
             PaykitRingNote.forgetOthers(than: heldIdentity())
+            // Its messages about payments too, which the pubky signed in meanwhile isn't to read.
+            await ToastWindowManager.shared.removePaymentToasts()
             await forgetIdentityState()
         },
         feed: { wallet, attempt in

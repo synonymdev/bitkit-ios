@@ -507,6 +507,45 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         }
     }
 
+    /// With notifications off the app itself shows it, which nobody would read behind the PIN screen.
+    @MainActor
+    func testAnAutomaticPaymentIsToldOnlyOnceTheAppCanShowItsMessage() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        let store = PaykitMemoryJournalStore([attempt])
+        let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
+        var message = PaykitAllowanceMessage()
+        var (isUnlocked, shown) = (false, 0)
+        let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+            guard case let .paidAutomatically(_, _, delivery) = event else { return }
+            PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", delivery: delivery, authorization: { .denied }) {
+                message.tell(if: isUnlocked, delivery: delivery) { shown += 1 }
+            }
+        }
+        defer { screen.cancel() }
+
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        // As a wallet that closes behind the PIN screen does.
+        await effects.toldPayments.settled()
+        XCTAssertNil(store.saved.first?.isToldPaid)
+        do {
+            try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+            XCTFail("Paykit's outcome stays open")
+        } catch {}
+
+        var reads = 0
+        message.show(if: isUnlocked) { reads += 1 }
+        XCTAssertEqual(reads, 0)
+        isUnlocked = true
+        for _ in 0 ..< 2 {
+            message.show(if: isUnlocked) { reads += 1 }
+        }
+        XCTAssertEqual(reads, 1, "Paykit names it again at once")
+        XCTAssertEqual(shown, 0, "It would come twice")
+        try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+        XCTAssertEqual(shown, 1)
+        XCTAssertEqual(store.saved.first?.isToldPaid, true)
+    }
+
     private func effects(
         on store: PaykitMemoryJournalStore, notify: @escaping @MainActor @Sendable (PaykitAppOutcomeEffects.Notice) async -> Bool
     ) -> PaykitAppOutcomeEffects {
