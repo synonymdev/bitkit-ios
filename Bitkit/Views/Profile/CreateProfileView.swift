@@ -331,6 +331,8 @@ private struct CreateProfileForm: View {
             return
         } catch PubkyAppProfileError.changedElsewhere {
             app.toast(type: .error, title: t("profile__create_error_title"), description: PubkyAppProfileError.changedElsewhere.localizedDescription)
+            // The pubky has a profile now, so only a read of it ends the hold.
+            remoteLookupFailed = true
             await loadInitialData()
         } catch {
             Logger.error("Failed to save profile: \(error)", context: "CreateProfileView")

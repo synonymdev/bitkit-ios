@@ -439,6 +439,45 @@ final class ProfileDestinationViewTests: XCTestCase {
         XCTAssertEqual(looks, 1)
     }
 
+    func testCreateProfileReadsAProfileThatTurnedUpAtSaveWithoutAnotherLook() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            // None at first, then a read that fails.
+            if await lookups.keys.count > 1 {
+                throw URLError(.notConnectedToInternet)
+            }
+            throw PubkyServiceError.profileNotFound
+        })
+        manager.creationError = PubkyAppProfileError.changedElsewhere
+        // A second look would miss the record.
+        var looks = 0
+        let window = hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await eventually("the page read the profile") { await lookups.keys.count == 1 }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+
+        await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+        await eventually("the profile was read again") { await lookups.keys.count == 2 }
+        // The form is held, so Save only reads.
+        await eventually("Save was pressed again") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+        await eventually("Save read the profile") { await lookups.keys.count == 3 }
+
+        XCTAssertEqual(manager.creations, 1)
+        XCTAssertEqual(looks, 1)
+    }
+
     func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
         snapshotAppDefaultsDomain()
         ToastWindowManager.shared.hideToast()
@@ -764,6 +803,7 @@ private actor ProfileLookups {
 private final class SignedInProfileManager: PubkyProfileManager {
     static let pubky = "pubky" + String(repeating: "y", count: 52)
     private(set) var creations = 0
+    var creationError: Error?
 
     override func activePublicKey() async throws -> String {
         Self.pubky
@@ -786,6 +826,9 @@ private final class SignedInProfileManager: PubkyProfileManager {
         signUp _: @escaping @Sendable (String, Int) async throws -> Void
     ) async throws {
         creations += 1
+        if let creationError {
+            throw creationError
+        }
     }
 }
 
