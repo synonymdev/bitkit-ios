@@ -2356,18 +2356,20 @@ class PubkyProfileManager: ObservableObject {
             }
             throw error
         }
+        // Here too, as one that never restored leaves without a change of `authState`.
+        ToastWindowManager.shared.removePaymentToasts()
+        // Before the app shows as signed out, and anyone else signs in. The wallet, which takes them away too, may still be closing. Where
+        // iOS answers later than this, they go then.
+        let notices = PaykitAllowanceNotifier.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.removalDeadline) { await notices.value }
         await Self.endProfileTeardown()
         // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
         Self.isWalletStartOwedAfterDeletion = false
         Self.identityClears += 1
-        // Here too, as one that never restored leaves without a change of `authState`.
-        ToastWindowManager.shared.removePaymentToasts()
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false
         clearAuthenticatedState()
-        // The wallet, which takes them away too, may still be closing. Where iOS answers later than this, they go then.
-        _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) { await PaykitAllowanceNotifier.removeAll().value }
     }
 
     // MARK: - Cached Profile Metadata
