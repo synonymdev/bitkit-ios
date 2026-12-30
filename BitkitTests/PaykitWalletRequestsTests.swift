@@ -9452,43 +9452,45 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testARestoreGivesNoTransferToARequestWhoseReceiptNamesAnotherPayment() throws {
+    func testARestoreGivesTheUsdtTransfersAlikeInAnyOrderOfTheCopiesAndAgain() throws {
         let credited = transfer(units: 5_000_000)
-        let holder = usdtOrder(hash: 7, holding: credited)
-        let restored = try [(holder, "bitcoin"), (usdtOrder(hash: 6), credited.transfer), (usdtOrder(hash: 4), credited.transfer)]
-            .map { order, payment in
-                var order = order
-                (order.status, order.usdtReceived) = (.paid, nil)
-                order.receipt = PaykitSentReceipt(msgId: "receipt \(order.payer)", state: .sent, payments: [payment])
-                return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+        func copy(_ hash: UInt8, holding: PaykitUsdtReceived? = nil, receiptFor payment: String? = nil, isPaid: Bool = false) throws
+            -> PaykitSentRequest
+        {
+            var order = usdtOrder(hash: hash, holding: holding)
+            if isPaid || payment != nil {
+                order.status = .paid
             }
-        orders = PaykitMemorySentRequests([holder])
-        let host = host()
-
-        for _ in 0 ..< 2 {
-            try host.restore(restored)
-
-            XCTAssertEqual(orders.saved.map(\.usdtReceived), [nil, nil, nil])
+            order.receipt = payment.map { PaykitSentReceipt(msgId: "receipt \(hash)", state: .sent, payments: [$0]) }
+            return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
         }
-    }
+        // The request with hash 7 holds `credited` here, and nothing else does.
+        let cases: [(name: String, backup: [PaykitSentRequest], holds: [UInt8: PaykitUsdtReceived])] = try [
+            ("Its receipt names bitcoin, two others the transfer", [
+                copy(7, receiptFor: "bitcoin"), copy(6, receiptFor: credited.transfer), copy(4, receiptFor: credited.transfer),
+            ], [:]),
+            ("Its receipt names bitcoin", [copy(7, receiptFor: "bitcoin"), copy(6, holding: credited)], [6: credited]),
+            ("Its receipt names another transfer", [copy(7, receiptFor: "0xef:1"), copy(6, holding: credited)], [6: credited]),
+            ("Two receipts name it", [
+                copy(7, holding: other, isPaid: true), copy(5, holding: other), copy(6, receiptFor: credited.transfer),
+                copy(4, receiptFor: credited.transfer),
+            ], [7: credited, 5: other]),
+        ]
 
-    func testARestoreMovesATransferThatAReceiptGivesUpAlikeInAnyOrderOfTheCopies() throws {
-        let credited = transfer(units: 5_000_000)
-        let holder = usdtOrder(hash: 7, holding: credited)
-        var receipted = usdtOrder(hash: 7)
-        (receipted.status, receipted.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: ["bitcoin"]))
-        let restored = try [usdtOrder(hash: 6, holding: credited), receipted]
-            .map { try XCTUnwrap(PaykitBackedUpRequest($0)?.order(id: $0.id)) }
+        for (name, backup, holds) in cases {
+            for backedUp in [backup, Array(backup.reversed())] {
+                orders = PaykitMemorySentRequests([usdtOrder(hash: 7, holding: credited)])
+                let host = host()
 
-        for backedUp in [restored, Array(restored.reversed())] {
-            orders = PaykitMemorySentRequests([holder])
-            let host = host()
+                for _ in 0 ..< 2 {
+                    try host.restore(backedUp)
 
-            for _ in 0 ..< 2 {
-                try host.restore(backedUp)
-
-                XCTAssertNil(orders.saved.first { $0.requestHash == receipted.requestHash }?.usdtReceived)
-                XCTAssertEqual(orders.saved.first { $0.requestHash == restored[0].requestHash }?.usdtReceived, credited)
+                    for order in orders.saved {
+                        let hash = try XCTUnwrap(order.requestHash?.first)
+                        XCTAssertEqual(order.usdtReceived, holds[hash], "\(name): \(hash)")
+                    }
+                }
             }
         }
     }
