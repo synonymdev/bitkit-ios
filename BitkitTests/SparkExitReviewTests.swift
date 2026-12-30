@@ -610,7 +610,8 @@ final class SparkExitReviewTests: XCTestCase {
         let connecting = AsyncStream<Void>.makeStream()
         let result: Bool?? = await withDeadline(.seconds(60)) {
             await SparkManager.firstOf(timeout: 0.02) {
-                for await _ in connecting.stream {}
+                // Detached, so the cancel that comes with the timeout doesn't end it
+                await Task.detached { for await _ in connecting.stream {} }.value
                 return true
             }
         }
