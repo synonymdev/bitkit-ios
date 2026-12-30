@@ -102,16 +102,16 @@ final class PaykitV01EndpointsTests: XCTestCase {
         let other = "pubky" + String(repeating: "b", count: 52)
         let homeserver = Homeserver()
 
-        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: true, defaults: defaults) { await homeserver.delete($0) }
         let unowed = await homeserver.deleted
         XCTAssertEqual(unowed, [], "Without the update's mark, no identity's endpoints are removed")
 
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
-        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { _ in throw Offline() }
+        await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: true, defaults: defaults) { _ in throw Offline() }
         PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
-        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
-        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
-        await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: other, isPaykitAvailable: true, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: true, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: true, defaults: defaults) { await homeserver.delete($0) }
         let removals = await homeserver.deleted
         XCTAssertEqual(
             removals, [identity],
@@ -120,7 +120,7 @@ final class PaykitV01EndpointsTests: XCTestCase {
 
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
         PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
-        await PaykitV01Endpoints.removeOnce(identity: other, defaults: defaults) { await homeserver.delete($0) }
+        await PaykitV01Endpoints.removeOnce(identity: other, isPaykitAvailable: true, defaults: defaults) { await homeserver.delete($0) }
         let afterChange = await homeserver.deleted
         XCTAssertEqual(afterChange, [identity], "A session change before any restore named an identity drops the removal")
     }
@@ -131,13 +131,13 @@ final class PaykitV01EndpointsTests: XCTestCase {
         let homeserver = Homeserver()
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
 
-        let launches: [(dispatchOrigin: String?, removals: [String])] = [
-            (nil, []), (nil, []), ("https://dispatch.test", [identity]), ("https://dispatch.test", [identity]),
+        let launches: [(isPaykitAvailable: Bool, removals: [String])] = [
+            (false, []), (false, []), (true, [identity]), (true, [identity]),
         ]
         for (index, launch) in launches.enumerated() {
-            await PaykitV01Endpoints.removeOnce(
-                identity: identity, isPaykitAvailable: PaykitFeatureFlags.isUIAvailable(dispatchOrigin: launch.dispatchOrigin), defaults: defaults
-            ) { await homeserver.delete($0) }
+            await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: launch.isPaykitAvailable, defaults: defaults) {
+                await homeserver.delete($0)
+            }
             // A sign-in between two launches.
             PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
 
@@ -152,17 +152,21 @@ final class PaykitV01EndpointsTests: XCTestCase {
         let other = "pubky" + String(repeating: "b", count: 52)
         defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
 
-        XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity)
+        XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: true, defaults: defaults), identity)
         // A sign-out right after the restore, before the removal ran, keeps it owed for that identity.
         PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
-        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults))
+        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, isPaykitAvailable: true, defaults: defaults))
 
         PaykitV01Endpoints.settleOwedRemoval(removedFor: other, defaults: defaults)
         XCTAssertEqual(
-            PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity, "Another identity's removal settles nothing"
+            PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: true, defaults: defaults), identity,
+            "Another identity's removal settles nothing"
         )
         PaykitV01Endpoints.settleOwedRemoval(removedFor: identity, defaults: defaults)
-        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), "A later session of it removes nothing")
+        XCTAssertNil(
+            PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: true, defaults: defaults),
+            "A later session of it removes nothing"
+        )
     }
 
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {

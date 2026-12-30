@@ -2092,15 +2092,16 @@ final class PubkySessionServiceTests: XCTestCase {
                 by: .now.advanced(by: .milliseconds(200)), service: service, defaults: defaults
             ) { _ in
                 XCTAssertEqual(
-                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity, "Owed also when the app ends here"
+                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: true, defaults: defaults), identity,
+                    "Owed also when the app ends here"
                 )
                 try await removal.run()
             }
 
-            XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults), removal.name)
+            XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, isPaykitAvailable: true, defaults: defaults), removal.name)
             let removed = TeardownEvents()
             for _ in 0 ..< 2 {
-                await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { removed.record($0) }
+                await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: true, defaults: defaults) { removed.record($0) }
             }
             XCTAssertEqual(removed.take(), removal.isOwed ? [identity] : [], "A Disconnect whose removal \(removal.name)")
         }

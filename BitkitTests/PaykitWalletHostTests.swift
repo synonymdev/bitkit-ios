@@ -5043,6 +5043,9 @@ final class PaykitWalletServiceTests: XCTestCase {
         try super.setUpWithError()
         try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
         forgetWaits()
+        // Else the app's own wallet would open beside a test's, and a test's feed would publish the app's own invoice and address.
+        snapshotAppDefaults(PaykitUISwitch.key)
+        PaykitFeatureFlags.uiSwitch.isOn = false
     }
 
     /// The server of an earlier test, or of an earlier case, can have asked for a wait.
