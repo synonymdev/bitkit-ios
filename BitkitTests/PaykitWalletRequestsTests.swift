@@ -1572,9 +1572,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (first, second) = try (recurring(status: .open, payee: key(1).bytes), recurring(status: .open, payee: key(2).bytes))
         await wallet.set(recurring: [first])
         let host = host()
-        func now() async throws -> (ids: [RequestId?], isWhole: Bool) {
-            let list = try await host.incomingSubscriptionsNow()
-            return (list.entries.map(\.incomingRequest), list.isWhole)
+        func now() async throws -> (ids: [RequestId?], blocked: Set<RequestId>, isWhole: Bool) {
+            let (list, blocked) = try await host.incomingSubscriptionsNow()
+            return (list.entries.map(\.incomingRequest), blocked, list.isWhole)
         }
         var read = try await now()
         XCTAssertEqual(read.ids, [first.id])
@@ -1592,7 +1592,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await wallet.set(blocked: [key(2).bytes])
         read = try await now()
         XCTAssertEqual(read.ids, [first.id])
+        XCTAssertEqual(read.blocked, [second.id])
         XCTAssertTrue(read.isWhole)
+
+        var listedAsBlocked = second
+        listedAsBlocked.status = .blocked
+        await wallet.changesUntold(recurring: [first, listedAsBlocked], leftOut: 0)
+        await wallet.set(blocked: [])
+        read = try await now()
+        XCTAssertEqual(read.ids, [first.id])
+        XCTAssertEqual(read.blocked, [second.id], "Unblocked since the list was read")
 
         await wallet.set(isComplete: false)
         read = try await now()
@@ -1606,12 +1615,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
         let host = host()
         try await host.decline(proposal.id)
-        var now = try await host.incomingSubscriptionsNow()
-        XCTAssertEqual(now.entries.count, 0, "Paykit still has to send it")
+        var now = try await host.incomingSubscriptionsNow().list
+        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
+        XCTAssertEqual(now.entries.map(\.lifecycleState), [.rejected], "Paykit still has to send it")
 
         _ = await host.reading(wallet) { report() }
-        now = try await host.incomingSubscriptionsNow()
-        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id], "As its record says")
+        now = try await host.incomingSubscriptionsNow().list
+        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
+        XCTAssertEqual(now.entries.map(\.lifecycleState), [.proposed], "As its record says")
     }
 
     /// Whether the payer accepted it only its own record says, whatever the received ones do.
@@ -12832,6 +12843,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         PaykitSentRequestFile.removeKept()
         XCTAssertEqual(try file.load(), [order])
         XCTAssertEqual(decodes.withLock { $0 }, 5, "Nothing is kept once a store was removed")
+    }
+
+    func testALoadThatAStoreRemovalOvertakesKeepsNothing() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decodes = OSAllocatedUnfairLock(initialState: 0)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            let count = decodes.withLock { count in
+                count += 1
+                return count
+            }
+            if count == 1 {
+                PaykitSentRequestFile.removeKept()
+            }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 2)
     }
 
     /// Only its file number tells such a replacement apart.

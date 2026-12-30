@@ -286,7 +286,7 @@ extension WalletReceiveReport {
     }
 }
 
-private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
+struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     /// iOS gives a wake about 30 seconds, and a contact who never answers takes longer.
     private static let lookUpLimit: Duration = .seconds(10)
 
@@ -319,12 +319,13 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
 
     private struct NotListed: Error {}
 
-    /// A list that isn't complete tells nothing, as in the app.
+    /// A list that isn't complete tells nothing, as in the app. One that lacks some still tells of the others: an alert goes only once its
+    /// request is listed as over.
     func requests() async throws -> [OneTimeRequest] {
         let list = try await wallet.requests()
         guard list.complete else { throw NotListed() }
         guard let notificationAppId else { return list.entries }
-        guard list.leftOut == 0, try await wallet.paused() == nil else { throw NotListed() }
+        guard try await wallet.paused() == nil else { throw NotListed() }
         // A restored request may not itself carry the blocked status.
         let blocked = try await Set(wallet.blockedCounterparties())
         if !blocked.isEmpty, let context = PaykitPushContext.load(), context.appId == notificationAppId {

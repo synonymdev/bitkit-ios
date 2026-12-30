@@ -37,6 +37,8 @@ final class PaykitAllowancesModel {
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var latestLoad: Task<Void, Never>?
+    /// Hears when a load that was replaced goes on to wait for the newer one.
+    @ObservationIgnored var onWaitForNewerLoad: () -> Void = {}
 
     init(
         host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil,
@@ -60,6 +62,7 @@ final class PaykitAllowancesModel {
         await latest.value
         while let newer = latestLoad, newer != latest {
             latest = newer
+            onWaitForNewerLoad()
             await newer.value
         }
     }

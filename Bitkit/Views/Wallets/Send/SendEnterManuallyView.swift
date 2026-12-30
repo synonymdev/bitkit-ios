@@ -109,9 +109,9 @@ struct SendEnterManuallyView: View {
 
     /// Runs once the abandoned Continue's own lookup has ended, so the reload never overlaps it. It covers a lookup that
     /// failed before the payer left during decoding as well as one that failed after.
-    private func abandonContinue() {
+    private func abandonContinue(isSameSend: @escaping () -> Bool) {
         onAbandonedContinue()
-        reloadClearedFeeRate()
+        reloadClearedFeeRate(isSameSend: isSameSend)
     }
 
     /// Continue cleared the sheet's fee rate before its lookup. Abandoned, the lookup still fills that rate at the
@@ -120,19 +120,9 @@ struct SendEnterManuallyView: View {
         feeRate == nil && selectedSpeed == defaultSpeed
     }
 
-    /// An abandoned lookup that failed leaves the rate missing. It is loaded once more at the default speed, unless the
-    /// payer has picked another or the send has loaded its own.
-    private func reloadClearedFeeRate() {
-        guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
-        let speed = settings.defaultTransactionSpeed
-        Task {
-            guard wallet.selectedFeeRateSatsPerVByte == nil else { return }
-            // Only a missing rate is filled, so a slower reload never replaces a rate the new send already loaded. A rate
-            // loaded meanwhile cancels the reload, so its failure shows Try Again only while the send still needs one.
-            try? await wallet.loadFeeRateWithRetry(speed: speed, fetch: {
-                try await wallet.setFeeRate(speed: $0) { wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil }
-            })
-        }
+    /// Loads a rate a Continue cleared and left missing: its abandoned lookup failed, or it did not wait for one.
+    private func reloadClearedFeeRate(isSameSend: @escaping () -> Bool) {
+        Task { await wallet.loadMissingFeeRate(isCurrentSend: isSameSend) }
     }
 
     /// A Continue routes only into the visit it started from, still showing with the path it saw.
@@ -168,6 +158,7 @@ struct SendEnterManuallyView: View {
         // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
         // after the unlock.
         let isBeforeLock = app.lockCheck()
+        let isSameSheet = { sheets.activeSheetConfiguration?.presentationID == presentationID }
         // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
         let pathAtContinue = navigationPath
         let visit = visit
@@ -179,22 +170,27 @@ struct SendEnterManuallyView: View {
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
-            let defaultSpeed = settings.defaultTransactionSpeed
-            do {
-                try await wallet.setFeeRate(speed: defaultSpeed) {
-                    isCurrentContinue() || Self.abandonedLookupFillsRate(
-                        feeRate: wallet.selectedFeeRateSatsPerVByte,
-                        selectedSpeed: wallet.selectedSpeed,
-                        defaultSpeed: defaultSpeed
-                    )
+            // Nothing an input only Lightning can pay opens needs the on-chain fee rate, so that loads behind its decode
+            if ScannedPaymentRequest.isPaidByLightningOnly(uri) {
+                reloadClearedFeeRate(isSameSend: isSameSheet)
+            } else {
+                let defaultSpeed = settings.defaultTransactionSpeed
+                do {
+                    try await wallet.setFeeRate(speed: defaultSpeed) {
+                        isCurrentContinue() || Self.abandonedLookupFillsRate(
+                            feeRate: wallet.selectedFeeRateSatsPerVByte,
+                            selectedSpeed: wallet.selectedSpeed,
+                            defaultSpeed: defaultSpeed
+                        )
+                    }
+                } catch {
+                    Logger.error("Failed to set default fee rate: \(error)")
                 }
-            } catch {
-                Logger.error("Failed to set default fee rate: \(error)")
             }
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue()
+                abandonContinue(isSameSend: isSameSheet)
                 return
             }
             try await app.handleScannedData(
@@ -209,7 +205,7 @@ struct SendEnterManuallyView: View {
 
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue()
+                abandonContinue(isSameSend: isSameSheet)
                 return
             }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
@@ -224,7 +220,7 @@ struct SendEnterManuallyView: View {
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue()
+                abandonContinue(isSameSend: isSameSheet)
                 return
             }
             app.toast(error)

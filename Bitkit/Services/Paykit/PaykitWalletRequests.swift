@@ -202,6 +202,8 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 
     private static let lock = NSLock()
     private nonisolated(unsafe) static var kept: [URL: (stamp: Stamp, requests: [PaykitSentRequest])] = [:]
+    /// A load that began before a removal keeps nothing.
+    private nonisolated(unsafe) static var removals = 0
 
     let url: URL
     var decode: @Sendable (Data) throws -> [PaykitSentRequest] = { try JSONDecoder().decode([PaykitSentRequest].self, from: $0) }
@@ -212,20 +214,28 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 
     /// Drops what was decoded of every file, as for a store that was removed.
     static func removeKept() {
-        lock.withLock { kept = [:] }
+        lock.withLock {
+            removals += 1
+            kept = [:]
+        }
     }
 
     func load() throws -> [PaykitSentRequest] {
         // Taken before the read, so a write during it is read the next time.
         let stamp = stamp()
-        if let stamp, let kept = Self.lock.withLock({ Self.kept[url] }), kept.stamp == stamp {
+        // The count is taken with the look-up, so no removal falls between the two.
+        let (kept, removals) = Self.lock.withLock { (Self.kept[url], Self.removals) }
+        if let stamp, let kept, kept.stamp == stamp {
             return kept.requests
         }
         Self.lock.withLock { Self.kept[url] = nil }
         do {
             let requests = try decode(Data(contentsOf: url))
             if let stamp {
-                Self.lock.withLock { Self.kept[url] = (stamp, requests) }
+                Self.lock.withLock {
+                    guard Self.removals == removals else { return }
+                    Self.kept[url] = (stamp, requests)
+                }
             }
             return requests
         } catch CocoaError.fileReadNoSuchFile {
@@ -952,17 +962,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await paidSubscriptions(openWallet()).list
     }
 
-    /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
-    func incomingSubscriptionsNow() async throws -> PaykitShownList<PaykitSubscription> {
+    /// Those the wallet lists now, for a tapped alert, without the ones listed only before. Apart from them the ones of `blocked` contacts.
+    func incomingSubscriptionsNow() async throws -> (list: PaykitShownList<PaykitSubscription>, blocked: Set<RequestId>) {
         let wallet = try await openWallet()
         let askedAt = reads.changes
         let list = try await wallet.recurringRequests()
         let blocked = try await wallet.blockedCounterparties()
         let ended = lock.withLock { shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt) }
-        let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) && !ended.contains($0.id) }.compactMap { request in
-            (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
+        // One listed as blocked was that as the list was read, also where the block ended since.
+        let hidden = Set(list.entries.filter { $0.status == .blocked || blocked.contains($0.id.payee) }.map(\.id))
+        let subscriptions = list.entries.filter { !hidden.contains($0.id) }.compactMap { request in
+            (try? PaykitWalletContacts.publicKey(request.id.payee))
+                .flatMap { PaykitSubscription(ended.contains(request.id) ? request.ended : request, payee: $0) }
         }
-        return PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole)
+        return (PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole), hidden)
     }
 
     private func paidSubscriptions(

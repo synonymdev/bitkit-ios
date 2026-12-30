@@ -103,9 +103,9 @@ final class PaykitPushWakeTests: XCTestCase {
     }
 
     func testOnlyTheAlertsOfTheIdentitysOwnSettledRequestsGo() {
-        let (paid, open) = (request(.paid, hash: 1), request(hash: 2))
-        let others = [request(.cancelled, hash: 3), request(.expired, hash: 4), request(.blocked, hash: 5)]
-        let settled = PaykitPushContext.settled([paid, open] + others)
+        let (paid, open, blocked) = (request(.paid, hash: 1), request(hash: 2), request(.blocked, hash: 5))
+        let others = [request(.cancelled, hash: 3), request(.expired, hash: 4)]
+        let settled = PaykitPushContext.settled([paid, open, blocked] + others)
         XCTAssertEqual(settled, Set(([paid] + others).map { .request($0.requestId) }))
         func goes(_ request: PaykitIncomingRequest, for identity: String) -> Bool {
             let subject = PaykitPushSubject.request(request.requestId)
@@ -321,7 +321,7 @@ final class PaykitPushWakeTests: XCTestCase {
 
     func testNoAlertNamesAnOfferThatOpenedBeforeOrWaitsForNoAnswer() throws {
         let answered: [RecurringRequestStatus] = [
-            .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended, .rejected, .cancelled, .expired, .blocked,
+            .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended, .rejected, .cancelled, .expired,
         ]
         let ended: [AllowanceStatus] = [.accepted, .rejected, .ended, .conflicted]
         let over = try answered.map { try XCTUnwrap(subscription($0)) } + ended.map { try XCTUnwrap(allowance($0)) }
@@ -344,7 +344,7 @@ final class PaykitPushWakeTests: XCTestCase {
     }
 
     func testAnOfferTheUserIsNotAskedAboutHasNoAlertToNameOrTakeAway() {
-        for status in [.held, .unrecorded, .divergent, .other] as [RecurringRequestStatus] {
+        for status in [.held, .unrecorded, .divergent, .blocked, .other] as [RecurringRequestStatus] {
             XCTAssertNil(subscription(status), "\(status)")
         }
         XCTAssertNil(subscription(amount: Amount(asset: "points", value: "5")))

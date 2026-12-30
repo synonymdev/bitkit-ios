@@ -59,8 +59,9 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         Store.live.claimFirst(subjects, for: self)
     }
 
+    /// Not a blocked contact's, which can wait again.
     static func settled(_ requests: [PaykitIncomingRequest]) -> Set<PaykitPushSubject> {
-        let settled = requests.filter { $0.period == nil && [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) }
+        let settled = requests.filter { $0.period == nil && [.paid, .cancelled, .declined, .expired].contains($0.status) }
         return Set(settled.map { .request($0.requestId) })
     }
 
@@ -168,6 +169,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         }
 
         func forgetNotified(_ settled: Set<PaykitPushSubject>, for context: PaykitPushContext) {
+            guard !settled.isEmpty else { return }
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return }
                 snapshot.notified.subtract(settled.map(\.text))

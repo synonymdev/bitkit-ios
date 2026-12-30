@@ -142,6 +142,20 @@ struct SendConfirmationView: View {
         isSetupPending && app.contactPaymentContext?.incomingPaymentRequest != nil
     }
 
+    /// Whether this screen has to load the rate itself: Savings pays its own send, none is there and nothing else is
+    /// loading one.
+    private var asksForFeeRate: Bool {
+        preparingRequest == nil && !isSetupPending && walletSwitchContext == nil && isFeeRateMissing && ownsSend()
+    }
+
+    /// The load can end after the sheet has closed or another payment has taken Send over, and is dropped then.
+    private func loadMissingFeeRate() async {
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
+        await wallet.loadMissingFeeRate(isCurrentSend: {
+            sheets.activeSheetConfiguration?.presentationID == presentationID && ownsSend()
+        })
+    }
+
     private var requiresAmountReview: Bool {
         hasShownAmountReview || isAmountReviewRequired
     }
@@ -504,7 +518,7 @@ struct SendConfirmationView: View {
 
             if preparingRequest == nil, isFeeRateMissing, wallet.feeRateLoadFailed {
                 CustomButton(title: t("common__try_again"), size: .small) {
-                    await retryFeeRate()
+                    await loadMissingFeeRate()
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.bottom, 16)
@@ -558,6 +572,12 @@ struct SendConfirmationView: View {
                 Task {
                     await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
                 }
+            }
+            // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
+            // screen opens, as a switch to Savings made on it loads its own.
+            .task(id: preparingRequest == nil && !isSetupPending) {
+                guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
+                await loadMissingFeeRate()
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -692,6 +712,11 @@ struct SendConfirmationView: View {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
+                // A hardware wallet pays without a rate here, so leaving it for Savings can find none. The source stays
+                // on-chain, so nothing else loads one.
+                if asksForFeeRate, !wallet.feeRateLoadFailed {
+                    Task { await loadMissingFeeRate() }
+                }
             }
             .alert(
                 t("security__bio_error_title"),
@@ -1170,7 +1195,7 @@ struct SendConfirmationView: View {
             try await openManualCoinSelection()
         }
         if isFeeRateMissing {
-            try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
+            try await wallet.setFeeRate(speed: wallet.selectedSpeed)
         }
 
         // A link opened meanwhile has its own review, so no step of this swipe shows or approves anything for it.
@@ -1476,16 +1501,6 @@ struct SendConfirmationView: View {
             title: t("wallet__send_fee_rate_unavailable_title"),
             description: t("wallet__send_fee_rate_unavailable_text")
         )
-    }
-
-    private func retryFeeRate() async {
-        do {
-            try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed)
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.error("Failed to retry fee rate: \(error)")
-        }
     }
 
     static func requireManualCoinSelection(
@@ -2470,7 +2485,7 @@ struct SendConfirmationView: View {
 
         if wallet.selectedFeeRateSatsPerVByte == nil {
             do {
-                try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed, isCurrentSend: isCurrentSend)
+                try await wallet.setFeeRate(speed: wallet.selectedSpeed, isCurrentSend: isCurrentSend)
             } catch {
                 guard isCurrentSend(), !(error is CancellationError) else { return }
                 Logger.error("Failed to set fee rate when switching to on-chain: \(error)")
