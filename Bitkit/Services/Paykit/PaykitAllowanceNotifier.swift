@@ -28,6 +28,9 @@ enum PaykitAllowanceEvent: Equatable {
 enum PaykitAllowanceNotifier {
     /// Not `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
     private static let idPrefix = "allowance-"
+    /// A test seam.
+    @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
+    @MainActor private static var tail: Task<Void, Never>?
 
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
     /// already shows in-app. Nothing is told once the identity it is for has left.
@@ -37,20 +40,19 @@ enum PaykitAllowanceNotifier {
         title: String,
         body: String,
         skipsWhileActive: Bool = false,
-        isEnabled: Bool = UserDefaults.standard.bool(forKey: "enableNotifications"),
         authorization: @escaping () async -> UNAuthorizationStatus = {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         },
-        center: PaykitNoticeCenter = UNUserNotificationCenter.current(),
         fallback: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         guard shouldPost(skipsWhileActive: skipsWhileActive, isAppActive: UIApplication.shared.applicationState == .active)
         else { return nil }
         let removals = ToastWindowManager.paymentToastRemovals
-        return Task {
-            let status = isEnabled ? await authorization() : .denied
+        return inOrder {
+            let status = await authorization()
             guard ToastWindowManager.paymentToastRemovals == removals else { return }
-            guard status == .authorized || status == .provisional else {
+            // Bitkit's own setting last, as it can be turned off while iOS answers.
+            guard status == .authorized || status == .provisional, UserDefaults.standard.bool(forKey: "enableNotifications") else {
                 fallback()
                 return
             }
@@ -60,12 +62,7 @@ enum PaykitAllowanceNotifier {
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
             do {
-                let id = idPrefix + UUID().uuidString
-                try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-                // `removeAll` can have looked before this one was there.
-                if ToastWindowManager.paymentToastRemovals != removals {
-                    center.removeDeliveredNotifications(withIdentifiers: [id])
-                }
+                try await center.add(UNNotificationRequest(identifier: idPrefix + UUID().uuidString, content: content, trigger: nil))
             } catch {
                 guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()
@@ -74,12 +71,25 @@ enum PaykitAllowanceNotifier {
     }
 
     /// Takes the notices away that iOS still shows, as the identity they are for is gone.
+    @MainActor
     @discardableResult
-    static func removeAll(from center: PaykitNoticeCenter = UNUserNotificationCenter.current()) -> Task<Void, Never> {
-        Task {
+    static func removeAll() -> Task<Void, Never> {
+        inOrder {
             let ids = await center.deliveredIds().filter { $0.hasPrefix(idPrefix) }
             center.removeDeliveredNotifications(withIdentifiers: ids)
         }
+    }
+
+    /// Runs `step` after every one asked before it, so a removal takes a notice that is just being posted, and none of the next identity.
+    @MainActor
+    private static func inOrder(_ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = tail
+        let task = Task {
+            await previous?.value
+            await step()
+        }
+        tail = task
+        return task
     }
 
     static func shouldPost(skipsWhileActive: Bool, isAppActive: Bool) -> Bool {
