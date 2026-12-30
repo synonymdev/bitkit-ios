@@ -68,6 +68,7 @@ final class UsdtWalletManager {
     private let rpcUrl: String?
     private let bundlerUrl: String?
     private let loadCredentials: @MainActor () async throws -> (String, String?)
+    private let depositClient: @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient
     private var wiping = false
     private var recoveryPaused = false
     private var activeOperations = 0
@@ -77,7 +78,7 @@ final class UsdtWalletManager {
     private var historyRefreshRequested = false
     /// The confirmed payments the balance was read for, so it is read once for each.
     private var balanceReadFor: Set<String> = []
-    /// Counts the balance reads begun, so one that ends after a later one began shows nothing.
+    /// Counts the balance reads asked for, so one that ends after a later one was asked for shows nothing.
     private var balanceReads = 0
     /// Which of them `balance` was last set by.
     private var balanceRead = 0
@@ -134,13 +135,15 @@ final class UsdtWalletManager {
                 guard let next = page.nextOffset, next > offset else { break }
                 offset = next
             } while true
+            // One can have ended since the read above and brought its money.
+            try await updateBalance(from: wallet)
         }
         try requireEmpty(!hasProtectedFunds)
     }
 
     private func requireEmpty(_ isEmpty: Bool) throws {
         guard isEmpty else { throw UsdtWalletError.cannotDisable }
-        // Money can have just come in, which only the read begun for it shows.
+        // Money can have just come in, which only the read asked for it shows.
         guard balanceRead == balanceReads else { throw UsdtWalletError.balanceOutdated }
     }
 
@@ -169,6 +172,9 @@ final class UsdtWalletManager {
                 guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: 0)) else { throw UsdtError.InvalidCredentials }
                 return try (mnemonic, Keychain.loadString(key: .bip39Passphrase(index: 0)))
             }
+        },
+        depositClient: @escaping @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient = {
+            try UsdtDepositClient(address: $0, serviceUrl: $1)
         }
     ) {
         self.now = now
@@ -179,6 +185,7 @@ final class UsdtWalletManager {
         self.rpcUrl = rpcUrl
         self.bundlerUrl = bundlerUrl
         self.loadCredentials = loadCredentials
+        self.depositClient = depositClient
     }
 
     func loadCachedBalance() async {
@@ -567,11 +574,13 @@ final class UsdtWalletManager {
         guard !balanceReadFor.contains(id) else { return }
         do { try beginOperation() } catch { return }
         balanceReadFor.insert(id)
+        balanceReads += 1
+        let read = balanceReads
         Task {
             defer { finishOperation() }
             do {
                 let wallet = try await wallet()
-                try await withRateLimit { try await updateBalance(from: wallet) }
+                try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
                 Logger.warn("Failed to read the USDT balance after payment '\(id)': \(Self.message(for: error))", context: "UsdtWalletManager")
@@ -581,7 +590,10 @@ final class UsdtWalletManager {
 
     private func updateBalance(from wallet: UsdtWallet) async throws {
         balanceReads += 1
-        let read = balanceReads
+        try await updateBalance(from: wallet, read: balanceReads)
+    }
+
+    private func updateBalance(from wallet: UsdtWallet, read: Int) async throws {
         let current = try await wallet.balance()
         if read == balanceReads {
             balance = current
@@ -643,9 +655,9 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         guard depositsConfigured, let url = Env.usdtDepositsUrl else { throw UsdtError.NotConfigured }
         let credentials = try await loadCredentials()
-        return try await ServiceQueue.background(.core, wrapErrors: false) {
+        return try await ServiceQueue.background(.core, wrapErrors: false) { [depositClient] in
             let owner = try usdtAddress(mnemonic: credentials.0, passphrase: credentials.1)
-            let client = try UsdtDepositClient(address: owner, serviceUrl: url)
+            let client = try depositClient(owner, url)
             return try await operation(client, credentials.0, credentials.1)
         }
     }

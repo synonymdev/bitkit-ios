@@ -558,7 +558,7 @@ final class UsdtWalletManagerTests: XCTestCase {
             ("a refresh", [pending], 2, { await $0.refresh() }),
             ("a refresh that was running as it was sent", [], 2, { await $0.refresh() }),
             ("a retry", [pending], 1, { try await $0.retryTransfer("sent") }),
-            ("the check before USDT is turned off", [pending], 1, { try await $0.checkCanDisable() }),
+            ("the check before USDT is turned off", [pending], 1, { await self.assertStaysOn($0, .cannotDisable) }),
         ]
         for (name, stored, reads, find) in finds {
             let wallet = SyncingUsdtWallet(noPointer: .init())
@@ -569,8 +569,7 @@ final class UsdtWalletManagerTests: XCTestCase {
             let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                             loadCredentials: { throw UsdtError.InvalidCredentials })
 
-            // The last one refuses, as there is money.
-            try? await find(manager)
+            try await find(manager)
 
             await eventually("\(name) shows the balance after the payment") { manager.balance == 7 }
             XCTAssertEqual(wallet.balanceReads, reads, name)
@@ -589,22 +588,79 @@ final class UsdtWalletManagerTests: XCTestCase {
             await manager.refresh()
             XCTAssertEqual(manager.balance, 0)
 
-            let check = Task { try await manager.checkCanDisable() }
+            let check = Task { await assertStaysOn(manager, refusal) }
             await eventually("the check reads the balance") { wallet.balanceReads == 2 }
             // A payment has the balance read as well, which ends before the check's own read or after it.
             await manager.waitForTransfer("paid")
             await eventually("the payment has it read") { held.contains(2) ? wallet.balanceReads == 3 : manager.balance == 5 }
             _ = wallet.heldBalances.withLock { $0.remove(1) }
 
-            do {
-                try await check.value
-                XCTFail("It was turned off")
-            } catch {
-                XCTAssertEqual(error as? UsdtWalletError, refusal)
-            }
+            await check.value
             wallet.heldBalances.withLock { $0 = [] }
             await eventually("the payment's read shows") { manager.balance == 5 }
         }
+    }
+
+    /// The server limits the requests as the payment is found, so its read hasn't begun when the check's own ends.
+    func testUsdtIsNotTurnedOffBeforeTheReadAfterAPaymentBegan() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.heldBalances.withLock { $0 = [1] }
+        wallet.verified = UsdtVerifiedPayment(
+            paymentId: "received", transferId: "received", sender: "payer", recipient: "payee", amount: 5, timestamp: 1
+        )
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { ("mnemonic", nil) })
+        await manager.refresh()
+        let check = Task { await assertStaysOn(manager, .balanceOutdated) }
+        await eventually("the check reads the balance") { wallet.balanceReads == 2 }
+
+        let binding = PaykitUsdt.binding(payer: "payer", payee: "payee")
+        _ = try? await manager.paymentProof(quoteId: "sent", binding: binding)
+        _ = try await manager.verifyPayment(
+            binding: binding, proof: UsdtPaymentProof(chainId: "42161", transactionHash: "0x", receiptLogIndex: "1", signature: "0x")
+        )
+        wallet.heldBalances.withLock { $0 = [] }
+
+        await check.value
+        XCTAssertEqual(wallet.balanceReads, 2)
+    }
+
+    /// Its status says that it ended, and only the balance what it brought.
+    func testUsdtIsNotTurnedOffByABalanceFromBeforeADepositEnded() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        for brought: UInt64 in [5, 0] {
+            let wallet = SyncingUsdtWallet(noPointer: .init())
+            let deposits = EndingDeposit(noPointer: .init())
+            deposits.onEnd = { wallet.balances = [brought] }
+            let manager = UsdtWalletManager(
+                rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                loadCredentials: { ("test test test test test test test test test test test junk", nil) }, depositClient: { _, _ in deposits }
+            )
+            XCTAssertTrue(manager.depositsConfigured)
+
+            if brought > 0 {
+                await assertStaysOn(manager, .cannotDisable)
+            } else {
+                try await manager.checkCanDisable()
+            }
+            XCTAssertEqual(manager.balance, brought)
+        }
+    }
+
+    /// Turns USDT off as its switch in the settings does.
+    private func assertStaysOn(_ manager: UsdtWalletManager, _ refusal: UsdtWalletError, line: UInt = #line) async {
+        let settings = SettingsViewModel.shared
+        let original = settings.usdtPreference
+        defer { settings.usdtPreference = original }
+        settings.usdtPreference = .enabled
+        do {
+            try await settings.switchUsdt(on: false, wallet: manager)
+            XCTFail("It was turned off", line: line)
+        } catch {
+            XCTAssertEqual(error as? UsdtWalletError, refusal, line: line)
+        }
+        XCTAssertTrue(settings.isUsdtEnabled, line: line)
     }
 
     /// A sync keeps the core busy, and only what the core answers gives a payment just made its end and its proof.
@@ -1119,6 +1175,8 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var refreshedBalance: UInt64?
     /// What a sync of the history stores.
     var syncedTransfers: [UsdtTransfer]?
+    /// What a payment's proof shows.
+    var verified: UsdtVerifiedPayment?
 
     override func sendWithDeadline(quoteId _: String, mnemonic _: String, passphrase _: String?,
                                    submissionDeadline _: String?) async throws -> UsdtTransfer
@@ -1166,7 +1224,29 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
         throw UsdtError.RateLimited
     }
 
+    override func verifyPaymentProof(binding _: UsdtPaymentProofBinding, proof _: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
+        verified
+    }
+
     override func restoreBackup(snapshot _: String) async throws {}
+}
+
+/// Lists one deposit under way, which has ended by the time it is looked at closer.
+private final class EndingDeposit: UsdtDepositClient, @unchecked Sendable {
+    var onEnd: @Sendable () -> Void = {}
+
+    private func deposit(status: String) -> UsdtDeposit {
+        UsdtDeposit(id: "deposit", network: "tron", asset: "USDT", amount: 5, sourceTx: "tx", status: status, code: nil, refundTx: nil)
+    }
+
+    override func history(offset _: UInt32, mnemonic _: String, passphrase _: String?) async throws -> UsdtDepositPage {
+        UsdtDepositPage(deposits: [deposit(status: "funded")], nextOffset: nil)
+    }
+
+    override func detail(depositId _: String, offset _: UInt32, mnemonic _: String, passphrase _: String?) async throws -> UsdtDepositDetail {
+        onEnd()
+        return UsdtDepositDetail(deposit: deposit(status: "completed"), order: nil)
+    }
 }
 
 /// Prepares each transfer for longer than any deadline it is given.

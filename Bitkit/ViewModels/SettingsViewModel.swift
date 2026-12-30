@@ -388,6 +388,14 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// Turns USDT on, or off where none of it can be left.
+    func switchUsdt(on isOn: Bool, wallet: UsdtWalletManager) async throws {
+        if !isOn {
+            try await wallet.checkCanDisable()
+        }
+        setUsdtPreference(isOn ? .enabled : .disabled)
+    }
+
     /// Turns USDT on or off. The public endpoints read the setting when they sync, so one that changes it syncs them, and
     /// the USDT endpoint is published or withdrawn now.
     func setUsdtPreference(_ preference: UsdtPreference) {
