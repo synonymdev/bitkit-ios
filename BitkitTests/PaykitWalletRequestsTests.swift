@@ -314,9 +314,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         private(set) var recurringReads = 0
+        private var recurringError: Error?
+
+        func set(recurringError: Error) {
+            self.recurringError = recurringError
+        }
 
         func recurringRequests() async throws -> RecurringRequestList {
             recurringReads += 1
+            if let recurringError {
+                throw recurringError
+            }
             if heldRecurring != nil {
                 await withCheckedContinuation { heldRecurring?.append($0) }
             }
@@ -4307,18 +4315,42 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testARequestThatEndsBeforeItsPaymentIsSentAgainStopsThat() async throws {
-        let wallet = try XCTUnwrap(wallet)
         let seller = try key(5)
-        await wallet.set(requests: [request(from: seller.bytes)])
+        let open = request(from: seller.bytes)
+        let cancelled = request(from: seller.bytes, status: .cancelled)
+        let subscription = try recurring(status: .subscribed, payee: key(6).bytes, acceptedAt: startMs)
+        try await XCTUnwrap(wallet).set(requests: [open])
+        try await XCTUnwrap(wallet).set(recurring: [subscription])
         let host = host()
         let incoming = try await host.incomingRequests()
-        let reviewed = try host.review(XCTUnwrap(incoming.first))
-        XCTAssertNil(reviewed.refusal)
+        let oneTime = try XCTUnwrap(incoming.first { $0.period == nil })
+        let period = try XCTUnwrap(incoming.first { $0.period != nil })
+        // Whether the one-time request and the period can still be paid after a read of the feed.
+        let reads: [(name: String, isOpen: [Bool], read: (FakeWallet) async -> Void)] = [
+            ("cancelled", [false, true], { await $0.set(requests: [cancelled]) }),
+            ("cancelled, no subscription can be read", [false, false], {
+                await $0.set(requests: [cancelled])
+                await $0.set(recurringError: URLError(.timedOut))
+            }),
+            ("another record can't be read", [true, true], { await $0.set(requestsLeftOut: 1) }),
+            ("the request's record can't be read", [false, true], { await $0.set(requests: []) }),
+            ("no request can be read", [false, true], { await $0.set(requestsError: URLError(.timedOut)) }),
+            ("the subscription's record can't be read", [true, false], { await $0.set(recurring: []) }),
+        ]
 
-        await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
-        await host.showRead(of: wallet)
+        for (name, isOpen, read) in reads {
+            let wallet = try FakeWallet(plans: XCTUnwrap(plans), orders: XCTUnwrap(orders))
+            await wallet.set(requests: [open])
+            await wallet.set(recurring: [subscription])
+            let reviewed = [host.review(oneTime), host.review(period)]
+            XCTAssertEqual(reviewed.map(\.refusal), [nil, nil], name)
 
-        XCTAssertEqual(reviewed.refusal, .requestClosed)
+            await read(wallet)
+            await host.showRead(of: wallet)
+
+            let refusals: [PaykitPaymentRefusal?] = isOpen.map { $0 ? nil : .requestClosed }
+            XCTAssertEqual(reviewed.map(\.refusal), refusals, name)
+        }
     }
 
     func testADismissedRequestsPaymentStopsBeforePaykitTookTheDismissal() async throws {

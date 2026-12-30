@@ -537,8 +537,8 @@ protocol PaykitRequestsHost: Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     /// Pays `request`'s Billing Period exactly as the user approved it.
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment
-    /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
-    /// keeps it.
+    /// What a payment of `request` that is sent again asks right before it goes out: whether it can still be paid, for as long as
+    /// the payment keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
     /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
