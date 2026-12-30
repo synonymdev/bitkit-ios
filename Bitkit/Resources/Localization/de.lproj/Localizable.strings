@@ -2253,4 +2253,4 @@
 "notification__payment_request__body" = "{name} fordert eine Zahlung an. Öffne Bitkit, um sie zu bezahlen.";
 "notification__payment_request__title" = "Neue Zahlungsanforderung";
 "notification__subscription_offer__body" = "{name} schlägt ein Abonnement vor. Öffne Bitkit, um es zu prüfen.";
-"notification__subscription_offer__title" = "Neuer Abonnementvorschlag";
+"notification__subscription_offer__title" = "Neue Abonnementanfrage";

@@ -1991,4 +1991,4 @@
 "notification__payment_request__body" = "Ο/Η {name} ζητά μια πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.";
 "notification__payment_request__title" = "Νέο αίτημα πληρωμής";
 "notification__subscription_offer__body" = "Ο/Η {name} προτείνει μια συνδρομή. Άνοιξε το Bitkit για να την ελέγξεις.";
-"notification__subscription_offer__title" = "Νέα πρόταση συνδρομής";
+"notification__subscription_offer__title" = "Νέο αίτημα συνδρομής";

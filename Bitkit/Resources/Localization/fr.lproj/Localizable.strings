@@ -2267,4 +2267,4 @@
 "notification__payment_request__body" = "{name} demande un paiement. Ouvrez Bitkit pour le régler.";
 "notification__payment_request__title" = "Nouvelle demande de paiement";
 "notification__subscription_offer__body" = "{name} propose un abonnement. Ouvrez Bitkit pour l'examiner.";
-"notification__subscription_offer__title" = "Nouvelle proposition d'abonnement";
+"notification__subscription_offer__title" = "Nouvelle demande d'abonnement";

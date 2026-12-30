@@ -12,7 +12,7 @@ final class PaykitPushWakeTests: XCTestCase {
         PaykitPushWake(context: PaykitPushContext(
             identity: identity, appId: Data([4]), includesUsdt: false, names: [payee: name],
             request: PaykitPushContext.Text(title: "New Payment Request", body: "{name} requests a payment."),
-            subscription: PaykitPushContext.Text(title: "New Subscription Proposal", body: "{name} proposes a subscription."),
+            subscription: PaykitPushContext.Text(title: "New Subscription Request", body: "{name} proposes a subscription."),
             allowance: hasAllowances ? PaykitPushContext.Text(title: "New Allowance Request", body: "{name} asks for an allowance.") : nil,
             isLinkedFromRing: isLinkedFromRing
         ))
@@ -266,7 +266,7 @@ final class PaykitPushWakeTests: XCTestCase {
 
     func testANewOfferIsNamedOnceByItsContactWithoutItsAmountOrNote() throws {
         let cases = try [
-            (offer: XCTUnwrap(subscription()), title: "New Subscription Proposal", body: "Alice proposes a subscription."),
+            (offer: XCTUnwrap(subscription()), title: "New Subscription Request", body: "Alice proposes a subscription."),
             (offer: XCTUnwrap(allowance()), title: "New Allowance Request", body: "Alice asks for an allowance."),
         ]
         let list = PaykitWakeList(requests: [], offers: cases.map(\.offer))

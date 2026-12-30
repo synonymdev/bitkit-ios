@@ -1936,4 +1936,4 @@
 "notification__payment_request__body" = "{name} يطلب دفعة. افتح Bitkit لدفعها.";
 "notification__payment_request__title" = "طلب دفع جديد";
 "notification__subscription_offer__body" = "{name} يقترح اشتراكًا. افتح Bitkit لمراجعته.";
-"notification__subscription_offer__title" = "عرض اشتراك جديد";
+"notification__subscription_offer__title" = "طلب اشتراك جديد";

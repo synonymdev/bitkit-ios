@@ -2256,4 +2256,4 @@
 "notification__payment_request__body" = "{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.";
 "notification__payment_request__title" = "Nová žádost o platbu";
 "notification__subscription_offer__body" = "{name} navrhuje předplatné. Otevřete Bitkit a zkontrolujte návrh.";
-"notification__subscription_offer__title" = "Nový návrh předplatného";
+"notification__subscription_offer__title" = "Nová žádost o předplatné";

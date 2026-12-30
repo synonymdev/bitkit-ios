@@ -1916,4 +1916,4 @@
 "notification__payment_request__body" = "{name} pede um pagamento. Abra a Bitkit para pagar.";
 "notification__payment_request__title" = "Novo pedido de pagamento";
 "notification__subscription_offer__body" = "{name} propõe uma subscrição. Abra a Bitkit para a rever.";
-"notification__subscription_offer__title" = "Nova proposta de subscrição";
+"notification__subscription_offer__title" = "Novo pedido de subscrição";

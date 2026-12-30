@@ -2333,4 +2333,4 @@
 "notification__payment_request__body" = "{name} requests a payment. Open Bitkit to pay it.";
 "notification__payment_request__title" = "New Payment Request";
 "notification__subscription_offer__body" = "{name} proposes a subscription. Open Bitkit to review it.";
-"notification__subscription_offer__title" = "New Subscription Proposal";
+"notification__subscription_offer__title" = "New Subscription Request";
