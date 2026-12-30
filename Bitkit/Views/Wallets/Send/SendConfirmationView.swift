@@ -565,8 +565,9 @@ struct SendConfirmationView: View {
                     await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
                 }
             }
-            // A payment from Savings can open here with no rate, which would leave the swipe loading.
-            .task(id: asksForFeeRate) {
+            // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
+            // screen opens, as a switch to Savings made on it loads its own.
+            .task(id: preparingRequest == nil && !isSetupPending) {
                 guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
                 await wallet.loadMissingFeeRate()
             }
