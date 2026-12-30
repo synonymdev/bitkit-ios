@@ -140,6 +140,28 @@ final class PaykitPushRegistrationTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testARegistrationIsLeftToTheNextReadWhileAPaymentTakesLongerThanTheWait() async throws {
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
+        let awaited = PaykitAwaitedPayments(limit: .milliseconds(50))
+        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false }, awaited: awaited)
+        var calls = 0
+        func register() async throws {
+            try await PaykitPushRegistration.callPushAfterPayments(
+                of: FakeWallet(), payments: payments, isUserPaying: { false }, isCurrent: { true }
+            ) { calls += 1 }
+        }
+        awaited.pays(true)
+        do {
+            try await register()
+            XCTFail("The call was made")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, 0)
+
+        await awaited.during {}
+        try await register()
+        XCTAssertEqual(calls, 1)
+    }
+
     func testUnreadableContextIsNeitherUsedNorOverwritten() throws {
         let url = store.directory.appendingPathComponent("push.json")
         let unreadable = Data("{".utf8)

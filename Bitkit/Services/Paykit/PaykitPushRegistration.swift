@@ -218,14 +218,14 @@ final class PaykitPushRegistration {
         }
     }
 
-    /// As `callPush`, for a call that can wait: it comes after the payments an Allowance is about to make, and none is made while the user
-    /// pays, until the next read of the feed.
+    /// As `callPush`, for a call that can wait: it comes after the payments an Allowance is about to make. While those take longer than that
+    /// wait, or the user pays, none is made until the next read of the feed.
     static func callPushAfterPayments(
         of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared,
         isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
     ) async throws {
         await payments.areMade()
-        try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() }, call)
+        try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() && !payments.isAnyAwaited }, call)
     }
 
     /// Makes a push call of `wallet`, before which Paykit can read the feed by itself, as before an edit of its own record. None once
