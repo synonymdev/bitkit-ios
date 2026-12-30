@@ -680,6 +680,27 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
     }
 
+    func testATappedOfferListedAsOverIsToldAlsoFromAListThatLacksOthers() async throws {
+        let cases: [(subject: PaykitPushSubject, offers: PaykitOpenOffers, isTold: Bool)] = try [
+            (tappedSubscription, PaykitOpenOffers(subscriptions: [proposal(.cancelled)], allowances: [], isWhole: false), true),
+            (tappedSubscription, PaykitOpenOffers(subscriptions: [proposal(.cancelled, hash: 2)], allowances: [], isWhole: false), false),
+            (tappedAllowance, PaykitOpenOffers(subscriptions: [], allowances: [allowance(.ended)], isWhole: false), true),
+            (tappedAllowance, PaykitOpenOffers(subscriptions: [], allowances: [allowance(.ended, record: 2)], isWhole: false), false),
+        ]
+        for (subject, offers, isTold) in cases {
+            let pending = try tapped(subject)
+            var told = [PaykitPushSubject]()
+            await pending.openOffer(
+                canOpen: { true }, read: { _ in offers }, open: { _ in XCTFail("It is over") }, onEnded: { told.append($0) },
+                onLetGo: { XCTFail("The tap isn't let go") }
+            )
+            XCTAssertEqual(told, isTold ? [subject] : [])
+            XCTAssertEqual(pending.tap == nil, isTold, "One that isn't listed waits")
+            pending.tap = nil
+            store.forgetNotified([subject], for: context())
+        }
+    }
+
     func testAnOfferOpensAlsoFromAListThatLacksOthers() async throws {
         let offers = try PaykitOpenOffers(subscriptions: [proposal()], allowances: [allowance()], isWhole: false)
         for subject in [tappedSubscription, tappedAllowance] {

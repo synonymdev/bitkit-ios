@@ -89,7 +89,7 @@ struct PaykitPushTap: Equatable, Sendable {
             if let review = offers.review(of: tap.subject) {
                 self.tap = nil
                 open(review)
-            } else if offers.isWhole {
+            } else if offers.hasEnded(tap.subject) {
                 self.tap = nil
                 onEnded(tap.subject)
             }
@@ -101,6 +101,8 @@ struct PaykitPushTap: Equatable, Sendable {
 struct PaykitOpenOffers {
     private let subscriptions: [PaykitSubscription]
     private let allowances: [PaykitAllowance]
+    /// All that are listed, whether they wait or not.
+    private let listed: (subscriptions: Set<RequestId>, allowances: Set<Data>)
     /// Whether an offer that isn't here no longer waits, and isn't only missing.
     let isWhole: Bool
     /// Whether Allowances are left out as they are off, which says of none that it is over.
@@ -112,6 +114,7 @@ struct PaykitOpenOffers {
     ) {
         self.isWhole = isWhole
         self.leavesOutAllowances = leavesOutAllowances
+        listed = (Set(subscriptions.compactMap(\.incomingRequest)), Set(allowances.map(\.record)))
         self.subscriptions = subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: date) }
         self.allowances = allowances.filter(\.opensReview)
     }
@@ -141,6 +144,16 @@ struct PaykitOpenOffers {
         case .request: nil
         case let .subscription(id): subscriptions.first { $0.incomingRequest == id }.map { .review($0) }
         case let .allowance(record, _): allowances.first { $0.record == record }.map { .allowanceReview($0) }
+        }
+    }
+
+    /// Whether the offer waits no more. One that isn't listed can be missing, which only a whole list rules out.
+    func hasEnded(_ offer: PaykitPushSubject) -> Bool {
+        guard review(of: offer) == nil else { return false }
+        return switch offer {
+        case .request: isWhole
+        case let .subscription(id): isWhole || listed.subscriptions.contains(id)
+        case let .allowance(record, _): isWhole || listed.allowances.contains(record)
         }
     }
 
