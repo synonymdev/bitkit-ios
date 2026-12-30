@@ -263,7 +263,8 @@ final class OnchainWalletFactsTests: XCTestCase {
             settings.ldkReadError = nil
             settings.ldkIndexes = [index("native_segwit", imported)]
             try await service.importLdkIndexes()
-            XCTAssertFalse(try record().importOwed)
+            let facts = try await service.facts()
+            XCTAssertFalse(facts.importOwed)
             try await service.syncAndScan()
             await assertHandsOut(next)
         }
