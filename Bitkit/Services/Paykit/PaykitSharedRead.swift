@@ -168,6 +168,8 @@ final class PaykitWalletReads: Sendable {
     private let payments = PaykitSharedRead<[PaymentEntry]>()
     private let activity = PaykitSharedRead<PayeeActivityList> { $0.isWhole }
     private let blocked = PaykitSharedRead<[Data]>()
+    /// Whom the user blocked as last read, which another app of theirs can change.
+    private let denied = OSAllocatedUnfairLock<Set<Data>?>(initialState: nil)
     private let expired = OSAllocatedUnfairLock(initialState: 0)
 
     /// How often something may have changed so far.
@@ -210,7 +212,11 @@ final class PaykitWalletReads: Sendable {
     }
 
     func blockedCounterparties(of wallet: PaykitIdentityWallet) async throws -> [Data] {
-        try await blocked.value(of: wallet as AnyObject) { try await wallet.blockedCounterparties() }
+        try await blocked.value(of: wallet as AnyObject) { [denied] in
+            let peers = try await wallet.blockedCounterparties()
+            denied.withLock { $0 = Set(peers) }
+            return peers
+        }
     }
 
     /// The wallet can list something else from now on. No screen reloads for that alone.
@@ -227,6 +233,17 @@ final class PaykitWalletReads: Sendable {
         blocked.expire()
         // Counted last, so a list asked for after it isn't one read before.
         expired.withLock { $0 += 1 }
+    }
+
+    /// After a read of the deny list for something else, as what is listed goes by whom the user blocked.
+    func denyListRead(_ peers: [Data]) {
+        let isChanged = denied.withLock { last in
+            defer { last = Set(peers) }
+            return last != nil && last != Set(peers)
+        }
+        if isChanged {
+            expireAllButPayments()
+        }
     }
 
     /// Runs a call that can change what the wallet lists, also when it fails.

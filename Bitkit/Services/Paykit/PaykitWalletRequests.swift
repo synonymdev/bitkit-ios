@@ -649,11 +649,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
-        try await shownRequests { _, _ in }.listed()
+        try await shownRequests(partRead: nil).listed()
     }
 
     func shownRequests(
-        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: (@MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void)?
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
         let wallet = try await openWallet()
         // Asked for together: the wallet takes one call after the other, and a read of the feed between two takes seconds.
@@ -668,7 +668,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The payments of the subscriptions don't need what failed.
             let subscriptions = try await recurring
             let periods = try await listed(shownPeriods(of: subscriptions, wallet), hiding: hiddenPeers)
-            await partRead(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.list.refusal))
+            await partRead?(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.list.refusal))
             throw error
         }
         let (requests, lacked, readAt) = lock.withLock {
@@ -695,7 +695,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         })
-        await partRead(.oneTime, PaykitShownList(
+        await partRead?(.oneTime, PaykitShownList(
             entries: addingPaidEndpoints(listed(oneTime, hiding: isHidden)), refusal: list.refusal, isWhole: list.isWhole
         ))
         let subscriptions = try await recurring

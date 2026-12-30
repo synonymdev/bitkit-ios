@@ -69,7 +69,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         // The Dispatch answers this one, and the request lists need nothing from it.
         await PaykitScreenReads.shared.areDone()
         let changes = await lists.contactChanges
-        let list = try await wallet.allowList()
+        let list = try await Self.allowList(of: wallet)
         // One from before a contact changed here, or of a wallet that closed meanwhile, doesn't tell who is a contact now.
         if let open = await self.wallet(), (open as AnyObject) === (wallet as AnyObject) {
             await lists.ifUnchanged(since: changes) { contactsRead(Set(Self.saved(in: list).map(\.pubky))) }
@@ -152,7 +152,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let wallet = try await openWallet(while: isStillCurrent)
         return try await turns.run {
             guard !isDeleted() else { return false }
-            let list = try await wallet.allowList()
+            let list = try await Self.allowList(of: wallet)
             guard !list.deny.contains(peer) else { return false }
             do {
                 try noteReturn(of: peer, in: list)
@@ -168,7 +168,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     }
 
     func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
-        let list = try await openWallet().allowList()
+        let list = try await Self.allowList(of: openWallet())
         return try (Set(Self.contacts(in: list).map(\.publicKey)), Set(list.deny.compactMap { try? Self.publicKey($0) }))
     }
 
@@ -178,7 +178,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
-            let list = try await wallet.allowList()
+            let list = try await Self.allowList(of: wallet)
             let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
             guard !list.deny.contains(peer), try !isSaved || evenIfSaved() else { return }
             if isSaved {
@@ -239,10 +239,16 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
+    private static func allowList(of wallet: PaykitContactsWallet) async throws -> AllowList {
+        let list = try await wallet.allowList()
+        PaykitWalletReads.shared.denyListRead(list.deny)
+        return list
+    }
+
     /// Of a read, an unknown outcome is a plain failure: the change wasn't begun, so it surely doesn't go through later.
     private static func listBeforeChange(_ wallet: PaykitContactsWallet) async throws -> AllowList {
         do {
-            return try await wallet.allowList()
+            return try await allowList(of: wallet)
         } catch let WalletError.OutcomeUnknown(failure) {
             throw WalletError.RetryLater(failure: failure)
         }

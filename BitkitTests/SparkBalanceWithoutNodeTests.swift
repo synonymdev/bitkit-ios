@@ -755,6 +755,23 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             await wallet.updateBalanceState()
             XCTAssertEqual(wallet.totalBalanceSats, 30000, "What the node reports after the next transfer counts")
         }
+
+        // The node was read again during the next transfer, but not since.
+        let earlier = SetUpNode(isRunning: true, savings: 30000)
+        earlier.holds = true
+        node.setNodeForTesting(earlier)
+        let refresh = Task { await node.refreshCache() }
+        await fulfillment(of: [earlier.isHeld], timeout: 5)
+        WalletViewModel.sparkMoveBegins()
+        nodeReports(savings: 20000)
+        WalletViewModel.sparkMoveEnds()
+        earlier.release.signal()
+        await refresh.value
+        node.setNodeForTesting(nil)
+
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 20000, "Savings goes by the later of the two")
+        XCTAssertEqual(wallet.totalBalanceSats, 30000, "The total waits for the next report")
     }
 
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.

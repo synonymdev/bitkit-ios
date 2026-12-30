@@ -63,14 +63,14 @@ final class PaymentRequestsModelTests: XCTestCase {
         var periodsFailure: Error?
 
         func shownRequests(
-            partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
+            partRead: (@MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void)?
         ) async throws -> PaykitShownList<PaykitIncomingRequest> {
             let requests = try await incomingRequests()
             if let oneTimeFailure {
-                await partRead(.periods, PaykitShownList(entries: requests.filter { $0.period != nil }, refusal: refusal))
+                await partRead?(.periods, PaykitShownList(entries: requests.filter { $0.period != nil }, refusal: refusal))
                 throw oneTimeFailure
             }
-            await partRead(
+            await partRead?(
                 .oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal, isWhole: isOneTimeWhole)
             )
             await beforePeriods?()
