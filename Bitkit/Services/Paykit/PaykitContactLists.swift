@@ -786,7 +786,8 @@ actor PaykitContactLists {
     private func keptContacts(of wallet: PaykitContactsWallet) async throws -> [String] {
         let version = PaykitWalletPause.shared.version
         do {
-            return try await wallet.allowList().peers.filter(\.kept).compactMap { try? Self.key(PaykitWalletContacts.publicKey($0.pubky)) }
+            return try await PaykitWalletContacts.allowList(of: wallet).peers.filter(\.kept)
+                .compactMap { try? Self.key(PaykitWalletContacts.publicKey($0.pubky)) }
         } catch {
             PaykitWalletPause.shared.isTold(by: error, at: version)
             Logger.warn("Contacts not read: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -982,7 +983,7 @@ actor PaykitContactLists {
             .intersection(contacts)
         guard !given.isSubset(of: contacts) || !waiting.isEmpty else { return contacts }
         let changes = contactChanges
-        let entries = try await PaykitWalletContacts.contacts(in: wallet.allowList())
+        let entries = try await PaykitWalletContacts.contacts(in: PaykitWalletContacts.allowList(of: wallet))
         try attempt.check()
         // Kept, so the next pass doesn't go by the older read and give an ended one a new list.
         contactsRead(entries, of: wallet, asOf: changes)
@@ -1558,7 +1559,7 @@ actor PaykitContactLists {
             return contacts.keys
         }
         let changes = contactChanges
-        let entries = try await PaykitWalletContacts.contacts(in: wallet.allowList())
+        let entries = try await PaykitWalletContacts.contacts(in: PaykitWalletContacts.allowList(of: wallet))
         contactsRead(entries, of: wallet, asOf: changes)
         return entries.map { Self.key($0.publicKey) }
     }

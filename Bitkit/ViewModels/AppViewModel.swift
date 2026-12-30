@@ -1601,7 +1601,7 @@ extension AppViewModel {
             handleScannedLightningInvoice(invoice, bolt11: uri)
         case let .lnurlPay(data: lnurlPayData):
             Logger.debug("LNURL: \(lnurlPayData)")
-            try handleLnurlPayInvoice(lnurlPayData)
+            handleLnurlPayInvoice(lnurlPayData)
         case let .lnurlWithdraw(data: lnurlWithdrawData):
             Logger.debug("LNURL: \(lnurlWithdrawData)")
             handleLnurlWithdraw(lnurlWithdrawData)
@@ -1742,10 +1742,13 @@ extension AppViewModel {
         scannedLightningInvoice = nil
     }
 
-    func handleLnurlPayInvoice(_ data: LnurlPayData) throws {
+    func handleLnurlPayInvoice(_ data: LnurlPayData) {
         let requestedAmount = contactPaymentContext?.requestedSats(.lnurl)
-        if let requestedAmount, lnurlRefusal(data, amountSats: requestedAmount) != nil {
-            throw PaykitAmountError.invalidAmount
+        if let requestedAmount, !validateLnurlAmount(data, amountSats: requestedAmount) {
+            didRejectScannedPayment = true
+            // The node wouldn't change that.
+            contactPaymentAwaitsNode = false
+            return
         }
 
         if contactPaymentAwaitsNode {

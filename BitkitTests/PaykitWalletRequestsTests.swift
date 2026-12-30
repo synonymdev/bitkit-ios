@@ -31,7 +31,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private struct SendFailed: Error {}
 
-    private actor FakeWallet: PaykitRequestsWallet, PaykitFakeRequestReading, PaykitContactsWallet, PaykitAutomaticPaymentsWallet {
+    private actor FakeWallet: PaykitRequestsWallet, PaykitFakeRequestReading, PaykitListsWallet, PaykitAutomaticPaymentsWallet {
         struct PayCall {
             let id: RequestId
             let options: PaymentOptions
@@ -795,6 +795,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         func withdrawListFrom(recipient _: Data) async throws {}
+
+        func publishListTo(recipient _: Data, endpoints _: [PrivateListEndpoint]) async throws {}
+
+        func queueLists(calls _: [ListCall]) async throws -> [ListAnswer] {
+            []
+        }
+
+        func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
+            []
+        }
+
+        func flush() async throws {}
     }
 
     private actor FakeEffects: PaykitOutcomeEffects {
@@ -3655,10 +3667,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await expires("resume that fails") { _ = try await host.resumePayments(wallet) }
         try await expires("block") { try await contacts.blockContact(publicKey: other.publicKey, evenIfSaved: { true }, isStillCurrent: { true }) }
         try await expires("unblock") { try await contacts.saveContact(publicKey: other.publicKey) }
-        for blocked in [[other.bytes], []] {
-            try await expires("\(blocked.count) blocked in another app") {
-                await wallet.changesUntold(requests: [oneTime(payee: requestId.payee)], blocked: Set(blocked))
-                _ = try await contacts.savedAndBlocked()
+        let looksUp: [(String, () async throws -> Void)] = [
+            ("Contacts", { _ = try await contacts.savedAndBlocked() }),
+            ("a look-up of a contact", { _ = try await PaykitContactLists().isContact(payer.publicKey, in: wallet) }),
+        ]
+        for (name, look) in looksUp {
+            for blocked in [[other.bytes], []] {
+                try await expires("\(blocked.count) blocked in another app, found by \(name)") {
+                    await wallet.changesUntold(requests: [oneTime(payee: requestId.payee)], blocked: Set(blocked))
+                    try await look()
+                }
             }
         }
         let kept = try await reads()

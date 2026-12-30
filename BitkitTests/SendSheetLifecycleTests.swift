@@ -547,41 +547,58 @@ final class SendSheetLifecycleTests: XCTestCase {
         let context = requestContext(
             price: Amount(asset: PaykitBitcoin.asset, value: "0.000005005"), on: [(PaykitBitcoin.lightningLnurl, "lnurl")]
         )
-        let limits: [(least: UInt64, most: UInt64, toast: String?)] = [
-            (1000, 500_499, "LnurlPayAmountTooHighToast"), (1000, 500_500, nil),
-            (500_501, 900_000, "LnurlPayAmountTooLowToast"), (500_500, 900_000, nil),
+        let tooHigh = t("wallet__lnurl_pay__error_max__description")
+        let tooLow = t("wallet__lnurl_pay__error_min__description", variables: ["amount": "502"])
+        let limits: [(least: UInt64, most: UInt64, toast: String?, text: String?)] = [
+            (1000, 500_499, "LnurlPayAmountTooHighToast", tooHigh), (1000, 500_500, nil, nil),
+            (501_001, 900_000, "LnurlPayAmountTooLowToast", tooLow), (500_500, 900_000, nil, nil),
+            // Its minimum reads as the 501 sats asked for.
+            (500_501, 900_000, "LnurlPayAmountTooLowToast", nil),
         ]
-        for (least, most, toast) in limits {
-            let name = "\(least) to \(most)"
-            let lnurl = LnurlPayData(
-                uri: "lnurl", callback: "https://example.com/callback", minSendable: least, maxSendable: most, metadataStr: "[]",
-                commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
-            )
+        for (least, most, toast, text) in limits {
             let node = NodeStub()
+            node.lnurlLimits = (least, most)
             node.isRunning = true
-            let (app, sheets, _, window, _) = makeHost(scanPaymentOperations: node.operations(decoding: .lnurlPay(data: lnurl), spark: spark))
+            let (app, sheets, _, window, _) = makeHost(scanPaymentOperations: node.operations(spark: spark))
             defer { close(sheets, window) }
-            XCTAssertTrue(app.claimContactPaymentContext(context), name)
-            var opens = true
-            do {
-                try await app.handleScannedData("lnurl", claimedContactPaymentContext: context)
-            } catch {
-                XCTAssertEqual(error as? PaykitAmountError, .invalidAmount, name)
-                opens = false
+            func assertSaid(_ when: String) {
+                let shown = ToastWindowManager.shared.currentToast
+                XCTAssertEqual(shown?.accessibilityIdentifier, toast, "\(least) to \(most), \(when)")
+                XCTAssertEqual(shown?.description, text, "\(least) to \(most), \(when)")
+                ToastWindowManager.shared.hideToast()
             }
-            XCTAssertEqual(opens, toast == nil, name)
+            let name = "\(least) to \(most)"
+            XCTAssertTrue(app.claimContactPaymentContext(context), name)
+            try await app.handleScannedData("lnurl", claimedContactPaymentContext: context)
+            assertSaid("opened")
+            XCTAssertEqual(app.didRejectScannedPayment, toast != nil, name)
+            XCTAssertEqual(app.lnurlPayData == nil, toast != nil, name)
 
             // Send checks what it pays once more.
             app.contactPaymentContext = context
-            app.lnurlPayData = lnurl
+            app.lnurlPayData = LnurlPayData(
+                uri: "lnurl", callback: "https://example.com/callback", minSendable: least, maxSendable: most, metadataStr: "[]",
+                commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
             app.selectedWalletToPayFrom = .lightning
             sheets.showSheet(.send, data: SendConfig(view: .lnurlPayConfirm))
             let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
             try await waitUntil { flow.hasValidatedAfterSync || sheets.activeSheetConfiguration == nil }
-            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, toast, name)
             XCTAssertEqual(sheets.activeSheetConfiguration?.id, toast == nil ? .send : nil, name)
             XCTAssertTrue(toast != nil || flow.hasValidatedAfterSync, name)
+            assertSaid("reviewed")
         }
+
+        // Its limits can have changed when it is read again with the node.
+        let node = NodeStub()
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(spark: spark))
+        defer { close(sheets, window) }
+        _ = try await openHeldPayment(context, route: .lnurlPayConfirm, app: app, sheets: sheets, wallet: wallet)
+        node.lnurlLimits = (1000, 500_499)
+        node.start(wallet)
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "LnurlPayAmountTooHighToast")
     }
 
     /// Savings hasn't synced yet and Spending is empty, so only the LNURL's checks could close the review now.
@@ -1169,6 +1186,25 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(waits(isNodeRunning: false, isPaykitPayment: true), "A Paykit payment Spark alone can't make")
     }
 
+    /// Every channel is disconnected, and Spark's balance is short of a Lightning fee.
+    func testARequestThatOnlyTakesAnAddressWaitsForTheNodeButForNoChannel() {
+        func waits(_ context: ContactPaymentContext?, isNodeRunning: Bool = true, paysBySwap: Bool = false) -> Bool {
+            SendSheet.waitsForNode(
+                isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: SendSheet.channelCanPay(context, paysBySwap: paysBySwap),
+                hasUsableChannels: false, sparkCanPay: false, isPaykitPayment: context != nil
+            )
+        }
+        let address = ("btc-regtest-p2wpkh", "bcrt1qrequest")
+        let addressOnly = requestContext(sats: 1500, on: [address])
+        XCTAssertFalse(waits(addressOnly))
+        XCTAssertTrue(waits(addressOnly, isNodeRunning: false))
+        XCTAssertTrue(waits(addressOnly, paysBySwap: true), "A swap is paid over a channel")
+        for lightning in [(PaykitBitcoin.lightningBolt11, "invoice"), (PaykitBitcoin.lightningLnurl, "lnurl")] {
+            XCTAssertTrue(waits(requestContext(sats: 1500, on: [address, lightning])), lightning.0)
+        }
+        XCTAssertTrue(waits(nil), "A scanned invoice")
+    }
+
     func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
         XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: false, isNodeRunning: false), true)
         XCTAssertEqual(
@@ -1724,6 +1760,8 @@ private final class NodeStub {
     private(set) var reads = 0
     var whileReading: (() -> Void)?
     var nextRead: XCTestExpectation?
+    /// What an LNURL takes, in millisats.
+    var lnurlLimits: (least: UInt64, most: UInt64) = (1000, 90_000_000)
 
     func start(_ wallet: WalletViewModel) {
         isRunning = true
@@ -1753,8 +1791,8 @@ private final class NodeStub {
                 }
                 return text.hasPrefix("lnurl")
                     ? .lnurlPay(data: LnurlPayData(
-                        uri: text, callback: "https://example.com/callback", minSendable: 1000, maxSendable: 90_000_000, metadataStr: "[]",
-                        commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+                        uri: text, callback: "https://example.com/callback", minSendable: lnurlLimits.least, maxSendable: lnurlLimits.most,
+                        metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
                     ))
                     : .onChain(invoice: OnChainInvoice(address: text, amountSatoshis: 0, label: nil, message: nil, params: nil))
             },

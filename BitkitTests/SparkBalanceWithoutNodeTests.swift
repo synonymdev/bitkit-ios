@@ -723,6 +723,37 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
+    func testAWithdrawalIsSentByTheWalletThatQuotedIt() async throws {
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        var senders: [String] = []
+        sdk.onSend = { senders.append("quoted") }
+        let next = BalanceSdk()
+        next.onSend = { senders.append("opened during the quote") }
+        sdk.onQuote = { [unowned self] in spark.sdk = next }
+
+        try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+
+        XCTAssertTrue(spark.sdk === next)
+        XCTAssertEqual(senders, ["quoted"])
+    }
+
+    func testAWithdrawalsQuoteIsKeptOnlyForTheWalletThatGaveIt() async throws {
+        sdk.balanceSats = 40000
+        sdk.quoteExpiresAt = .max
+        await spark.onSdkEvent(.synced)
+        for _ in 0 ..< 2 {
+            _ = try await spark.withdrawAllFeeSats(to: "bcrt1q-savings")
+        }
+        XCTAssertEqual(sdk.quotes, 1, "It still holds")
+
+        let next = BalanceSdk()
+        spark.sdk = next
+        _ = try await spark.withdrawAllFeeSats(to: "bcrt1q-savings")
+
+        XCTAssertEqual(next.quotes, 1)
+    }
+
     /// The reads of the node take turns, but each task that asked goes on by itself.
     func testAReportFromBeforeOrDuringATransferThatArrivesLastLeavesTheTotal() async throws {
         let wallet = try openWallet()
@@ -1093,6 +1124,10 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     var heldReads: Set<Int> = []
     var holdsClaim = false
     var holdsQuote = false
+    var quoteExpiresAt: UInt64 = 0
+    private(set) var quotes = 0
+    /// Runs while a withdrawal is quoted.
+    var onQuote: @MainActor () -> Void = {}
     /// Runs as a withdrawal is sent, which fails with what it throws.
     var onSend: @MainActor () async throws -> Void = {}
     private var _lastSyncedAt: UInt64 = 1
@@ -1194,6 +1229,8 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     }
 
     override func prepareSendPayment(request _: PrepareSendPaymentRequest) async throws -> PrepareSendPaymentResponse {
+        quotes += 1
+        await onQuote()
         if holdsQuote {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }
@@ -1203,7 +1240,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
         )
         return PrepareSendPaymentResponse(
             paymentMethod: .bitcoinAddress(address: savings, feeQuote: SendOnchainFeeQuote(
-                id: "quote", expiresAt: 0, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
+                id: "quote", expiresAt: quoteExpiresAt, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
             )),
             amount: 40000, tokenIdentifier: nil, conversionEstimate: nil, feePolicy: .feesIncluded
         )
