@@ -48,12 +48,12 @@ final class WalletSession: @unchecked Sendable {
         lock.withLock { running[token] = nil }
     }
 
-    fileprivate func end() {
-        let signals = lock.withLock {
+    /// Returns the signals for the running work, for the caller to send once it holds no lock.
+    fileprivate func end() -> [() -> Void] {
+        lock.withLock {
             ended = true
             return Array(running.values)
         }
-        signals.forEach { $0() }
     }
 }
 
@@ -123,14 +123,14 @@ final class WalletSessions: @unchecked Sendable {
 
     /// Ends the current session and signals its work to stop, without waiting for it.
     func end() {
-        let session = lock.withLock {
-            if !ended.contains(where: { $0 === self.session }) {
-                ended.append(self.session)
+        let (id, signals) = lock.withLock {
+            if !ended.contains(where: { $0 === session }) {
+                ended.append(session)
             }
-            return self.session
+            return (session.id, session.end())
         }
-        session.end()
-        Logger.info("Ended wallet session \(session.id)", context: "WalletSessions")
+        signals.forEach { $0() }
+        Logger.info("Ended wallet session \(id)", context: "WalletSessions")
     }
 
     /// Waits until no work of an ended session runs, then opens a session for the next wallet. A create or restore asked for

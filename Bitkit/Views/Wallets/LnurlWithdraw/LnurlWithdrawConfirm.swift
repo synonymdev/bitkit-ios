@@ -126,7 +126,10 @@ struct LnurlWithdrawConfirm: View {
 
             } catch {
                 await MainActor.run {
-                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                    if !WalletSession.isCallerEnded, !visit.isLeft, Self.isCurrentWithdrawal(
+                        startGeneration: startGeneration,
+                        generation: app.sendStateGeneration
+                    ) {
                         onFailure(submittedAmountSats)
                     }
                     isLoading = false

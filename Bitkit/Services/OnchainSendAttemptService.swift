@@ -861,6 +861,8 @@ actor OnchainSendAttemptService {
                 throw OnchainSendAttemptError.unresolved
             }
             let preDispatchError = error
+            // The wipe removes the receipt with the rest of the wallet, and refuses this write.
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(preDispatchError) }
             do { try clearBeforeDispatch(attemptId: attemptId) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw OnchainSendAttemptError.preDispatch(preDispatchError)
@@ -873,6 +875,7 @@ actor OnchainSendAttemptService {
         // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
         do { result = try await normalized(PreparedOnchainSendNotSubmitted.onWipe { try await prepared.broadcast() }, candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(failure.underlying) }
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
                 if requestId != nil {
@@ -991,6 +994,7 @@ actor OnchainSendAttemptService {
         } catch {
             // The native dispatch closure has not been entered. Remove only the new
             // candidate from this retry; earlier submitted candidates remain guarded.
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(error) }
             do { try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw error
@@ -1003,6 +1007,7 @@ actor OnchainSendAttemptService {
                 candidate: prepared.txid
             )
         } catch let failure as PreparedOnchainSendNotSubmitted {
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(failure.underlying) }
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
             } catch {
