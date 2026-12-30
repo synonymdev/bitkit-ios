@@ -9025,6 +9025,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return order
     }
 
+    private func usdtOrder(hash: UInt8, holding transfer: PaykitUsdtReceived?) -> PaykitSentRequest {
+        var order = usdtOrder(hash: hash)
+        order.usdtReceived = transfer
+        return order
+    }
+
     private func transfer(units: UInt64) -> PaykitUsdtReceived {
         PaykitUsdtReceived(transfer: "0xab:7", units: units, receivedAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
     }
@@ -9374,20 +9380,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.usdtReceived), [credited])
     }
 
-    func testARestoredUsdtTransferReachesTheRequestOnlyIfItsReceiptNamesIt() throws {
+    func testARestoreGivesATransferToTheOnlyRequestWhoseReceiptNamesIt() throws {
         let credited = transfer(units: 5_000_000)
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
         var here = usdtOrder()
         (here.status, here.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]))
-        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
-
-        for (backedUpTransfer, kept) in [(credited, credited), (other, nil)] {
+        var named = usdtOrder(hash: 6, holding: credited)
+        (named.status, named.receipt) = (.paid, PaykitSentReceipt(msgId: "another", state: .sent, payments: [credited.transfer]))
+        // What another request holds here, what the backup brings for this one, and what both are left with.
+        for (holds, brings, kept) in [
+            (usdtOrder(hash: 7, holding: credited), credited, [nil, credited]),
+            (usdtOrder(hash: 7, holding: credited), nil, [nil, credited]),
+            (usdtOrder(hash: 7, holding: other), other, [other, nil]),
+            (usdtOrder(hash: 7), other, [nil, nil]),
+            (usdtOrder(hash: 7), credited, [nil, credited]),
+            // Two receipts name it, so it stays where it is.
+            (named, credited, [credited, nil]),
+        ] {
             var backedUp = here
-            (backedUp.receipt, backedUp.usdtReceived) = (nil, backedUpTransfer)
-            orders = PaykitMemorySentRequests([here])
+            (backedUp.receipt, backedUp.usdtReceived) = (nil, brings)
+            let restored = try XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))
+            orders = PaykitMemorySentRequests([holds, here])
+            let host = host()
 
-            try host().restore([XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))])
+            for _ in 0 ..< 2 {
+                try host.restore([restored])
 
-            XCTAssertEqual(orders.saved.map(\.usdtReceived), [kept])
+                XCTAssertEqual(orders.saved.map(\.usdtReceived), kept)
+            }
         }
     }
 

@@ -808,7 +808,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         let records = PaykitBackedUpRecords(
             saved: store, usdtContacts: PaykitUsdtContacts(defaults: defaults), receipts: PaykitRestoredReceipts(defaults: defaults),
-            identity: { nil }, restoreRequests: { _ in }
+            identity: { nil }, restoreRequests: { _, _ in }
         )
         let kept = try walletBackup.get()
         let backedUpWallet = try JSONEncoder().encode(WalletBackupV1(

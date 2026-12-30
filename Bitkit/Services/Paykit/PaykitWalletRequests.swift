@@ -2694,19 +2694,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Adds a wallet backup's requests that are missing here, and to the others what only the backup knows. The feed finds their
     /// records by request hash. One that is here already can have another ID there, as Paykit's record lists it anew on each phone
-    /// without its order.
-    func restore(_ backedUp: [PaykitSentRequest]) throws {
+    /// without its order. `transfers` is every USDT transfer the backup has, also one that its own request is left without.
+    func restore(_ backedUp: [PaykitSentRequest], transfers: [PaykitUsdtReceived] = []) throws {
         guard !backedUp.isEmpty else { return }
         var isChanged = false
         try mutateOrders { orders in
             let saved = orders
+            let known = transfers + (orders + backedUp).compactMap(\.usdtReceived)
             for var copy in backedUp {
                 let index = Self.index(of: copy, in: orders)
                 for other in orders.indices {
                     guard other != index, let transfer = copy.usdtReceived?.transfer, orders[other].usdtReceived?.transfer == transfer
                     else { continue }
-                    // One transfer shows with one order only: the one it was credited to, which the receipt that names it says.
-                    if !orders[other].receiptNames(transfer), copy.receiptNames(transfer) || copy.receipt != nil && orders[other].receipt == nil {
+                    // One transfer shows with one order only: the one it was credited to.
+                    if copy.receipt != nil, orders[other].receipt == nil {
                         orders[other].usdtReceived = nil
                     } else {
                         copy.usdtReceived = nil
@@ -2718,12 +2719,32 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders.append(copy)
                 }
             }
+            Self.settleTransfers(&orders, known)
             isChanged = orders != saved
         }
         if isChanged {
             // As for one listed from its record: its payment can have arrived long ago.
             lock.withLock { isReceivedCheckOwed = true }
             notifyChanged()
+        }
+    }
+
+    /// A transfer that one receipt names belongs to that receipt's request, and every other request whose receipt doesn't name it
+    /// gives it up. One that two receipts name stays where it is. `known` has the transfers as they were before the merge.
+    private static func settleTransfers(_ orders: inout [PaykitSentRequest], _ known: [PaykitUsdtReceived]) {
+        let transfers = Dictionary(known.map { ($0.transfer, $0) }) { $1 }
+        let namings = orders.reduce(into: [String: Int]()) { namings, order in
+            for payment in Set(order.receipt?.payments ?? []) {
+                namings[payment, default: 0] += 1
+            }
+        }
+        for index in orders.indices {
+            let payments = orders[index].receipt?.payments ?? []
+            if let named = payments.first(where: { namings[$0] == 1 && transfers[$0] != nil }) {
+                orders[index].usdtReceived = transfers[named]
+            } else if let held = orders[index].usdtReceived?.transfer, !payments.contains(held), namings[held] == 1 {
+                orders[index].usdtReceived = nil
+            }
         }
     }
 

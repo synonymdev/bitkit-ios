@@ -64,6 +64,10 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         }
     }
 
+    var transfer: PaykitUsdtReceived? {
+        usdtReceived.map { PaykitUsdtReceived(transfer: $0.transfer, units: $0.units, receivedAtMs: $0.receivedAt) }
+    }
+
     /// Nil for a request priced in something this version can't show. Where the backups of two phones were merged, the receipt can
     /// come from another one than the status and the USDT transfer. It says that the request is paid, and by which payment.
     func order(id: UUID) -> PaykitSentRequest? {
@@ -100,7 +104,9 @@ struct PaykitBackedUpRecords {
     var usdtContacts: PaykitUsdtContacts = .live
     var receipts = PaykitRestoredReceipts()
     var identity: () throws -> Data? = PaykitBackedUpRecords.enrolledIdentity
-    var restoreRequests: ([PaykitSentRequest]) throws -> Void = { try PaykitWalletRequests.shared.restore($0) }
+    var restoreRequests: ([PaykitSentRequest], [PaykitUsdtReceived]) throws -> Void = {
+        try PaykitWalletRequests.shared.restore($0, transfers: $1)
+    }
 
     /// Whose requests and USDT contacts this device writes: they belong to the identity enrolled here, not to the one signed in.
     static func enrolledIdentity() throws -> Data? {
@@ -131,7 +137,13 @@ struct PaykitBackedUpRecords {
     func restore() throws {
         try restorePayments()
         guard let identity = try enrolled() else { return }
-        try restoreRequests(saved.current().sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
+        let backedUp = try saved.current().sentRequests(of: identity).compactMap { id, request in
+            Self.decoded(request).map { (id: id, request: $0) }
+        }
+        try restoreRequests(
+            backedUp.compactMap { backedUp in UUID(uuidString: backedUp.id).flatMap { backedUp.request.order(id: $0) } },
+            backedUp.compactMap(\.request.transfer)
+        )
     }
 
     /// The part of `restore` that needs no open Paykit wallet: whom USDT transfers went to and whose receipt was sent.
@@ -182,11 +194,9 @@ struct PaykitBackedUpRecords {
         orders.reduce(into: [:]) { $0[$1.id.uuidString.lowercased()] = PaykitBackedUpRequest($1) }
     }
 
-    private static func order(id: String, request: JSONValue) -> PaykitSentRequest? {
+    private static func decoded(_ request: JSONValue) -> PaykitBackedUpRequest? {
         do {
-            return try UUID(uuidString: id).flatMap {
-                try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(request)).order(id: $0)
-            }
+            return try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(request))
         } catch {
             Logger.warn("A backed up Paykit request can't be read: \(PaykitWalletService.describe(error))", context: context)
             return nil

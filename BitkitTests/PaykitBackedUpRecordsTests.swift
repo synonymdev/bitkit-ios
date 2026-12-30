@@ -40,7 +40,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         PaykitBackedUpRecords(
             saved: saved, usdtContacts: PaykitUsdtContacts(defaults: defaults, identity: { self.enrolled }),
             receipts: PaykitRestoredReceipts(defaults: defaults, orders: orders), identity: { self.enrolled },
-            restoreRequests: { try self.requests.restore($0) }
+            restoreRequests: { try self.requests.restore($0, transfers: $1) }
         )
     }
 
@@ -543,10 +543,6 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         var credited = other
         credited.usdtReceived = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 2)
         credited.receipt?.payments = ["0xab:7"]
-
-        var here = other
-        here.fill(from: credited)
-        XCTAssertEqual(here.usdtReceived, credited.usdtReceived)
 
         // A backup can hold the receipt's payments beside the other transfer.
         var mixed = credited
