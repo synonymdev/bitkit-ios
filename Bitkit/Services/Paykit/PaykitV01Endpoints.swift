@@ -34,22 +34,28 @@ enum PaykitV01Endpoints {
     /// next launch or sign-in tries again.
     static func removeOnce(
         identity: String,
+        isPaykitAvailable: Bool = PaykitFeatureFlags.isUIAvailable,
         defaults: UserDefaults = .standard,
         remove: @Sendable (String) async throws -> Void = { try await PaykitV01Endpoints.remove(identity: $0, isCurrent: { true }) }
     ) async {
-        guard let identity = claimOwedRemoval(identity: identity, defaults: defaults) else { return }
+        guard let identity = claimOwedRemoval(identity: identity, isPaykitAvailable: isPaykitAvailable, defaults: defaults) else { return }
         await removeClaimed(identity: identity, defaults: defaults, remove: remove)
     }
 
     /// Names `identity` as the one the update's removal is for, when no restore named one yet; returns it while a removal is
     /// owed for it, else nil. Synchronous, so the restore names it before any session change can drop the owed removal.
-    static func claimOwedRemoval(identity: String, defaults: UserDefaults = .standard) -> String? {
+    /// Where no Paykit wallet can open nothing would take the endpoints' place: they stay, and their removal stays owed.
+    static func claimOwedRemoval(
+        identity: String,
+        isPaykitAvailable: Bool = PaykitFeatureFlags.isUIAvailable,
+        defaults: UserDefaults = .standard
+    ) -> String? {
         guard let identity = PubkyPublicKeyFormat.normalized(identity) else { return nil }
         if defaults.bool(forKey: owedKey) {
             oweRemoval(for: identity, defaults: defaults)
             defaults.removeObject(forKey: owedKey)
         }
-        return owedIdentities(defaults).contains(identity) ? identity : nil
+        return isPaykitAvailable && owedIdentities(defaults).contains(identity) ? identity : nil
     }
 
     private static func owedIdentities(_ defaults: UserDefaults) -> [String] {

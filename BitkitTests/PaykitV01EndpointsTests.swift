@@ -125,6 +125,27 @@ final class PaykitV01EndpointsTests: XCTestCase {
         XCTAssertEqual(afterChange, [identity], "A session change before any restore named an identity drops the removal")
     }
 
+    func testTheEndpointsStayUntilAPaykitWalletCanOpenAndThenGoOnce() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        let homeserver = Homeserver()
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+
+        let launches: [(dispatchOrigin: String?, removals: [String])] = [
+            (nil, []), (nil, []), ("https://dispatch.test", [identity]), ("https://dispatch.test", [identity]),
+        ]
+        for (index, launch) in launches.enumerated() {
+            await PaykitV01Endpoints.removeOnce(
+                identity: identity, isPaykitAvailable: PaykitFeatureFlags.isUIAvailable(dispatchOrigin: launch.dispatchOrigin), defaults: defaults
+            ) { await homeserver.delete($0) }
+            // A sign-in between two launches.
+            PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
+
+            let removals = await homeserver.deleted
+            XCTAssertEqual(removals, launch.removals, "Launch \(index)")
+        }
+    }
+
     func testARestoreNamesTheOwedIdentityAtOnceAndARemovalBeforeASignOutSettlesIt() throws {
         let defaults = try makeIsolatedDefaults()
         let identity = "pubky" + String(repeating: "y", count: 52)
