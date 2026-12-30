@@ -103,9 +103,8 @@ struct SendFeeCustom: View {
             return
         }
 
-        // Get the destination address and amount from the send flow
-        let address = app.scannedOnchainInvoice!.address
-        let amountSats = wallet.sendAmountSats!
+        // The sheet can close, taking the payment with it, while this page is still loading
+        guard let address = app.scannedOnchainInvoice?.address, let amountSats = wallet.sendAmountSats else { return }
 
         do {
             let fee = if let walletId = hwSend.walletId {
