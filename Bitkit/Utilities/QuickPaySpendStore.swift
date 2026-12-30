@@ -312,6 +312,17 @@ final class QuickPaySpendStore: @unchecked Sendable {
         lockedWriteLedger(ledger)
     }
 
+    /// Counts a released reservation again, on the day it was made, as its payment went through after all. Not where the
+    /// invoice was reserved anew since, which counts it already.
+    func countAgain(_ record: QuickPayLedgerRecord) {
+        lock.lock()
+        defer { lock.unlock() }
+        var ledger = lockedLedger()
+        guard record.dayKey == ledger.dayKey, lockedRecordIndex(in: ledger, matching: record.invoicePaymentHash) == nil else { return }
+        ledger.spentCents += record.amountCents
+        lockedWriteLedger(ledger)
+    }
+
     func dropBound(paymentHash: String) {
         lock.lock()
         defer { lock.unlock() }

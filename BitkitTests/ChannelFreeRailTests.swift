@@ -816,6 +816,24 @@ extension ChannelFreeRailTests {
         rail.errorAfterSubmission = SdkError.NetworkError("connection reset")
     }
 
+    /// The success ends the hold the thrown send left, and Spark's list can still show only an earlier attempt.
+    func testAThrownSendReportedPaidSinceIsStillUnsettled() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        try failAfterSubmission()
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected the send to throw")
+        } catch {}
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 2000))
+        XCTAssertNil(service.railSendHolds[hash])
+
+        let unsettled = await service.unsettledRailSend(bolt11: Self.invoice)
+
+        XCTAssertEqual(unsettled.map { String($0) }, hash)
+    }
+
     func testAPaymentSparkMayStillMakeShowsAsPending() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         try failAfterSubmission()
