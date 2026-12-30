@@ -529,6 +529,37 @@ final class UsdtWalletManagerTests: XCTestCase {
         try await assertLooksUpOpenAttempts { await manager.refresh() }
     }
 
+    func testAPaymentFoundConfirmedHasTheBalanceReadOnce() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false)]
+        wallet.balances = [5]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+
+        await manager.waitForTransfer("sent")
+        await eventually("the balance is read without a refresh") { manager.balance == 5 }
+
+        await manager.waitForTransfer("sent")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.balanceReads, 1, "Once for each payment")
+    }
+
+    func testARefreshThatFindsAPaymentConfirmedReadsTheBalanceAgain() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.refreshedTransfers = [transfer("sent", incoming: false)]
+        // The refresh reads the balance before it asks how the payment ended.
+        wallet.balances = [10, 7]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+
+        await manager.refresh()
+
+        await eventually("the balance after the payment shows") { manager.balance == 7 }
+    }
+
     /// A sync keeps the core busy, and only what the core answers gives a payment just made its end and its proof.
     func testTheHistoryIsNotSyncedRightAfterASend() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
@@ -1032,6 +1063,9 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     /// What a send stores, also when it fails after that.
     var sent: UsdtTransfer?
     var sendFails = false
+    /// What each read of the balance answers, the last one from then on.
+    var balances: [UInt64] = [0]
+    var balanceReads = 0
 
     override func sendWithDeadline(quoteId _: String, mnemonic _: String, passphrase _: String?,
                                    submissionDeadline _: String?) async throws -> UsdtTransfer
@@ -1049,7 +1083,12 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func balance() async throws -> UInt64 {
-        0
+        defer { balanceReads += 1 }
+        return balances[min(balanceReads, balances.count - 1)]
+    }
+
+    override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
+        (refreshedTransfers ?? transfers).first { $0.id == id }
     }
 
     override func refreshTransfers() async throws -> [UsdtTransfer] {
