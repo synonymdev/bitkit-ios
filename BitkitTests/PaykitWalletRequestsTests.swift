@@ -12785,6 +12785,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(decodes.withLock { $0 }, 5, "Nothing is kept once a store was removed")
     }
 
+    func testALoadThatAStoreRemovalOvertakesKeepsNothing() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decodes = OSAllocatedUnfairLock(initialState: 0)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            let count = decodes.withLock { count in
+                count += 1
+                return count
+            }
+            if count == 1 {
+                PaykitSentRequestFile.removeKept()
+            }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 2)
+    }
+
     /// Only its file number tells such a replacement apart.
     func testAReplacementOfTheSameSizeAndTimeIsReadAgain() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
