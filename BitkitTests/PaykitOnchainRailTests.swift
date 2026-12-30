@@ -748,8 +748,13 @@ final class PaykitOnchainRailTests: XCTestCase {
         var hurried = retry
         hurried.lastReadLimit = .milliseconds(50)
         let lastCheck = try await hurried.submissionCheck(attempt)
-        payment.onRead = { try await Task.sleep(for: .seconds(2)) }
+        let isRead = OSAllocatedUnfairLock(initialState: false)
+        payment.onRead = {
+            try await Task.sleep(for: .seconds(2))
+            isRead.withLock { $0 = true }
+        }
         XCTAssertThrowsError(try lastCheck(), "The node's queue isn't held up for longer")
+        XCTAssertFalse(isRead.withLock { $0 }, "It was refused before the read ended")
     }
 
     // MARK: Spending
@@ -1210,7 +1215,8 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     /// Nil once the user signed out.
     var identity: Data? = Data([1])
     var readError: Error?
-    var onRead: (() async throws -> Void)?
+    /// Not on the main thread, which a check can hold up here.
+    var onRead: (@Sendable () async throws -> Void)?
     /// The one its wallet opened in.
     var attempt = PaykitOpenAttempt()
     lazy var reviewed = PaykitReviewedRequest(expiresAtMs: nil)
