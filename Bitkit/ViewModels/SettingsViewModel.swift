@@ -484,42 +484,45 @@ class SettingsViewModel: NSObject, ObservableObject {
         let isSameWallet = addressTypeWork.sameWallet()
         guard isSameWallet() else { return .stopped }
 
-        isChangingAddressType = true
-        lastAddressTypeError = nil
-        defer { endAddressTypeChange(isSameWallet) }
-        guard !refusesAddressTypeChange() else { return .failed }
+        do {
+            // No other change begins until this one is made. The sync after it has no time limit
+            isChangingAddressType = true
+            lastAddressTypeError = nil
+            defer { endAddressTypeChange(isSameWallet) }
+            guard !refusesAddressTypeChange() else { return .failed }
 
-        if enabled {
-            guard !addressTypesToMonitor.contains(addressType) else { return .done }
-            do {
-                try await startMonitoring(addressType, isSameWallet)
-            } catch {
-                Logger.error("Failed to add address type to monitor: \(error)")
-                guard isSameWallet() else { return .stopped }
-                lastAddressTypeError = error
-                return .failed
-            }
-        } else {
-            guard addressType != selectedAddressType else { return .failed }
-            do {
-                // Money may still be found at any type until then
-                guard try await addressTypeWork.isHistoryComplete() else { throw OnchainWalletScanOwed(refusesSends: false) }
-                let balance = try await getBalanceForAddressType(addressType)
-                guard isSameWallet() else { return .stopped }
-                guard balance == 0 else {
-                    // A second tap that was refused meanwhile left its own
-                    lastAddressTypeError = nil
+            if enabled {
+                guard !addressTypesToMonitor.contains(addressType) else { return .done }
+                do {
+                    try await startMonitoring(addressType, isSameWallet)
+                } catch {
+                    Logger.error("Failed to add address type to monitor: \(error)")
+                    guard isSameWallet() else { return .stopped }
+                    lastAddressTypeError = error
                     return .failed
                 }
-                guard try await stopMonitoring(addressType, isSameWallet) else {
-                    lastAddressTypeError = nil
+            } else {
+                guard addressType != selectedAddressType else { return .failed }
+                do {
+                    // Money may still be found at any type until then
+                    guard try await addressTypeWork.isHistoryComplete() else { throw OnchainWalletScanOwed(refusesSends: false) }
+                    let balance = try await getBalanceForAddressType(addressType)
+                    guard isSameWallet() else { return .stopped }
+                    guard balance == 0 else {
+                        // A second tap that was refused meanwhile left its own
+                        lastAddressTypeError = nil
+                        return .failed
+                    }
+                    guard try await stopMonitoring(addressType, isSameWallet) else {
+                        lastAddressTypeError = nil
+                        return .failed
+                    }
+                } catch {
+                    Logger.error("Failed to stop monitoring \(addressType): \(error)")
+                    guard isSameWallet() else { return .stopped }
+                    lastAddressTypeError = error
                     return .failed
                 }
-            } catch {
-                Logger.error("Failed to stop monitoring \(addressType): \(error)")
-                guard isSameWallet() else { return .stopped }
-                lastAddressTypeError = error
-                return .failed
             }
         }
 

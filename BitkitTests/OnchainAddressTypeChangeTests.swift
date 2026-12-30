@@ -151,6 +151,27 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(saved, "nativeSegwit+legacy")
     }
 
+    /// The server can take as long as it wants to answer, and the change is made by then.
+    func testTheNextTypeCanBeSwitchedWhileTheSyncOfAChangeHangs() async {
+        for enabled in [true, false] {
+            settings.addressTypesToMonitor = enabled ? [.nativeSegwit] : [.nativeSegwit, .taproot]
+            var syncs = 0
+            var next: AddressTypeChange?
+            wallet.onSync = { [weak self] in
+                syncs += 1
+                guard syncs == 1, let settings = self?.settings else { return }
+                XCTAssertFalse(settings.isChangingAddressType)
+                next = await settings.setMonitoring(.legacy, enabled: true)
+            }
+            let change = await settings.setMonitoring(.taproot, enabled: enabled)
+            XCTAssertEqual(change, .done)
+            XCTAssertEqual(next, .done)
+            XCTAssertEqual(syncs, 2)
+            XCTAssertEqual(saved, enabled ? "nativeSegwit+taproot+legacy" : "nativeSegwit+legacy")
+            XCTAssertFalse(settings.isChangingAddressType)
+        }
+    }
+
     func testTheCleanupOfARestoreKeepsATypeTheSettingGotBack() async {
         for isSelected in [false, true] {
             settings.selectedAddressType = .nativeSegwit
