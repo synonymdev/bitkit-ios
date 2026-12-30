@@ -555,6 +555,11 @@ final class PaykitContactListsTests: XCTestCase {
         isSent = await lists.takeBackForDeletion(wallet, within: .seconds(5))
         XCTAssertFalse(isSent, "Whom the wallet keeps isn't known")
         await lists.passEnded()
+
+        // The same read gets this answer every time, so the deletion goes by what is kept here.
+        await wallet.failNextReads([WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_answer_too_large"))])
+        isSent = await makeLists().takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertTrue(isSent)
     }
 
     func testADeletionFailsWhereTheFileCantBeReadOrWritten() async throws {

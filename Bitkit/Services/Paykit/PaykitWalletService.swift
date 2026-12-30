@@ -922,6 +922,7 @@ final class PaykitWalletService: Sendable {
         hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
         isAccountLost: () -> Bool = { PaykitAccountLoss.shared.state != .none }
     ) async throws {
+        await lists.forgetSendTime()
         guard !isAccountLost() else {
             // Nothing of an earlier deletion that was cancelled is left to this one's sign-out.
             await lists.forgetDeletion()
@@ -953,6 +954,7 @@ final class PaykitWalletService: Sendable {
     static func giveListsAgainAfterFailedDeletion(
         lists: PaykitContactLists = .shared, wallet: () async -> PaykitListsWallet? = { await shared.nativeWallet }
     ) async {
+        await lists.forgetSendTime()
         guard let wallet = await wallet() else { return }
         await lists.giveListsAgain(wallet)
     }

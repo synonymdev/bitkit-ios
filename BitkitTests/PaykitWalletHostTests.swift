@@ -6546,31 +6546,45 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     func testTheSignOutThatEndsADeletionWaitsOnlyForWhatItLeftOfTheTimeToSend() async throws {
         try isolatePaykitStorage()
-        // How long the deletion's send takes to answer, if it does, then the sign-out: its own, or the next one where the deletion was
-        // cancelled before that.
-        let cases: [(answersAfter: Duration?, isItsOwn: Bool, isLostNext: Bool, least: Duration, most: Duration)] = [
-            (nil, true, false, .zero, .seconds(1)),
-            (.seconds(1), true, false, .milliseconds(1500), .milliseconds(2800)),
-            (nil, false, false, .seconds(3), .seconds(5)),
+        // How long the deletion's send takes to answer, if it does, what comes after it, then the sign-out: its own, or the next one where
+        // the deletion was cancelled before that.
+        enum Next { case signOut, lost, failed, withoutWallet }
+        let cases: [(answersAfter: Duration?, isItsOwn: Bool, next: Next, least: Duration, most: Duration)] = [
+            (nil, true, .signOut, .zero, .seconds(1)),
+            (.seconds(1), true, .signOut, .milliseconds(1500), .milliseconds(2800)),
+            (nil, false, .signOut, .seconds(3), .seconds(5)),
             // A second deletion takes nothing back, the account being lost.
-            (nil, true, true, .seconds(3), .seconds(5)),
+            (nil, true, .lost, .seconds(3), .seconds(5)),
+            // The deletion fails after its send, with the wallet closed by then.
+            (nil, true, .failed, .seconds(3), .seconds(5)),
+            // A second deletion finds no wallet to take anything back from.
+            (nil, true, .withoutWallet, .seconds(3), .seconds(5)),
         ]
-        for (answersAfter, isItsOwn, isLostNext, least, most) in cases {
+        for (answersAfter, isItsOwn, next, least, most) in cases {
             let wallet = ResetWallet(flushTime: answersAfter ?? .zero, holdsFlushesFrom: answersAfter == nil ? 1 : 2)
             let lists = PaykitContactLists()
             try keepListsToWithdraw(2)
             let isDone = await lists.takeBackForDeletion(wallet, within: .seconds(30), sendingFor: PaykitWalletService.deletionListSendLimit)
             XCTAssertTrue(isDone)
-            if isLostNext {
+            switch next {
+            case .signOut:
+                break
+            case .lost:
                 try await PaykitWalletService.takeBackListsBeforeProfileDeletion(lists: lists, isAccountLost: { true })
+            case .failed:
+                await PaykitWalletService.giveListsAgainAfterFailedDeletion(lists: lists, wallet: { nil })
+            case .withoutWallet:
+                try await PaykitWalletService.takeBackListsBeforeProfileDeletion(
+                    lists: lists, wallet: { nil }, hasWallet: { false }, isAccountLost: { false }
+                )
             }
             let start = ContinuousClock.now
 
             await PaykitWalletService.takeBackAtSignOut(from: wallet, lists: lists, endsDeletion: isItsOwn) { try? await $0.unregisterPush() }
 
             let waited = start.duration(to: .now)
-            XCTAssertGreaterThanOrEqual(waited, least, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn)")
-            XCTAssertLessThan(waited, most, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn)")
+            XCTAssertGreaterThanOrEqual(waited, least, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn), \(next)")
+            XCTAssertLessThan(waited, most, "Answers after \(String(describing: answersAfter)), its own: \(isItsOwn), \(next)")
             try await waitUntil { wallet.calls.count(where: { $0 == "flush" }) == 2 }
             wallet.release()
         }
@@ -9038,6 +9052,10 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
 
     override func appId() async throws -> Data {
         throw WalletError.Closed
+    }
+
+    override func allowList() async throws -> AllowList {
+        AllowList(peers: [], deny: [], flagged: [], inviteCodes: [])
     }
 
     /// The calls without an answer fail.

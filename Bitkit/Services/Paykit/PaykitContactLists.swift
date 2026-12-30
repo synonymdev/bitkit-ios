@@ -478,17 +478,17 @@ actor PaykitContactLists {
 
     /// Nothing is given out until a wallet read its feed again. The contacts keep their lists.
     func walletClosed() {
-        noteClosing()
+        forgetDeletion()
         stopLists()
+    }
+
+    /// A deletion that begins or fails leaves no sign-out the time of an earlier one.
+    func forgetSendTime() {
+        deletionSendLeft = nil
     }
 
     /// The wallet closes, or signs out or is wiped: a deletion that fails from here on gives no list again.
     func forgetDeletion() {
-        deletionSendLeft = nil
-        noteClosing()
-    }
-
-    private func noteClosing() {
         deletedWallet = nil
         closings += 1
     }
@@ -599,6 +599,7 @@ actor PaykitContactLists {
 
     /// After a deletion that didn't happen.
     func giveListsAgain(_ wallet: PaykitListsWallet) {
+        forgetSendTime()
         guard wallet as AnyObject === deletedWallet else { return }
         deletedWallet = nil
         // Another phone goes on with the wallet meanwhile.
@@ -727,7 +728,8 @@ actor PaykitContactLists {
         return isHeldUp ? .notAllQueued : .allQueued
     }
 
-    /// Fails only for a reason that can pass. Another answer stays, and the lists kept here are all there is to go by.
+    /// Fails only for a reason that can pass. Another answer stays, also that the contacts are too many to be read at once,
+    /// and the lists kept here are all there is to go by.
     private func keptContacts(of wallet: PaykitContactsWallet) async throws -> [String] {
         let version = PaykitWalletPause.shared.version
         do {
@@ -735,7 +737,7 @@ actor PaykitContactLists {
         } catch {
             PaykitWalletPause.shared.isTold(by: error, at: version)
             Logger.warn("Contacts not read: \(PaykitWalletService.describe(error))", context: Self.context)
-            guard !PaykitWalletService.canPass(error) else { throw error }
+            guard !PaykitWalletService.canPass(error) || Self.refusalCode(error) == "transport_answer_too_large" else { throw error }
             return []
         }
     }
