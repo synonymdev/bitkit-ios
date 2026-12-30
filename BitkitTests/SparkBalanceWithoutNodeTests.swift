@@ -736,6 +736,11 @@ private final class SetUpNode: Node, @unchecked Sendable {
         fatalError("init(unsafeFromRawPointer:) has not been implemented")
     }
 
+    /// A wallet model told that Spark became ready can sync its state while the node is set.
+    override func nodeId() -> String {
+        "02"
+    }
+
     override func status() -> NodeStatus {
         NodeStatus(
             isRunning: running, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
@@ -750,6 +755,11 @@ private final class SetUpNode: Node, @unchecked Sendable {
             totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
             totalLightningBalanceSats: 0, lightningBalances: [], pendingBalancesFromChannelClosures: []
         )
+    }
+
+    /// The wallet model's own refresh can read what channels can be funded with while the node is set.
+    override func getBalanceForAddressType(addressType _: LDKNode.AddressType) throws -> AddressTypeBalance {
+        AddressTypeBalance(totalSats: 0, spendableSats: 0)
     }
 
     override func listPeers() -> [PeerDetails] {

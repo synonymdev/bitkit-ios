@@ -435,7 +435,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
         effects.noteToldPaid = { _ in
             saving.fulfill()
-            release.wait()
+            // Bounded, so the test can't hang a run.
+            if release.wait(timeout: .now() + 10) == .timedOut {
+                XCTFail("The test never ended the save")
+            }
         }
         // What else a close waits for has ended before the one under test begins.
         await PaykitWalletService.drain(toldPayments: PaykitToldPayments())
