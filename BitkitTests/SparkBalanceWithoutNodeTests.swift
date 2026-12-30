@@ -662,6 +662,20 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await wallet.updateBalanceState()
         XCTAssertEqual(wallet.totalBalanceSats, 49500)
         XCTAssertEqual(wallet.balanceInTransferToSpending, 8000)
+
+        // Another funding goes out, off the main actor, once the update found its report current: it asks about the exit
+        // as it begins, and again before it stores what isn't Spark's.
+        var asked = 0
+        wallet.isSparkExiting = {
+            asked += 1
+            if asked == 2 {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+            return false
+        }
+        await wallet.updateBalanceState()
+        XCTAssertEqual(asked, 2)
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey), "A report from before the funding was stored again")
     }
 
     /// The node answers with what it knew in an earlier launch, and that launch kept whether money moved since the node ran.

@@ -1818,6 +1818,11 @@ class WalletViewModel: ObservableObject {
                 satsWithoutSpark = beganExiting || state.countsSparkExit || isSparkExiting()
                     ? nil
                     : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
+                // A move noted since the check forgot the last report before this one was stored. Checked again instead of
+                // under a lock, so no payment waits for it.
+                if state.sparkMove != lightningService.lastSparkMove {
+                    satsWithoutSpark = nil
+                }
                 balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
                 balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
                 totalOnchainSats = Int(state.totalOnchainSats)
