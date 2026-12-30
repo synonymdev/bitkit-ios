@@ -2770,6 +2770,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 give(transfer, to: entry.index)
             }
         }
+        // One that was to be replaced stays after all, when the one replacing it went to another request.
+        for (index, order) in orders.enumerated() {
+            give(order.usdtReceived, to: index)
+        }
         return result
     }
 

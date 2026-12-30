@@ -9476,6 +9476,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 copy(7, holding: other, isPaid: true), copy(5, holding: other), copy(6, receiptFor: credited.transfer),
                 copy(4, receiptFor: credited.transfer),
             ], [7: credited, 5: other]),
+            ("What would replace it goes elsewhere", [
+                copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer),
+            ], [7: credited, 6: other]),
         ]
 
         for (name, backup, holds) in cases {
