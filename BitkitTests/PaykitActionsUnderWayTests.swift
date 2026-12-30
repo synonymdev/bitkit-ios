@@ -422,7 +422,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             let host = PaykitWalletAllowances(wallet: { nil }, state: state, identity: { identity })
             let model = PaykitAllowancesModel(host: host, underWay: PaykitActionsUnderWay())
             let app = AppViewModel()
-            let (_, sheet) = try Self.sheet(.allowanceSet(contact), allowances: model, app: app) { hidden == .inBackground }
+            let (_, sheet) = try Self.sheet(.allowanceSet(contact), allowances: model, app: app, isInBackground: { hidden == .inBackground })
             let hide = try await Self.present(sheet)
             defer { hide() }
             switch hidden {
@@ -483,7 +483,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         let allowance = try allowance()
         for isSwipedDown in [false, true] {
             var asked = 0
-            let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance)) { asked += 1 }
+            let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance), askAboutNotifications: { asked += 1 })
             let hide = try await Self.present(sheet)
             defer { hide() }
             if isSwipedDown {
@@ -572,14 +572,17 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     static func sheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
         answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {},
-        app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }, model: SubscriptionsModel? = nil
+        app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }, model: SubscriptionsModel? = nil,
+        paymentRequests: PaymentRequestsModel? = nil, swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
+        acceptanceEnded: @escaping () -> Void = {}, decidePermission: @escaping () async -> Void = {}
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let config = try XCTUnwrap(sheets.subscriptionSheetItem)
         let sheet = SubscriptionSheet(
             config: config, allowances: allowances, model: model, answerLimit: answerLimit,
-            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground
+            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground, decidePermission: decidePermission, swipes: swipes,
+            acceptanceEnded: acceptanceEnded
         )
         .environmentObject(app ?? AppViewModel())
         .environmentObject(sheets)
@@ -587,7 +590,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         .environmentObject(ContactsManager())
         .environmentObject(SettingsViewModel.shared)
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-        .environment(PaymentRequestsModel())
+        .environment(paymentRequests ?? PaymentRequestsModel())
         return (sheets, UIHostingController(rootView: sheet))
     }
 

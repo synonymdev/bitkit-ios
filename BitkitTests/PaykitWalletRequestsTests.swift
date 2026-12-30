@@ -10921,6 +10921,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(accepted, 1)
     }
 
+    /// The sheet waits anew after each: Paykit's turn has come, the proposal is read, the feed, what Paykit finds of the ways to
+    /// pay, each LNURL's limits, and so the ways are known.
+    @MainActor
+    func testAnAcceptanceTellsTheSheetWhichStepsAreDone() async throws {
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        let subject = PaykitActionsUnderWay.Subject.subscription(.incoming(id))
+        let underWay = PaykitActionsUnderWay.shared
+        defer { underWay.reset() }
+        let now = Date().paykitMs
+        let bolt11 = destination(PaykitBitcoin.lightningBolt11)
+        let lnurl = destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz")
+        let cases: [(start: UInt64, shown: [PaykitDestination], steps: Int)] = [
+            (now - dayMs / 2, [bolt11], 5), (now - dayMs / 2, [lnurl, bolt11], 6), (now - dayMs / 2, [lnurl, lnurl, bolt11], 7),
+            (now + dayMs, [bolt11], 3),
+        ]
+        for (start, shown, steps) in cases {
+            await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: start)])
+            let host = host(destinations: FakeDestinations(shown, plans: plans), lnurl: .fake(limits: (1000, 9_000_000)))
+
+            let done = try await underWay.run(.accept, on: subject) {
+                _ = try await host.acceptSubscription(id, isHoldShown: false)
+                return underWay.finishedSteps(on: subject)
+            }
+
+            XCTAssertEqual(done, steps)
+        }
+    }
+
     func testAnAcceptanceApprovesNoPaymentThatCantFollowIt() async throws {
         let payee = try key(3).bytes
         let id = RequestId(payee: payee, requestHash: requestId.requestHash)

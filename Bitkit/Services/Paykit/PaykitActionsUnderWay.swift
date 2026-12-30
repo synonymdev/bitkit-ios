@@ -30,6 +30,11 @@ final class PaykitActionsUnderWay {
         var record: Data?
         /// Whether the user is to be told when it isn't confirmed in time: once, and not after Paykit answered.
         var tellsUnconfirmed = true
+        /// How many steps of its call are done: the time it may take to answer counts from the last one.
+        var finishedSteps = 0
+        var steppedAt: ContinuousClock.Instant?
+        /// Whether Paykit confirmed it while its call was still reading what came of it.
+        var isConfirmed = false
         /// Whether something that Paykit had kept was refused since this began.
         var mayBeRefused = false
     }
@@ -40,6 +45,9 @@ final class PaykitActionsUnderWay {
 
     /// Tells of the Allowance a contact had already, so that the sheet for a new one shows it instead.
     let foundEarlier = PassthroughSubject<(contact: String, allowance: PaykitAllowance), Never>()
+
+    /// The action whose call is running, so that a call left over from before a `reset` moves no later one.
+    @TaskLocal private static var calling: UUID?
 
     private var underWay: [Subject: UnderWay] = [:]
     /// Has the feed read without waiting for something new.
@@ -68,7 +76,7 @@ final class PaykitActionsUnderWay {
         underWay[subject] = started
         let answer: T
         do {
-            answer = try await call()
+            answer = try await Self.$calling.withValue(started.id) { try await call() }
         } catch {
             throw end(started, on: subject) ? error : CancellationError()
         }
@@ -96,9 +104,38 @@ final class PaykitActionsUnderWay {
         return true
     }
 
+    /// The call of the acceptance under way for `subject` got one step further. From any other call it counts nothing.
+    func finishedStep(on subject: Subject) {
+        guard let acceptance = underWay[subject], acceptance.action == .accept, acceptance.id == Self.calling else { return }
+        underWay[subject]?.finishedSteps += 1
+        underWay[subject]?.steppedAt = .now
+    }
+
+    /// As `finishedStep(on:)`, for a step of a call that doesn't know what it is about.
+    func finishedStepOfCall() {
+        guard let subject = underWay.first(where: { $0.value.id == Self.calling })?.key else { return }
+        finishedStep(on: subject)
+    }
+
+    func finishedSteps(on subject: Subject) -> Int {
+        underWay[subject]?.finishedSteps ?? 0
+    }
+
+    /// When its last step finished.
+    func steppedAt(on subject: Subject) -> ContinuousClock.Instant? {
+        underWay[subject]?.steppedAt
+    }
+
     /// Paykit confirmed what is under way for `subject`, whose call still reads what came of it.
     func wasConfirmed(_ subject: Subject) {
+        guard underWay[subject]?.id == Self.calling else { return }
         underWay[subject]?.tellsUnconfirmed = false
+        underWay[subject]?.isConfirmed = true
+        finishedStep(on: subject)
+    }
+
+    func isConfirmed(_ subject: Subject) -> Bool {
+        underWay[subject]?.isConfirmed ?? false
     }
 
     /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.
