@@ -1088,7 +1088,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 requireDeletable: { [self] _ in
                     _ = try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
                         isOpen: { self.isOpen }, hasWallet: hasWallet, isOfRing: { false },
-                        readNow: { _ in throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
+                        readNow: { _, _ in throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
                     )
                 }
             )

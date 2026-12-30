@@ -4140,7 +4140,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             do {
                 return try await .success(PaykitWalletService.subscriptionsBeforeProfileDeletion(
                     isOpen: { isOpen }, hasWallet: { hasWallet }, isOfRing: { isOfRing }, within: .milliseconds(200),
-                    readNow: { try await PaykitBeforeProfileDeletion(running: .init(subscriptions: readNow(), isWhole: true), canEnd: $0) },
+                    readNow: { canEnd, _ in
+                        try await PaykitBeforeProfileDeletion(running: .init(subscriptions: readNow(), isWhole: true), canEnd: canEnd)
+                    },
                     held: {
                         events.append("held")
                         return PaykitRunningSubscriptions(subscriptions: held, isWhole: true)

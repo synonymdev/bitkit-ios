@@ -318,6 +318,7 @@ actor PaykitContactLists {
     private var isMakingRoom = false
     /// Several of Paykit's requests in each, as it takes so many at once.
     static let withdrawalsPerCall = 8
+    static let listsPerCall = 8
     /// Paykit queued a list or a withdrawal since the last time they were sent.
     private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
@@ -1177,9 +1178,22 @@ actor PaykitContactLists {
         return fresh
     }
 
-    /// Readies each contact's list, gives all of them to Paykit in one call and keeps what it answered for each.
+    /// Gives the lists still to be sent to Paykit, some in each call, so a deletion or a call the user waits for goes before
+    /// the next one.
     private func sendLists(
         to contacts: [String], areAdded: Bool = false, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
+    ) async throws {
+        let unsent = try contacts.filter { try file.load().lists[$0]?.isSent == false }
+        for start in stride(from: 0, to: unsent.count, by: Self.listsPerCall) {
+            try attempt.check()
+            let cut = Array(unsent[start ..< min(start + Self.listsPerCall, unsent.count)])
+            try await sendListsInOneCall(to: cut, areAdded: areAdded, wallet, attempt)
+        }
+    }
+
+    /// Readies each contact's list, gives all of them to Paykit in one call and keeps what it answered for each.
+    private func sendListsInOneCall(
+        to contacts: [String], areAdded: Bool, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
         var due: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
         for contact in contacts where holds.isEmpty && !removed.contains(contact) && (areAdded || added.isEmpty) {

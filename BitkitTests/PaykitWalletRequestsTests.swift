@@ -11513,7 +11513,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             found: {
                 try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
                     isOpen: { true }, hasWallet: { true }, isOfRing: { isOfRing },
-                    readNow: { try await host.readBeforeProfileDeletion(canEnd: $0) }, wakeFeed: {}
+                    readNow: { try await host.readBeforeProfileDeletion(canEnd: $0, finishedRead: $1) }, wakeFeed: {}
                 )
             },
             requests: host, flush: flush
@@ -11602,25 +11602,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let long = await wallet.calls.count
         XCTAssertEqual(long, 31)
 
-        // One that never ends is read no further than the deletion waits.
-        await wallet.set(readEnds: [.more])
-        await wallet.set(duringCatchUp: { try? await Task.sleep(for: .milliseconds(2)) })
+        // Only the wait for each read counts: three that each take more than a third of the limit get to the end.
+        await wallet.set(readEnds: [.more, .more, .complete])
+        await wallet.set(duringCatchUp: { try? await Task.sleep(for: .milliseconds(400)) })
         let host = host()
-        do {
-            _ = try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
-                isOpen: { true }, isOfRing: { false }, within: .seconds(2),
-                readNow: { try await host.readBeforeProfileDeletion(canEnd: $0) }, wakeFeed: {}
+        func check() async throws -> PaykitBeforeProfileDeletion? {
+            try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
+                isOpen: { true }, isOfRing: { false }, within: .seconds(1),
+                readNow: { try await host.readBeforeProfileDeletion(canEnd: $0, finishedRead: $1) }, wakeFeed: {}
             )
+        }
+        let through = try await check()
+        XCTAssertEqual(through?.running.subscriptions, [])
+
+        // One read that never ends is waited for no longer than the limit, and nothing is read after it.
+        await wallet.set(readEnds: [.more, .complete])
+        let isAnswered = await holdReads()
+        let before = await wallet.calls.count
+        let start = ContinuousClock.now
+        do {
+            _ = try await check()
             XCTFail("The profile stays")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
         }
+        // The limit ends it, well before the 9 seconds without a sign of life would.
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        isAnswered.withLock { $0 = true }
         try await Task.sleep(for: .milliseconds(100))
-        let stopped = await wallet.calls.count
-        try await Task.sleep(for: .milliseconds(100))
-        let later = await wallet.calls.count
-        XCTAssertEqual(later, stopped, "Nobody waits for more")
-        XCTAssertGreaterThan(stopped, long + 20)
+        let reads = await wallet.calls.count - before
+        XCTAssertEqual(reads, 1, "Nobody waits for more")
     }
 
     /// That read is as good as the feed's first, which may still wait for the screens.

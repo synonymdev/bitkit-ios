@@ -527,7 +527,9 @@ final class PaykitContactListsTests: XCTestCase {
         let withdrawn = await wallet.withdrawn
         XCTAssertEqual(withdrawn.count, 60, "One each")
         let listCalls = await wallet.listCalls
-        XCTAssertEqual(listCalls, [60, 8, 8, 8, 8, 8, 8, 7], "Eight in each call of those still to take back, not one each")
+        XCTAssertEqual(
+            listCalls, [8, 8, 8, 8, 8, 8, 8, 4, 8, 8, 8, 8, 8, 8, 7], "Eight in each call, of the lists and of those still to take back"
+        )
         await receive(lists, wallet)
         let published = await wallet.published
         XCTAssertEqual(published.count, 60, "No list goes out any more")
@@ -782,6 +784,27 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(Set(withdrawn), [alice.bytes, bob.bytes])
         let published = await wallet.published
         XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes], "Both were in the call under way")
+    }
+
+    func testADeletionGoesBeforeTheNextEightLists() async throws {
+        let people = try (1 ... 9).map { try key(UInt8($0)) }
+        let wallet = try makeWallet(people)
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        let deletion = Task { await lists.takeBackForDeletion(wallet, within: .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await wallet.releasePublish()
+
+        let isSent = await deletion.value
+        XCTAssertTrue(isSent)
+        let published = await wallet.published
+        XCTAssertEqual(published.count, 8, "The ninth list doesn't go out any more")
+        let withdrawn = await wallet.withdrawn
+        XCTAssertEqual(Set(withdrawn), Set(people.map(\.bytes)))
     }
 
     func testTheCheckBeforeADeletionIsNotReadBehindTheListsStillToGoOut() async throws {
@@ -1049,7 +1072,7 @@ final class PaykitContactListsTests: XCTestCase {
         let nine = try makeWallet((11 ... 19).map { try key($0) })
         await receive(makeLists(), nine)
         listCalls = await nine.listCalls
-        XCTAssertEqual(listCalls, [9])
+        XCTAssertEqual(listCalls, [8, 1], "Eight in each call")
     }
 
     func testContactsSavedInOneRunGetTheirListsInOnePassAfterTheLast() async throws {
@@ -3525,7 +3548,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         await lists.withdrawAll(wallet)
         let (asked, calls, flushes) = await (wallet.withdrawn, wallet.listCalls, wallet.flushes)
-        XCTAssertEqual(calls, [9, 8], "The first refusal ends it")
+        XCTAssertEqual(calls, [8, 1, 8], "The first refusal ends it")
         XCTAssertEqual(asked.count, 8)
         XCTAssertEqual(flushes, [])
     }

@@ -1066,15 +1066,15 @@ final class PaykitWalletService: Sendable {
     }
 
     /// The subscriptions still running, for the deletion of the profile: by a read of the feed made for it, and nil where this phone
-    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in time, or stands still
-    /// as another phone took over.
+    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end, goes on for `timeout`
+    /// without a read of the feed finishing, or stands still as another phone took over.
     static func subscriptionsBeforeProfileDeletion(
         isOpen: () async -> Bool = { await shared.nativeWallet != nil },
         hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
         isOfRing: () -> Bool = { AdoptedPubkyReference.current != nil },
         within timeout: Duration = deletionLimit,
-        readNow: @escaping (_ canEnd: Bool) async throws -> PaykitBeforeProfileDeletion = {
-            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0)
+        readNow: @escaping (_ canEnd: Bool, _ finishedRead: @escaping @Sendable () -> Void) async throws -> PaykitBeforeProfileDeletion = {
+            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0, finishedRead: $1)
         },
         held: () async throws -> PaykitRunningSubscriptions = { try await PaykitWalletRequests.shared.runningSubscriptions() },
         wakeFeed: () -> Void = { feedWaker.wake() }
@@ -1084,9 +1084,17 @@ final class PaykitWalletService: Sendable {
             return nil
         }
         let canEnd = !isOfRing()
-        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(timeout) {
+        // A long feed takes many reads, so only the wait since the last one that finished counts.
+        let lastRead = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(until: {
+            var end = lastRead.withLock { $0 } + timeout
+            while ContinuousClock.now < end {
+                try await Task.sleep(until: end, clock: .continuous)
+                end = lastRead.withLock { $0 } + timeout
+            }
+        }) {
             do {
-                return try await .success(readNow(canEnd))
+                return try await .success(readNow(canEnd) { lastRead.withLock { $0 = .now } })
             } catch {
                 return .failure(error)
             }
