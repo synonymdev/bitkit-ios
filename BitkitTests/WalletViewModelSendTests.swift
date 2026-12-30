@@ -50,6 +50,21 @@ final class WalletViewModelSendTests: XCTestCase {
         let third = wallet.beginFeeRateChoice(.fast)
         XCTAssertFalse(wallet.isCurrentFeeRateChoice(second, speed: .fast))
         XCTAssertTrue(wallet.isCurrentFeeRateChoice(third, speed: .fast))
+
+        // A choice whose rate cannot be read takes back its speed and that of one still waiting, to the rate that stands.
+        let waiting = wallet.beginFeeRateChoice(.slow)
+        let failed = wallet.beginFeeRateChoice(.normal)
+        wallet.dropFeeRateChoice(waiting, speed: .slow)
+        XCTAssertEqual(wallet.selectedSpeed, .normal, "A later choice stands")
+        wallet.dropFeeRateChoice(failed, speed: .normal)
+        XCTAssertEqual(wallet.selectedSpeed, .fast)
+
+        // A speed set without a choice is the one the next failed choice goes back to.
+        _ = wallet.beginFeeRateChoice(.slow)
+        wallet.selectedSpeed = .instant
+        let afterInstant = wallet.beginFeeRateChoice(.normal)
+        wallet.dropFeeRateChoice(afterInstant, speed: .normal)
+        XCTAssertEqual(wallet.selectedSpeed, .instant)
     }
 
     func testFeeRateChoiceEndsWhenTheSpeedIsSetWithoutAChoice() async throws {
