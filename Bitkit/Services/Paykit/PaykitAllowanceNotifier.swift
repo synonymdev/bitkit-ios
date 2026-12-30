@@ -1,3 +1,4 @@
+import Combine
 import os
 import UIKit
 import UserNotifications
@@ -5,11 +6,17 @@ import UserNotifications
 /// What the notices need of iOS.
 protocol PaykitNoticeCenter {
     func add(_ request: UNNotificationRequest) async throws
+    func pendingIds() async -> [String]
     func deliveredIds() async -> [String]
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
     func removeDeliveredNotifications(withIdentifiers identifiers: [String])
 }
 
 extension UNUserNotificationCenter: PaykitNoticeCenter {
+    func pendingIds() async -> [String] {
+        await pendingNotificationRequests().map(\.identifier)
+    }
+
     func deliveredIds() async -> [String] {
         await deliveredNotifications().map(\.request.identifier)
     }
@@ -27,21 +34,47 @@ enum PaykitAllowanceEvent: Equatable {
 /// Tells the one who waits for it whether a notice got to the user. It didn't when it is let go on its way: no screen was there to take
 /// it, or its identity left.
 final class PaykitNoticeDelivery: Equatable, Sendable {
-    private let waiting: OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>
+    /// Those on their way. None is while its identity leaves.
+    private static let open = OSAllocatedUnfairLock(initialState: (isLeaving: false, waiting: [UUID: CheckedContinuation<Bool, Never>]()))
+    private let id = UUID()
 
     init(_ waiting: CheckedContinuation<Bool, Never>) {
-        self.waiting = OSAllocatedUnfairLock(initialState: waiting)
+        let isLeaving = Self.open.withLock { [id] open in
+            open.waiting[id] = open.isLeaving ? nil : waiting
+            return open.isLeaving
+        }
+        if isLeaving {
+            waiting.resume(returning: false)
+        }
     }
 
     deinit {
         end(isTold: false)
     }
 
+    /// Whether nothing ended it yet.
+    var isOnItsWay: Bool {
+        Self.open.withLock { [id] in $0.waiting[id] != nil }
+    }
+
     func end(isTold: Bool) {
-        waiting.withLock { waiting in
-            defer { waiting = nil }
-            return waiting
-        }?.resume(returning: isTold)
+        Self.open.withLock { [id] in $0.waiting.removeValue(forKey: id) }?.resume(returning: isTold)
+    }
+
+    /// Ends each as not told, also those that come until `walletClosed`, as the wallet that closes waits for them and iOS can take its
+    /// time to answer.
+    static func identityLeaves() {
+        let waiting = open.withLock { open in
+            defer { open = (true, [:]) }
+            return Array(open.waiting.values)
+        }
+        for delivery in waiting {
+            delivery.resume(returning: false)
+        }
+    }
+
+    static func walletClosed() {
+        open.withLock { $0.isLeaving = false }
     }
 
     static func == (one: PaykitNoticeDelivery, other: PaykitNoticeDelivery) -> Bool {
@@ -49,41 +82,56 @@ final class PaykitNoticeDelivery: Equatable, Sendable {
     }
 }
 
-/// The latest message about an Allowance, until the app can show it. It goes with the identity it is for.
-struct PaykitAllowanceMessage {
-    private var waiting: (removals: Int, show: @MainActor () -> Void)?
-    private var isReadDue = false
+/// The messages about Allowances in the order they came, until the app can show them, one at a time. Each goes with the identity it is
+/// for.
+@MainActor
+final class PaykitAllowanceMessage {
+    private var waiting: [(removals: Int, show: @MainActor () -> Void)] = []
+    /// The `paymentToastRemovals` as a payment couldn't be told, for whose identity alone the feed is read again.
+    private var readDueAt: Int?
+    /// Whether the app can show one, asked again as the message before it is gone, as the app can be locked by then.
+    private var isVisible: @MainActor () -> Bool = { false }
+    private let readFeed: @MainActor () -> Void
+    private var afterEach: AnyCancellable?
 
-    /// Shows a message at once or when the app next can. One with a `delivery` ends as not told instead of waiting, as the feed and a
-    /// wallet that closes wait for its answer. Paykit names its payment again with a read of the feed, which `show` asks for.
-    @MainActor
-    mutating func tell(if isVisible: Bool, delivery: PaykitNoticeDelivery? = nil, _ show: @escaping @MainActor () -> Void) {
-        if !isVisible, let delivery {
-            isReadDue = true
+    /// A feed whose payment wasn't told pauses as after a read that failed.
+    init(readFeed: @escaping @MainActor () -> Void = { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }) {
+        self.readFeed = readFeed
+        afterEach = ToastWindowManager.shared.becameFree.sink { [weak self] in
+            guard let self else { return }
+            show(if: isVisible())
+        }
+    }
+
+    /// Shows a message at once or when the app next can. One with a `delivery` ends as not told instead of waiting, also behind another
+    /// message, as the feed and a wallet that closes wait for its answer. Paykit names its payment again with a read of the feed, which
+    /// `show` asks for.
+    func tell(
+        if isVisible: @autoclosure @escaping @MainActor () -> Bool, delivery: PaykitNoticeDelivery? = nil,
+        _ show: @escaping @MainActor () -> Void
+    ) {
+        self.isVisible = isVisible
+        waiting.removeAll { $0.removals != ToastWindowManager.paymentToastRemovals }
+        if let delivery, !isVisible() || !waiting.isEmpty || !ToastWindowManager.shared.canShowNow {
+            readDueAt = ToastWindowManager.paymentToastRemovals
             delivery.end(isTold: false)
             return
         }
-        wait(show)
-        self.show(if: isVisible)
+        waiting.append((ToastWindowManager.paymentToastRemovals, show))
+        self.show(if: isVisible())
     }
 
-    @MainActor
-    mutating func wait(_ show: @escaping @MainActor () -> Void) {
-        waiting = (ToastWindowManager.paymentToastRemovals, show)
-    }
-
-    /// `isVisible` is false behind the PIN screen and while the app isn't in front, where nobody would read it.
-    @MainActor
-    mutating func show(if isVisible: Bool, readFeed: () -> Void = { PaykitWalletService.readFeedNow() }) {
-        guard isVisible else { return }
-        if isReadDue {
-            isReadDue = false
+    /// Shows the next message, or else asks for the payment that couldn't be told. `isVisible` is false behind the PIN screen and while the
+    /// app isn't in front, where nobody would read it.
+    func show(if isVisible: Bool) {
+        waiting.removeAll { $0.removals != ToastWindowManager.paymentToastRemovals }
+        guard isVisible, ToastWindowManager.shared.canShowNow else { return }
+        if !waiting.isEmpty {
+            waiting.removeFirst().show()
+        } else if readDueAt == ToastWindowManager.paymentToastRemovals {
+            readDueAt = nil
             readFeed()
         }
-        guard let message = waiting else { return }
-        waiting = nil
-        guard ToastWindowManager.paymentToastRemovals == message.removals else { return }
-        message.show()
     }
 }
 
@@ -94,7 +142,15 @@ enum PaykitAllowanceNotifier {
     private static let idPrefix = "allowance-"
     /// A test seam.
     @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
-    @MainActor private static var tail: Task<Void, Never>?
+    /// How long anything waits for what iOS answers about notifications, as that can take its time.
+    static let waitLimit: Duration = .seconds(3)
+    @MainActor private static var tail: (task: Task<Void, Never>, isNotice: Bool)?
+    /// The IDs of the notices asked for since the app started, in order.
+    @MainActor private static var asked = [String]()
+    /// How many of them came before the last removal, as their identity left; nil before the first one.
+    @MainActor private static var removed: Int?
+    /// Until when a sign-out waits for them to go: `waitLimit` from the first who asked, which can be the wallet that closes for it.
+    @MainActor private(set) static var removalDeadline = ContinuousClock.now
 
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
     /// already shows in-app. Nothing is told once the identity it is for has left. A `fallback` that can't show its message now ends the
@@ -110,20 +166,20 @@ enum PaykitAllowanceNotifier {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         },
         add: @escaping @MainActor (UNNotificationRequest) async throws -> Void = { try await PaykitAllowanceNotifier.center.add($0) },
-        withdraw: @escaping @MainActor (String) -> Void = {
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [$0])
-            PaykitAllowanceNotifier.center.removeDeliveredNotifications(withIdentifiers: [$0])
-        },
+        withdraw: @escaping @MainActor (String) -> Void = { PaykitAllowanceNotifier.remove([$0]) },
         fallback: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         guard shouldPost(skipsWhileActive: skipsWhileActive, isAppActive: UIApplication.shared.applicationState == .active)
         else { return nil }
-        let removals = ToastWindowManager.paymentToastRemovals
-        return inOrder {
+        let (id, number) = (idPrefix + UUID().uuidString, asked.count)
+        asked.append(id)
+        // iOS can answer only once the identity left.
+        let isWanted = { @MainActor in number >= removed ?? 0 && delivery?.isOnItsWay != false }
+        return inOrder(isNotice: true) {
             var isTold = false
             defer { delivery?.end(isTold: isTold) }
             let status = await authorization()
-            guard ToastWindowManager.paymentToastRemovals == removals else { return }
+            guard isWanted() else { return }
             // Bitkit's own setting last, as it can be turned off while iOS answers.
             guard status == .authorized || status == .provisional, UserDefaults.standard.bool(forKey: "enableNotifications") else {
                 fallback()
@@ -135,40 +191,59 @@ enum PaykitAllowanceNotifier {
             content.body = body
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
-            let id = idPrefix + UUID().uuidString
             do {
                 try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-                isTold = ToastWindowManager.paymentToastRemovals == removals
+                isTold = isWanted()
                 if !isTold {
                     withdraw(id)
                 }
             } catch {
-                guard ToastWindowManager.paymentToastRemovals == removals else { return }
+                guard isWanted() else { return }
                 fallback()
                 isTold = true
             }
         }
     }
 
-    /// Takes the notices away that iOS still shows, as the identity they are for is gone.
+    /// Takes the notices away that iOS still shows or is about to, as the identity they are for is gone. Those asked for later stay, as
+    /// they are for the next one.
     @MainActor
     @discardableResult
     static func removeAll() -> Task<Void, Never> {
-        inOrder {
-            let ids = await center.deliveredIds().filter { $0.hasPrefix(idPrefix) }
-            center.removeDeliveredNotifications(withIdentifiers: ids)
+        if removed != asked.count {
+            removed = asked.count
+            removalDeadline = .now.advanced(by: waitLimit)
+        }
+        return inOrder(isNotice: false) {
+            // Those that show meanwhile are among the delivered ones, so these come last.
+            let pending = await center.pendingIds()
+            let delivered = await center.deliveredIds()
+            let later = asked.dropFirst(removed ?? 0)
+            remove((pending + delivered).filter { $0.hasPrefix(idPrefix) && !later.contains($0) })
         }
     }
 
-    /// Runs `step` after every one asked before it, so a removal takes a notice that is just being posted, and none of the next identity.
     @MainActor
-    private static func inOrder(_ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    static func remove(_ ids: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// Runs `step` after every one asked before it, so a removal takes a notice that is just being posted, and none of the next identity.
+    /// One that iOS doesn't answer holds it up for `waitLimit` only, but for a notice right after another one, as both are for the same
+    /// identity.
+    @MainActor
+    private static func inOrder(isNotice: Bool, _ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = tail
         let task = Task {
-            await previous?.value
+            if isNotice, previous?.isNotice == true {
+                await previous?.task.value
+            } else {
+                _ = await withDeadline(waitLimit) { await previous?.task.value }
+            }
             await step()
         }
-        tail = task
+        tail = (task, isNotice)
         return task
     }
 

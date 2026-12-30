@@ -2222,5 +2222,9 @@
 "onboarding__connection_settings" = "Impostazioni di connessione";
 "onboarding__connection_saved" = "Salvato. Riprova per continuare il ripristino.";
 "wallet__balance_updating" = "Aggiornamento del saldo…";
+"notification__allowance_offer__body" = "{name} chiede un plafond. Apri Bitkit per controllarlo.";
+"notification__allowance_offer__title" = "Nuova richiesta di plafond";
 "notification__payment_request__body" = "{name} richiede un pagamento. Apri Bitkit per pagarlo.";
 "notification__payment_request__title" = "Nuova richiesta di pagamento";
+"notification__subscription_offer__body" = "{name} propone un abbonamento. Apri Bitkit per controllarlo.";
+"notification__subscription_offer__title" = "Nuova richiesta di abbonamento";

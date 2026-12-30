@@ -59,6 +59,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     let autoPaidSats: UInt64?
     let activeFrom: Date?
     let expiresAt: Date?
+    private let isBlocked: Bool
 
     var id: Data {
         record
@@ -90,6 +91,12 @@ struct PaykitAllowance: Identifiable, Hashable {
     /// asking. One that makes this wallet pay waits for the user's decision.
     var isOfferFromAllower: Bool {
         isAnswerable && role == .allowee
+    }
+
+    /// A received proposal by which this wallet would pay, whose review opens by itself or from its alert. None of a contact the user
+    /// blocked, from whom Paykit accepts nothing.
+    var opensReview: Bool {
+        isAnswerable && isAllower && !isBlocked
     }
 
     func status(at now: Date) -> Status {
@@ -128,6 +135,7 @@ struct PaykitAllowance: Identifiable, Hashable {
         autoPaidSats = view.totals.flatMap { PaykitBitcoin.sats($0.paid) }
         activeFrom = terms.activeFrom.flatMap(Self.date)
         expiresAt = terms.expiresAt.flatMap(Self.date)
+        isBlocked = view.blocked == true
     }
 
     private static func date(_ value: String) -> Date? {
@@ -139,19 +147,8 @@ struct PaykitAllowance: Identifiable, Hashable {
         return formatter.date(from: value)
     }
 
-    /// Nil for other terms than Bitkit's own: bitcoin, a whole-sat maximum for each payment and one limit for each calendar
-    /// month, nothing else capped.
     static func bitkitLimits(_ terms: AllowanceTerms) -> (perPayment: UInt64, monthly: UInt64)? {
-        guard terms.asset == PaykitBitcoin.asset, terms.lifetimeAmountLimit == nil, terms.periodLimits.count == 1,
-              terms.activeFrom == nil, terms.expiresAt == nil, terms.allowedPaymentEndpointIdentifiers == nil,
-              terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.minimum) }) == 0,
-              let limit = terms.periodLimits.first, limit.paymentCountLimit == nil,
-              case let .anchored(every, unit, anchor) = limit.period, every == 1, unit == "month",
-              anchor == PaykitWalletAllowances.monthAnchor,
-              let monthly = limit.amountLimit.flatMap(PaykitBitcoin.sats),
-              let perPayment = terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.maximum) })
-        else { return nil }
-        return (perPayment, monthly)
+        terms.bitkitLimits
     }
 
     static func status(_ status: AllowanceStatus, proposedHere: Bool) -> Status {
@@ -233,9 +230,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     static let changedNotification = Notification.Name("PaykitAllowancesChanged")
     static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
         .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
-
-    /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
-    static let monthAnchor = "2025-01-01T00:00:00Z"
 
     private static let context = "PaykitWalletAllowances"
 
@@ -336,21 +330,39 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func allowances() async throws -> [PaykitAllowance] {
-        try await shownAllowances().listed()
+        try await read(openWallet()).allowances.listed()
     }
 
-    /// The same for the screen, also while the wallet hasn't listed all.
-    func shownAllowances() async throws -> PaykitShownList<PaykitAllowance> {
-        try await read(openWallet()).allowances
+    /// The list for the screen, also while the wallet hasn't listed all, and why its automatic payments are paused. Both come
+    /// from one read of Paykit, so the pause is of the rows beside it. A look that decides about a payment reads for itself.
+    func shownAllowancesAndPause() async throws
+        -> (list: PaykitShownList<PaykitAllowance>, paused: Result<PaykitPausedPayments?, Error>)
+    {
+        let wallet = try await openWallet()
+        let (list, _, _, _, views) = try await read(wallet)
+        do {
+            return try await (list, .success(pausedPayments(of: views, wallet)))
+        } catch {
+            return (list, .failure(error))
+        }
     }
 
-    /// `hasAllThatOpen` and `isWhole` as in `AllowanceList`.
+    /// Those the wallet lists now, for a review that opens by itself or from its alert, without the ones listed only before.
+    func allowancesNow() async throws -> PaykitShownList<PaykitAllowance> {
+        let (allowances, lacked, _, isWhole, _) = try await read(openWallet())
+        return PaykitShownList(entries: allowances.entries.filter { !lacked.contains($0.record) }, refusal: allowances.refusal, isWhole: isWhole)
+    }
+
+    /// `lacked` are those listed only before, `hasAllThatOpen` and `isWhole` as in `AllowanceList`.
     private func read(
         _ wallet: PaykitAllowancesWallet
-    ) async throws -> (allowances: PaykitShownList<PaykitAllowance>, hasAllThatOpen: Bool, isWhole: Bool) {
+    ) async throws -> (
+        allowances: PaykitShownList<PaykitAllowance>, lacked: Set<Data>, hasAllThatOpen: Bool, isWhole: Bool,
+        views: PaykitShownList<AllowanceView>
+    ) {
         // Another one can have been signed in while this waited for the wallet.
         let identity = identity()
-        let (views, hasAllThatOpen, isWhole) = try await listedAllowances(wallet)
+        let (views, lacked, hasAllThatOpen, isWhole) = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let (limits, ending) = (pickedLimits(), automaticPayments.endingAllowances)
         let allowances = views.entries.compactMap { listed in
@@ -371,16 +383,18 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if views.refusal == nil {
             lock.withLock { lastShown = (identity, allowances) }
         }
-        return (PaykitShownList(entries: allowances, refusal: views.refusal), hasAllThatOpen, isWhole)
+        return (PaykitShownList(entries: allowances, refusal: views.refusal), lacked, hasAllThatOpen, isWhole, views)
     }
 
     /// The Allowances as Paykit lists them, with those listed before in place of the ones left out.
     private func listedAllowances(
         _ wallet: PaykitAllowancesWallet
-    ) async throws -> (views: PaykitShownList<AllowanceView>, hasAllThatOpen: Bool, isWhole: Bool) {
+    ) async throws -> (views: PaykitShownList<AllowanceView>, lacked: Set<Data>, hasAllThatOpen: Bool, isWhole: Bool) {
         let list = try await wallet.allowances()
-        let views = lock.withLock { lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject) }
-        return (PaykitShownList(entries: views, refusal: list.refusal), list.hasAllThatOpen, list.isWhole)
+        let (views, lacked) = lock.withLock {
+            (lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject), lastAllowances.lacked)
+        }
+        return (PaykitShownList(entries: views, refusal: list.refusal), lacked, list.hasAllThatOpen, list.isWhole)
     }
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. None is sent beside one for the
@@ -525,7 +539,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         // Asked before the list is read, which can lack what a read that ends later brings.
         let wasReadWhole = wasReadWhole(wallet, sentAt)
-        let (allowances, hasAllThatOpen, isWhole) = try await read(wallet)
+        let (allowances, _, hasAllThatOpen, isWhole, _) = try await read(wallet)
         // Also in what came before a read that failed or stopped.
         let unseen = allowances.refusal != nil ? [] : allowances.entries.filter {
             $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !attempt.seen.contains($0.record)
@@ -569,7 +583,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
     func proposalForPresentation() async throws -> PaykitAllowance? {
         guard isEnabled() else { return nil }
-        let proposals = try await allowances().filter { $0.isAnswerable && $0.isAllower }
+        let proposals = try await allowancesNow().listed().filter(\.opensReview)
         guard !proposals.isEmpty, let identity = identity() else { return nil }
         let presented = try walletBackup.current().presentedAllowances(of: identity)
         return proposals.first { !presented.contains($0.record.hex) }
@@ -706,14 +720,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
     /// the user resumes all of them at once. One whose resume can't be read, as without a connection, is paused all the same.
-    /// Nil also while the whole wallet stands still, which has its own notice.
-    func pausedPayments() async throws -> PaykitPausedPayments? {
-        let wallet = try await openWallet()
+    /// Nil also while the whole wallet stands still, which has its own notice. Only a list read to the end says it.
+    private func pausedPayments(
+        of list: PaykitShownList<AllowanceView>, _ wallet: PaykitAllowancesWallet
+    ) async throws -> PaykitPausedPayments? {
         guard !PaykitWalletPause.shared.stands else { return nil }
         guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
         var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
-        let views = try await listedAllowances(wallet).views.listed()
+        let views = try list.listed()
         // There is nothing to resume of one the user ended.
         let ending = automaticPayments.endingAllowances
         for allowance in views where Self.isPaused(allowance) && !ending.contains(allowance.record.hex) {
@@ -993,6 +1008,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
+    /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
     static func terms(perPaymentSats: UInt64, monthlySats: UInt64) -> AllowanceTerms {
         AllowanceTerms(
             asset: PaykitBitcoin.asset,
@@ -1001,7 +1017,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 PeriodLimit(
                     amountLimit: PaykitBitcoin.amount(sats: monthlySats),
                     paymentCountLimit: nil,
-                    period: .anchored(every: 1, unit: "month", anchor: monthAnchor)
+                    period: .anchored(every: 1, unit: "month", anchor: AllowanceTerms.bitkitMonthAnchor)
                 ),
             ],
             lifetimeAmountLimit: nil,

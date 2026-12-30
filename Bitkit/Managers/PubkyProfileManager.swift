@@ -70,6 +70,8 @@ class PubkyProfileManager: ObservableObject {
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
     typealias DeletionCheck = @Sendable (_ endsSubscriptions: Bool) async throws -> Void
+    typealias ListTakeBack = @Sendable () async throws -> Void
+    typealias ListReturn = @Sendable () async -> Void
 
     private enum SessionInitializationMode {
         case userVisible
@@ -179,6 +181,9 @@ class PubkyProfileManager: ObservableObject {
     private let profileDeleter: ProfileDeleter
     /// Throws while a subscription still runs, or when it can't tell that for now. Ends those first where the user was told so.
     private let requireDeletable: DeletionCheck
+    /// Throws while a contact's payment list can't be taken back.
+    private let takeBackLists: ListTakeBack
+    private let giveListsAgain: ListReturn
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
     private var profileWriteGeneration = 0
@@ -268,7 +273,9 @@ class PubkyProfileManager: ObservableObject {
                 keepPubkyAppProfile: PubkyProfileManager.isRingAdopted(publicKey: $0)
             )
         },
-        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) }
+        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) },
+        takeBackLists: @escaping ListTakeBack = { try await PaykitWalletService.takeBackListsBeforeProfileDeletion() },
+        giveListsAgain: @escaping ListReturn = { await PaykitWalletService.giveListsAgainAfterFailedDeletion() }
     ) {
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
@@ -276,6 +283,8 @@ class PubkyProfileManager: ObservableObject {
         self.avatarUploader = avatarUploader
         self.profileDeleter = profileDeleter
         self.requireDeletable = requireDeletable
+        self.takeBackLists = takeBackLists
+        self.giveListsAgain = giveListsAgain
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
@@ -459,8 +468,9 @@ class PubkyProfileManager: ObservableObject {
             else { return }
             let nextDelay: Duration
             if sessionRestorationDeferred, deferredRetries < 8 {
+                // What defers a restore is often gone within a second, so the first retry comes soon.
+                nextDelay = min(retryDelay, .seconds(deferredRetries == 0 ? 1 : 5))
                 deferredRetries += 1
-                nextDelay = min(retryDelay, .seconds(5))
             } else {
                 nextDelay = delay
                 delay = min(delay * 2, maximumDelay)
@@ -704,6 +714,9 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl ?? existingImageUrl
     }
 
+    /// With `onlyFor`, a profile is made for that pubky alone: under another one, nothing is written. It has to be signed in,
+    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in. No key of another one is
+    /// signed in or up with.
     func createIdentity(
         name: String,
         bio: String,
@@ -713,9 +726,12 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         avatarImage: UIImage? = nil,
+        onlyFor: String? = nil,
+        maySignIn: Bool = false,
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         },
+        publicKeyOfSecretKey: (String) throws -> String = { try PubkyProfileManager.publicKeyFromSecretKey($0) },
         signIn: (String, Int) async throws -> String = { secretKeyHex, epoch in
             try await Task.detached {
                 _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, epoch: epoch)
@@ -726,6 +742,9 @@ class PubkyProfileManager: ObservableObject {
             try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: $0, epoch: $1)
         }
     ) async throws {
+        if let onlyFor, !(publicKey.map { PubkyPublicKeyFormat.matches($0, onlyFor) } ?? maySignIn) {
+            throw PubkyServiceError.identityChanged
+        }
         try Self.beginSessionMutation()
         let began = Self.sessionState
         defer { Self.endSessionMutation() }
@@ -746,6 +765,12 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
+        func requireOnlyFor(_ publicKey: String) throws {
+            if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
+                throw PubkyServiceError.identityChanged
+            }
+        }
+
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
@@ -755,14 +780,22 @@ class PubkyProfileManager: ObservableObject {
             setProfileSetupPending(true)
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
-                signIn: { try await signIn($0, epoch) },
+                // The key stored on this phone can be another pubky's than the one the page is for.
+                signIn: { secretKeyHex in
+                    if onlyFor != nil {
+                        try requireOnlyFor(publicKeyOfSecretKey(secretKeyHex))
+                    }
+                    return try await signIn(secretKeyHex, epoch)
+                },
                 signUp: {
                     let (publicKey, secretKeyHex) = try await self.deriveKeys()
+                    try requireOnlyFor(publicKey)
                     try await Task.detached { try await signUp(secretKeyHex, epoch) }.value
                     return publicKey
                 },
                 createProfile: { publicKey in
                     isSignedIn = true
+                    try requireOnlyFor(publicKey)
                     try await self.createProfile(
                         publicKey: publicKey,
                         name: name,
@@ -1667,7 +1700,8 @@ class PubkyProfileManager: ObservableObject {
     /// Refused before anything goes while a subscription still runs, which neither side could end afterwards, or another phone
     /// took over. With `endsSubscriptions`, as the user was told, those end first.
     /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
-    /// sign-out; a failed profile delete never reaches it.
+    /// sign-out; a failed profile delete never reaches it. The contacts' payment lists are taken back before anything is
+    /// deleted, as the sign-out drops the wallet's store; while that fails, so does the deletion, and nothing is gone.
     func deleteProfile(
         expectedSession: SignedInSession? = nil,
         endsSubscriptions: Bool = false,
@@ -1693,10 +1727,24 @@ class PubkyProfileManager: ObservableObject {
         try await requireDeletable(endsSubscriptions)
         try Self.requireNotTakenOver()
         try requireCurrentSession(session)
-        let delete = profileDeleter
-        try await Task.detached {
-            try await delete(session.publicKey)
-        }.value
+        do {
+            try await takeBackLists()
+            // The send can take long enough for another phone to take over meanwhile.
+            try Self.requireNotTakenOver()
+            try requireCurrentSession(session)
+            let delete = profileDeleter
+            try await Task.detached {
+                try await delete(session.publicKey)
+            }.value
+        } catch {
+            await giveListsAgain()
+            // The app may have closed the wallet meanwhile, which nothing opens during a deletion.
+            // Also when the deletion was cancelled.
+            if isCurrent(session) {
+                Self.isWalletStartOwedAfterDeletion = true
+            }
+            throw error
+        }
 
         try requireCurrentSession(session)
         await afterProfileDeleted()
@@ -2308,12 +2356,16 @@ class PubkyProfileManager: ObservableObject {
             }
             throw error
         }
+        // Here too, as one that never restored leaves without a change of `authState`.
+        ToastWindowManager.shared.removePaymentToasts()
+        // Before the app shows as signed out, and anyone else signs in. The wallet, which takes them away too, may still be closing. Where
+        // iOS answers later than this, they go then.
+        let notices = PaykitAllowanceNotifier.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.removalDeadline) { await notices.value }
         await Self.endProfileTeardown()
         // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
         Self.isWalletStartOwedAfterDeletion = false
         Self.identityClears += 1
-        // Here too, as one that never restored leaves without a change of `authState`.
-        ToastWindowManager.shared.removePaymentToasts()
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false

@@ -228,8 +228,18 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         if receipt == nil || hasSameReceipt {
             // The one that says what paid it names the transfer, a receipt first, which this phone can have without that.
             let known = isPaidUnknown ? copy.usdtReceived ?? usdtReceived : usdtReceived ?? copy.usdtReceived
-            usdtReceived = hasSameReceipt ? known : copy.usdtReceived
-            receipt = copy.receipt
+            // Over another one this phone has, the transfer that the receipt's payments name.
+            let named = [usdtReceived, copy.usdtReceived].compactMap(\.self).first { copy.receipt?.payments?.contains($0.transfer) == true }
+            usdtReceived = named ?? (hasSameReceipt ? known : copy.usdtReceived)
+            var taken = copy.receipt
+            // A backup that can't tell how it was delivered takes away nothing this phone knows of that.
+            if hasSameReceipt, let state = receipt?.state, taken?.state == .unknown {
+                taken?.state = state
+            }
+            receipt = taken
+        } else if let transfer = copy.usdtReceived, receiptNames(transfer.transfer) {
+            // The receipt this phone has names the transfer that the backup has, which it can lack after a restore.
+            usdtReceived = transfer
         }
         // Paykit's record may not be on this phone to say that the request is paid.
         if copy.status == .paid || receipt != nil {
@@ -280,6 +290,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             return .underpaid
         }
         return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : nil
+    }
+
+    /// Whether its receipt says that `payment` paid it.
+    func receiptNames(_ payment: String) -> Bool {
+        receipt?.payments?.contains(payment) == true
     }
 
     /// The payment hash of its invoice.
@@ -536,6 +551,11 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
+    /// The same for the last look before money goes out: the lists are read one after the other, and what comes in between isn't in
+    /// those read before it, so they are read again until nothing did. Only the caller limits that.
+    func settledRequests() async throws -> [PaykitIncomingRequest]
+    /// The next lists are the wallet's own then, not answers kept for the screens.
+    func forgetLists()
     /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
     func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
@@ -560,8 +580,8 @@ protocol PaykitRequestsHost: Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     /// Pays `request`'s Billing Period exactly as the user approved it.
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment
-    /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
-    /// keeps it.
+    /// What a payment of `request` that is sent again asks right before it goes out: whether it can still be paid, for as long as
+    /// the payment keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
     /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
@@ -626,6 +646,8 @@ extension PaykitRequestsHost {
         false
     }
 
+    func forgetLists() {}
+
     func shownRequests(
         partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
@@ -648,6 +670,10 @@ extension PaykitRequestsHost {
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
         try await incomingRequests()
+    }
+
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        try await incomingRequestsNow()
     }
 
     func listedRequests() async throws -> Set<RequestId>? {

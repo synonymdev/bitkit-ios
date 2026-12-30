@@ -69,8 +69,16 @@ final class PaykitPushRegistration {
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
             let context = PaykitPushContext(
                 identity: identity, appId: appId, includesUsdt: Env.isUsdtEnabled,
-                names: contacts.pushNames(of: identity), title: t("notification__payment_request__title"),
-                body: t("notification__payment_request__body"),
+                names: contacts.pushNames(of: identity),
+                request: PaykitPushContext.Text(
+                    title: t("notification__payment_request__title"), body: t("notification__payment_request__body")
+                ),
+                subscription: PaykitPushContext.Text(
+                    title: t("notification__subscription_offer__title"), body: t("notification__subscription_offer__body")
+                ),
+                allowance: PaykitFeatureFlags.areAllowancesEnabled ? PaykitPushContext.Text(
+                    title: t("notification__allowance_offer__title"), body: t("notification__allowance_offer__body")
+                ) : nil,
                 isLinkedFromRing: PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             )
             try await register(context, token: token, attempt: attempt) {
@@ -117,11 +125,16 @@ final class PaykitPushRegistration {
         return (0 ..< Self.registrationLife).contains(date().timeIntervalSince(registered.at))
     }
 
-    /// Stop the extension immediately, even if there is no open wallet to unregister with.
-    func applyPreferences(_ inputs: WakeRegistrationInputs, paykitEnabled: Bool) -> Bool {
+    /// Stop the extension immediately, even if there is no open wallet to unregister with. Without Allowances it names none from now on.
+    func applyPreferences(
+        _ inputs: WakeRegistrationInputs, paykitEnabled: Bool, allowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled
+    ) -> Bool {
         if !paykitEnabled || !inputs.notificationsEnabled || inputs.authorizationStatus == .denied {
             suspend()
             return true
+        }
+        if !allowancesEnabled {
+            try? store.leaveOutAllowances()
         }
         return false
     }

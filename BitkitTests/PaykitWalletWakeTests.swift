@@ -6,20 +6,26 @@ import XCTest
 final class PaykitWalletWakeTests: XCTestCase {
     private actor FakeWallet: PaykitWakeWallet {
         enum Call: Equatable {
-            case receive, lookUp, requests, shutdown
+            case receive, lookUp, reminders, requests, offers, shutdown
         }
 
         private(set) var calls: [Call] = []
         private var more: [Bool]
         private let awaitsContacts: Bool
         private let listed: [OneTimeRequest]
+        private let offered: (subscriptions: [RecurringRequest], allowances: [AllowanceView])?
         private let isKeyRotated: Bool
         private let beforeRead: @Sendable () -> Void
+        private let offersTake: Duration?
+        private var offersRead: Task<Void, Never>?
 
         init(
-            more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [], isKeyRotated: Bool = false,
-            beforeRead: @escaping @Sendable () -> Void = {}
+            more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [],
+            offers: (subscriptions: [RecurringRequest], allowances: [AllowanceView])? = ([], []), offersTake: Duration? = nil,
+            isKeyRotated: Bool = false, beforeRead: @escaping @Sendable () -> Void = {}
         ) {
+            offered = offers
+            self.offersTake = offersTake
             self.beforeRead = beforeRead
             self.more = more
             self.awaitsContacts = awaitsContacts
@@ -44,7 +50,25 @@ final class PaykitWalletWakeTests: XCTestCase {
             return listed
         }
 
+        func removeEndedReminders() async {
+            calls.append(.reminders)
+        }
+
+        func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
+            calls.append(.offers)
+            if let offersTake {
+                // Paykit doesn't stop for a cancellation.
+                let read = Task { _ = try? await Task.sleep(for: offersTake) }
+                offersRead = read
+                await read.value
+            }
+            guard let offered else { throw CancellationError() }
+            return offered
+        }
+
+        /// Once the call under way ended, as Paykit does.
         func shutdown() async {
+            await offersRead?.value
             calls.append(.shutdown)
         }
     }
@@ -170,11 +194,71 @@ final class PaykitWalletWakeTests: XCTestCase {
         let wallet = FakeWallet(requests: [
             oneTime(payee: payee.bytes, hash: 1, status: .open), oneTime(payee: payee.bytes, hash: 2, status: .paid),
         ])
-        let requests = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+        let list = await wake(forNotification: true) { _, _ in wallet }.openForWake()
 
-        XCTAssertEqual(requests?.map(\.status), [.payable, .paid])
+        XCTAssertEqual(list?.requests.map(\.status), [.payable, .paid])
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.receive, .requests, .shutdown])
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .offers, .shutdown])
+    }
+
+    func testANotificationAlsoLearnsOfTheContactsOffers() async throws {
+        let contact = try key(1)
+        let id = RequestId(payee: contact.bytes, requestHash: Data(repeating: 1, count: 32))
+        let subscription = RecurringRequest(
+            id: id, amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", acceptanceCreatedAtMs: nil, status: .open,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: 1, startsAt: 1, endsAt: nil)
+        )
+        let allowance = AllowanceView(
+            record: Data(repeating: 2, count: 32), counterparty: contact.bytes, role: .allower, proposedHere: false,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .proposed, consented: false
+        )
+        let wallet = FakeWallet(offers: ([subscription], [allowance]))
+        let list = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+
+        XCTAssertEqual(list?.offers.map(\.subject), [.subscription(id), .allowance(record: allowance.record, contact: contact.bytes)])
+        XCTAssertEqual(list?.offers.map(\.contact), [contact.publicKey, contact.publicKey])
+        XCTAssertEqual(list?.offers.map { $0.isOpen(at: Date()) }, [true, true])
+    }
+
+    func testOffersThatCannotBeReadHoldNoRequestUp() async throws {
+        let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offers: nil)
+        let list = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+
+        XCTAssertEqual(list?.requests.count, 1)
+        XCTAssertEqual(list?.offers.isEmpty, true)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .offers, .shutdown])
+    }
+
+    func testOffersThatTakeLongHoldNoRequestUp() async throws {
+        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(20)), (.seconds(5), .milliseconds(300))]
+        for limit in limits {
+            let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(2))
+            var wake = wake(forNotification: true) { _, _ in wallet }
+            (wake.offersLimit, wake.offersEnd) = limit
+            let start = ContinuousClock.now
+            let list = await wake.openForWake()
+
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+            XCTAssertEqual(list?.requests.count, 1)
+            XCTAssertEqual(list?.offers.isEmpty, true)
+            await eventually("the wallet is shut down") { await wallet.calls.last == .shutdown }
+        }
+    }
+
+    func testAWakeThatTookLongReadsNoOffers() async throws {
+        let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)])
+        var wake = wake(forNotification: true) { _, _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return wallet
+        }
+        wake.offersEnd = .milliseconds(50)
+        let list = await wake.openForWake()
+
+        XCTAssertEqual(list?.requests.count, 1)
+        XCTAssertEqual(list?.offers.isEmpty, true)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .shutdown], "The reminders of ended subscriptions go all the same")
     }
 
     func testAWakeReadsTheFeedListsTheNewPayableRequestsAndShutsDown() async throws {
@@ -187,7 +271,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         let requests = await wake { _, id in
             appId = id
             return wallet
-        }.openForWake()
+        }.openForWake()?.requests
 
         XCTAssertEqual(appId, Data([4]), "The installed App ID is loaded, never a new enrollment")
         XCTAssertEqual(requests?.map(\.requestId.requestHash), [Data(repeating: 1, count: 32)])
@@ -217,9 +301,9 @@ final class PaykitWalletWakeTests: XCTestCase {
             more: [true, false, false], awaitsContacts: true, requests: [oneTime(payee: payee.bytes, hash: 1, status: .open)]
         )
 
-        let requests = await wake { _, _ in wallet }.openForWake()
+        let list = await wake { _, _ in wallet }.openForWake()
 
-        XCTAssertEqual(requests?.count, 1)
+        XCTAssertEqual(list?.requests.count, 1)
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.receive, .receive, .lookUp, .receive, .requests, .shutdown])
     }
