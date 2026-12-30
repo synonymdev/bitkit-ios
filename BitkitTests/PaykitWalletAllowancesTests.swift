@@ -2272,7 +2272,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAnAskFromTheAlloweeOpensItsReviewOnceAndAnOfferNever() async throws {
+        var blocked = try view(5, status: .proposed, proposedHere: false)
+        blocked.blocked = true
         try await wallet.set(views: [
+            blocked,
             view(1, role: .allowee, status: .proposed, proposedHere: false),
             view(2, status: .proposed, proposedHere: true),
             view(3, status: .accepted, proposedHere: false),

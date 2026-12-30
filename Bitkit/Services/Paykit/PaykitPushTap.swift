@@ -68,7 +68,7 @@ struct PaykitOpenOffers {
 
     init(subscriptions: [PaykitSubscription], allowances: [PaykitAllowance], at date: Date = Date()) {
         self.subscriptions = subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: date) }
-        self.allowances = allowances.filter { $0.isAnswerable && $0.isAllower }
+        self.allowances = allowances.filter(\.opensReview)
     }
 
     static func read() async throws -> Self {

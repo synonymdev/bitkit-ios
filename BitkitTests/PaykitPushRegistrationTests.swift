@@ -433,11 +433,15 @@ final class PaykitPushRegistrationTests: XCTestCase {
         ), payee: "pubky" + PaykitTestIdentity.payeeId))
     }
 
-    private func allowance(_ status: AllowanceStatus = .proposed, record: UInt8 = 1, role: AllowanceRole = .allower) throws -> PaykitAllowance {
-        try XCTUnwrap(PaykitAllowance(AllowanceView(
+    private func allowance(
+        _ status: AllowanceStatus = .proposed, record: UInt8 = 1, role: AllowanceRole = .allower, isBlocked: Bool = false
+    ) throws -> PaykitAllowance {
+        var view = AllowanceView(
             record: Data(repeating: record, count: 32), counterparty: PaykitTestIdentity.payee, role: role, proposedHere: false,
             terms: PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 10000), status: status, consented: false
-        )))
+        )
+        view.blocked = isBlocked
+        return try XCTUnwrap(PaykitAllowance(view))
     }
 
     private func tapped(_ subject: PaykitPushSubject) throws -> PaykitPushTap.Pending {
@@ -495,6 +499,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
             PaykitOpenOffers(subscriptions: [others.0, proposal(.cancelled)], allowances: [others.1, allowance(.ended)]),
             PaykitOpenOffers(subscriptions: [others.0, proposal(.subscribed)], allowances: [others.1, allowance(.accepted)]),
             PaykitOpenOffers(subscriptions: [others.0, proposal(.expired)], allowances: [others.1, allowance(role: .allowee)]),
+            PaykitOpenOffers(subscriptions: [others.0], allowances: [others.1, allowance(isBlocked: true)]),
         ]
         for offers in ended {
             for subject in [tappedSubscription, tappedAllowance] {

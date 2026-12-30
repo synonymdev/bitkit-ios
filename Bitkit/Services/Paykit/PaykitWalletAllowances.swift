@@ -59,6 +59,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     let autoPaidSats: UInt64?
     let activeFrom: Date?
     let expiresAt: Date?
+    private let isBlocked: Bool
 
     var id: Data {
         record
@@ -90,6 +91,12 @@ struct PaykitAllowance: Identifiable, Hashable {
     /// asking. One that makes this wallet pay waits for the user's decision.
     var isOfferFromAllower: Bool {
         isAnswerable && role == .allowee
+    }
+
+    /// A received proposal by which this wallet would pay, whose review opens by itself or from its alert. None of a contact the user
+    /// blocked, from whom Paykit accepts nothing.
+    var opensReview: Bool {
+        isAnswerable && isAllower && !isBlocked
     }
 
     func status(at now: Date) -> Status {
@@ -128,6 +135,7 @@ struct PaykitAllowance: Identifiable, Hashable {
         autoPaidSats = view.totals.flatMap { PaykitBitcoin.sats($0.paid) }
         activeFrom = terms.activeFrom.flatMap(Self.date)
         expiresAt = terms.expiresAt.flatMap(Self.date)
+        isBlocked = view.blocked == true
     }
 
     private static func date(_ value: String) -> Date? {
@@ -555,7 +563,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
     func proposalForPresentation() async throws -> PaykitAllowance? {
         guard isEnabled() else { return nil }
-        let proposals = try await allowances().filter { $0.isAnswerable && $0.isAllower }
+        let proposals = try await allowances().filter(\.opensReview)
         guard !proposals.isEmpty, let identity = identity() else { return nil }
         let presented = try walletBackup.current().presentedAllowances(of: identity)
         return proposals.first { !presented.contains($0.record.hex) }
