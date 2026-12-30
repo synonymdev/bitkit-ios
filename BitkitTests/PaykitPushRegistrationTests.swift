@@ -107,10 +107,14 @@ final class PaykitPushRegistrationTests: XCTestCase {
     func testNoPushCallIsMadeOnceAnotherPhoneTookOverOrTheWalletClosed() async throws {
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
         let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
-        let cases = [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), true), (FakeWallet(), false)]
-        for (wallet, isCurrent) in cases {
+        // The wallet can also close between the two looks before a call.
+        for (wallet, currentLooks) in [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), 2), (FakeWallet(), 0), (FakeWallet(), 1)] {
+            var looks = 0
             do {
-                try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: { isCurrent }) { XCTFail("No call") }
+                try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: {
+                    looks += 1
+                    return looks <= currentLooks
+                }) { XCTFail("No call") }
                 XCTFail("The call was made")
             } catch is CancellationError {}
         }
@@ -153,23 +157,20 @@ final class PaykitPushRegistrationTests: XCTestCase {
                 of: wallet, payments: payments, isUserPaying: { false }, isCurrent: { true }
             ) { calls += 1 }
         }
-        awaited.pays(true)
-        do {
-            try await register()
-            XCTFail("The call was made")
-        } catch is CancellationError {}
-        XCTAssertEqual(calls, 0)
-        XCTAssertNil(try file.load().hasMissedLook, "It counts as no read either")
+        // The first comes up while the wallet answers, and is still under way at the next read.
+        for whenAsked in [{ awaited.pays(true) }, { XCTFail("The wallet is asked nothing meanwhile") }] as [@Sendable () -> Void] {
+            wallet.whenAsked = whenAsked
+            do {
+                try await register()
+                XCTFail("The call was made")
+            } catch is CancellationError {}
+            XCTAssertEqual(calls, 0)
+            XCTAssertNil(try file.load().hasMissedLook, "It counts as no read either")
+        }
 
+        wallet.whenAsked = {}
         await awaited.during {}
         try await register()
-        XCTAssertEqual(calls, 1)
-
-        wallet.whenAsked = { awaited.pays(true) }
-        do {
-            try await register()
-            XCTFail("A payment came up before the call")
-        } catch is CancellationError {}
         XCTAssertEqual(calls, 1)
     }
 
