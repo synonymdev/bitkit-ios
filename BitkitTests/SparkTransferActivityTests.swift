@@ -34,6 +34,28 @@ final class SparkTransferActivityTests: XCTestCase {
         XCTAssertEqual(unclaimed.map(\.txid), ["pending-deposit"], "A deposit claimed early still shows as in progress")
     }
 
+    @MainActor
+    func testOnlyUnclaimedDepositsNeedOnchainConfirmations() async {
+        let claimed = [payment(id: "1", status: .completed, details: .deposit(txId: "done", vout: 0), fees: 10)]
+        let pending = DepositInfo(
+            txid: "pending", vout: 0, amountSats: 7500, isMature: true,
+            refundTx: nil, refundTxId: nil, refundState: nil, claimError: nil, instantClaimStatus: nil, maxClaimFee: nil
+        )
+        var reads = 0
+        func confirmations() async -> [String: UInt32?] {
+            reads += 1
+            return ["pending": 2]
+        }
+
+        let done = await SparkManager.deposits(unclaimed: [], claimed: claimed, loadConfirmations: confirmations)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(done, [SparkDeposit(txid: "done", amountSats: 1000, isClaimed: true, feeSats: 10, claimedAt: 1)])
+
+        let both = await SparkManager.deposits(unclaimed: [pending], claimed: claimed, loadConfirmations: confirmations)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(both, [SparkDeposit(txid: "pending", amountSats: 7500, isClaimed: false, confirmations: 2)] + done)
+    }
+
     func testAClaimedDepositHidesOnlyItsOwnOutputOfTheTransaction() {
         let deposits = [0, 1].map {
             DepositInfo(
