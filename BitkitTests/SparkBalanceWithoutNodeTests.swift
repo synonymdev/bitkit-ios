@@ -723,6 +723,24 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
+    func testAWithdrawalIsSentByTheWalletThatQuotedIt() async throws {
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        let next = BalanceSdk()
+        var sentBy: [String] = []
+        sdk.onSend = { sentBy.append("quoted") }
+        next.onSend = { sentBy.append("next") }
+        sdk.holdsQuote = true
+        let withdrawal = Task { try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470) }
+        await sdk.waitUntilHeld()
+
+        spark.sdk = next
+        sdk.release()
+        try await withdrawal.value
+
+        XCTAssertEqual(sentBy, ["quoted"])
+    }
+
     /// The reads of the node take turns, but each task that asked goes on by itself.
     func testAReportFromBeforeOrDuringATransferThatArrivesLastLeavesTheTotal() async throws {
         let wallet = try openWallet()

@@ -1114,9 +1114,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// sending when the fee is above `maxFeeSats`, the fee the confirm screen showed.
     func withdrawAll(to address: String, maxFeeSats: UInt64) async throws {
         do {
+            // The wallet that quotes the withdrawal also sends it.
+            let sdk = try await requireSdk()
             let prepared = try await prepareWithdrawAll(to: address)
             try Self.checkWithdrawalFee(Self.withdrawalFeeSats(prepared), shownFeeSats: maxFeeSats)
-            let sdk = try await requireSdk()
             // Only here: the quote above moves no money and can stay unanswered.
             WalletViewModel.sparkMoveBegins()
             defer { WalletViewModel.sparkMoveEnds() }
