@@ -77,6 +77,22 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
             var notified = Set<String>()
             var withdrawals = Set<Installation>()
 
+            init() {}
+
+            /// A context that can't be read, as from a Bitkit that kept something else in it, still says which registration goes.
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                withdrawals = try container.decode(Set<Installation>.self, forKey: .withdrawals)
+                do {
+                    context = try container.decodeIfPresent(PaykitPushContext.self, forKey: .context)
+                    // Without it a request is only named once more.
+                    notified = (try? container.decode(Set<String>.self, forKey: .notified)) ?? []
+                } catch {
+                    context = nil
+                    try withdrawals.insert(container.decode(Installation.self, forKey: .context))
+                }
+            }
+
             mutating func suspend() {
                 guard let context else { return }
                 withdrawals.insert(context.installation)
