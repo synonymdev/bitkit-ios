@@ -729,6 +729,8 @@ final class HwSendCoordinator {
             }
 
             func clearBeforeDispatch() async -> Bool {
+                // The wipe removes the record with the rest of the wallet, and refuses to clear it here.
+                guard !WalletSession.isCallerEnded else { return true }
                 // Undoes only what this attempt wrote. A record from an earlier payment still guards that payment.
                 guard paymentRequestId == nil else { return await clearSignedPaymentBeforeDispatch(signed) }
                 switch retainOutcome {
@@ -822,9 +824,6 @@ final class HwSendCoordinator {
                         // A queued retry can expire without changing the uncertainty of an earlier attempt.
                         let cleared: Bool = if hadPriorBroadcastAttempt {
                             false
-                        } else if WalletSession.isCallerEnded {
-                            // The wipe removes the record with the rest of the wallet.
-                            true
                         } else {
                             await clearBeforeDispatch()
                         }

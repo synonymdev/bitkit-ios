@@ -747,14 +747,17 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
             await fulfillment(of: [write.started], timeout: 5)
             let deletion = Task {
                 try await profile.withAutomaticWorkPausedForTesting {
-                    cleanup.fulfill()
-                    try await PublicPaykitService.syncPublishedEndpoints(
-                        publish: false, buildEndpoints: { [] }, syncApp: {},
-                        applyEndpoints: {
-                            endpoints = $0.map(\.value)
-                            events.append("removed")
-                        }
-                    )
+                    // Admitted before the cancellation below, which refuses any operation that starts during it.
+                    try await ProfileOperationAdmission.shared.withOperation {
+                        cleanup.fulfill()
+                        try await PublicPaykitService.syncPublishedEndpoints(
+                            publish: false, buildEndpoints: { [] }, syncApp: {},
+                            applyEndpoints: {
+                                endpoints = $0.map(\.value)
+                                events.append("removed")
+                            }
+                        )
+                    }
                 }
             }
             await fulfillment(of: [cleanup], timeout: 5)

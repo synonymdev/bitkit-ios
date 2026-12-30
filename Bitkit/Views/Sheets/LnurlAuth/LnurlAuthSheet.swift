@@ -106,8 +106,8 @@ struct LnurlAuthSheet: View {
                     .accessibilityIdentifier("LnurlAuthCancel")
 
                     CustomButton(title: t(action.buttonKey)) {
-                        Task {
-                            await onContinue()
+                        WalletSessions.shared.carrying {
+                            Task { await onContinue() }
                         }
                     }
                     .accessibilityIdentifier("LnurlAuthContinue")
@@ -156,6 +156,7 @@ struct LnurlAuthSheet: View {
             )
 
             Logger.debug("LNURL auth response: \(response)")
+            guard !WalletSession.isCallerEnded else { return }
 
             // Close the sheet on success
             app.toast(
@@ -166,6 +167,7 @@ struct LnurlAuthSheet: View {
             sheets.hideSheet()
         } catch {
             Logger.error("Failed to handle LNURL auth: \(error)")
+            guard !WalletSession.isCallerEnded else { return }
 
             let errorMsg = (error as NSError).localizedDescription
                 .trimmingCharacters(in: .whitespacesAndNewlines)
