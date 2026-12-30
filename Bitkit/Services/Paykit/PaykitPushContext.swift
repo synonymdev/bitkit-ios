@@ -1,0 +1,163 @@
+import Foundation
+
+/// The extension cannot read the app's settings or contacts. Only an enabled installation supplies this snapshot.
+/// No session, APNs token, payment amount or note is stored here.
+struct PaykitPushContext: Codable, Equatable, Sendable {
+    static let requestKey = "bitkit_paykit_request"
+    static let identityKey = "bitkit_paykit_identity"
+
+    let identity: String
+    let appId: Data
+    let includesUsdt: Bool
+    let names: [String: String]
+    let title: String
+    let body: String
+    /// Pubky Ring keeps the identity's key, which the extension can't read.
+    var isLinkedFromRing = false
+
+    /// All that survives a failed withdrawal. Only that installation may retry it.
+    struct Installation: Codable, Hashable, Sendable {
+        let identity: String
+        let appId: Data
+    }
+
+    var installation: Installation {
+        Installation(identity: identity, appId: appId)
+    }
+
+    static var store: Store? {
+        Env.paykitPushRelayOrigin == nil ? nil : .live
+    }
+
+    static func load() -> Self? {
+        store?.load()
+    }
+
+    static func suspend(identity: String?) {
+        guard let store, let active = store.load(), PubkyPublicKeyFormat.matches(active.identity, identity) else { return }
+        try? store.suspend(active.installation)
+    }
+
+    func claimFirst(_ ids: [PaykitIncomingRequest.ID]) -> PaykitIncomingRequest.ID? {
+        Store.live.claimFirst(ids, for: self)
+    }
+
+    static func settledIDs(_ requests: [PaykitIncomingRequest]) -> Set<PaykitIncomingRequest.ID> {
+        Set(requests.compactMap { [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) ? $0.id : nil })
+    }
+
+    func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>) {
+        Store.live.forgetNotified(settled, for: self)
+    }
+
+    struct Store: Sendable {
+        static let live = Store(directory: Env.paykitStorage)
+        let directory: URL
+
+        private struct Snapshot: Codable, Equatable {
+            var context: PaykitPushContext?
+            var notified = Set<String>()
+            var withdrawals = Set<Installation>()
+
+            mutating func suspend() {
+                guard let context else { return }
+                withdrawals.insert(context.installation)
+                self.context = nil
+                notified.removeAll()
+            }
+        }
+
+        private var url: URL {
+            directory.appendingPathComponent("push.json")
+        }
+
+        private func read() throws -> Snapshot {
+            guard FileManager.default.fileExists(atPath: url.path) else { return Snapshot() }
+            return try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url))
+        }
+
+        func load() -> PaykitPushContext? {
+            try? read().context
+        }
+
+        func owesWithdrawal(_ installation: Installation) -> Bool {
+            (try? read().withdrawals.contains(installation)) == true
+        }
+
+        func mayBeRegistered(_ installation: Installation) -> Bool {
+            guard let snapshot = try? read() else { return false }
+            return snapshot.context?.installation == installation || snapshot.withdrawals.contains(installation)
+        }
+
+        /// Disable taps and extension wakes immediately, even when the wallet cannot reach Dispatch.
+        func suspend(_ installation: Installation) throws {
+            try update { snapshot in
+                if snapshot.context?.installation == installation {
+                    snapshot.suspend()
+                }
+            }
+        }
+
+        func withdrawn(_ installation: Installation) throws {
+            try update { snapshot in
+                _ = snapshot.withdrawals.remove(installation)
+            }
+        }
+
+        func notified(_ id: String, identity: String) -> PaykitPushContext? {
+            guard let snapshot = try? read(), snapshot.context?.identity == identity, snapshot.notified.contains(id) else { return nil }
+            return snapshot.context
+        }
+
+        func save(_ context: PaykitPushContext) throws {
+            try update { snapshot in
+                guard !snapshot.withdrawals.contains(context.installation) else { throw CancellationError() }
+                if snapshot.context?.installation != context.installation {
+                    snapshot.suspend()
+                }
+                snapshot.context = context
+            }
+        }
+
+        /// The wallet lock was released when the wake ended. Another wake or a sign-out could have won the race since.
+        func claimFirst(_ ids: [PaykitIncomingRequest.ID], for context: PaykitPushContext) -> PaykitIncomingRequest.ID? {
+            try? update(wait: false) { snapshot in
+                guard snapshot.context == context else { return nil }
+                return ids.first { id in
+                    id.periodStart == nil && snapshot.notified.insert(PaykitShownRequests.text(id)).inserted
+                }
+            }
+        }
+
+        func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>, for context: PaykitPushContext) {
+            try? update(wait: false) { snapshot in
+                guard snapshot.context == context else { return }
+                snapshot.notified.subtract(settled.map(PaykitShownRequests.text))
+            }
+        }
+
+        private func update<T>(wait: Bool = true, _ body: (inout Snapshot) throws -> T) throws -> T {
+            let time = BackgroundTime(name: "paykit push context")
+            defer { time.end() }
+            let path = directory.appendingPathComponent("push.lock").path
+            let lock = open(path, O_CREAT | O_RDWR, 0o600)
+            guard lock >= 0 else { throw POSIXError(.EIO) }
+            defer { close(lock) }
+            // Failure to set the lock file’s protection must not prevent an opt-out.
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
+            guard flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(.EIO) }
+            defer { flock(lock, LOCK_UN) }
+
+            let old = try read()
+            var snapshot = old
+            let result = try body(&snapshot)
+            guard snapshot != old else { return result }
+            if snapshot.context == nil, snapshot.withdrawals.isEmpty {
+                try FileManager.default.removeItem(at: url)
+            } else {
+                try JSONEncoder().encode(snapshot).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+            return result
+        }
+    }
+}

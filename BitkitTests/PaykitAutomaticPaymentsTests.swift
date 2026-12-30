@@ -1395,6 +1395,78 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testWakeBeforeRestartDoesNotPayAnOlderRequestEvenWithAFastSenderClock() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        file = PaykitStateFile(url: directory.appendingPathComponent("automatic-payments.json"))
+        let wake = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        var accepted = try allowance()
+        accepted.proposedHere = true
+        accepted.acceptanceCreatedAtMs = nowMs
+        let earlier = try request(1, madeAt: nowMs + 5 * 60000)
+
+        // The extension read the acceptance and the request. The first opening cannot see the Allowance yet.
+        try Data().write(to: wake)
+        await wallet.set(allowances: [accepted])
+        await wallet.leaveOut(allowances: [1])
+        await look(by: service())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wake.path))
+
+        // The stored request check fails, even though the next Allowance listing succeeds.
+        await wallet.leaveOut()
+        await wallet.set(requests: [earlier])
+        await wallet.failNextRead()
+        await look(by: service())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wake.path))
+
+        // A fresh process can see them both. It must leave the old request to the user even after another restart.
+        await look(by: service())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wake.path))
+        let restarted = service()
+        await read([earlier], by: restarted)
+        await read([earlier], by: restarted)
+        pass(minutes: 6)
+        let later = try request(2)
+        await read([earlier, later], by: restarted)
+        XCTAssertEqual(payer.payments.map(\.request), [later.id])
+    }
+
+    func testOnlyASingleReadAloneCanClearAWake() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        file = PaykitStateFile(url: directory.appendingPathComponent("automatic-payments.json"))
+        let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        let payments = service()
+        try PaykitWalletWake.markWake(at: marker)
+        try await payments.beginRead(of: wallet, isOneRead: false)
+        XCTAssertTrue(try file.load().hasMissedLook == true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        await look(by: payments)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        payments.endRead()
+        await look(by: payments)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testNotificationLeavesPotentialAllowancePaymentsForTheApp() throws {
+        let offered = try allowance()
+        let automatic = try request(1)
+        let manual = try request(2, manualOnly: true)
+        let other = try request(3, from: 4)
+        let settled = try request(4, status: .paid)
+        let requests = [automatic, manual, other, settled]
+
+        func shown(_ allowances: AllowanceList) -> [RequestId] {
+            PaykitWalletWake.notificationRequests(requests, allowances: allowances).map(\.id)
+        }
+        XCTAssertEqual(shown(AllowanceList(entries: [offered], leftOut: 0, neverOpen: 0, complete: true)), [manual.id, other.id, settled.id])
+        XCTAssertEqual(shown(AllowanceList(entries: [], leftOut: 1, neverOpen: 0, complete: true)), [manual.id, settled.id])
+        XCTAssertEqual(shown(AllowanceList(entries: [], leftOut: 0, neverOpen: 0, complete: false)), [manual.id, settled.id])
+        XCTAssertEqual(shown(AllowanceList(entries: [], leftOut: 0, neverOpen: 0, complete: true)), requests.map(\.id))
+    }
+
     /// What a read judged after a look that didn't see everything can be from before the acceptance.
     func testAfterALookBeforeAReadThatDidntCountANewAllowanceStartsAnew() async throws {
         enum Miss: CaseIterable {

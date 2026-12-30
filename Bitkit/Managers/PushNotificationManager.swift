@@ -8,12 +8,28 @@ final class PushNotificationManager: ObservableObject {
 
     private init() {}
 
-    func requestPermission() {
+    /// Without the test relay, existing installations register with APNs on system permission alone.
+    static func shouldRegister(authorized: Bool, enabled: Bool, relayEnabled: Bool) -> Bool {
+        authorized && (!relayEnabled || enabled)
+    }
+
+    @MainActor
+    static func registerIfEnabled(authorized: Bool) {
+        guard shouldRegister(
+            authorized: authorized, enabled: SettingsViewModel.shared.enableNotifications, relayEnabled: Env.paykitPushRelayOrigin != nil
+        ) else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func requestPermission(enableOnGrant: Bool) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
             if granted {
                 Logger.debug("Push notification permission granted, requesting device token")
                 DispatchQueue.main.async {
-                    UIApplication.shared.registerForRemoteNotifications()
+                    if enableOnGrant, Env.paykitPushRelayOrigin != nil {
+                        SettingsViewModel.shared.enableNotifications = true
+                    }
+                    Self.registerIfEnabled(authorized: true)
                 }
             } else if let error {
                 Logger.error("Push notification permission denied: \(error)")
@@ -36,7 +52,12 @@ final class PushNotificationManager: ObservableObject {
         guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
         do {
             if try await center.requestAuthorization(options: [.alert, .badge, .sound]) {
-                await UIApplication.shared.registerForRemoteNotifications()
+                await MainActor.run {
+                    if Env.paykitPushRelayOrigin != nil {
+                        SettingsViewModel.shared.enableNotifications = true
+                    }
+                    Self.registerIfEnabled(authorized: true)
+                }
             }
         } catch {
             Logger.error("Notification permission request failed: \(error)")

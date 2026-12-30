@@ -63,16 +63,22 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && hasReadableList
     }
 
-    /// The app was in the background and Spark hasn't synced since, so money that came meanwhile may be missing.
-    private(set) var isBalanceFromBeforeAway = false
+    /// The app was in the background or a deposit was claimed, and no balance read since comes with a wallet sync begun
+    /// after that, so money may be missing.
+    var isBalanceFromBeforeAway: Bool {
+        balanceCountsFrom != nil
+    }
+
+    /// The first second in which a wallet sync must have begun for the balance to count.
+    private var balanceCountsFrom: UInt64?
 
     func appEnteredBackground() {
-        isBalanceFromBeforeAway = true
+        countBalanceOnly(from: UInt64(Date().timeIntervalSince1970))
     }
 
     /// Spark can have synced while the app was still away, and money can have come after that.
     func appReturnedFromBackground() {
-        isBalanceFromBeforeAway = true
+        countBalanceFromSync(begunFrom: UInt64(Date().timeIntervalSince1970))
     }
 
     /// As `readySendableSats`, but observed.
@@ -1078,14 +1084,19 @@ final class SparkManager: ChannelFreeLightningRail {
             vout: offer.vout,
             maxFee: MaxFee(onchain: .fixed(amount: max(earlyFeeSats, ceilingSats)), proportionalPpm: nil)
         )
+        let claimingSdk = try await requireSdk()
         let claim: SparkEarlyClaim
         do {
-            let outcome = try await requireSdk().claimDeposit(request: request).outcome
+            let outcome = try await claimingSdk.claimDeposit(request: request).outcome
             claim = SparkEarlyClaim(outcome)
         } catch SdkError.DepositClaimInProgress {
             claim = .submitted
         }
         Logger.info("Early claim of Spark deposit \(offer.txid): \(claim)", context: "SparkManager")
+        // A wipe during the claim leaves the next wallet alone.
+        if sdk === claimingSdk, claim == .claimed || claim == .submitted {
+            syncAfterClaim()
+        }
         await refreshState()
         return claim
     }
@@ -2287,6 +2298,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let sdk = try await requireSdk()
         // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
         let syncedBeforeRead = syncedThisRun
+        let countsFrom = balanceCountsFrom
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
             Logger.warn("Spark's last sync failed: \(syncError)", context: "SparkManager")
@@ -2321,6 +2333,13 @@ final class SparkManager: ChannelFreeLightningRail {
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
         balanceSats = info.balanceSats
+        // `lastSyncedAt` is when the last wallet sync that succeeded began. A return or a claim during this read stands.
+        if let countsFrom, countsFrom == balanceCountsFrom, Self.hasSynced(
+            after: countsFrom - 1, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil,
+            lastSyncedAt: info.lastSyncedAt
+        ) {
+            balanceCountsFrom = nil
+        }
         hasReadableList = isListed
         isReady = true
         keptBalanceSats = kept
@@ -2674,13 +2693,38 @@ final class SparkManager: ChannelFreeLightningRail {
         payments.filter { unsaved.contains($0.id) || (recordedWithoutFee.contains($0.id) && sats($0.fees) > 0) }
     }
 
+    /// Spark drops a claimed deposit from its list before the money is in the balance, so the balance is old until a sync
+    /// begun after the claim. The sync that claimed it can have begun in this second.
+    private func syncAfterClaim() {
+        countBalanceFromSync(begunFrom: UInt64(Date().timeIntervalSince1970) + 1)
+    }
+
+    /// Keeps the later second: going away or coming back in the second of a claim doesn't move the claim's back.
+    @discardableResult
+    private func countBalanceOnly(from second: UInt64) -> UInt64 {
+        let later = max(balanceCountsFrom ?? 0, second)
+        balanceCountsFrom = later
+        return later
+    }
+
+    /// The balance counts again once a sync begun in `second` or later is read. One is asked for so that doesn't take
+    /// long, once that second is there, and not awaited, as Spark waits for its listeners.
+    private func countBalanceFromSync(begunFrom second: UInt64) {
+        let from = countBalanceOnly(from: second)
+        guard let sdk else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(max(Double(from) - Date().timeIntervalSince1970, 0)))
+            guard self.sdk === sdk else { return }
+            _ = try? await sdk.syncWallet(request: SyncWalletRequest())
+        }
+    }
+
     func onSdkEvent(_ event: SdkEvent) async {
         switch event {
         case .synced:
             syncedThisRun = true
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
-            isBalanceFromBeforeAway = false
             await LightningService.shared.endExpiredRailSendUncertainties()
             if let pending = Self.pendingContactWithdrawal {
                 await Self.settleAfterSync(
@@ -2690,7 +2734,10 @@ final class SparkManager: ChannelFreeLightningRail {
                 )
             }
             await settleCrossChainSend()
-        case .newDeposits, .claimedDeposits:
+        case .newDeposits:
+            await refreshState()
+        case .claimedDeposits:
+            syncAfterClaim()
             await refreshState()
         case let .unclaimedDeposits(deposits):
             Logger.warn("Found '\(deposits.count)' unclaimed Spark deposits", context: "SparkManager")

@@ -96,16 +96,19 @@ final class PaykitAccountLoss: Sendable {
     // MARK: Reads of the feed
 
     /// What a read of the feed that began at `version` found, or nothing lost where another phone took over: that one starts the
-    /// account again. Nothing it finds ends a start that runs.
-    func found(_ state: State, at version: Int) {
+    /// account again. Nothing it finds ends a start that runs. True where that ends a loss.
+    @discardableResult
+    func found(_ state: State, at version: Int) -> Bool {
         change { current in
-            guard current.version == version, !current.state.isRunning else { return }
+            guard current.version == version, !current.state.isRunning else { return false }
             let state = PaykitWalletPause.shared.stands ? .none : state
-            guard !(current.isStartRefused && Self.isRefused(current.state, state)) else { return }
+            guard !(current.isStartRefused && Self.isRefused(current.state, state)) else { return false }
+            let endsLoss = current.state != .none && state == .none
             if state != current.state {
                 current.isStartRefused = false
             }
             current.state = state
+            return endsLoss
         }
     }
 

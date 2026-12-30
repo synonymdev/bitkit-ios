@@ -5079,6 +5079,21 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    func testAReadThatTellsOfTheEndOfThePushRegistrationHasThePhoneRegisterAgain() async throws {
+        let removed = WalletEvent(id: nil, owners: [], data: .delivery(event: .pushRemoved))
+        let registered = WalletEvent(id: nil, owners: [], data: .delivery(event: .pushRegistered(handles: 1)))
+        let other = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        let cases = [([], 0), ([registered], 0), ([removed, other], 1), ([registered, removed], 1), ([removed, registered], 0)]
+        for (events, expected) in cases {
+            let wallet = FeedWallet()
+            wallet.feed = events
+            let ends = OSAllocatedUnfairLock(initialState: 0)
+            _ = try await wallet.readFeed(pushEnded: { ends.withLock { $0 += 1 } })
+            XCTAssertEqual(ends.withLock { $0 }, expected, "\(events)")
+            wallet.release()
+        }
+    }
+
     func testAPauseFoundLateCountsOnlyWhileNoOtherWalletOpened() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         for (isTakenBack, stands) in [(false, true), (true, false)] {
@@ -6167,6 +6182,29 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([reconciling, openedLater].map { $0.count(of: "reconcile") }, [1, 0])
     }
 
+    /// Paykit goes on with the listing of the records when it is asked again.
+    func testANewAppReconcilesAtTheNextReadAfterAFailureThatCanPass() async throws {
+        try isolateLoss()
+        let store = KeychainPaykitEnrollmentStateStore()
+        for code in ["records_unlisted", "transport_no_connection"] {
+            try store.save(markerThatAwaitsReconciliation())
+            let wallet = FeedWallet()
+            wallet.reconcileError = WalletError.RetryLater(failure: PaykitFakeFailure(code: code))
+
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await untilAReconciliationHadItsTurn(wallet)
+                XCTAssertEqual(try store.load()?.awaitsReconciliation, true, code)
+                wallet.reconcileError = nil
+                wallet.endWait()
+                try await waitUntil(code) { (try? store.load())?.awaitsReconciliation == nil }
+                wallet.endWait()
+                try await waitUntil(code) { wallet.count(of: "notices") >= 6 }
+            }
+
+            XCTAssertEqual(wallet.count(of: "reconcile"), 2, code)
+        }
+    }
+
     func testAReconciliationThatCantRunNowWaitsForALaterOpening() async throws {
         try isolateLoss()
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
@@ -6174,7 +6212,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let cases: [(name: String, stopped: Bool, paying: Bool, nodeRuns: Bool, error: Error?)] = [
             ("the feed isn't read to its end", true, false, true, nil), ("the user pays", false, true, true, nil),
             ("the node doesn't run", false, false, false, nil),
-            ("no connection", false, false, true, WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection"))),
+            ("it failed for good", false, false, true, WalletError.Permanent(failure: PaykitFakeFailure(code: "unknown"))),
         ]
         for (name, isStopped, isPaying, nodeRuns, error) in cases {
             try store.save(markerThatAwaitsReconciliation())
@@ -6184,6 +6222,9 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             try await whileTheFeedRuns(wallet, isNodeRunning: { nodeRuns }) {
                 try await untilAReconciliationHadItsTurn(wallet)
+                guard error != nil else { return }
+                wallet.endWait()
+                try await waitUntil("The next read") { wallet.count(of: "notices") >= 4 }
             }
 
             XCTAssertEqual(wallet.count(of: "reconcile"), error == nil ? 0 : 1, name)
@@ -6466,14 +6507,58 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.flushCount, 1)
     }
 
-    func testAWipeTakesBackTheEndpointsAndThenTheListsOnceItsServerAnswers() async throws {
+    func testASignOutTakesBackTheListsAndThenTheNotifications() async throws {
+        try isolatePaykitStorage()
+        let lost = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        for (wallet, calls) in [
+            (ResetWallet(), ["withdraw", "withdraw", "flush", "push"]),
+            (ResetWallet(flushError: lost), ["withdraw", "withdraw", "flush"]),
+            (ResetWallet(holdsWithdrawals: true), ["withdraw"]),
+            // What waits still goes out, such as what the withdrawals before left, and nothing more is asked after it.
+            (ResetWallet(withdrawalError: lost), ["withdraw", "flush"]),
+            (ResetWallet(withdrawalError: lost, failsFromWithdrawal: 2), ["withdraw", "withdraw", "flush"]),
+        ] {
+            try keepListsToWithdraw(2)
+            await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }
+            XCTAssertEqual(wallet.calls, calls)
+            wallet.release()
+        }
+    }
+
+    /// The pubky's next sign-in here ends what a sign-out without a connection left, and doesn't wait for it.
+    @MainActor
+    func testAfterASignOutNoCallForTheNotificationsWaitsForAnEarlierPause() async throws {
+        try isolatePaykitStorage()
+        try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+        let context = PaykitPushContext(
+            identity: "pubky" + String(repeating: "y", count: 52), appId: Data([1]), includesUsdt: false, names: [:], title: "", body: ""
+        )
+        try PaykitPushContext.Store.live.save(context)
+        let registration = PaykitPushRegistration.shared
+        await registration.withdraw(context.installation) { throw URLError(.timedOut) }
+
+        await PaykitWalletService.operations.otherClosed()
+
+        let isEnded = await registration.finishWithdrawal(context.installation) {}
+        XCTAssertTrue(isEnded)
+    }
+
+    func testAWipeTakesBackTheEndpointsTheListsAndThenTheNotificationsOnceItsServerAnswers() async throws {
         try isolatePaykitStorage()
         let refused = WalletError.NotSent(failure: PaykitFakeFailure(code: "list_delivery_unknown"))
         for failure in [nil, refused] {
             let calls = try await callsOfAWipe(ResetWallet(withdrawalError: failure))
 
-            XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush"])
+            XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush", "push"])
         }
+    }
+
+    /// The wipe's last call may find that there is no connection any more.
+    func testAWipeAsksForNothingAfterTheListsCouldNotBeSent() async throws {
+        try isolatePaykitStorage()
+        let lost = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let calls = try await callsOfAWipe(ResetWallet(flushError: lost))
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush"])
     }
 
     /// Such a call holds up the close for 40 seconds, and each more by as much again.
@@ -6562,18 +6647,23 @@ final class PaykitWalletServiceTests: XCTestCase {
     private func callsOfAWipe(
         _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2, endpoints: (@Sendable () async -> Bool)? = nil
     ) async throws -> [String] {
+        try keepListsToWithdraw(count)
+        await PaykitWalletService.takeBackOnce(
+            from: wallet, lists: lists, answersWithin: .milliseconds(200), push: { try? await $0.unregisterPush() },
+            endpoints: endpoints ?? { await wallet.withdrawEndpoints() }
+        )
+        let calls = wallet.calls
+        wallet.release()
+        return calls
+    }
+
+    private func keepListsToWithdraw(_ count: Int) throws {
         let records = try PaykitContactListFile.live.load()
         addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
         let contacts = try (1 ... count).map {
             try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
         }
         try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
-        await PaykitWalletService.takeBackOnce(
-            from: wallet, lists: lists, answersWithin: .milliseconds(200), endpoints: endpoints ?? { await wallet.withdrawEndpoints() }
-        )
-        let calls = wallet.calls
-        wallet.release()
-        return calls
     }
 
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {
@@ -8826,6 +8916,9 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     private let holdsWithdrawals: Bool
     private let holdsEndpoints: Bool
     private let withdrawalError: Error?
+    /// The withdrawal, from 1, that is the first to end with it.
+    private let failsFromWithdrawal: Int
+    private let flushError: WalletError?
     private let endpointsError: WalletError?
     private let readError: WalletError?
     /// How long a withdrawal and the sending of all take.
@@ -8837,8 +8930,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
 
     init(
         pause: WalletPause? = nil, isSilent: Bool = false, waitError: Error? = nil, holdsWithdrawals: Bool = false,
-        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, endpointsError: WalletError? = nil, readError: WalletError? = nil,
-        callTime: Duration = .zero
+        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, failsFromWithdrawal: Int = 1, flushError: WalletError? = nil,
+        endpointsError: WalletError? = nil, readError: WalletError? = nil, callTime: Duration = .zero
     ) {
         self.pause = pause
         self.isSilent = isSilent
@@ -8846,6 +8939,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         self.holdsWithdrawals = holdsWithdrawals
         self.holdsEndpoints = holdsEndpoints
         self.withdrawalError = withdrawalError
+        self.failsFromWithdrawal = failsFromWithdrawal
+        self.flushError = flushError
         self.endpointsError = endpointsError
         self.readError = readError
         self.callTime = callTime
@@ -8923,7 +9018,7 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         if holdsWithdrawals {
             try await waitForRelease()
         }
-        if let withdrawalError {
+        if let withdrawalError, calls.count(where: { $0 == "withdraw" }) >= failsFromWithdrawal {
             throw withdrawalError
         }
     }
@@ -8931,6 +9026,13 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     override func flush() async throws {
         note("flush")
         try await Task.sleep(for: callTime)
+        if let flushError {
+            throw flushError
+        }
+    }
+
+    override func unregisterPush() async throws {
+        note("push")
     }
 }
 

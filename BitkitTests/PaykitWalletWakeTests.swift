@@ -14,8 +14,13 @@ final class PaykitWalletWakeTests: XCTestCase {
         private let awaitsContacts: Bool
         private let listed: [OneTimeRequest]
         private let isKeyRotated: Bool
+        private let beforeRead: @Sendable () -> Void
 
-        init(more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [], isKeyRotated: Bool = false) {
+        init(
+            more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [], isKeyRotated: Bool = false,
+            beforeRead: @escaping @Sendable () -> Void = {}
+        ) {
+            self.beforeRead = beforeRead
             self.more = more
             self.awaitsContacts = awaitsContacts
             listed = requests
@@ -23,6 +28,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         }
 
         func receive() async throws -> PaykitWakeRead {
+            beforeRead()
             calls.append(.receive)
             return PaykitWakeRead(
                 more: more.isEmpty ? false : more.removeFirst(), awaitsContacts: awaitsContacts, isKeyRotated: isKeyRotated
@@ -73,14 +79,16 @@ final class PaykitWalletWakeTests: XCTestCase {
     }
 
     private func wake(
-        enrolledAs name: String? = nil, _ load: @escaping (URL, Data) async throws -> PaykitWakeWallet
+        enrolledAs name: String? = nil, removedAppId: Data? = nil, forNotification: Bool = false,
+        _ load: @escaping (URL, Data) async throws -> PaykitWakeWallet
     ) -> PaykitWalletWake {
-        let state = PaykitEnrollmentState(
+        var state = PaykitEnrollmentState(
             reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: name ?? identity, scopes: "s"
         )
+        state.removedAppId = removedAppId
         return PaykitWalletWake(
             isEnabled: { true }, identity: { [identity] in identity }, directory: directory, enrollment: MemoryStateStore(state: state),
-            load: load
+            forNotification: forNotification, load: load
         )
     }
 
@@ -96,6 +104,77 @@ final class PaykitWalletWakeTests: XCTestCase {
             amount: Amount(asset: PaykitBitcoin.asset, value: "0.000015"), paymentReference: "Coffee", label: nil,
             proposalExpiresAtMs: 1_800_000_000_000, status: status, held: nil, manualOnly: false, divergent: false, receipt: nil
         )
+    }
+
+    func testEachWakeLeavesTheMissedCheckBeforeReadingAndKeepsItThroughShutdown() async {
+        let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        for notification in [true, false] {
+            let wallet = FakeWallet(more: [true, false]) {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+            }
+            let result = await wake(forNotification: notification) { _, _ in wallet }.openForWake()
+            XCTAssertNotNil(result)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        }
+    }
+
+    func testFinishingAnEarlierReadCannotClearANewerWake() throws {
+        let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        try PaykitWalletWake.markWake(at: marker)
+        let checked = try Data(contentsOf: marker)
+        try PaykitWalletWake.markWake(at: marker)
+        let newer = try Data(contentsOf: marker)
+        XCTAssertNotEqual(checked, newer)
+        PaykitWalletWake.clearWake(at: marker, checked: checked)
+        XCTAssertEqual(try Data(contentsOf: marker), newer)
+        PaykitWalletWake.clearWake(at: marker, checked: newer)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testAnUnwritableMarkerPreventsTheReadAndClosesTheWallet() async throws {
+        let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: true)
+        try Data().write(to: marker.appendingPathComponent("keep"))
+        let wallet = FakeWallet()
+        let result = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+        XCTAssertNil(result)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.shutdown])
+    }
+
+    func testExpiringANotificationRevokesItsStoreBeforeTheWalletTaskReturns() throws {
+        let notification = PaykitNotificationStore()
+        let held = try notification.open(in: directory)
+        XCTAssertTrue(try held.acquire(namespace: "ns", owner: Data([1])))
+        let app = try PaykitWalletStore(directory: directory)
+        XCTAssertFalse(try app.acquire(namespace: "ns", owner: Data([2])))
+
+        notification.end()
+
+        XCTAssertTrue(held.isRevoked)
+        XCTAssertTrue(try app.acquire(namespace: "ns", owner: Data([2])))
+        XCTAssertThrowsError(try notification.open(in: directory))
+    }
+
+    func testANotificationSkipsAnIncompleteFeedAndClosesTheStore() async {
+        let wallet = FakeWallet(more: Array(repeating: true, count: PaykitWalletWake.maxReceives))
+        let requests = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+
+        XCTAssertNil(requests)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, Array(repeating: .receive, count: PaykitWalletWake.maxReceives) + [.shutdown])
+    }
+
+    func testANotificationAlsoLearnsOfSettledRequestsToClearTheirAlerts() async throws {
+        let payee = try key(1)
+        let wallet = FakeWallet(requests: [
+            oneTime(payee: payee.bytes, hash: 1, status: .open), oneTime(payee: payee.bytes, hash: 2, status: .paid),
+        ])
+        let requests = await wake(forNotification: true) { _, _ in wallet }.openForWake()
+
+        XCTAssertEqual(requests?.map(\.status), [.payable, .paid])
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .requests, .shutdown])
     }
 
     func testAWakeReadsTheFeedListsTheNewPayableRequestsAndShutsDown() async throws {
@@ -122,6 +201,13 @@ final class PaykitWalletWakeTests: XCTestCase {
     func testAWakeFindsTheWalletAlsoWhereTheMarkerNamesItsPubkyWithoutThePrefix() {
         for (name, appId) in [(String(identity.dropFirst(5)), Data([4])), (String(repeating: "b", count: 52), nil)] {
             XCTAssertEqual(wake(enrolledAs: name) { _, _ in throw CancellationError() }.installedAppId(), appId)
+        }
+    }
+
+    /// One removed before is of no matter to the app that came after it.
+    func testAWakeOpensNoWalletWhoseAppItsSignerRemoved() {
+        for (removed, appId) in [(Data([4]), nil), (Data([5]), Data([4]))] {
+            XCTAssertEqual(wake(removedAppId: removed) { _, _ in throw CancellationError() }.installedAppId(), appId)
         }
     }
 

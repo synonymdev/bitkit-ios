@@ -157,10 +157,12 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 
 extension NativeWallet: PaykitBackupWallet {
     /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, a contact's list
-    /// that is waited for, nor that another phone took over: the read that finds that out still answers, and Paykit refuses those
-    /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too. `onAnswer` comes before all of that.
+    /// that is waited for, that the registration for request notifications ended, nor that another phone took over: the read that finds
+    /// that out still answers, and Paykit refuses those after it. A payment about to be made doesn't wait for that, as Paykit refuses it
+    /// too. `onAnswer` comes before all of that.
     func readFeed(
-        waitsForPause: Bool = true, identityUpdates: PaykitIdentityUpdates = .shared, onAnswer: (WalletReceiveReport) -> Void = { _ in }
+        waitsForPause: Bool = true, identityUpdates: PaykitIdentityUpdates = .shared, onAnswer: (WalletReceiveReport) -> Void = { _ in },
+        pushEnded: @MainActor () -> Void = { PaykitPushRegistration.shared.forgetRegistration() }
     ) async throws -> WalletReceiveReport {
         try await PaykitAutomaticPayments.shared.beginRead(of: self)
         defer { PaykitAutomaticPayments.shared.endRead() }
@@ -181,6 +183,9 @@ extension NativeWallet: PaykitBackupWallet {
             PaykitContactLists.shared.listsReceived(from: PaykitWalletRequests.listSenders(in: report.events))
             PaykitWalletRequests.noteLists(in: report.events)
             identityUpdates.note(in: report.events)
+            if PaykitPushRegistration.hasEnded(in: report.events) {
+                await pushEnded()
+            }
             if waitsForPause {
                 try await checkPause(at: version)
             } else {

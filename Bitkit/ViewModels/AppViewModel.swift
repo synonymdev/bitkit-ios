@@ -1581,7 +1581,9 @@ extension AppViewModel {
 
             // Without channels only Spark pays, so its refusal does not wait for the node
             let paymentAmount = requestedAmount ?? invoice.amountSatoshis
-            if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
+            // A request held for the node is left to Send, which knows when Spark's balance is old
+            let isHeldRequest = contactPaymentAwaitsNode && claimedContactPaymentContext?.incomingPaymentRequest != nil
+            if !paymentState.isNodeRunning, !isHeldRequest, Self.onlySparkCanPayAndCannot(
                 paymentState,
                 canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
             ), !scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex) {

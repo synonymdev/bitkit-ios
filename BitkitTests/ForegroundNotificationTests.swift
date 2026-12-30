@@ -3,6 +3,19 @@ import UserNotifications
 import XCTest
 
 final class ForegroundNotificationTests: XCTestCase {
+    func testSystemPermissionDoesNotOverrideTheNotificationSwitchWithTheRelay() {
+        XCTAssertFalse(PushNotificationManager.shouldRegister(authorized: true, enabled: false, relayEnabled: true))
+        XCTAssertFalse(PushNotificationManager.shouldRegister(authorized: false, enabled: true, relayEnabled: true))
+        XCTAssertTrue(PushNotificationManager.shouldRegister(authorized: true, enabled: true, relayEnabled: true))
+    }
+
+    func testWithoutTheRelayExistingWalletsKeepTheirAPNsRegistrationEvenWithTheDefaultSwitch() {
+        for enabled in [false, true] {
+            XCTAssertTrue(PushNotificationManager.shouldRegister(authorized: true, enabled: enabled, relayEnabled: false))
+            XCTAssertFalse(PushNotificationManager.shouldRegister(authorized: false, enabled: enabled, relayEnabled: false))
+        }
+    }
+
     func testDueSubscriptionPaymentShowsNoBannerInTheForeground() {
         let options = AppDelegate.foregroundPresentationOptions(for: ["bitkit_action": "paykit_subscription_due"])
 
