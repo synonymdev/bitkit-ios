@@ -714,7 +714,9 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl ?? existingImageUrl
     }
 
-    /// With `onlyFor`, a profile is made for that pubky alone: once it isn't the signed-in one any more, nothing is written.
+    /// With `onlyFor`, a profile is made for that pubky alone: under another one, nothing is written. It has to be signed in,
+    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in. No key of another one is
+    /// signed in or up with.
     func createIdentity(
         name: String,
         bio: String,
@@ -725,9 +727,11 @@ class PubkyProfileManager: ObservableObject {
         baseTagsUnread: Bool = false,
         avatarImage: UIImage? = nil,
         onlyFor: String? = nil,
+        maySignIn: Bool = false,
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         },
+        publicKeyOfSecretKey: (String) throws -> String = { try PubkyProfileManager.publicKeyFromSecretKey($0) },
         signIn: (String, Int) async throws -> String = { secretKeyHex, epoch in
             try await Task.detached {
                 _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, epoch: epoch)
@@ -738,7 +742,7 @@ class PubkyProfileManager: ObservableObject {
             try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: $0, epoch: $1)
         }
     ) async throws {
-        if let onlyFor, publicKey != onlyFor {
+        if let onlyFor, !(publicKey.map { PubkyPublicKeyFormat.matches($0, onlyFor) } ?? maySignIn) {
             throw PubkyServiceError.identityChanged
         }
         try Self.beginSessionMutation()
@@ -761,6 +765,12 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
+        func requireOnlyFor(_ publicKey: String) throws {
+            if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
+                throw PubkyServiceError.identityChanged
+            }
+        }
+
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
@@ -770,14 +780,22 @@ class PubkyProfileManager: ObservableObject {
             setProfileSetupPending(true)
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
-                signIn: { try await signIn($0, epoch) },
+                // The key stored on this phone can be another pubky's than the one the page is for.
+                signIn: { secretKeyHex in
+                    if onlyFor != nil {
+                        try requireOnlyFor(publicKeyOfSecretKey(secretKeyHex))
+                    }
+                    return try await signIn(secretKeyHex, epoch)
+                },
                 signUp: {
                     let (publicKey, secretKeyHex) = try await self.deriveKeys()
+                    try requireOnlyFor(publicKey)
                     try await Task.detached { try await signUp(secretKeyHex, epoch) }.value
                     return publicKey
                 },
                 createProfile: { publicKey in
                     isSignedIn = true
+                    try requireOnlyFor(publicKey)
                     try await self.createProfile(
                         publicKey: publicKey,
                         name: name,
@@ -2338,18 +2356,20 @@ class PubkyProfileManager: ObservableObject {
             }
             throw error
         }
+        // Here too, as one that never restored leaves without a change of `authState`.
+        ToastWindowManager.shared.removePaymentToasts()
+        // Before the app shows as signed out, and anyone else signs in. The wallet, which takes them away too, may still be closing. Where
+        // iOS answers later than this, they go then.
+        let notices = PaykitAllowanceNotifier.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.removalDeadline) { await notices.value }
         await Self.endProfileTeardown()
         // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
         Self.isWalletStartOwedAfterDeletion = false
         Self.identityClears += 1
-        // Here too, as one that never restored leaves without a change of `authState`.
-        ToastWindowManager.shared.removePaymentToasts()
 
         setProfileSetupPending(false)
         hasUnrestoredSession = false
         clearAuthenticatedState()
-        // The wallet, which takes them away too, may still be closing. Where iOS answers later than this, they go then.
-        _ = await withDeadline(PaykitAllowanceNotifier.waitLimit) { await PaykitAllowanceNotifier.removeAll().value }
     }
 
     // MARK: - Cached Profile Metadata

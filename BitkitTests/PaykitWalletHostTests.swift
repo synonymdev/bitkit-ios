@@ -5510,6 +5510,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([first, afterBackground, afterAClose, afterARemoval], [true, false, true, true])
     }
 
+    /// Where Pubky Ring takes back Bitkit's access, the store stays, and the identity until the close is over.
+    func testAPaymentSentAgainEndsAsSoonAsItsWalletCloses() async {
+        defer {
+            PaykitWalletService.feedReads.closed()
+            PaykitPaymentWaits.setClosing(false)
+        }
+        PaykitWalletService.feedReads.opened(identity: "pubkya")
+        let reviewed = PaykitWalletRequests.shared.review(PaykitIncomingRequest(request(.open), payee: "pubkycontact"))
+        XCTAssertNil(reviewed.refusal)
+
+        let wallet = PaykitWalletPauseTests.LeavingWallet(pause: .success(nil))
+        var refusalAtShutdown = reviewed.refusal
+        wallet.onShutdown = { refusalAtShutdown = reviewed.refusal }
+
+        await PaykitWalletService.operations.close(wallet)
+
+        XCTAssertEqual(refusalAtShutdown, .requestClosed)
+        XCTAssertEqual(PaykitWalletService.openWalletIdentity, "pubkya")
+    }
+
+    private func request(_ status: OneTimeRequestStatus) -> OneTimeRequest {
+        OneTimeRequest(
+            id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: status,
+            held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
+    }
+
     /// Reading the feed anew at the node's start would hold the wallet right when the user can pay.
     func testTheLastReadOfAFeedIsFollowedAgain() async {
         let reads = PaykitLastReads<Int>()
@@ -5615,6 +5643,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testTheListsEmptyOnceTheIdentityLeaves() async {
+        addTeardownBlock { PaykitNoticeDelivery.walletClosed() }
         PaykitWalletService.feedReads.opened(identity: "pubkya")
         let told = [PaykitWalletRequests.changedNotification, PaykitWalletAllowances.changedNotification].map {
             expectation(forNotification: $0, object: nil)
@@ -5632,7 +5661,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         let automatic = PaykitAutomaticPayments.shared
         automatic.walletOpened()
-        addTeardownBlock { automatic.reset() }
+        addTeardownBlock {
+            automatic.reset()
+            PaykitNoticeDelivery.walletClosed()
+        }
         let wallet = FeedWallet(allowance: AllowanceView(
             record: Data([1]), counterparty: payee, role: .allower,
             terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), acceptanceCreatedAtMs: 1, status: .accepted,
@@ -5916,7 +5948,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let asks: [(name: String, ask: @MainActor () async -> Void)] = [
             ("the account's start", { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }),
             ("an untold payment", {
-                var message = PaykitAllowanceMessage()
+                let message = PaykitAllowanceMessage()
                 let isTold = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
                     message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) {}
                 }
@@ -8055,11 +8087,7 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     /// A payment being prepared looks at its review last.
     func testEveryReadOfTheFeedEndsTheReviewsOfItsCanceledRequests() async throws {
-        let request = OneTimeRequest(
-            id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
-            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .cancelled,
-            held: nil, manualOnly: true, divergent: false, receipt: nil
-        )
+        let request = request(.cancelled)
         func review() -> PaykitReviewedRequest {
             PaykitWalletRequests.shared.review(PaykitIncomingRequest(request, payee: "pubkycontact"))
         }
