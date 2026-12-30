@@ -248,20 +248,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         }
         let hasSameReceipt = receipt?.msgId == copy.receipt?.msgId
         if receipt == nil || hasSameReceipt {
-            // The one that says what paid it names the transfer, a receipt first, which this phone can have without that.
-            let known = isPaidUnknown ? copy.usdtReceived ?? usdtReceived : usdtReceived ?? copy.usdtReceived
-            // Over another one this phone has, the transfer that the receipt's payments name.
-            let named = [usdtReceived, copy.usdtReceived].compactMap(\.self).first { copy.receipt?.payments?.contains($0.transfer) == true }
-            usdtReceived = named ?? (hasSameReceipt ? known : copy.usdtReceived)
             var taken = copy.receipt
             // A backup that can't tell how it was delivered takes away nothing this phone knows of that.
             if hasSameReceipt, let state = receipt?.state, taken?.state == .unknown {
                 taken?.state = state
             }
             receipt = taken
-        } else if let transfer = copy.usdtReceived, receiptNames(transfer.transfer) {
-            // The receipt this phone has names the transfer that the backup has, which it can lack after a restore.
-            usdtReceived = transfer
         }
         // Paykit's record may not be on this phone to say that the request is paid.
         if copy.status == .paid || receipt != nil {

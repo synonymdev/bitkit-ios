@@ -334,7 +334,7 @@ struct PaykitWalletBackup: Codable, Equatable {
                 guard let here = request.object?["receipt"]?.object,
                       let there = theirs.object?[identity]?.object?[id]?.object?["receipt"]?.object
                 else { continue }
-                if there["msgId"] == here["msgId"], there["deliveryUnknown"] == nil {
+                if there["msgId"] == here["msgId"], there["deliveryUnknown"] != .bool(true) {
                     own = own.setting([identity, id, "receipt", "deliveryUnknown"], to: nil)
                 }
                 theirs = theirs.setting([identity, id, "receipt", "deliveryUnknown"], to: nil)

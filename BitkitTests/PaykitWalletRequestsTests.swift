@@ -9245,6 +9245,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return order
     }
 
+    private func usdtOrder(hash: UInt8, holding transfer: PaykitUsdtReceived?) -> PaykitSentRequest {
+        var order = usdtOrder(hash: hash)
+        order.usdtReceived = transfer
+        return order
+    }
+
     private func transfer(units: UInt64) -> PaykitUsdtReceived {
         PaykitUsdtReceived(transfer: "0xab:7", units: units, receivedAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
     }
@@ -9594,21 +9600,234 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.usdtReceived), [credited])
     }
 
-    func testARestoredUsdtTransferReachesTheRequestOnlyIfItsReceiptNamesIt() throws {
+    func testARestoreGivesATransferToTheOnlyRequestWhoseReceiptNamesIt() throws {
         let credited = transfer(units: 5_000_000)
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
         var here = usdtOrder()
         (here.status, here.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]))
-        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
-
-        for (backedUpTransfer, kept) in [(credited, credited), (other, nil)] {
+        var named = usdtOrder(hash: 6, holding: credited)
+        (named.status, named.receipt) = (.paid, PaykitSentReceipt(msgId: "another", state: .sent, payments: [credited.transfer]))
+        // What another request holds here, what the backup brings for this one, and what both are left with.
+        for (holds, brings, kept) in [
+            (usdtOrder(hash: 7, holding: credited), credited, [nil, credited]),
+            (usdtOrder(hash: 7, holding: credited), nil, [nil, credited]),
+            (usdtOrder(hash: 7, holding: other), other, [other, nil]),
+            (usdtOrder(hash: 7), other, [nil, nil]),
+            (usdtOrder(hash: 7), credited, [nil, credited]),
+            // Two receipts name it, so it stays where it is.
+            (named, credited, [credited, nil]),
+        ] {
             var backedUp = here
-            (backedUp.receipt, backedUp.usdtReceived) = (nil, backedUpTransfer)
-            orders = PaykitMemorySentRequests([here])
+            (backedUp.receipt, backedUp.usdtReceived) = (nil, brings)
+            let restored = try XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))
+            orders = PaykitMemorySentRequests([holds, here])
+            let host = host()
 
-            try host().restore([XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))])
+            for _ in 0 ..< 2 {
+                try host.restore([restored])
 
-            XCTAssertEqual(orders.saved.map(\.usdtReceived), [kept])
+                XCTAssertEqual(orders.saved.map(\.usdtReceived), kept)
+            }
         }
+    }
+
+    func testARestoreEndsTheSameWhicheverRequestOfTheBackupComesFirst() throws {
+        let credited = transfer(units: 5_000_000)
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+        let holder = usdtOrder(hash: 7, holding: credited)
+        let first = usdtOrder(hash: 7, holding: other)
+        var second = usdtOrder(hash: 6, holding: credited)
+        (second.status, second.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]))
+        let restored = try [first, second].map { try XCTUnwrap(PaykitBackedUpRequest($0)?.order(id: $0.id)) }
+
+        for backedUp in [restored, Array(restored.reversed())] {
+            orders = PaykitMemorySentRequests([holder])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertEqual(orders.saved.first { $0.requestHash == first.requestHash }?.usdtReceived, other)
+                XCTAssertEqual(orders.saved.first { $0.requestHash == second.requestHash }?.usdtReceived, credited)
+            }
+        }
+    }
+
+    func testARestoreGivesTheUsdtTransfersAlikeInAnyOrderOfTheCopiesAndAgain() throws {
+        let credited = transfer(units: 5_000_000)
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+        func copy(_ hash: UInt8, holding: PaykitUsdtReceived? = nil, receiptFor payment: String? = nil, isPaid: Bool = false) throws
+            -> PaykitSentRequest
+        {
+            var order = usdtOrder(hash: hash, holding: holding)
+            if isPaid || payment != nil {
+                order.status = .paid
+            }
+            order.receipt = payment.map { PaykitSentReceipt(msgId: "receipt \(hash)", state: .sent, payments: [$0]) }
+            return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+        }
+        var unreadable = try copy(7)
+        (unreadable.status, unreadable.receipt) = (.paid, PaykitSentReceipt(msgId: "unreadable", state: .sent))
+        let third = PaykitUsdtReceived(transfer: "0x12:1", units: 3_000_000, receivedAtMs: credited.receivedAtMs)
+        // The request with hash 7 holds `credited` here, and nothing else does.
+        let cases: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
+            ("Its receipt names bitcoin, two others the transfer", [
+                copy(7, receiptFor: "bitcoin"), copy(6, receiptFor: credited.transfer), copy(4, receiptFor: credited.transfer),
+            ], [(7, nil), (4, nil), (6, nil)]),
+            ("Its receipt names bitcoin", [copy(7, receiptFor: "bitcoin"), copy(6, holding: credited)], [(7, nil), (6, credited)]),
+            ("Its receipt names another transfer", [copy(7, receiptFor: "0xef:1"), copy(6, holding: credited)], [(7, nil), (6, credited)]),
+            ("Two receipts name it", [
+                copy(7, holding: other, isPaid: true), copy(5, holding: other), copy(6, receiptFor: credited.transfer),
+                copy(4, receiptFor: credited.transfer),
+            ], [(7, credited), (4, nil), (5, other), (6, nil)]),
+            ("What would replace it goes elsewhere", [
+                copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer), copy(5, holding: credited),
+            ], [(7, credited), (5, nil), (6, other)]),
+            ("Its receipt's payments can't be read", [unreadable], [(7, nil)]),
+        ]
+        // Here the request with hash 6 holds `other` besides.
+        let casesOfTwo: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
+            ("What would replace it is held by another", [
+                copy(7, holding: other, isPaid: true), copy(5, holding: credited),
+            ], [(7, credited), (6, other), (5, nil)]),
+            ("Two copies of a request, one paid with what another holds", [
+                copy(7, holding: other, isPaid: true), copy(7, holding: third),
+            ], [(7, credited), (6, other)]),
+            ("Two would swap", [
+                copy(7, holding: other, isPaid: true), copy(6, holding: credited, isPaid: true),
+            ], [(7, credited), (6, other)]),
+        ]
+        let one = [usdtOrder(hash: 7, holding: credited)]
+        let two = one + [usdtOrder(hash: 6, holding: other)]
+        let all = cases.map { (here: one, $0) } + casesOfTwo.map { (here: two, $0) }
+
+        for (here, (name, backup, kept)) in all {
+            for (present, backedUp) in [here, here.reversed()].flatMap({ present in
+                [backup, backup.reversed()].map { (Array(present), Array($0)) }
+            }) {
+                orders = PaykitMemorySentRequests(present)
+                let host = host()
+
+                for _ in 0 ..< 2 {
+                    try host.restore(backedUp)
+
+                    // Each request by its hash, as the new ones are listed in the backup's order.
+                    let saved = orders.saved.sorted { ($0.requestHash?.first ?? 0) < ($1.requestHash?.first ?? 0) }
+                    let expected = kept.sorted { $0.0 < $1.0 }
+                    XCTAssertEqual(saved.map { $0.requestHash?.first }, expected.map { Optional($0.0) }, name)
+                    XCTAssertEqual(saved.map(\.usdtReceived), expected.map(\.1), name)
+                }
+            }
+        }
+    }
+
+    func testARestoreKeepsBothOfTwoRequestsWithTheSameTermsWhicheverComesFirst() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let here = request()
+        var own = here
+        (own.requestHash, own.status) = (Data(repeating: 7, count: 32), .requested)
+        var twin = request()
+        (twin.requestHash, twin.status) = (Data(repeating: 6, count: 32), .paid)
+
+        for backedUp in [[own, twin], [twin, own]] {
+            orders = PaykitMemorySentRequests([here])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertEqual(orders.saved.map(\.id), [here.id, twin.id])
+                XCTAssertEqual(orders.saved.map(\.requestHash), [own.requestHash, twin.requestHash])
+            }
+        }
+    }
+
+    func testARestoreMatchesNeitherOfTwoCopiesWithTheSameTermsToAnUnclearSend() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let here = request()
+        var open = request()
+        (open.requestHash, open.status) = (Data(repeating: 7, count: 32), .requested)
+        var paid = request()
+        (paid.requestHash, paid.status) = (Data(repeating: 6, count: 32), .paid)
+
+        for backedUp in [[open, paid], [paid, open]] {
+            orders = PaykitMemorySentRequests([here])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertEqual(orders.saved.map(\.id), [here.id] + backedUp.map(\.id), "In the backup's order")
+                XCTAssertEqual(orders.saved.map(\.requestHash), [nil] + backedUp.map(\.requestHash))
+                XCTAssertEqual(orders.saved.map(\.status), [here.status] + backedUp.map(\.status))
+            }
+        }
+    }
+
+    func testARestoreTakesTwoCopiesOfARequestAsOne() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let hash = Data(repeating: 7, count: 32)
+        let here = request()
+        let twin = request()
+        var own = here
+        (own.requestHash, own.status) = (hash, .requested)
+        var listed = request()
+        (listed.requestHash, listed.status) = (hash, .requested)
+        var again = request()
+        (again.requestHash, again.status) = (hash, .requested)
+        // What is here, what the backup holds, and the hashes left here.
+        let cases: [(here: [PaykitSentRequest], backup: [PaykitSentRequest], kept: [Data?])] = [
+            // Its copy under another ID belongs to it once its hash is known, not to the twin with the same terms.
+            ([here, twin], [own, listed], [hash, nil]),
+            // Two copies with one hash are one request.
+            ([here], [listed, again], [hash]),
+        ]
+
+        for (present, backup, kept) in cases {
+            for backedUp in [backup, Array(backup.reversed())] {
+                orders = PaykitMemorySentRequests(present)
+                let host = host()
+
+                for _ in 0 ..< 2 {
+                    try host.restore(backedUp)
+
+                    XCTAssertEqual(orders.saved.map(\.id), present.map(\.id))
+                    XCTAssertEqual(orders.saved.map(\.requestHash), kept)
+                }
+            }
+        }
+    }
+
+    func testAListThatIsBroughtBackKeepsItsOrder() throws {
+        let ids = try ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"].map {
+            try XCTUnwrap(UUID(uuidString: $0))
+        }
+        let ofSeven = try XCTUnwrap(PaykitBackedUpRequest(usdtOrder(hash: 7)))
+        let first = try XCTUnwrap(ofSeven.order(id: ids[1]))
+        let second = try XCTUnwrap(PaykitBackedUpRequest(usdtOrder(hash: 6))?.order(id: UUID()))
+        let again = try XCTUnwrap(ofSeven.order(id: ids[0]))
+        orders = PaykitMemorySentRequests([])
+
+        try host().restore([first, second, again])
+
+        // Two copies of one request are listed where the first is, under the smaller ID.
+        XCTAssertEqual(orders.saved.map(\.id), [ids[0], second.id])
+        XCTAssertEqual(orders.saved.map(\.requestHash), [first.requestHash, second.requestHash])
     }
 
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
@@ -13343,14 +13562,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let order = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
         try await wallet.set(activity: [[recordOfLastSent()]])
         let backedUp = try XCTUnwrap(PaykitBackedUpRequest(order))
-        let copies = try [order.id, UUID()].map { try XCTUnwrap(backedUp.order(id: $0)) }
+        let ids = try ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"].map {
+            try XCTUnwrap(UUID(uuidString: $0))
+        }
+        let copies = try ids.map { try XCTUnwrap(backedUp.order(id: $0)) }
 
-        try orders.save([])
-        try host.restore(copies)
-        XCTAssertEqual(orders.saved.map(\.id), [order.id], "Two phones backed it up")
-        host.noteRead(wallet, end: .complete)
-        await host.afterReceive(wallet)
-        XCTAssertEqual(orders.saved.map(\.id), [order.id], "Its own order is there")
+        for restored in [copies, Array(copies.reversed())] {
+            try orders.save([])
+            try host.restore(restored)
+            XCTAssertEqual(orders.saved.map(\.id), [ids[0]], "Two phones backed it up")
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
+            XCTAssertEqual(orders.saved.map(\.id), [ids[0]], "Its own order is there")
+        }
 
         try orders.save([])
         await host.afterReceive(wallet)

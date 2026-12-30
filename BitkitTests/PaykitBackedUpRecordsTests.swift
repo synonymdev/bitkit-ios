@@ -40,7 +40,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         PaykitBackedUpRecords(
             saved: saved, usdtContacts: PaykitUsdtContacts(defaults: defaults, identity: { self.enrolled }),
             receipts: PaykitRestoredReceipts(defaults: defaults, orders: orders), identity: { self.enrolled },
-            restoreRequests: { try self.requests.restore($0) }
+            restoreRequests: { try self.requests.restore($0, transfers: $1) }
         )
     }
 
@@ -259,6 +259,28 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         [here, there].reduce(into: PaykitWalletBackup()) { all, request in
             all.add(PaykitWalletBackup(parts: ["sentRequests": .object([identity.hex: .object([dollarRequest: .object(request)])])]))
         }
+    }
+
+    /// The backup's own request is read without the transfer, which its receipt doesn't name.
+    func testARestoreUsesATransferThatTheBackupHasOnlyBesideAReceiptNamingAnotherPayment() throws {
+        let transfer = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 2)
+        var here = try sampleOrder()
+        here.status = .paid
+        here.receipt = PaykitSentReceipt(msgId: "m", state: .sent, payments: [transfer.transfer])
+        var other = here
+        other.requestHash = Data(repeating: 0x33, count: 32)
+        other.usdtReceived = transfer
+        other.receipt = PaykitSentReceipt(msgId: "n", state: .sent, payments: ["0xcd:1"])
+        let request = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(other)))
+        try saved.update {
+            $0 = PaykitWalletBackup(parts: ["sentRequests": .object([identity.hex: .object([usdtRequest: request])])])
+        }
+        try orders.save([here])
+
+        try records.restore()
+
+        XCTAssertEqual(restored(iosRequest)?.usdtReceived, transfer)
+        XCTAssertNil(restored(usdtRequest)?.usdtReceived)
     }
 
     func testTheReceiptOfAnotherPhonesBackupMakesARequestPaidAlsoOneThatIsNotHereYet() throws {
@@ -525,8 +547,13 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         let fields = try [unknown, sent].map { order in
             try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))).object)
         }
-        for (first, second, isUnknown) in [(0, 1, false), (1, 0, false), (0, 0, true)] {
-            let all = merged(fields[first], fields[second]).parts["sentRequests"]?.object?[identity.hex]?.object
+        var explicit = fields[1]
+        var receipt = try XCTUnwrap(explicit["receipt"]?.object)
+        receipt["deliveryUnknown"] = .bool(false)
+        explicit["receipt"] = .object(receipt)
+        let pairs = [(fields[0], fields[1], false), (fields[1], fields[0], false), (fields[0], fields[0], true), (fields[0], explicit, false)]
+        for (first, second, isUnknown) in pairs {
+            let all = merged(first, second).parts["sentRequests"]?.object?[identity.hex]?.object
             let kept = try XCTUnwrap(all?[dollarRequest]?.object?["receipt"]?.object)
             XCTAssertEqual(kept["msgId"], .string("m"))
             XCTAssertEqual(kept["payments"], .array([.string("0xab:7")]))
@@ -543,10 +570,6 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         var credited = other
         credited.usdtReceived = PaykitUsdtReceived(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 2)
         credited.receipt?.payments = ["0xab:7"]
-
-        var here = other
-        here.fill(from: credited)
-        XCTAssertEqual(here.usdtReceived, credited.usdtReceived)
 
         // A backup can hold the receipt's payments beside the other transfer.
         var mixed = credited
