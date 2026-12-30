@@ -723,22 +723,28 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
+    /// Until it is sent, each look-up of the open wallet finds another one: the test's turn on the main actor comes between any two.
     func testAWithdrawalIsSentByTheWalletThatQuotedIt() async throws {
         sdk.balanceSats = 40000
         await spark.onSdkEvent(.synced)
-        let next = BalanceSdk()
-        var sentBy: [String] = []
-        sdk.onSend = { sentBy.append("quoted") }
-        next.onSend = { sentBy.append("next") }
-        sdk.holdsQuote = true
-        let withdrawal = Task { try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470) }
-        await sdk.waitUntilHeld()
-
-        spark.sdk = next
-        sdk.release()
+        var quotesOfSender: [Int] = []
+        var isOver = false
+        let withdrawal = Task {
+            defer { isOver = true }
+            try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+        }
+        while !isOver {
+            let next = BalanceSdk()
+            next.onSend = { [unowned next] in
+                quotesOfSender.append(next.quotes)
+                isOver = true
+            }
+            spark.sdk = next
+            await Task.yield()
+        }
         try await withdrawal.value
 
-        XCTAssertEqual(sentBy, ["quoted"])
+        XCTAssertEqual(quotesOfSender, [1])
     }
 
     func testAWithdrawalsQuoteIsKeptOnlyForTheWalletThatGaveIt() async throws {
