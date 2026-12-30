@@ -70,6 +70,8 @@ class PubkyProfileManager: ObservableObject {
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
     typealias DeletionCheck = @Sendable (_ endsSubscriptions: Bool) async throws -> Void
+    typealias ListTakeBack = @Sendable () async throws -> Void
+    typealias ListReturn = @Sendable () async -> Void
 
     private enum SessionInitializationMode {
         case userVisible
@@ -179,6 +181,9 @@ class PubkyProfileManager: ObservableObject {
     private let profileDeleter: ProfileDeleter
     /// Throws while a subscription still runs, or when it can't tell that for now. Ends those first where the user was told so.
     private let requireDeletable: DeletionCheck
+    /// Throws while a contact's payment list can't be taken back.
+    private let takeBackLists: ListTakeBack
+    private let giveListsAgain: ListReturn
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
     private var profileWriteGeneration = 0
@@ -268,7 +273,9 @@ class PubkyProfileManager: ObservableObject {
                 keepPubkyAppProfile: PubkyProfileManager.isRingAdopted(publicKey: $0)
             )
         },
-        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) }
+        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) },
+        takeBackLists: @escaping ListTakeBack = { try await PaykitWalletService.takeBackListsBeforeProfileDeletion() },
+        giveListsAgain: @escaping ListReturn = { await PaykitWalletService.giveListsAgainAfterFailedDeletion() }
     ) {
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
@@ -276,6 +283,8 @@ class PubkyProfileManager: ObservableObject {
         self.avatarUploader = avatarUploader
         self.profileDeleter = profileDeleter
         self.requireDeletable = requireDeletable
+        self.takeBackLists = takeBackLists
+        self.giveListsAgain = giveListsAgain
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
@@ -1672,7 +1681,8 @@ class PubkyProfileManager: ObservableObject {
     /// Refused before anything goes while a subscription still runs, which neither side could end afterwards, or another phone
     /// took over. With `endsSubscriptions`, as the user was told, those end first.
     /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
-    /// sign-out; a failed profile delete never reaches it.
+    /// sign-out; a failed profile delete never reaches it. The contacts' payment lists are taken back before anything is
+    /// deleted, as the sign-out drops the wallet's store; while that fails, so does the deletion, and nothing is gone.
     func deleteProfile(
         expectedSession: SignedInSession? = nil,
         endsSubscriptions: Bool = false,
@@ -1698,10 +1708,24 @@ class PubkyProfileManager: ObservableObject {
         try await requireDeletable(endsSubscriptions)
         try Self.requireNotTakenOver()
         try requireCurrentSession(session)
-        let delete = profileDeleter
-        try await Task.detached {
-            try await delete(session.publicKey)
-        }.value
+        do {
+            try await takeBackLists()
+            // The send can take long enough for another phone to take over meanwhile.
+            try Self.requireNotTakenOver()
+            try requireCurrentSession(session)
+            let delete = profileDeleter
+            try await Task.detached {
+                try await delete(session.publicKey)
+            }.value
+        } catch {
+            await giveListsAgain()
+            // The app may have closed the wallet meanwhile, which nothing opens during a deletion.
+            // Also when the deletion was cancelled.
+            if isCurrent(session) {
+                Self.isWalletStartOwedAfterDeletion = true
+            }
+            throw error
+        }
 
         try requireCurrentSession(session)
         await afterProfileDeleted()

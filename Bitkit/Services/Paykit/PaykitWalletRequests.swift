@@ -1089,7 +1089,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let wallet = try await openWallet()
         let unclear = try unclearSends()
         // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
-        let read = Task { try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() }) }
+        // No count of reads here: while other calls wait, each brings one message, and the caller's limit and `answerWait` bound it.
+        let read = Task { try await readWholeFeed(wallet, atMost: .max, beforeRead: { try Task.checkCancellation() }) }
         defer { read.cancel() }
         guard let end = try await answerWait.endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
         // The read that finds it out still answers.
@@ -2266,7 +2267,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether Paykit sent and kept nothing of the call that failed, as what it kept earlier goes first. The error's code is about that.
-    private static func waitsBehindKept(_ error: Error) -> Bool {
+    static func waitsBehindKept(_ error: Error) -> Bool {
         guard case let WalletError.NotSent(failure) = error, case .keptBatchesAhead = failure.dispatchRefusal()?.kind() else { return false }
         return true
     }
@@ -2600,9 +2601,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return try await ownActivity(wallet)
     }
 
-    /// Reads the feed until a read has nothing more to go on with, `more` when it still has after `maxFeedReads`.
-    private func readWholeFeed(_ wallet: PaykitRequestsWallet, beforeRead: () throws -> Void = {}) async throws -> PaykitFeedReadEnd {
-        for _ in 0 ..< Self.maxFeedReads {
+    /// Reads the feed until a read has nothing more to go on with, `more` when it still has after `atMost` reads.
+    private func readWholeFeed(
+        _ wallet: PaykitRequestsWallet, atMost: Int = maxFeedReads, beforeRead: () throws -> Void = {}
+    ) async throws -> PaykitFeedReadEnd {
+        for _ in 0 ..< atMost {
             try beforeRead()
             let end = try await wallet.catchUp()
             await stopEndedPayments(wallet)
