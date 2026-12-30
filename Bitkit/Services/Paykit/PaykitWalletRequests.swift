@@ -1570,7 +1570,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return reviewed
     }
 
-    /// The wallet closed, and not only for the background: a payment that waits to be sent again ends with it.
+    /// The wallet closes: a payment that waits to be sent again ends with it, as one sent for the first time does.
     func endRetries() {
         lock.withLock { reviewedRequests.values.compactMap { $0() } }.filter(\.needsRecord).forEach { $0.close() }
     }

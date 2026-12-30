@@ -162,6 +162,8 @@ final class PaykitWalletPauseTests: XCTestCase {
             calls.withLock { $0.append("leaveDispatch") }
             return try outcome.get()
         }
+
+        override func shutdown() async throws {}
     }
 
     func testOnlyPaykitsRefusalOfAPausedWalletTellsOfThePause() {

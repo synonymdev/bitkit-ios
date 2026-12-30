@@ -5474,19 +5474,31 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
         defer { PaykitPaymentResumes.shared.forget() }
         PaykitPaymentResumes.shared.forget()
-        // What a payment that is sent again looks at last.
-        let reviewed = PaykitWalletRequests.shared.review(PaykitIncomingRequest(request(.open), payee: "pubkycontact"))
         let first = await asks()
         PaykitWalletService.operations.away()
         let afterBackground = await asks()
-        XCTAssertNil(reviewed.refusal)
         PaykitWalletService.operations.feedEnded()
         let afterAClose = await asks()
-        XCTAssertEqual(reviewed.refusal, .requestClosed)
         PaykitWalletService.storeRemoved()
         let afterARemoval = await asks()
 
         XCTAssertEqual([first, afterBackground, afterAClose, afterARemoval], [true, false, true, true])
+    }
+
+    /// Where Pubky Ring takes back Bitkit's access, the store stays, and the identity until the close is over.
+    func testAPaymentSentAgainEndsAsSoonAsItsWalletCloses() async {
+        defer {
+            PaykitWalletService.feedReads.closed()
+            PaykitPaymentWaits.setClosing(false)
+        }
+        PaykitWalletService.feedReads.opened(identity: "pubkya")
+        let reviewed = PaykitWalletRequests.shared.review(PaykitIncomingRequest(request(.open), payee: "pubkycontact"))
+        XCTAssertNil(reviewed.refusal)
+
+        await PaykitWalletService.operations.close(PaykitWalletPauseTests.LeavingWallet(pause: .success(nil)))
+
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
+        XCTAssertEqual(PaykitWalletService.openWalletIdentity, "pubkya")
     }
 
     private func request(_ status: OneTimeRequestStatus) -> OneTimeRequest {
