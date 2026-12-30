@@ -198,6 +198,29 @@ final class PaykitV01EndpointsTests: XCTestCase {
         )
     }
 
+    /// Both lists change in one step, whoever else changes them.
+    func testARemovalThatEndsKeepsThoseOwedMeanwhile() throws {
+        nonisolated(unsafe) let defaults = try makeIsolatedDefaults()
+        func identities(_ group: UInt8) -> [String] {
+            (0 ..< 200).map { "pubky" + PubkyPublicKeyFormat.zBase32(Data([group, UInt8($0)]) + Data(count: 30)) }
+        }
+        let (ending, leaving) = (identities(1), identities(2))
+        ending.forEach { PaykitV01Endpoints.askForRemoval(identity: $0, defaults: defaults) }
+
+        DispatchQueue.concurrentPerform(iterations: 2 * ending.count) { index in
+            if index.isMultiple(of: 2) {
+                PaykitV01Endpoints.settleOwedRemoval(removedFor: ending[index / 2], defaults: defaults)
+            } else {
+                PaykitV01Endpoints.askForRemoval(identity: leaving[index / 2], defaults: defaults)
+            }
+        }
+
+        let owed = (ending + leaving).filter {
+            PaykitV01Endpoints.claimOwedRemoval(identity: $0, isPaykitAvailable: false, defaults: defaults) != nil
+        }
+        XCTAssertEqual(owed, leaving)
+    }
+
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {
         struct Dropped: Error {}
         for failure in [PubkyError.FetchFailed(reason: "404 Not Found") as Error, Dropped()] {

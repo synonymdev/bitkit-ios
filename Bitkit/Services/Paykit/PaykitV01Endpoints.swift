@@ -22,6 +22,7 @@ enum PaykitV01Endpoints {
     /// and each one that left this device before its removal was done.
     static let askedIdentitiesKey = "paykitV01EndpointsRemovalAskedIdentities"
     static let pageSize: UInt16 = 100
+    private static let lock = NSLock()
 
     /// The calls the removal makes, so a test can stand in for the homeserver: a page of a folder's listing after
     /// `cursor`, and a delete through the session.
@@ -68,10 +69,22 @@ enum PaykitV01Endpoints {
         defaults.stringArray(forKey: key) ?? []
     }
 
+    /// Reads and writes the list in one step.
+    private static func updateIdentities(in key: String, _ defaults: UserDefaults, _ change: ([String]) -> [String]) {
+        lock.withLock {
+            let changed = change(identities(in: key, defaults))
+            defaults.set(changed.isEmpty ? nil : changed, forKey: key)
+        }
+    }
+
     private static func oweRemoval(for identity: String, in key: String, defaults: UserDefaults) {
-        let owed = identities(in: key, defaults)
-        guard let identity = PubkyPublicKeyFormat.normalized(identity), !owed.contains(identity) else { return }
-        defaults.set(owed + [identity], forKey: key)
+        guard let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
+        updateIdentities(in: key, defaults) { $0.contains(identity) ? $0 : $0 + [identity] }
+    }
+
+    /// The user has `identity` leave this device, so its removal is owed until it is done, whatever comes between.
+    static func askForRemoval(identity: String, defaults: UserDefaults = .standard) {
+        oweRemoval(for: identity, in: askedIdentitiesKey, defaults: defaults)
     }
 
     /// Removes the endpoints of the identity `claimOwedRemoval` named; the owed removal ends once they are gone.
@@ -91,9 +104,9 @@ enum PaykitV01Endpoints {
     /// Ends the removal owed for `identity` once its endpoints are gone, so a later session of it, perhaps live on a device
     /// with v0.1 by then, removes nothing.
     static func settleOwedRemoval(removedFor identity: String, defaults: UserDefaults = .standard) {
+        let identity = PubkyPublicKeyFormat.normalized(identity)
         for key in [owedIdentitiesKey, askedIdentitiesKey] {
-            let left = identities(in: key, defaults).filter { $0 != PubkyPublicKeyFormat.normalized(identity) }
-            defaults.set(left.isEmpty ? nil : left, forKey: key)
+            updateIdentities(in: key, defaults) { $0.filter { $0 != identity } }
         }
     }
 
@@ -189,7 +202,7 @@ enum PaykitV01Endpoints {
         let removed = await withDeadline(deadline) { () -> Bool in
             do {
                 guard let session = try await service.currentOrStoredSession() else { return true }
-                oweRemoval(for: session.publicKey, in: askedIdentitiesKey, defaults: defaults)
+                askForRemoval(identity: session.publicKey, defaults: defaults)
                 try await remove(session)
                 settleOwedRemoval(removedFor: session.publicKey, defaults: defaults)
                 return true
