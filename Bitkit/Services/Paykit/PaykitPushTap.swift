@@ -116,7 +116,7 @@ struct PaykitOpenOffers {
     ) {
         self.isWhole = isWhole
         self.leavesOutAllowances = leavesOutAllowances
-        listed = (Set(subscriptions.compactMap(\.incomingRequest)), Set(allowances.map(\.record)))
+        listed = (Set(subscriptions.compactMap(\.incomingRequest)).union(blocked), Set(allowances.map(\.record)))
         self.blocked = (blocked, Set(allowances.filter { $0.isBlocked && $0.isAnswerable }.map(\.record)))
         self.subscriptions = subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: date) }
         self.allowances = allowances.filter(\.opensReview)

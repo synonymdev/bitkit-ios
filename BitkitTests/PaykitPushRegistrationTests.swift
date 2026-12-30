@@ -681,9 +681,11 @@ final class PaykitPushRegistrationTests: XCTestCase {
     }
 
     func testATappedOfferListedAsOverIsToldAlsoFromAListThatLacksOthers() async throws {
+        let blocked = try XCTUnwrap(proposal().incomingRequest)
         let cases: [(subject: PaykitPushSubject, offers: PaykitOpenOffers, isTold: Bool)] = try [
             (tappedSubscription, PaykitOpenOffers(subscriptions: [proposal(.cancelled)], allowances: [], isWhole: false), true),
             (tappedSubscription, PaykitOpenOffers(subscriptions: [proposal(.cancelled, hash: 2)], allowances: [], isWhole: false), false),
+            (tappedSubscription, PaykitOpenOffers(subscriptions: [], blocked: [blocked], allowances: [], isWhole: false), true),
             (tappedAllowance, PaykitOpenOffers(subscriptions: [], allowances: [allowance(.ended)], isWhole: false), true),
             (tappedAllowance, PaykitOpenOffers(subscriptions: [], allowances: [allowance(.ended, record: 2)], isWhole: false), false),
         ]
@@ -896,6 +898,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let subscription = RequestId(payee: PaykitTestIdentity.payee, requestHash: Data(repeating: 1, count: 32))
         let reads = try [
             (offers: PaykitOpenOffers(subscriptions: [], blocked: [subscription], allowances: [allowance(isBlocked: true)]), isForgotten: false),
+            (offers: PaykitOpenOffers(subscriptions: [], allowances: [allowance(.ended, isBlocked: true)]), isForgotten: true),
             (offers: PaykitOpenOffers(subscriptions: [], allowances: []), isForgotten: true),
         ]
         for offer in [tappedSubscription, tappedAllowance] {
