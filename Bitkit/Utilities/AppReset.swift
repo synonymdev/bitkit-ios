@@ -217,6 +217,7 @@ final class AppReset: WipeStepExecutor {
             }
             ElectrumConfigService().clearReachedServer()
             try await WatchOnlyAccountManager.shared.clear()
+            OnchainOpenPayments.shared.clear()
             // Singleton retains stale @AppStorage values after removePersistentDomain
             SettingsViewModel.shared.resetToDefaults()
             // Prevent RN migration from triggering after wipe

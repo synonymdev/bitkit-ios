@@ -16,6 +16,7 @@ class StartupHandler {
 
         try await writer.create(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, prepare: {
             SavedOnchainDisplay.clear()
+            OnchainOpenPayments.shared.clear()
             // A restore the app did not live to end left them, and a new wallet has no invoices of another phone
             LightningService.shared.clearSparkRestore()
 
@@ -53,6 +54,7 @@ class StartupHandler {
 
         try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, isImport: isImport, prepare: {
             SavedOnchainDisplay.clear()
+            OnchainOpenPayments.shared.clear()
             // The seed can have been paid at any address type, so all of them are monitored
             let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
             UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")

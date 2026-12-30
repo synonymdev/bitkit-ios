@@ -1920,6 +1920,15 @@ actor PaykitPaymentProofService {
         }
     }
 
+    /// The requests with a stored proof that names one of the wallet's transactions `txids`, which are in lower case.
+    func requestIds(ofOnchainPayment txids: Set<String>) async throws -> Set<PaykitPaymentRequest.ID> {
+        let proofs = try await loadProofs().filter { proof in
+            proof.kind == .onchain && !proof.hasUnsupportedOnchainWallet &&
+                [proof.paymentIdentifier, proof.proofData].contains { $0.map { txids.contains($0.lowercased()) } == true }
+        }
+        return Set(proofs.map(\.requestId))
+    }
+
     func protectedRequestIdsForSubscriptionCancellation(
         identity: String,
         subscriptionId: PaykitSubscription.ID

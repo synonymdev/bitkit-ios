@@ -1270,6 +1270,8 @@ struct AppScene: View {
     private func connectOnchainWallet() {
         let wiring = OnchainWalletWiring.shared
         wiring.connect(wallet.onchainRouterActions { [weak app] in await app?.showWalletNotice($0) })
+        // Also before the wallet is open, for an attempt that an earlier run of the app left
+        Task { await OnchainOpenPayments.shared.refresh() }
         app.savingsAtLeast = { [weak wallet] in await wallet?.savings(atLeast: $0) ?? 0 }
         wiring.starter.setOnline(network.isConnected)
         if !showRecoveryScreen {

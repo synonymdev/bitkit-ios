@@ -11,8 +11,12 @@ enum SparkExitFundingRelease {
 
     /// Whether `attempt` pays the funding address of the exit in `record` or of an earlier exit.
     static func isExitFunding(_ attempt: OnchainSendAttempt, exit: Exit) -> Bool {
-        guard attempt.mayFundSparkExit else { return false }
-        return exit.record?.funding.first?.address == attempt.address || exit.earlier.contains { $0.address == attempt.address }
+        attempt.mayFundSparkExit && fundingAddresses(exit).contains(attempt.address)
+    }
+
+    /// The funding addresses of the exit in `record` and of the earlier ones.
+    static func fundingAddresses(_ exit: Exit) -> Set<String> {
+        Set([exit.record?.funding.first?.address].compactMap { $0 } + exit.earlier.map(\.address))
     }
 
     /// Whether the exit no longer needs `attempt`: it was cancelled or ended, or it holds all the funding it asked for
@@ -73,6 +77,10 @@ enum SparkExitFundingRelease {
     static func storedExit(for attempt: OnchainSendAttempt) -> Exit? {
         let walletIndex = LightningService.shared.currentWalletIndex
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: walletIndex) else { return nil }
+        return storedExit(walletIndex: walletIndex)
+    }
+
+    static func storedExit(walletIndex: Int) -> Exit? {
         do {
             // An unreadable list of earlier addresses holds no exit that is still asking.
             return try Exit(

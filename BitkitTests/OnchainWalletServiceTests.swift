@@ -3439,7 +3439,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var spendableCoins: [OnchainWalletUtxo]?
     var broadcastRecords: [OnchainPendingBroadcast] = []
     var listBroadcastsError: Error?
-    /// What a rebroadcast answers or throws. The record is `unknown` from an answer on, as in bitkit-core.
+    /// What a rebroadcast answers or throws. A dropped record is `unknown` from an answer on, as in bitkit-core.
     var onRebroadcast: (String) throws -> OnchainRebroadcastResult = { .accepted(txid: $0) }
     private var storedRebroadcasts: [String] = []
 
@@ -3498,7 +3498,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         let result = try onRebroadcast(txid)
         lock.withLock {
             guard let index = broadcastRecords.firstIndex(where: { $0.txid == txid }) else { return }
-            broadcastRecords[index].state = .unknown
+            if broadcastRecords[index].state == .dropped {
+                broadcastRecords[index].state = .unknown
+            }
             if case .accepted = result {
                 broadcastRecords[index].state = .accepted
             }

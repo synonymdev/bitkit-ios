@@ -1214,6 +1214,48 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(wallet.broadcastRecords.first?.state, .dropped)
     }
 
+    /// Nothing of the app holds a sync back between the last read of the record and the call. bitkit-core then hands the
+    /// same transaction over once more, and the next sync settles the attempt.
+    func testAPaymentFoundAgainRightBeforeItIsHandedOverIsSettledByTheNextSync() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        let found = OnchainPendingBroadcast(
+            txid: txid, state: .accepted, kind: .send, feeSats: 300, replacesTxid: nil, createdAt: 1, lastAttemptAt: 1, attempts: 1
+        )
+        wallet.onRebroadcast = { .unknown(txid: $0) }
+        let outcome = try await retry(journal, attempt, authorize: {
+            var reads = 0
+            // The journal settles once before the hand-over, and the second read is the last look at the record
+            wallet.onListRead = { [weak wallet] read in
+                guard read == .records else { return }
+                reads += 1
+                if reads == 2 {
+                    wallet?.onListRead = nil
+                    wallet?.broadcastRecords = [found]
+                }
+            }
+        })
+        XCTAssertEqual(wallet.rebroadcasts, [txid])
+        XCTAssertTrue(wallet.prepares.isEmpty)
+        // The settle after an unknown answer reads what the sync found
+        XCTAssertEqual(outcome, .accepted(txid: txid))
+        XCTAssertEqual(store.snapshot().first?.status, .accepted)
+        XCTAssertEqual(store.snapshot().first?.recoveryContext, attempt.recoveryContext)
+    }
+
+    func testAPaymentHandedOverAgainWithoutAnAnswerIsSettledByTheSyncThatFindsIt() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        wallet.onRebroadcast = { .unknown(txid: $0) }
+        let outcome = try await retry(journal, attempt)
+        XCTAssertEqual(outcome, .unknown(txid: txid))
+        XCTAssertEqual(wallet.broadcastRecords.first?.state, .unknown)
+        XCTAssertEqual(store.snapshot(), [attempt])
+
+        wallet.broadcastRecords[0].state = .accepted
+        let settled = try await journal.settle(using: service)
+        XCTAssertEqual(settled, txid)
+        XCTAssertEqual(store.snapshot().first?.status, .accepted)
+    }
+
     func testADroppedPaymentIsNotSentAgainWithoutApprovalOrPin() async throws {
         let (wallet, store, journal, attempt) = try await droppedPayment()
         do {

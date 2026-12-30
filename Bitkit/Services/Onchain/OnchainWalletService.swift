@@ -608,6 +608,7 @@ actor OnchainWalletService: OnchainBackend {
         }
         // In its own task: it reads and writes activities, which the caller does not wait for
         Task { await self.repairCpfpLinks() }
+        Task { await environment.eventsDrained() }
     }
 
     /// Writes the link from a boosted received transaction to its child where it is missing: the app died after the
@@ -2253,6 +2254,8 @@ struct OnchainWalletEnvironment: Sendable {
 
     /// Asks for a sync after a payment was handed over again, or was found not to be dropped any more.
     var requestSync: @Sendable () -> Void = {}
+    /// Called after each read of the wallet's events: after an open, a sync and a send.
+    var eventsDrained: @Sendable () async -> Void = {}
 
     static let live: OnchainWalletEnvironment = .init(
         // A unit test that does not bring its own wallet must not get the one of the simulator it runs on
@@ -2271,7 +2274,8 @@ struct OnchainWalletEnvironment: Sendable {
         prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
         ldkNodeRan: { OnchainLdkIndexImport.ldkNodeLeftFiles(walletIndex: $0) },
         readLdkIndexes: OnchainLdkIndexImport.liveReader,
-        requestSync: { Task { @MainActor in OnchainWalletStarter.shared.requestSync(afterChange: true) } }
+        requestSync: { Task { @MainActor in OnchainWalletStarter.shared.requestSync(afterChange: true) } },
+        eventsDrained: { await OnchainOpenPayments.shared.refresh() }
     )
 }
 
