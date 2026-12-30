@@ -196,6 +196,17 @@ final class PaykitContactListsTests: XCTestCase {
             isPaused = true
         }
 
+        private var pause: WalletPause?
+
+        /// What the wallet says when asked, which the app may not have heard of yet.
+        func set(pause: WalletPause) {
+            self.pause = pause
+        }
+
+        func paused() async throws -> WalletPause? {
+            pause
+        }
+
         func set(duringWithdrawal: @escaping @Sendable () -> Void) {
             self.duringWithdrawal = duringWithdrawal
         }
@@ -463,6 +474,7 @@ final class PaykitContactListsTests: XCTestCase {
         // Removed before: their withdrawals are queued, and nothing has sent them.
         for person in people.prefix(5) {
             await lists.contactRemoved(person.publicKey, wallet: wallet)
+            try await wallet.removeKeptPeer(peer: person.bytes)
         }
 
         let isSent = await lists.takeBackForDeletion(wallet, within: .seconds(30))
@@ -518,7 +530,73 @@ final class PaykitContactListsTests: XCTestCase {
             XCTAssertEqual(sent, isReached ? [alice.bytes] : [])
             XCTAssertGreaterThanOrEqual(waited, .seconds(isReached ? 2 : 3))
             XCTAssertLessThan(waited, .seconds(isReached ? 3 : 10), "Reached: \(isReached)")
+            guard !isReached else { continue }
+
+            // The app closed the wallet meanwhile: the deletion's sign-out still waits only for what is left of the time.
+            await lists.walletClosed()
+            let signOut = ContinuousClock.now
+            await lists.withdrawAll(wallet, endsDeletion: true)
+            XCTAssertLessThan(ContinuousClock.now - signOut, .seconds(1))
         }
+    }
+
+    func testADeletionTakesBackFromTheContactsTheWalletKeepsWithoutAFile() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+
+        // As on a restored phone: nothing is noted here yet.
+        var isSent = await makeLists().takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertTrue(isSent)
+        let sent = await wallet.sent
+        XCTAssertEqual(sent, [alice.bytes])
+
+        await wallet.failNextReads([WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited"))])
+        let lists = makeLists()
+        isSent = await lists.takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertFalse(isSent, "Whom the wallet keeps isn't known")
+        await lists.passEnded()
+    }
+
+    func testADeletionFailsWhereTheFileCantBeReadOrWritten() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let folder = try XCTUnwrap(file)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // A folder stands where the file should.
+        let unread = makeLists()
+        var isSent = await unread.takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertFalse(isSent, "Not read")
+        await unread.passEnded()
+
+        let lists = PaykitContactLists(sources: source.sources, file: PaykitContactListFile(url: folder.appendingPathComponent("lists.json")))
+        await receive(lists, wallet)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        isSent = await lists.takeBackForDeletion(wallet, within: .seconds(5))
+        XCTAssertFalse(isSent, "Not written")
+        await lists.passEnded()
+        let withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn, [])
+    }
+
+    func testADeletionAsksTheWalletWhetherAnotherPhoneTookOver() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        await wallet.set(pause: WalletPause(n: 2, seenAtMs: 1))
+        do {
+            try await PaykitWalletService.takeBackListsBeforeProfileDeletion(
+                lists: lists, wallet: { wallet }, hasWallet: { true }, isAccountLost: { false }
+            )
+            XCTFail("The profile stays")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletPaused)
+        }
+        XCTAssertTrue(PaykitWalletPause.shared.stands)
     }
 
     func testADeletionFailsWithoutAnAnswerFromItsOwnServerAndTheContactsGetListsAgain() async throws {

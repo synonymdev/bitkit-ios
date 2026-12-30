@@ -935,6 +935,18 @@ final class PaykitWalletService: Sendable {
         guard await lists.takeBackForDeletion(wallet, within: timeout, sendingFor: sendLimit, unlessClosedSince: closings) else {
             throw PaykitWalletPause.shared.stands ? PaykitRequestsError.walletPaused : PaykitRequestsError.walletUnavailable
         }
+        // A read under way can have found another phone before the app heard of it.
+        let pause: WalletPause?
+        do {
+            pause = try await wallet.paused()
+        } catch {
+            guard !canPass(error) else { throw PaykitRequestsError.walletUnavailable }
+            pause = nil
+        }
+        guard pause == nil else {
+            PaykitWalletPause.shared.set(true)
+            throw PaykitRequestsError.walletPaused
+        }
     }
 
     /// After a deletion that failed past `takeBackListsBeforeProfileDeletion`.
