@@ -134,6 +134,7 @@ final class PaykitWalletPauseTests: XCTestCase {
     /// A wallet with no Rust object behind it.
     final class LeavingWallet: NativeWallet, @unchecked Sendable {
         let calls = OSAllocatedUnfairLock(initialState: [String]())
+        var onShutdown: () -> Void = {}
         private let pause: Result<WalletPause?, Error>
         private let outcome: Result<LeaveOutcome, Error>
         private let loss: AccountLoss?
@@ -163,7 +164,9 @@ final class PaykitWalletPauseTests: XCTestCase {
             return try outcome.get()
         }
 
-        override func shutdown() async throws {}
+        override func shutdown() async throws {
+            onShutdown()
+        }
     }
 
     func testOnlyPaykitsRefusalOfAPausedWalletTellsOfThePause() {

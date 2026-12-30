@@ -5495,9 +5495,13 @@ final class PaykitWalletServiceTests: XCTestCase {
         let reviewed = PaykitWalletRequests.shared.review(PaykitIncomingRequest(request(.open), payee: "pubkycontact"))
         XCTAssertNil(reviewed.refusal)
 
-        await PaykitWalletService.operations.close(PaykitWalletPauseTests.LeavingWallet(pause: .success(nil)))
+        let wallet = PaykitWalletPauseTests.LeavingWallet(pause: .success(nil))
+        var refusalAtShutdown = reviewed.refusal
+        wallet.onShutdown = { refusalAtShutdown = reviewed.refusal }
 
-        XCTAssertEqual(reviewed.refusal, .requestClosed)
+        await PaykitWalletService.operations.close(wallet)
+
+        XCTAssertEqual(refusalAtShutdown, .requestClosed)
         XCTAssertEqual(PaykitWalletService.openWalletIdentity, "pubkya")
     }
 
