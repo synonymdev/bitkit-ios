@@ -253,6 +253,11 @@ actor PaykitContactLists {
         var now: @Sendable () -> UInt64
         /// Grows with each transaction the wallet stores.
         var storedTransactions: @Sendable () -> Int = { PaidOutputsRead.storedCount }
+        /// How long one invoice is waited for.
+        var invoiceLimit: Duration = .seconds(10)
+        /// The channel-free rail's invoices each take a request to its server, so a few are asked for at once. The node makes
+        /// its own one after the other on the queue its payments wait in, so those are asked for one at a time.
+        var invoicesAtOnce = 4
     }
 
     private enum Reason: Equatable, CustomStringConvertible {
@@ -321,6 +326,10 @@ actor PaykitContactLists {
     /// Several of Paykit's requests in each, as it takes so many at once.
     static let withdrawalsPerCall = 8
     static let listsPerCall = 8
+    /// Contacts just added get their lists in groups, each sent before the next is made, so the first can pay soon. The first
+    /// group is small; the later ones are larger, as each costs a backup of the wallet.
+    static let firstGroupOfAdded = 8
+    static let laterGroupsOfAdded = 24
     /// Paykit queued a list or a withdrawal since the last time they were sent.
     private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
@@ -329,6 +338,10 @@ actor PaykitContactLists {
     private(set) var contactChanges = 0
     /// Contacts being saved here, by whether the save ended, until a pass sent their list. It needn't read the contacts for that.
     private var added: [String: Bool] = [:]
+    /// Those of them the user added one at a time, who go in the next group.
+    private var addedByHand: Set<String> = []
+    /// Making a list failed in this run of the pass, so it makes no more: the next contact's would fail the same way.
+    private var hasFailedToMake = false
     /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
     private var removed: Set<String> = []
     /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
@@ -406,6 +419,7 @@ actor PaykitContactLists {
     func contactSaving(_ publicKey: String, in wallet: PaykitContactsWallet) {
         guard isOpen(wallet) else { return }
         added[Self.key(publicKey)] = false
+        addedByHand.insert(Self.key(publicKey))
         startPass()
     }
 
@@ -510,6 +524,7 @@ actor PaykitContactLists {
         wallet = nil
         isPassOwed = false
         added = [:]
+        addedByHand = []
         removed = []
         removedInCall = []
         endedRemovals = []
@@ -908,6 +923,7 @@ actor PaykitContactLists {
         try file.update { $0.begin(for: identity, appId: appId) }
         // Saves of many can have begun meanwhile.
         guard holds.isEmpty else { return }
+        hasFailedToMake = false
         try await sendFirstLists(wallet, attempt)
         sendQueued()
         removed.subtract(endedRemovals)
@@ -987,20 +1003,32 @@ actor PaykitContactLists {
         return contacts.filter { (listed.contains($0) || added[$0] != nil) && !ended.contains($0) && !asksAgain.contains($0) }
     }
 
-    /// Gives the contacts just added here their list before anything else is read. One whose save hasn't ended by the time the
-    /// list is backed up gets it in the pass that follows the save.
+    /// Gives the contacts just added here their list before anything else is read, a group at a time. One whose save hasn't
+    /// ended by the time the list is backed up gets it once the save ended.
     private func sendFirstLists(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        let contacts = added.keys.sorted()
-        guard !contacts.isEmpty else { return }
-        let outdated = try await renewLists(contacts, areAdded: true, waiting: [], wallet, attempt)
-        let ready = contacts.filter { !outdated.contains($0) }
-        try await backUpLists(of: ready, attempt)
-        guard holds.isEmpty else { return }
-        let saved = contacts.filter { added[$0] == true }
-        for contact in saved {
-            added[contact] = nil
+        var unsaved: Set<String> = []
+        var size = Self.firstGroupOfAdded
+        while holds.isEmpty {
+            // Taken anew for each group, as contacts are added and removed meanwhile.
+            let waiting = added.filter { $0.value || !unsaved.contains($0.key) }.keys.sorted {
+                (addedByHand.contains($0) ? 0 : 1, $0) < (addedByHand.contains($1) ? 0 : 1, $1)
+            }
+            let group = Array(waiting.prefix(size))
+            guard !group.isEmpty else { return }
+            let outdated = try await renewLists(group, areAdded: true, waiting: [], wallet, attempt)
+            let ready = group.filter { !outdated.contains($0) }
+            try await backUpLists(of: ready, attempt)
+            guard holds.isEmpty else { return }
+            let saved = group.filter { added[$0] == true }
+            for contact in saved {
+                added[contact] = nil
+                addedByHand.remove(contact)
+            }
+            unsaved.formUnion(group.filter { added[$0] == false })
+            try await sendLists(to: ready.filter(saved.contains), areAdded: true, wallet, attempt)
+            sendQueued()
+            size = Self.laterGroupsOfAdded
         }
-        try await sendLists(to: ready.filter(saved.contains), areAdded: true, wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
@@ -1036,46 +1064,89 @@ actor PaykitContactLists {
         var outdated = Set(due.filter { !$0.1.isStillPayable }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
+        let reasonsDue = Dictionary(due) { first, _ in first }
         var history = PaidOutputsRead()
         var addresses = 0
-        for (contact, reason) in due where isStillDue(contact, areAdded: areAdded) {
-            do {
-                // First, so one that fails uses up no address.
-                let invoice = try await newInvoice(rails, attempt)
-                guard isStillDue(contact, areAdded: areAdded) else { continue }
-                if invoice == nil, reason.isStillPayable {
-                    continue
+        let atOnce = rails.goesToSpark == true ? sources.invoicesAtOnce : 1
+        // Each list is finished as its invoice arrives: one address at a time.
+        try await withThrowingTaskGroup(of: InvoiceAnswer.self) { asked in
+            var next = due.map(\.0)[...]
+            var inFlight = 0
+            var arrived: InvoiceAnswer?
+            repeat {
+                while inFlight < atOnce, !hasFailedToMake, let contact = next.popFirst() {
+                    guard isStillDue(contact, areAdded: areAdded) else { continue }
+                    asked.addTask { await self.invoiceAnswer(for: contact, rails, attempt) }
+                    inFlight += 1
                 }
-                var list: PaykitContactListRecords.List
-                if reason == .railChanged, let unsent = lists[contact], !unsent.isSent, !unsent.isHeld {
-                    list = unsent
-                    list.invoice = invoice
-                    list.madeAt = sources.now()
-                } else {
-                    // Paykit takes no list with an address it was given before, also when nobody paid there.
-                    // One read of the transaction history serves the addresses of as many lists as go out in one call.
-                    if addresses % Self.listsPerCall == 0 {
-                        history = PaidOutputsRead()
+                if let one = arrived, let reason = reasonsDue[one.contact], isStillDue(one.contact, areAdded: areAdded) {
+                    let contact = one.contact
+                    do {
+                        // First, so one that fails uses up no address. Those whose invoice is on its way still get theirs.
+                        let invoice = try one.answer.get()
+                        if invoice != nil || !reason.isStillPayable {
+                            do {
+                                var list: PaykitContactListRecords.List
+                                if reason == .railChanged, let unsent = lists[contact], !unsent.isSent, !unsent.isHeld {
+                                    list = unsent
+                                    list.invoice = invoice
+                                    list.madeAt = sources.now()
+                                } else {
+                                    // Paykit takes no list with an address it was given before, also when nobody paid there. One
+                                    // read of the transaction history serves the addresses of a few lists.
+                                    if addresses % Self.listsPerCall == 0 {
+                                        history = PaidOutputsRead()
+                                    }
+                                    addresses += 1
+                                    let address = try await PaidOutputsRead.$current.withValue(history) {
+                                        try await sources.newAddress(contact) { attempt.isCurrent }
+                                    }
+                                    list = PaykitContactListRecords.List(
+                                        address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now()
+                                    )
+                                }
+                                try attempt.check()
+                                if !removed.contains(contact) {
+                                    try file.update { [list] in $0.give(list, to: contact) }
+                                    outdated.remove(contact)
+                                    Logger.info("New private payment list, reason=\(reason)", context: Self.context)
+                                }
+                            } catch {
+                                // The next contact's would fail the same way. Each keeps the list they have until the next pass.
+                                try attempt.check()
+                                hasFailedToMake = true
+                                Logger.warn("Private payment list not made: \(PaykitWalletService.describe(error))", context: Self.context)
+                                asked.cancelAll()
+                                break
+                            }
+                        }
+                    } catch {
+                        try attempt.check()
+                        Logger.warn("Invoice of a private payment list not made: \(PaykitWalletService.describe(error))", context: Self.context)
                     }
-                    addresses += 1
-                    let address = try await PaidOutputsRead.$current.withValue(history) {
-                        try await sources.newAddress(contact) { attempt.isCurrent }
-                    }
-                    list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
+                }
+                arrived = try await asked.next()
+                if arrived != nil {
+                    inFlight -= 1
+                }
+                // Before the next one is asked for.
+                if case .failure? = arrived?.answer {
+                    hasFailedToMake = true
                 }
                 try attempt.check()
-                guard !removed.contains(contact) else { continue }
-                try file.update { [list] in $0.give(list, to: contact) }
-                outdated.remove(contact)
-                Logger.info("New private payment list, reason=\(reason)", context: Self.context)
-            } catch {
-                try attempt.check()
-                // The next contact's would fail the same way. Each keeps the list they have until the next pass.
-                Logger.warn("Private payment list not made: \(PaykitWalletService.describe(error))", context: Self.context)
-                break
-            }
+            } while arrived != nil
         }
         return outdated
+    }
+
+    private typealias InvoiceAnswer = (contact: String, answer: Result<PaykitContactListRecords.Invoice?, Error>)
+
+    private func invoiceAnswer(for contact: String, _ rails: Rails, _ attempt: PaykitOpenAttempt) async -> InvoiceAnswer {
+        do {
+            return try await (contact, .success(newInvoice(rails, attempt)))
+        } catch {
+            return (contact, .failure(error))
+        }
     }
 
     /// Whether the contact still gets a list in this pass: not once they are being removed or their save failed, nor while
@@ -1093,12 +1164,38 @@ actor PaykitContactLists {
             changes = railsChanges
             // Right before each: the invoice may name no way in through what becomes ready while it is made.
             let ready = await sources.rails().ready
-            invoice = try await sources.newInvoice()
+            invoice = try await invoiceInTime(attempt)
             try attempt.check()
             invoice?.readyRails = ready
         } while invoice == nil && changes != railsChanges
-        isUnreachable = invoice == nil
+        // Only ever set here, as several are asked for at once.
+        if invoice == nil {
+            isUnreachable = true
+        }
         return invoice
+    }
+
+    /// Doesn't wait for one that takes too long, nor once the pass is to end, as a deletion or a sign-out waits for that. It
+    /// can't be cancelled; what it makes later is dropped.
+    private func invoiceInTime(_ attempt: PaykitOpenAttempt) async throws -> PaykitContactListRecords.Invoice? {
+        let sources = sources
+        let end = ContinuousClock.now + sources.invoiceLimit
+        let answer = await withDeadline(until: {
+            while attempt.isCurrent, ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }) { () async -> Result<PaykitContactListRecords.Invoice?, Error> in
+            do {
+                return try await .success(sources.newInvoice())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let answer else {
+            try attempt.check()
+            throw AppError(message: "Invoice not made in time", debugMessage: nil)
+        }
+        return try answer.get()
     }
 
     private func reason(
@@ -1173,7 +1270,7 @@ actor PaykitContactLists {
     private func withFreshInvoice(
         _ list: PaykitContactListRecords.List, of contact: String, _ attempt: PaykitOpenAttempt
     ) async throws -> PaykitContactListRecords.List {
-        guard let invoice = list.invoice, !list.isHeld,
+        guard !hasFailedToMake, let invoice = list.invoice, !list.isHeld,
               invoice.expiresAt + Self.unsentInvoiceMaxAgeSecs < sources.now() + UInt64(Self.invoiceExpirySecs)
         else { return list }
         var fresh = list
@@ -1181,6 +1278,7 @@ actor PaykitContactLists {
             fresh.invoice = try await newInvoice(sources.rails(), attempt) ?? invoice
         } catch {
             try attempt.check()
+            hasFailedToMake = true
             Logger.warn("Unsent private payment list keeps its invoice: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         guard fresh != list else { return list }
@@ -1198,9 +1296,12 @@ actor PaykitContactLists {
         to contacts: [String], areAdded: Bool = false, _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
         let unsent = try contacts.filter { try file.load().lists[$0]?.isSent == false }
-        for start in stride(from: 0, to: unsent.count, by: Self.listsPerCall) {
+        // A group of added contacts goes in one call: Paykit takes turns within it, and reads what it keeps of all contacts
+        // once for each call.
+        let size = areAdded ? max(unsent.count, 1) : Self.listsPerCall
+        for start in stride(from: 0, to: unsent.count, by: size) {
             try attempt.check()
-            let cut = Array(unsent[start ..< min(start + Self.listsPerCall, unsent.count)])
+            let cut = Array(unsent[start ..< min(start + size, unsent.count)])
             try await sendListsInOneCall(to: cut, areAdded: areAdded, wallet, attempt)
         }
     }

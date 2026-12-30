@@ -379,6 +379,13 @@ final class PaykitContactListsTests: XCTestCase {
             var histories: [Bitkit.PaidOutputsRead?] = []
             var storedTransactions = 0
             var invoices = 0
+            var invoiceCalls = 0
+            /// The call for an invoice that fails, and the one that never answers, counted from the first.
+            var failingInvoiceCall: Int?
+            var hangingInvoiceCall: Int?
+            /// One, so the invoices and addresses of the contacts are numbered in their order.
+            var invoicesAtOnce = 1
+            var invoiceLimit: Duration = .seconds(10)
             var duringInvoice: (@Sendable () async -> Void)?
             var backups = 0
             var failsBackup = false
@@ -401,10 +408,18 @@ final class PaykitContactListsTests: XCTestCase {
                 isReady: { self.update { $0.isReady } },
                 rails: { self.update { $0.rails } },
                 newInvoice: {
+                    let call = self.update { state -> Int in
+                        state.invoiceCalls += 1
+                        return state.invoiceCalls
+                    }
+                    if self.update({ $0.hangingInvoiceCall == call }) {
+                        // Like a call to the rail's server, which can't be cancelled.
+                        await Task.detached { try? await Task.sleep(for: .seconds(60)) }.value
+                    }
                     await self.update { $0.duringInvoice }?()
                     return try self.update { state in
                         Result<Invoice?, Error> {
-                            if state.failsInvoices {
+                            if state.failsInvoices || state.failingInvoiceCall == call {
                                 throw Offline()
                             }
                             state.invoices += 1
@@ -463,7 +478,9 @@ final class PaykitContactListsTests: XCTestCase {
                 wasReadToEnd: { _ in self.update { $0.isReadToEnd } },
                 sendQueued: { self.update { $0.sends += 1 } },
                 now: { self.update { $0.now } },
-                storedTransactions: { self.update { $0.storedTransactions } }
+                storedTransactions: { self.update { $0.storedTransactions } },
+                invoiceLimit: update { $0.invoiceLimit },
+                invoicesAtOnce: update { $0.invoicesAtOnce }
             )
         }
     }
@@ -1114,6 +1131,163 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(makeLists(), nine)
         listCalls = await nine.listCalls
         XCTAssertEqual(listCalls, [8, 1], "Eight in each call")
+    }
+
+    /// Saves them as an import does: their lists are held back until the last is saved.
+    private func saveMany(_ people: [Key], in wallet: FakeWallet, into lists: PaykitContactLists) async {
+        await receive(lists, wallet)
+        let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: people.map(\.bytes))
+        for person in people {
+            await lists.contactSaved(person.publicKey, in: wallet)
+        }
+        await lists.endSavingMany(hold)
+    }
+
+    func testTheFirstGroupGoesOutBeforeTheNinthListIsMade() async throws {
+        let people = try (1 ... 40).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        source.update {
+            $0.invoicesAtOnce = 4
+            $0.rails.goesToSpark = true
+            $0.isRail = true
+        }
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+
+        await saveMany(people, in: wallet, into: lists)
+        await fulfillment(of: [isPublishing], timeout: 5)
+        XCTAssertEqual(source.update { $0.addresses.count }, 8)
+
+        await wallet.releasePublish()
+        await lists.passEnded()
+        let published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(people.map(\.bytes)))
+        XCTAssertEqual(Set(published.compactMap(\.address)).count, 40)
+        XCTAssertEqual(source.update { $0.backups }, 3, "A backup for each group of 8, 24 and 8")
+        let listCalls = await wallet.listCalls
+        XCTAssertEqual(listCalls, [8, 24, 8], "One call for each group")
+    }
+
+    func testAContactAddedByHandGoesFirstInTheNextGroup() async throws {
+        let sorted = try (1 ... 41).map { try key(UInt8($0)) }.sorted { $0.publicKey < $1.publicKey }
+        let (imported, byHand) = (Array(sorted.dropLast()), sorted[40])
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await saveMany(imported, in: wallet, into: lists)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        try await contacts.saveContact(publicKey: byHand.publicKey)
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.count, 41)
+        XCTAssertEqual(published.dropFirst(8).first?.recipient, byHand.bytes)
+    }
+
+    func testAnInvoiceThatFailsKeepsTheOtherListsAndAsksForNoMoreInThatPass() async throws {
+        let people = try (1 ... 20).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        source.update {
+            $0.invoicesAtOnce = 4
+            $0.rails.goesToSpark = true
+            $0.isRail = true
+            $0.failingInvoiceCall = 2
+        }
+        let lists = makeLists()
+
+        await saveMany(people, in: wallet, into: lists)
+        await lists.passEnded()
+
+        let published = await wallet.published
+        let asked = source.update { $0.invoiceCalls }
+        XCTAssertLessThan(asked, 20, "No more are asked for after the failed one")
+        XCTAssertEqual(published.count, asked - 1, "Every other one that was asked for went out")
+        XCTAssertEqual(source.update { $0.addresses.count }, asked - 1)
+
+        await receive(lists, wallet)
+        let later = await wallet.published
+        XCTAssertEqual(Set(later.map(\.recipient)), Set(people.map(\.bytes)), "The next pass makes the rest")
+    }
+
+    func testAnInvoiceThatNeverAnswersHoldsUpNoOtherList() async throws {
+        let people = try (1 ... 4).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        source.update {
+            $0.invoicesAtOnce = 4
+            $0.rails.goesToSpark = true
+            $0.isRail = true
+            $0.invoiceLimit = .milliseconds(300)
+            $0.hangingInvoiceCall = 2
+        }
+        let lists = makeLists()
+
+        await saveMany(people, in: wallet, into: lists)
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.count, 3)
+    }
+
+    func testTheNodesInvoicesAreAskedForOneAtATime() async throws {
+        let people = try (1 ... 4).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        source.update {
+            $0.invoicesAtOnce = 4
+            $0.rails.goesToSpark = false
+            $0.hangingInvoiceCall = 1
+        }
+        let lists = makeLists()
+        let source = source
+        await saveMany(people, in: wallet, into: lists)
+        await eventually("an invoice was asked for") { source.update { $0.invoiceCalls } > 0 }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(source.update { $0.invoiceCalls }, 1)
+        await lists.takenOver()
+    }
+
+    func testAnEndingPassDoesNotWaitForOpenInvoices() async throws {
+        let people = try (1 ... 4).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        source.update {
+            $0.invoicesAtOnce = 4
+            $0.rails.goesToSpark = true
+            $0.isRail = true
+            $0.hangingInvoiceCall = 1
+        }
+        let lists = makeLists()
+        let source = source
+        await saveMany(people, in: wallet, into: lists)
+        await eventually("the other three lists were made") { source.update { $0.addresses.count } == 3 }
+
+        let start = ContinuousClock.now
+        await lists.takenOver()
+
+        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
+    }
+
+    func testADeletionBetweenTwoGroupsMakesNoFurtherList() async throws {
+        let people = try (1 ... 20).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await saveMany(people, in: wallet, into: lists)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        let deletion = Task { await lists.takeBackForDeletion(wallet, within: .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await wallet.releasePublish()
+
+        let isSent = await deletion.value
+        XCTAssertTrue(isSent)
+        XCTAssertEqual(source.update { $0.addresses.count }, 8)
     }
 
     func testContactsSavedInOneRunGetTheirListsInOnePassAfterTheLast() async throws {
