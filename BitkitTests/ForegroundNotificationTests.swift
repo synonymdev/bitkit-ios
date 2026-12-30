@@ -136,6 +136,20 @@ final class ForegroundNotificationTests: XCTestCase {
         ToastWindowManager.shared.removePaymentToasts()
         message.show(if: true)
         XCTAssertEqual(reads, 1, "Nor is the next identity's feed read for it")
+
+        // Without a PIN screen in between, nothing else asks for a message.
+        message.tell(if: isUnlocked) { shown.append("fourth") }
+        ToastWindowManager.shared.removePaymentToasts()
+        isUnlocked = true
+        let isTold = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
+            let delivery = PaykitNoticeDelivery(waiting)
+            message.tell(if: isUnlocked, delivery: delivery) {
+                shown.append("the next identity's payment")
+                delivery.end(isTold: true)
+            }
+        }
+        XCTAssertTrue(isTold, "Not behind a message of the identity that left")
+        XCTAssertEqual(shown.suffix(2), ["the next identity's", "the next identity's payment"])
     }
 
     @MainActor

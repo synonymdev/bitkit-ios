@@ -111,6 +111,7 @@ final class PaykitAllowanceMessage {
         _ show: @escaping @MainActor () -> Void
     ) {
         self.isVisible = isVisible
+        waiting.removeAll { $0.removals != ToastWindowManager.paymentToastRemovals }
         if let delivery, !isVisible() || !waiting.isEmpty || !ToastWindowManager.shared.canShowNow {
             readDueAt = ToastWindowManager.paymentToastRemovals
             delivery.end(isTold: false)
