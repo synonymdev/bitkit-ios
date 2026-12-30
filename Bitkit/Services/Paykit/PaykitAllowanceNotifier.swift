@@ -1,3 +1,4 @@
+import os
 import UIKit
 import UserNotifications
 
@@ -18,9 +19,34 @@ extension UNUserNotificationCenter: PaykitNoticeCenter {
 enum PaykitAllowanceEvent: Equatable {
     /// This wallet accepted the Allowances these contacts offered it.
     case offersAccepted(counterparties: [String])
-    case paidAutomatically(counterparty: String, sats: UInt64)
+    case paidAutomatically(counterparty: String, sats: UInt64, delivery: PaykitNoticeDelivery? = nil)
     /// A request above the Allowance's limits is the user's to pay.
     case limitReached(counterparty: String, sats: UInt64)
+}
+
+/// Tells the one who waits for it whether a notice got to the user. It didn't when it is let go on its way: no screen was there to take
+/// it, or its identity left.
+final class PaykitNoticeDelivery: Equatable, Sendable {
+    private let waiting: OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>
+
+    init(_ waiting: CheckedContinuation<Bool, Never>) {
+        self.waiting = OSAllocatedUnfairLock(initialState: waiting)
+    }
+
+    deinit {
+        end(isTold: false)
+    }
+
+    func end(isTold: Bool) {
+        waiting.withLock { waiting in
+            defer { waiting = nil }
+            return waiting
+        }?.resume(returning: isTold)
+    }
+
+    static func == (one: PaykitNoticeDelivery, other: PaykitNoticeDelivery) -> Bool {
+        one === other
+    }
 }
 
 /// The latest message about an Allowance, until the app can show it. It goes with the identity it is for.
@@ -59,8 +85,14 @@ enum PaykitAllowanceNotifier {
         title: String,
         body: String,
         skipsWhileActive: Bool = false,
+        delivery: PaykitNoticeDelivery? = nil,
         authorization: @escaping () async -> UNAuthorizationStatus = {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        },
+        add: @escaping @MainActor (UNNotificationRequest) async throws -> Void = { try await PaykitAllowanceNotifier.center.add($0) },
+        withdraw: @escaping @MainActor (String) -> Void = {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [$0])
+            PaykitAllowanceNotifier.center.removeDeliveredNotifications(withIdentifiers: [$0])
         },
         fallback: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
@@ -68,11 +100,14 @@ enum PaykitAllowanceNotifier {
         else { return nil }
         let removals = ToastWindowManager.paymentToastRemovals
         return inOrder {
+            var isTold = false
+            defer { delivery?.end(isTold: isTold) }
             let status = await authorization()
             guard ToastWindowManager.paymentToastRemovals == removals else { return }
             // Bitkit's own setting last, as it can be turned off while iOS answers.
             guard status == .authorized || status == .provisional, UserDefaults.standard.bool(forKey: "enableNotifications") else {
                 fallback()
+                isTold = true
                 return
             }
             let content = UNMutableNotificationContent()
@@ -80,11 +115,17 @@ enum PaykitAllowanceNotifier {
             content.body = body
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
+            let id = idPrefix + UUID().uuidString
             do {
-                try await center.add(UNNotificationRequest(identifier: idPrefix + UUID().uuidString, content: content, trigger: nil))
+                try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                isTold = ToastWindowManager.paymentToastRemovals == removals
+                if !isTold {
+                    withdraw(id)
+                }
             } catch {
                 guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()
+                isTold = true
             }
         }
     }

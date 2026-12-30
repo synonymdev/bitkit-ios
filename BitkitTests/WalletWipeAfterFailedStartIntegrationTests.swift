@@ -56,16 +56,16 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
         try skipIfNotRegtest()
         // Creating the wallet and wiping it write the address types and cached balances to the host app's preferences.
         snapshotAppDefaultsDomain()
+        // Teardown blocks run last added first, so the wallet is wiped before the preferences are put back.
+        addTeardownBlock { [lightning, walletIndex] in
+            try? await lightning.stop()
+            try? await lightning.wipeStorage(walletIndex: walletIndex)
+            try Keychain.wipeEntireKeychain()
+        }
+        keepExitReminders()
         // A start would otherwise run the one-time routing data cleanup against VSS.
         UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         try Keychain.wipeEntireKeychain()
-    }
-
-    override func tearDown() async throws {
-        try? await lightning.stop()
-        try? await lightning.wipeStorage(walletIndex: walletIndex)
-        try Keychain.wipeEntireKeychain()
-        try await super.tearDown()
     }
 
     private func skipIfNotRegtest() throws {
@@ -77,20 +77,21 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
     func testWipeCompletesForANodeWhoseStartFailed() async throws {
         _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
         // The wallet's own start would set up the node with the configured Electrum server; built here first, it keeps
-        // the unreachable one.
+        // the unreachable one. The node is started directly, as the wallet's start would start Spark too, which goes on
+        // by itself and could sync into its folder while the wipe deletes it.
         try await lightning.setup(walletIndex: walletIndex, electrumServerUrl: unreachableElectrumServerUrl)
         let wallet = WalletViewModel()
-
-        await assertThrowsAsync { try await wallet.start(walletIndex: self.walletIndex) }
-
-        guard case .errorStarting = wallet.nodeLifecycleState else {
-            return XCTFail("Expected errorStarting, got \(wallet.nodeLifecycleState)")
+        do {
+            try await lightning.start()
+            return XCTFail("The node started without its Electrum server")
+        } catch {
+            wallet.nodeLifecycleState = .errorStarting(cause: error)
         }
         XCTAssertTrue(lightning.hasNode, "A failed start leaves the node built")
-        // The wallet's start also started Spark, which goes on by itself and may still be syncing into its folder. A
-        // wipe in the middle of that can fail to delete the folder, so Spark's start ends first: this one joins it, and
-        // the sync it asks for ends after the one already under way.
-        await SparkManager.shared.start(walletIndex: walletIndex)
+        // Spark didn't run here, so its folder is made for the wipe to delete.
+        let sparkStorage = Env.sparkStorage(walletIndex: walletIndex)
+        try FileManager.default.createDirectory(at: sparkStorage, withIntermediateDirectories: true)
+        try Data().write(to: sparkStorage.appendingPathComponent("left-behind"))
 
         let store = FakePinLockoutStore()
         let executor = NodeWipeExecutor(wallet: wallet, store: store)
@@ -103,6 +104,7 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
         XCTAssertNil(store.intent)
         XCTAssertFalse(lightning.hasNode)
         XCTAssertFalse(FileManager.default.fileExists(atPath: Env.ldkStorage(walletIndex: walletIndex).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sparkStorage.path))
         XCTAssertNil(try Keychain.loadString(key: .bip39Mnemonic(index: walletIndex)))
     }
 }

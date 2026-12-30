@@ -6870,7 +6870,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         var listener: AnyCancellable?
         defer { listener?.cancel() }
         try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
+            // The first read's notices are asked for twice as well, and there are none.
+            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 && wallet.noticesAnswered.withLock { $0 } >= 2 }
             listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
 
             wallet.standingNotices.withLock { $0 = [.fake("elsewhere", .settlementCreditedElsewhere)] }
@@ -7923,6 +7924,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         for isFeed in [true, false] {
             let wallet = FeedWallet()
             wallet.holdsReceives = true
+            let wholeReads = PaykitPaymentResumes.shared.wholeReads
             let read = Task {
                 if isFeed {
                     await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt())
@@ -7941,6 +7943,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet.receiveError = URLError(.timedOut)
             _ = try? await wallet.catchUp()
             XCTAssertFalse(PaykitWalletRequests.shared.isBehind(wallet), "A read that failed is over too: \(isFeed)")
+            XCTAssertEqual(PaykitPaymentResumes.shared.wholeReads - wholeReads, 1, "Paykit can tell more after each whole one: \(isFeed)")
         }
     }
 
@@ -9106,9 +9109,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         noticesRead.fulfill()
         calls.withLock { $0.append("notices") }
         await waitForRelease()
+        defer { noticesAnswered.withLock { $0 += 1 } }
         return standingNotices.withLock { $0 }
     }
 
+    /// The `notices` calls that have their answer.
+    let noticesAnswered = OSAllocatedUnfairLock(initialState: 0)
     let standingNotices = OSAllocatedUnfairLock(initialState: [WalletNotice]())
 
     /// Like a Paykit call, this ignores cancellation.
