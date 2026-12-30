@@ -1566,6 +1566,8 @@ struct AppScene: View {
             }
 
             resumeAppChanges()
+            // A wait for Pubky Ring that its screen left, as under a PIN lock, goes on without Ring's link. Nothing while one runs.
+            Task { await resumeRingSignIn() }
             // Called even behind the PIN screen, so a background release still pending is called off.
             hwWalletManager.onAppBecameActive()
             // Reconnect a known hardware device so its connection indicator turns green again;

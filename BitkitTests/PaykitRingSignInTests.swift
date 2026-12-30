@@ -1454,6 +1454,19 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.count, 1)
     }
 
+    func testAnApprovalAfterLeavingGoesOnWithoutRingsReturn() async throws {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
+    }
+
     func testChoosingThePubkyAgainAfterRingAnsweredDoesNotOpenRing() async {
         world.installFailures = [WalletError.Storage(failure: .Unavailable)]
         world.ring = { [world] url in world.approve(url) }
