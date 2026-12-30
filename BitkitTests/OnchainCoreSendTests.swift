@@ -996,6 +996,12 @@ final class OnchainCoreSendTests: XCTestCase {
         let children = try await send.cpfpChildren()
         XCTAssertEqual(children.map(\.child), [second], "a child without stored details waits for a later call")
         XCTAssertEqual(children.first?.parents, [parent])
+        XCTAssertEqual(children.first?.isDropped, false)
+
+        wallet.broadcastRecords[0].state = .dropped
+        let dropped = try await send.cpfpChildren()
+        XCTAssertEqual(dropped.map(\.child), [second])
+        XCTAssertEqual(dropped.first?.isDropped, true)
     }
 
     // MARK: - Errors
@@ -1041,6 +1047,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
     private var settings: FakeSettings!
     private var floorStore: OnchainRevealFloorStore!
     private var links: LinkLog!
+    private let unlinks = LinkLog()
     private var service: OnchainWalletService!
 
     private let txid = String(repeating: "a1", count: 32)
@@ -1064,6 +1071,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
             )
         }
         environment.linkCpfpChild = { [links] child, parents in links?.add(child, parents) }
+        environment.unlinkCpfpChild = { [unlinks] child, parents in unlinks.add(child, parents) }
         service = OnchainWalletService(core: core.seam, environment: environment, floorStore: floorStore, createdMark: settings.createdMark)
     }
 
@@ -1576,7 +1584,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(links.all.last?.parents, [parent])
     }
 
-    func testAChildThatWasDroppedIsNotLinkedAgain() async throws {
+    func testAChildThatWasDroppedIsTakenFromTheTransactionItSpends() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
         wallet.broadcastRecords = [OnchainPendingBroadcast(
@@ -1584,6 +1592,8 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         )]
         await service.repairCpfpLinks()
         XCTAssertEqual(links.children, [])
+        XCTAssertEqual(Set(unlinks.children), [txid], "also asked after the open")
+        XCTAssertEqual(unlinks.all.first?.parents, [parent])
     }
 }
 

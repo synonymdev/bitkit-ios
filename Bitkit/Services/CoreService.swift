@@ -249,6 +249,24 @@ class ActivityService {
         }
     }
 
+    /// Undoes `linkCpfpChild` for a child that the network dropped. The mark goes with the last child.
+    func unlinkCpfpChild(_ childTxid: String, parents: Set<String>) async {
+        for parent in parents {
+            do {
+                guard var activity = try await getOnchainActivityByTxId(txid: parent), activity.txType == .received,
+                      activity.boostTxIds.contains(childTxid)
+                else { continue }
+                activity.boostTxIds.removeAll { $0 == childTxid }
+                activity.isBoosted = !activity.boostTxIds.isEmpty
+                try await update(id: activity.id, activity: .onchain(activity))
+                // An update only adds to it
+                boostTxIdsCache.invalidate(walletId: activity.walletId)
+            } catch {
+                Logger.warn("Could not take a dropped child from its parent: \(error)", context: "ActivityService")
+            }
+        }
+    }
+
     func isCpfpChildTransaction(txId: String, walletId: String = WalletScope.default) async -> Bool {
         guard await getTxIdsInBoostTxIds(walletId: walletId).contains(txId),
               let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId)

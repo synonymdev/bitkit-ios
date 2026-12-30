@@ -452,6 +452,45 @@ final class OnchainEventActivityTests: XCTestCase {
         XCTAssertTrue(notices.all.isEmpty)
     }
 
+    func testABoostedMarkGoesWithTheLastChildAndComesBackWithIt() async throws {
+        let (parent, sent) = (Self.txid(40), Self.txid(41))
+        let (first, second) = (Self.txid(42), Self.txid(43))
+        try await storeAsReleased(Self.ldkPayment(parent, updatedAt: Self.nowSeconds - 500))
+        try await storeAsReleased(
+            Self.ldkPayment(sent, sent: 50000, received: 47300, fee: 2700, updatedAt: Self.nowSeconds - 400), received: 47300
+        )
+        // An own payment that was replaced names the one that replaced it
+        var replaced = try await stored(sent)
+        replaced.isBoosted = true
+        replaced.boostTxIds = [first]
+        try await activity.update(id: replaced.id, activity: .onchain(replaced))
+        await activity.linkCpfpChild(first, parents: [parent])
+        await activity.linkCpfpChild(second, parents: [parent])
+        let both = await activity.getTxIdsInBoostTxIds()
+        XCTAssertTrue(both.isSuperset(of: [first, second]))
+
+        await activity.unlinkCpfpChild(second, parents: [parent, sent])
+        var received = try await stored(parent)
+        XCTAssertEqual(received.boostTxIds, [first])
+        XCTAssertTrue(received.isBoosted, "another child is left")
+        let one = await activity.getTxIdsInBoostTxIds()
+        XCTAssertTrue(one.contains(first))
+        XCTAssertFalse(one.contains(second))
+
+        await activity.unlinkCpfpChild(first, parents: [parent, sent])
+        received = try await stored(parent)
+        XCTAssertEqual(received.boostTxIds, [])
+        XCTAssertFalse(received.isBoosted)
+        let own = try await stored(sent)
+        XCTAssertEqual(own.boostTxIds, [first])
+        XCTAssertTrue(own.isBoosted)
+
+        await activity.linkCpfpChild(first, parents: [parent])
+        received = try await stored(parent)
+        XCTAssertEqual(received.boostTxIds, [first])
+        XCTAssertTrue(received.isBoosted)
+    }
+
     func testAnIncomingPaymentBoostedByAReleasedVersionKeepsItsBoost() async throws {
         let parent = Self.txid(30)
         let child = Self.txid(31)

@@ -373,16 +373,16 @@ struct OnchainCoreSend: Sendable {
 
     /// The children among the wallet's broadcast records with the transactions their inputs spend, for the link from
     /// a boosted transaction to its child. A child without stored details is left for a later call, and one
-    /// that the network dropped is none any more.
-    func cpfpChildren() async throws -> [(child: String, parents: Set<String>)] {
-        var children: [(child: String, parents: Set<String>)] = []
-        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp && row.state != .dropped {
+    /// that the network dropped boosts nothing any more.
+    func cpfpChildren() async throws -> [(child: String, parents: Set<String>, isDropped: Bool)] {
+        var children: [(child: String, parents: Set<String>, isDropped: Bool)] = []
+        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp {
             guard let details = await storedDetails(row.txid) else { continue }
             // bitkit-core builds a child from the outputs of its one parent and nothing else. A child whose inputs
             // name several transactions is not one it built that way, and is linked to none of them.
             let parents = Set(details.inputs.map { $0.txid.lowercased() })
             guard parents.count == 1 else { continue }
-            children.append((row.txid, parents))
+            children.append((row.txid, parents, row.state == .dropped))
         }
         return children
     }

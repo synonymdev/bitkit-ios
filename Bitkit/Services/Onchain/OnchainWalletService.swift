@@ -612,13 +612,18 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// Writes the link from a boosted received transaction to its child where it is missing: the app died after the
-    /// child was sent, or its outcome was unknown. The children come from the wallet's broadcast records, their
+    /// child was sent, or its outcome was unknown. Takes away the link to a child that the network dropped.
+    /// The children come from the wallet's broadcast records, their
     /// parents from the inputs the event pump stored.
     func repairCpfpLinks() async {
         guard let open = opened else { return }
         do {
-            for (child, parents) in try await sender(open).cpfpChildren() {
-                await environment.linkCpfpChild(child, parents)
+            for (child, parents, isDropped) in try await sender(open).cpfpChildren() {
+                if isDropped {
+                    await environment.unlinkCpfpChild(child, parents)
+                } else {
+                    await environment.linkCpfpChild(child, parents)
+                }
             }
         } catch {
             Logger.warn("Failed to read boosts for their links: \(Self.redacted(error))", context: Self.context)
@@ -2250,6 +2255,11 @@ struct OnchainWalletEnvironment: Sendable {
     /// Marks the received activities of `parents` as boosted by the child.
     var linkCpfpChild: @Sendable (_ childTxid: String, _ parents: Set<String>) async -> Void = {
         await CoreService.shared.activity.linkCpfpChild($0, parents: $1)
+    }
+
+    /// Takes the child from the received activities of `parents`.
+    var unlinkCpfpChild: @Sendable (_ childTxid: String, _ parents: Set<String>) async -> Void = {
+        await CoreService.shared.activity.unlinkCpfpChild($0, parents: $1)
     }
 
     /// Asks for a sync after a payment was handed over again, or was found not to be dropped any more.
