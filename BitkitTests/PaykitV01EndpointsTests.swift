@@ -146,6 +146,35 @@ final class PaykitV01EndpointsTests: XCTestCase {
         }
     }
 
+    func testOnlyARemovalTheUserAskedForIn32GoesWithoutAPaykitWallet() async throws {
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        // 3.2 also marked endpoints it still had to publish.
+        for (shares, isPending, isAskedFor) in [(false, true, true), (true, true, false), (false, false, false)] {
+            // Migration 4 switches sharing off.
+            for version in [3, 5] {
+                let name = "version \(version), shares \(shares), pending \(isPending)"
+                let defaults = try makeIsolatedDefaults("\(#function) \(name)")
+                defaults.set(version, forKey: AppDataMigrations.versionKey)
+                defaults.set(shares, forKey: AppDataMigrations.publicPaykitPublishingEnabledKey)
+                defaults.set(isPending, forKey: AppDataMigrations.publicPaykitCleanupPendingKey)
+                AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { true })
+
+                let homeserver = Homeserver()
+                for _ in 0 ..< 2 {
+                    await PaykitV01Endpoints.removeOnce(identity: identity, isPaykitAvailable: false, defaults: defaults) {
+                        await homeserver.delete($0)
+                    }
+                }
+                let removals = await homeserver.deleted
+                XCTAssertEqual(removals, isAskedFor ? [identity] : [], name)
+                XCTAssertEqual(
+                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, isPaykitAvailable: true, defaults: defaults),
+                    isAskedFor ? nil : identity, "\(name): once a Paykit wallet can open"
+                )
+            }
+        }
+    }
+
     func testARestoreNamesTheOwedIdentityAtOnceAndARemovalBeforeASignOutSettlesIt() throws {
         let defaults = try makeIsolatedDefaults()
         let identity = "pubky" + String(repeating: "y", count: 52)
