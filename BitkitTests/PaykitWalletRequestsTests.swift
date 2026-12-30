@@ -1586,11 +1586,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host()
         try await host.decline(proposal.id)
         var now = try await host.incomingSubscriptionsNow()
-        XCTAssertEqual(now.entries.count, 0, "Paykit still has to send it")
+        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
+        XCTAssertEqual(now.entries.map(\.lifecycleState), [.rejected], "Paykit still has to send it")
 
         _ = await host.reading(wallet) { report() }
         now = try await host.incomingSubscriptionsNow()
-        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id], "As its record says")
+        XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
+        XCTAssertEqual(now.entries.map(\.lifecycleState), [.proposed], "As its record says")
     }
 
     /// Whether the payer accepted it only its own record says, whatever the received ones do.

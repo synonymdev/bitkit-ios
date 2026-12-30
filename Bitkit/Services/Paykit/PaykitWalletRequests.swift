@@ -946,8 +946,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let list = try await wallet.recurringRequests()
         let blocked = try await wallet.blockedCounterparties()
         let ended = lock.withLock { shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt) }
-        let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) && !ended.contains($0.id) }.compactMap { request in
-            (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
+        let subscriptions = list.entries.filter { !blocked.contains($0.id.payee) }.compactMap { request in
+            (try? PaykitWalletContacts.publicKey(request.id.payee))
+                .flatMap { PaykitSubscription(ended.contains(request.id) ? request.ended : request, payee: $0) }
         }
         return PaykitShownList(entries: subscriptions, refusal: list.refusal, isWhole: list.isWhole)
     }
