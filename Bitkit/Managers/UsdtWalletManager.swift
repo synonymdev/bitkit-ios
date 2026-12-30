@@ -582,6 +582,7 @@ final class UsdtWalletManager {
                 let wallet = try await wallet()
                 try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
+                balanceReadFor.remove(id)
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
                 Logger.warn("Failed to read the USDT balance after payment '\(id)': \(Self.message(for: error))", context: "UsdtWalletManager")
             }

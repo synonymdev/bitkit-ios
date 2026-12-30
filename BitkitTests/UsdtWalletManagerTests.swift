@@ -539,15 +539,18 @@ final class UsdtWalletManagerTests: XCTestCase {
         let wallet = SyncingUsdtWallet(noPointer: .init())
         wallet.transfers = [transfer("sent", incoming: false)]
         wallet.balances = [5]
+        wallet.failedBalances = [0]
         let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                         loadCredentials: { throw UsdtError.InvalidCredentials })
 
-        await manager.waitForTransfer("sent")
-        await eventually("the balance is read without a refresh") { manager.balance == 5 }
+        await eventually("the balance is read without a refresh, also after a read that failed") {
+            await manager.waitForTransfer("sent")
+            return manager.balance == 5
+        }
 
         await manager.waitForTransfer("sent")
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(wallet.balanceReads, 1, "Once for each payment")
+        XCTAssertEqual(wallet.balanceReads, 2, "Once for each payment, besides the one that failed")
     }
 
     func testWhateverFindsAPaymentConfirmedReadsTheBalanceAfterIt() async throws {
@@ -1171,6 +1174,8 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var balanceReads = 0
     /// Which reads of the balance, counted from 0, don't answer yet.
     let heldBalances = OSAllocatedUnfairLock<Set<Int>>(initialState: [])
+    /// Which reads of the balance, counted from 0, fail.
+    var failedBalances: Set<Int> = []
     /// What the balance is once the network was asked how the payments ended.
     var refreshedBalance: UInt64?
     /// What a sync of the history stores.
@@ -1199,6 +1204,7 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
         while heldBalances.withLock({ $0.contains(read) }) {
             try await Task.sleep(for: .milliseconds(5))
         }
+        guard !failedBalances.contains(read) else { throw UsdtError.NetworkUnavailable }
         return answer
     }
 
