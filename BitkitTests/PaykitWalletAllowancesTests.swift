@@ -2742,6 +2742,22 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
     }
 
+    /// The contact can have been blocked since.
+    func testAnAskListedOnlyBeforeDoesNotOpenByItself() async throws {
+        try await wallet.set(views: [view(4, status: .proposed, proposedHere: false)])
+        let host = host()
+        let listed = try await host.allowances()
+        XCTAssertEqual(listed.map(\.record), [Data([4])])
+
+        await wallet.leaveOut([Data([4])])
+        let hidden = try await host.proposalForPresentation()
+        XCTAssertNil(hidden)
+
+        await wallet.leaveOut([])
+        let proposal = try await host.proposalForPresentation()
+        XCTAssertEqual(proposal?.record, Data([4]))
+    }
+
     func testATappedAlertGetsTheAllowancesListedNowAndNoneOfAnEarlierList() async throws {
         try await wallet.set(views: [offer()])
         let host = host()

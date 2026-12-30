@@ -338,7 +338,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try await read(openWallet()).allowances
     }
 
-    /// Those the wallet lists now, for a tapped alert, without the ones listed only before.
+    /// Those the wallet lists now, for a review that opens by itself or from its alert, without the ones listed only before.
     func allowancesNow() async throws -> PaykitShownList<PaykitAllowance> {
         let (allowances, lacked, _, isWhole) = try await read(openWallet())
         return PaykitShownList(entries: allowances.entries.filter { !lacked.contains($0.record) }, refusal: allowances.refusal, isWhole: isWhole)
@@ -571,7 +571,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
     func proposalForPresentation() async throws -> PaykitAllowance? {
         guard isEnabled() else { return nil }
-        let proposals = try await allowances().filter(\.opensReview)
+        let proposals = try await allowancesNow().listed().filter(\.opensReview)
         guard !proposals.isEmpty, let identity = identity() else { return nil }
         let presented = try walletBackup.current().presentedAllowances(of: identity)
         return proposals.first { !presented.contains($0.record.hex) }
