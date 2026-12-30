@@ -450,7 +450,7 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     private enum Return: CaseIterable {
-        case staysAway, hasReminder, turnsNotificationsOff, isRefused
+        case staysAway, hasReminder, turnsNotificationsOff, isRefused, refreshesMeanwhile
     }
 
     /// The same subscription's reminder has the same ID once its pubky is back.
@@ -476,15 +476,17 @@ final class ForegroundNotificationTests: XCTestCase {
 
             await PaykitSubscriptionReminders.removeAll(in: left, removePending: {})
             PaykitSubscriptionReminders.Generation.identityLeft()
+            let next = PaykitSubscriptionReminders.Generation.shared
             center.whileAdding = {
                 if comesBack == .isRefused {
                     throw CancellationError()
+                } else if comesBack == .refreshesMeanwhile {
+                    await PaykitSubscriptionReminders.refresh(in: next, from: { nil })
                 }
             }
-            let next = PaykitSubscriptionReminders.Generation.shared
             if comesBack != .staysAway {
                 let goesOn = await PaykitSubscriptionReminders.add(reminder, to: center, at: next.value, in: next)
-                XCTAssertTrue(goesOn)
+                XCTAssertEqual(goesOn, comesBack != .refreshesMeanwhile)
             }
             if comesBack == .turnsNotificationsOff {
                 await PaykitSubscriptionReminders.removePending(center: center, in: next)
