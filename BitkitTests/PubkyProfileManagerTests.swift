@@ -917,10 +917,15 @@ final class PubkyProfileManagerTests: XCTestCase {
         defer { PubkyProfileManager.startPaykitWallet = savedStart }
         var starts = 0
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        var publishing: [Bool] = []
+        PubkyProfileManager.publishPublicEndpoints = { publishing.append(PaykitPublicEndpoints.isPublishing(isEnabled: true)) }
         // Also when the deletion is cancelled while the lists go out.
         for isCancelled in [false, true] {
-            starts = 0
+            (starts, publishing) = (0, [])
             try await withEmptyIdentityStorage {
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
                 let steps = OSAllocatedUnfairLock(initialState: [String]())
                 let manager = PubkyProfileManager(
                     profileDeleter: { _ in
@@ -946,6 +951,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
                 XCTAssertEqual(steps.withLock { $0 }, isCancelled ? ["lists back", "lists again"] : ["lists back", "profile", "lists again"])
                 XCTAssertEqual(starts, 1, "The wallet may have been closed meanwhile")
+                XCTAssertEqual(publishing, isCancelled ? [] : [false, true], "The public endpoints come back with the profile")
             }
         }
     }
@@ -1362,12 +1368,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
-    /// A pubky linked from Pubky Ring keeps its profile.
+    /// They are withdrawn from before the profile goes. A pubky linked from Pubky Ring keeps its profile, and shares them until it leaves.
     @MainActor
     func testADeletedProfilesEndpointsStayDownUntilItHasOneAgain() async throws {
         let publish = PubkyProfileManager.publishPublicEndpoints
         defer { PubkyProfileManager.publishPublicEndpoints = publish }
-        PubkyProfileManager.publishPublicEndpoints = {}
         let isPublishing = { PaykitPublicEndpoints.isPublishing(isEnabled: true) }
         for isRings in [false, true] {
             let message = "Pubky Ring's: \(isRings)"
@@ -1376,16 +1381,24 @@ final class PubkyProfileManagerTests: XCTestCase {
                 if isRings {
                     AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ringKeyA)
                 }
+                let events = TeardownEvents()
+                PubkyProfileManager.publishPublicEndpoints = { events.record("sync, publishing: \(isPublishing())") }
                 PubkyProfileManager.endSignedInSession = { _ in throw PubkyServiceError.authFailed("revoke failed") }
                 var profile = makeProfile(publicKey: ringKeyA, name: "Alice")
                 profile.revision = "revision"
                 let stub = RemoteProfileStub(profiles: [ringKeyA: profile], holdsRequests: true)
-                let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) }, profileDeleter: { _ in })
+                let fails = OSAllocatedUnfairLock(initialState: false)
+                let delete: PubkyProfileManager.ProfileDeleter = { _ in
+                    if fails.withLock({ $0 }) {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    events.record("profile, publishing: \(PaykitPublicEndpoints.isPublishing(isEnabled: true))")
+                }
+                let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) }, profileDeleter: delete)
                 manager.publicKey = ringKeyA
                 manager.authState = .authenticated
                 let load = Task { await manager.loadProfile() }
                 await stub.waitForRequests(1)
-                XCTAssertTrue(isPublishing(), message)
 
                 await XCTAssertThrowsErrorAsync {
                     try await manager.deleteProfile {
@@ -1393,23 +1406,86 @@ final class PubkyProfileManagerTests: XCTestCase {
                         await stub.release(request: 0)
                         await load.value
                         XCTAssertEqual(isPublishing(), isRings, "While the contacts go, \(message)")
-                        XCTAssertFalse(manager.isProfileSetupPending, "Create Profile would open, \(message)")
                     }
                 }
+                XCTAssertEqual(
+                    events.take(), isRings ? ["profile, publishing: true"] : ["sync, publishing: false", "profile, publishing: false"], message
+                )
+                XCTAssertFalse(manager.isProfileSetupPending, "Create Profile would open, \(message)")
 
-                XCTAssertNotNil(manager.currentSession, message)
-                XCTAssertEqual(isPublishing(), isRings, "Afterwards, \(message)")
-                XCTAssertFalse(manager.isProfileSetupPending, "Create Profile would open afterwards, \(message)")
-                XCTAssertEqual(PubkyProfileManager().isProfileSetupPending, !isRings, "The next start asks for a new profile, \(message)")
+                fails.withLock { $0 = true }
+                await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+                XCTAssertEqual(isPublishing(), isRings, "Another try brings nothing back, \(message)")
 
                 await stub.setHoldsRequests(false)
-                await manager.loadProfile()
+                let restarted = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) }, profileDeleter: delete)
+                XCTAssertFalse(restarted.isProfileSetupPending, "Its profile is looked for first, \(message)")
+                XCTAssertEqual(isPublishing(), isRings, "Until that is found, \(message)")
+                restarted.publicKey = ringKeyA
+                restarted.authState = .authenticated
+                await restarted.loadProfile()
                 XCTAssertTrue(isPublishing(), "It has a profile again, \(message)")
 
+                fails.withLock { $0 = false }
                 PubkyProfileManager.endSignedInSession = { _ in }
-                try await manager.deleteProfile()
-                XCTAssertNil(manager.publicKey, message)
-                XCTAssertFalse(PubkyProfileManager.isStoredProfileSetupPending, "Nothing is left for the next pubky, \(message)")
+                try await restarted.deleteProfile()
+                XCTAssertNil(restarted.publicKey, message)
+                XCTAssertTrue(isPublishing(), "Nothing is left for the next pubky, \(message)")
+            }
+        }
+    }
+
+    /// Its answer can come while the profile or the contacts go, or once the deletion has ended with the pubky still signed in.
+    @MainActor
+    func testASaveFromBeforeTheDeletionLeavesTheEndpointsDown() async throws {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        PubkyProfileManager.publishPublicEndpoints = {}
+        let isPublishing = { PaykitPublicEndpoints.isPublishing(isEnabled: true) }
+        for answer in ["with the profile", "with the contacts", "afterwards"] {
+            let message = "The save's answer comes \(answer)"
+            try await withEmptyIdentityStorage {
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                let publications = ProfilePublications()
+                await publications.hold()
+                let saving = OSAllocatedUnfairLock<Task<Bool, Error>?>(initialState: nil)
+                let answerSave: @Sendable () async -> Void = {
+                    await publications.release()
+                    _ = try? await saving.withLock { $0 }?.value
+                }
+                let manager = PubkyProfileManager(
+                    profilePublisher: {
+                        try await publications.publish($0, expectedIdentity: $1)
+                        throw PubkyAppProfileError.tagsNotSaved(revision: "revision")
+                    },
+                    profileDeleter: { _ in
+                        if answer == "with the profile" {
+                            await answerSave()
+                        }
+                    }
+                )
+                manager.publicKey = ringKeyA
+                manager.authState = .authenticated
+                let save = Task { try await manager.saveProfileForTesting(name: "Alice", bio: "", links: [], tags: ["friend"]) }
+                saving.withLock { $0 = save }
+                await publications.waitUntilHeld(1)
+
+                let deletion = Task {
+                    try await manager.deleteProfile {
+                        if answer == "with the contacts" {
+                            await answerSave()
+                        }
+                        XCTAssertFalse(isPublishing(), message)
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }
+                await XCTAssertThrowsErrorAsync { try await deletion.value }
+                await answerSave()
+                XCTAssertNotNil(manager.currentSession, message)
+                XCTAssertFalse(isPublishing(), message)
+
+                _ = try? await manager.saveProfileForTesting(name: "Alice", bio: "", links: [], tags: ["friend"])
+                XCTAssertTrue(isPublishing(), "Saved since, \(message)")
             }
         }
     }
