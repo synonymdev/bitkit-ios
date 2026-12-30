@@ -169,6 +169,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         }
 
         func forgetNotified(_ settled: Set<PaykitPushSubject>, for context: PaykitPushContext) {
+            guard !settled.isEmpty else { return }
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return }
                 snapshot.notified.subtract(settled.map(\.text))

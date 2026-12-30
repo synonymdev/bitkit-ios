@@ -863,6 +863,13 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
     }
 
+    func testNothingIsReadToForgetNothing() {
+        store.forgetNotified([], for: context())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.directory.path), [])
+        store.forgetNotified([tappedSubscription], for: context())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.directory.path), ["push.lock"])
+    }
+
     func testAnOfferWhoseAlertGoesAsItsContactIsBlockedIsNotNamedAgain() async throws {
         try store.save(context())
         let answers: [(isBlocked: () throws -> Bool, isForgotten: Bool)] = [
