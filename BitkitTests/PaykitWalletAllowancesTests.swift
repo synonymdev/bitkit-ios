@@ -1966,6 +1966,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let model = PaykitAllowancesModel(host: host(), underWay: underWay)
         await model.load()
         let offered = try XCTUnwrap(model.entry(id: Data([2])))
+        let isWaiting = OSAllocatedUnfairLock(initialState: false)
+        model.onWaitForNewerLoad = { isWaiting.withLock { $0 = true } }
 
         await wallet.holdNextRead()
         let accepting = Task { @MainActor in try await model.accept(offered) }
@@ -1975,7 +1977,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await waitUntil { await wallet.heldReads.count == 2 }
         await wallet.releaseRead()
         // The load that was replaced says nothing, so the answer waits for the newer one.
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { isWaiting.withLock { $0 } }
         XCTAssertNotNil(underWay.action(on: .allowance(offered.record)))
         await wallet.releaseRead()
         try await accepting.value
