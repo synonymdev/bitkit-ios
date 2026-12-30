@@ -1119,6 +1119,32 @@ final class OnchainWalletStarterTests: XCTestCase {
         await screen.stop()
     }
 
+    func testAPaymentSeenWhileASyncIsStillShortIsLeftToIt() async throws {
+        let starter = await startedStarter()
+        let screen = try watching(starter)
+        await clock.settle()
+        await clock.advance(3)
+        let sync = Hold()
+        wallet.syncHold = sync
+        wallet.addressSats = 6003
+        starter.requestSync()
+        await sync.waitUntilReached()
+        // The screen asks 2 s after the sync began
+        await clock.advance(2)
+        XCTAssertEqual(wallet.count("balance"), 2)
+        XCTAssertEqual(screen.told.values, [])
+        await clock.advance(2)
+        XCTAssertFalse(starter.isSyncLong)
+        await clock.advance(1)
+        XCTAssertTrue(starter.isSyncLong)
+        wallet.syncHold = nil
+        sync.release()
+        await clock.advance(60)
+        XCTAssertFalse(starter.isSyncLong)
+        XCTAssertEqual(screen.told.values, [])
+        await screen.stop()
+    }
+
     func testAPaymentSeenJustBeforeTheScanStartsIsToldOnce() async throws {
         wallet.current = .starter(scanOwed: true)
         let scan = Hold()
