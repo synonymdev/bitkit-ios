@@ -148,6 +148,14 @@ struct SendConfirmationView: View {
         preparingRequest == nil && !isSetupPending && walletSwitchContext == nil && isFeeRateMissing && ownsSend()
     }
 
+    /// The load can end after the sheet has closed or another payment has taken Send over, and is dropped then.
+    private func loadMissingFeeRate() async {
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
+        await wallet.loadMissingFeeRate(isCurrentSend: {
+            sheets.activeSheetConfiguration?.presentationID == presentationID && ownsSend()
+        })
+    }
+
     private var requiresAmountReview: Bool {
         hasShownAmountReview || isAmountReviewRequired
     }
@@ -510,7 +518,7 @@ struct SendConfirmationView: View {
 
             if preparingRequest == nil, isFeeRateMissing, wallet.feeRateLoadFailed {
                 CustomButton(title: t("common__try_again"), size: .small) {
-                    await wallet.loadMissingFeeRate()
+                    await loadMissingFeeRate()
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.bottom, 16)
@@ -569,7 +577,7 @@ struct SendConfirmationView: View {
             // screen opens, as a switch to Savings made on it loads its own.
             .task(id: preparingRequest == nil && !isSetupPending) {
                 guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
-                await wallet.loadMissingFeeRate()
+                await loadMissingFeeRate()
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -707,7 +715,7 @@ struct SendConfirmationView: View {
                 // A hardware wallet pays without a rate here, so leaving it for Savings can find none. The source stays
                 // on-chain, so nothing else loads one.
                 if asksForFeeRate, !wallet.feeRateLoadFailed {
-                    Task { await wallet.loadMissingFeeRate() }
+                    Task { await loadMissingFeeRate() }
                 }
             }
             .alert(

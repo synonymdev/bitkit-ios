@@ -728,18 +728,46 @@ final class SendSheetLifecycleTests: XCTestCase {
         let hwSend = try XCTUnwrap(flow.hwSend)
 
         wallet.resetSendState(speed: .normal)
-        try hwSend.selectWallet(HwWalletId.derive(xpubs: ["nativeSegwit": "zpubSend"]), initialAvailableSats: 49000)
+        let hardwareWalletId = try HwWalletId.derive(xpubs: ["nativeSegwit": "zpubSend"])
+        hwSend.selectWallet(hardwareWalletId, initialAvailableSats: 49000, showsLoading: true)
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .onchain
         wallet.sendAmountSats = 1500
         flow.navigationPath = [.confirm]
-        try await Task.sleep(for: .milliseconds(500))
+        // Confirm's review ends the loading, so it has opened with the hardware wallet
+        try await waitUntil { !hwSend.isFundingSourceLoading }
+        XCTAssertFalse(hwSend.isFundingSourceLoading)
+        XCTAssertEqual(hwSend.walletId, hardwareWalletId)
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte, "The hardware wallet's Confirm loads no rate of its own")
 
         hwSend.selectWallet(nil)
 
         try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+    }
+
+    func testAFeeRateLoadThatOutlivesItsSendFillsAndMarksNothing() async throws {
+        for answers in [true, false] {
+            let rates = Gate()
+            let wallet = makeWallet { _ in
+                await rates.wait()
+                return answers ? FeeRates(fast: 3, mid: 2, slow: 1) : nil
+            }
+            var isCurrentSend = true
+            wallet.resetSendState(speed: .normal)
+            let load = Task { await wallet.loadMissingFeeRate(retryDelay: .milliseconds(1), isCurrentSend: { isCurrentSend }) }
+            try await waitUntil { rates.isWaitedOn }
+
+            // The next send starts at the same speed
+            isCurrentSend = false
+            wallet.resetSendState(speed: .normal)
+            rates.open()
+            await load.value
+
+            XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+            XCTAssertFalse(wallet.feeRateLoadFailed)
+        }
     }
 
     func testAFeeRateThatEndsAfterAnotherSpeedWasPickedIsDropped() async throws {
@@ -749,7 +777,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             return FeeRates(fast: 3, mid: 2, slow: 1)
         }
         wallet.resetSendState(speed: .normal)
-        let tryAgain = Task { await wallet.loadMissingFeeRate() }
+        let tryAgain = Task { await wallet.loadMissingFeeRate(isCurrentSend: { true }) }
         try await waitUntil { rates.isWaitedOn }
 
         _ = wallet.beginFeeRateChoice(.slow)
@@ -768,7 +796,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
         wallet.resetSendState(speed: .normal)
 
-        await wallet.loadMissingFeeRate(retryDelay: .milliseconds(1))
+        await wallet.loadMissingFeeRate(retryDelay: .milliseconds(1), isCurrentSend: { true })
 
         XCTAssertEqual(freshAsks, 2)
         XCTAssertTrue(wallet.feeRateLoadFailed)

@@ -977,14 +977,15 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    /// Fills a missing rate at the selected speed. It writes the rate, or marks the failure, only while the rate is still
-    /// missing and that speed is still selected, so a load that ends late replaces nothing chosen since.
-    func loadMissingFeeRate(retryDelay: Duration = WalletViewModel.feeRateRetryDelay) async {
-        guard selectedFeeRateSatsPerVByte == nil else { return }
+    /// Fills a missing rate at the selected speed for the send that asks, which `isCurrentSend` tells apart. It writes the
+    /// rate, or marks the failure, only while that send is still there, its rate still missing and that speed still selected,
+    /// so a load that ends late replaces nothing chosen since and says nothing about a later send.
+    func loadMissingFeeRate(retryDelay: Duration = WalletViewModel.feeRateRetryDelay, isCurrentSend: @escaping () -> Bool) async {
+        guard selectedFeeRateSatsPerVByte == nil, isCurrentSend() else { return }
         let speed = selectedSpeed
         do {
             try await loadFeeRateWithRetry(speed: speed, retryDelay: retryDelay, isCurrentSend: {
-                self.selectedSpeed == speed && self.selectedFeeRateSatsPerVByte == nil
+                isCurrentSend() && self.selectedSpeed == speed && self.selectedFeeRateSatsPerVByte == nil
             })
         } catch is CancellationError {
         } catch {
