@@ -440,6 +440,7 @@ actor ProfileIOStub {
     private var pubkyProfile: PubkyProfileSnapshot?
     private let copyWriteError: Error?
     private var nextCopyReadError: Error?
+    private var nextCopyReadWatch: XCTestExpectation?
     private(set) var published: [(update: PubkyProfileUpdate, revision: String?)] = []
     private(set) var copyWrites: [PubkyProfileData] = []
     private(set) var deleted: [String] = []
@@ -447,9 +448,12 @@ actor ProfileIOStub {
     private var isSessionEnded = false
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
+    private var heldProfileRead: (reached: XCTestExpectation, answer: AsyncGate)?
     private var signInEpoch = 0
     private var isSigningOut = false
     private var nextPublishError: Error?
+    private var nextCopyWriteError: Error?
+    private var nextCopyAnswerError: Error?
     private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
@@ -461,8 +465,10 @@ actor ProfileIOStub {
     nonisolated func profileIO(signedIn: String?) -> PubkyAppProfileStore.ProfileIO {
         PubkyAppProfileStore.ProfileIO(
             currentPublicKey: { signedIn },
-            fetchPubkyProfile: { _ in await self.readProfile() },
-            publishPubkyProfile: { update, revision, identity in try await self.publish(update, revision: revision, identity: identity) },
+            fetchPubkyProfile: { _ in await self.answerProfileRead() },
+            publishPubkyProfile: { update, revision, identity in
+                return try await self.publish(update, revision: revision, identity: identity)
+            },
             fetchBitkitProfile: { _ in try await self.readCopy() },
             publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
@@ -477,6 +483,21 @@ actor ProfileIOStub {
         let gate = AsyncGate()
         heldCopyWrite = gate
         return gate
+    }
+
+    /// The next read of the profile fulfills `reached`, and answers only once `answer` opens.
+    func holdNextProfileRead() -> (reached: XCTestExpectation, answer: AsyncGate) {
+        let gates = (reached: XCTestExpectation(description: "The profile is read"), answer: AsyncGate())
+        heldProfileRead = gates
+        return gates
+    }
+
+    private func answerProfileRead() async -> PubkyProfileSnapshot? {
+        let gates = heldProfileRead
+        heldProfileRead = nil
+        gates?.reached.fulfill()
+        await gates?.answer.wait()
+        return readProfile()
     }
 
     private func admitSignIn() throws -> Int {
@@ -532,12 +553,35 @@ actor ProfileIOStub {
         isSessionEnded = false
     }
 
+    func changeCopyElsewhere(to data: PubkyProfileData?) {
+        copy = .success(data)
+    }
+
+    /// Makes the store's next write of the copy fail with `error`.
+    func failNextCopyWrite(_ error: Error) {
+        nextCopyWriteError = error
+    }
+
+    /// The server takes the next write of the copy, and its answer is lost.
+    func loseNextCopyAnswer(_ error: Error) {
+        nextCopyAnswerError = error
+    }
+
     /// Makes the store's next read of the copy fail with `error`.
     func failNextCopyRead(_ error: Error) {
         nextCopyReadError = error
     }
 
+    /// Fulfilled by the next read of the copy.
+    func watchNextCopyRead() -> XCTestExpectation {
+        let read = XCTestExpectation(description: "The copy is read")
+        nextCopyReadWatch = read
+        return read
+    }
+
     private func readCopy() throws -> PubkyProfileData? {
+        nextCopyReadWatch?.fulfill()
+        nextCopyReadWatch = nil
         if let error = nextCopyReadError {
             nextCopyReadError = nil
             throw error
@@ -556,8 +600,16 @@ actor ProfileIOStub {
         if let copyWriteError {
             throw copyWriteError
         }
+        if let error = nextCopyWriteError {
+            nextCopyWriteError = nil
+            throw error
+        }
         copyWrites.append(data)
         copy = .success(data)
+        if let error = nextCopyAnswerError {
+            nextCopyAnswerError = nil
+            throw error
+        }
     }
 
     private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) throws -> PubkyProfileSnapshot {

@@ -178,12 +178,27 @@ actor PubkyAppProfileStore {
     private var writeGate = ProfileWriteGate()
     /// Copy refreshes under way, which a save waits for before it writes the copy.
     private var copyRefreshes: [String: [UUID: Task<Void, Never>]] = [:]
-    /// Pubkys whose new profile's copy is still being written. It holds no tags, so a load takes none from the stored copy
-    /// meanwhile, which an earlier profile may have left.
-    private var writingNewCopy: Set<String> = []
-    /// Pubkys whose copy held tags when it was last read or written. A new profile of one is saved only with its copy written,
-    /// so those tags don't come back when the app ends first.
-    private var taggedCopies: Set<String> = []
+    /// Pubkys whose new profile's copy wasn't written yet, so a load takes no tags from the stored copy, which an earlier
+    /// profile may have left. True once a write of it failed: any copy there is then counts as the profile's own.
+    private var writingNewCopy: [String: Bool] = [:]
+    /// The copy of a new profile without tags or its photo, held back for the save of the photo, which writes it with that.
+    private var heldCopies: [String: HeldCopy] = [:]
+    /// The tags each copy held when it was last read or written, for those that held any. A new profile of one is saved only
+    /// with its copy written, so those tags don't come back when the app ends first.
+    private var copyTags: [String: [String]] = [:]
+    /// The copy a profile was last shown from, with none on pubky.app. One saved from that restores it, so the copy's tags are
+    /// its own.
+    private var shownFromCopy: [String: PubkyProfileData] = [:]
+
+    private struct HeldCopy {
+        let profile: PubkyProfile
+        let generation: Int
+        let readAt: Int?
+        let signIn: Int
+        /// The copy the profile was restored from, as this device showed it.
+        let shown: PubkyProfileData?
+    }
+
     private static let rememberedRevisions = 8
 
     /// Loads the profile, with its tags from Bitkit's copy. An identity that is signed in and has only Bitkit's copy moves
@@ -191,10 +206,16 @@ actor PubkyAppProfileStore {
     /// save creates the pubky.app profile. The copy stays, as it holds the tags, and follows pubky.app: a signed-in load
     /// rewrites it, with its tags, when the pubky.app profile differs from it.
     func load(publicKey: String) async throws -> PubkyProfile {
+        try await load(publicKey: publicKey, restarts: 2)
+    }
+
+    /// A load starts over when the new profile's note changed while it ran, or a copy it found none of is there after all.
+    /// Out of restarts, it returns the tags as not read.
+    private func load(publicKey: String, restarts: Int) async throws -> PubkyProfile {
         let key = Self.normalized(publicKey)
         let generation = writeGate.generation(key)
         let copyEpoch = writeGate.copyEpoch(key)
-        let wasWritingNewCopy = writingNewCopy.contains(key)
+        let note = writingNewCopy[key]
         let copy: PubkyProfileData?
         var copyReadError: Error?
         do {
@@ -223,6 +244,7 @@ actor PubkyAppProfileStore {
             guard !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
             guard let copy else { throw copyReadError ?? PubkyServiceError.profileNotFound }
             guard await isSignedIn(key), let migrated = await migrate(copy, publicKey: key, generation: generation) else {
+                shownFromCopy[key] = copy
                 return copy.toProfile(publicKey: key)
             }
             Self.pubkyAppProfileOwners.insert(key)
@@ -231,18 +253,42 @@ actor PubkyAppProfileStore {
         if copyReadError == nil {
             pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? copy?.image : nil
         }
-        // Looked at before the reads and after them, as the write can end meanwhile.
-        let isNewProfile = wasWritingNewCopy || writingNewCopy.contains(key)
+        // Looked for once more, as another device can have written one since this load's read.
+        let isLookedForAgain = note == true && copy == nil && copyReadError == nil
+        var isMissingNewCopy = false
+        if isLookedForAgain {
+            isMissingNewCopy = await mayWrite(over: nil, for: key)
+        }
+        let isStale = writingNewCopy[key] != note || isLookedForAgain && !isMissingNewCopy
+        if isStale, restarts > 0 {
+            return try await load(publicKey: publicKey, restarts: restarts - 1)
+        }
+        var isNewProfile = note != nil
+        if note == true, copy != nil || copyReadError != nil {
+            isNewProfile = false
+            if copy != nil, !isStale {
+                writingNewCopy[key] = nil
+            }
+        }
         var profile = Self.profile(publicKey: key, snapshot: snapshot).withTags(isNewProfile ? [] : copy?.tags ?? [])
         // An avatar still to move shows until it moves, unless one was set on pubky.app meanwhile.
         if profile.imageUrl == nil, let pending = pendingAvatarUris[key], copyReadError == nil {
             profile = profile.withImageUrl(pending)
         }
-        profile.tagsUnread = !isNewProfile && copyReadError != nil
+        // While the new copy is being written, another device's may be there, or appear after this load's read, with tags an edit
+        // must keep.
+        profile.tagsUnread = note == false || copyReadError != nil
+        if isStale {
+            profile = profile.withTags([])
+            profile.tagsUnread = true
+        }
         remember(profile, for: key)
-        // The copy keeps an avatar still to move, so it is left as is until the move. The gate is checked last, after
-        // the await, so no save starts between the check and the refresh being tracked.
-        if let copy, copy != PubkyProfileData.from(profile: profile), !Self.pubkyAppAvatarPending.contains(key),
+        guard !isStale else { return profile }
+        // The copy keeps an avatar still to move, so it is left as is until the move, and one held back for a photo goes first.
+        // A new profile's copy is written only where this load found none after a failed write: one there may be another device's.
+        // The gate is checked last, after the await, so no save starts between the check and the refresh being tracked.
+        let isOutdatedCopy = !isNewProfile && copy != nil && copy != PubkyProfileData.from(profile: profile)
+        if isMissingNewCopy || isOutdatedCopy, !Self.pubkyAppAvatarPending.contains(key), heldCopies[key] == nil,
            await isSignedIn(key), writeGate.mayRefreshCopy(key, epoch: copyEpoch)
         {
             let id = UUID()
@@ -326,6 +372,12 @@ actor PubkyAppProfileStore {
             Self.pubkyAppAvatarPending.insert(key)
         }
         let previousTags = base?.tags ?? []
+        // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
+        if copyUnread {
+            for refresh in copyRefreshes[key, default: [:]].values {
+                await refresh.value
+            }
+        }
         // Nil while the copy still cannot be read: writing it then would drop the tags it holds.
         let stored = await storedCopy(for: key, copyUnread: copyUnread)
         let tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
@@ -336,19 +388,43 @@ actor PubkyAppProfileStore {
         pendingAvatarUris[key] = pendingAvatar
         let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
+        // A new profile whose copy isn't written now keeps nothing noted for an earlier one.
+        if base == nil, tags == nil {
+            writingNewCopy[key] = nil
+        }
         if tags != nil {
             // A copy refresh begun before this save started would otherwise land after it with the old tags.
             for refresh in copyRefreshes[key, default: [:]].values {
                 await refresh.value
             }
             let readAt = copyUnread ? readEpoch : nil
-            if base == nil, let signIn, tags == [], pendingAvatar == nil, !taggedCopies.contains(key) {
-                writeCopyLater(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
+            // This save brings a later copy than one held back.
+            let held = heldCopies.removeValue(forKey: key)
+            // Not for a profile restored from the copy, whose tags are the right ones until it is written.
+            if base == nil {
+                writingNewCopy[key] = shownFromCopy[key] != nil ? nil : false
+            }
+            let mayReturnFirst = base == nil && pendingAvatar == nil && copyTags[key] == nil
+            if mayReturnFirst, tags == [], let signIn {
+                if data.isPhotoToFollow {
+                    heldCopies[key] = HeldCopy(
+                        profile: profile, generation: generation, readAt: readAt, signIn: signIn, shown: shownFromCopy[key]
+                    )
+                } else {
+                    writeCopyLater(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
+                }
             } else {
                 do {
                     try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
                 } catch {
                     copyError = error
+                    // The server may have taken this one, so what stays held is as new, with the tags of the held one.
+                    heldCopies[key] = held.map {
+                        HeldCopy(
+                            profile: profile.withTags($0.profile.tags), generation: generation, readAt: readAt, signIn: $0.signIn,
+                            shown: $0.shown
+                        )
+                    }
                 }
             }
         }
@@ -380,21 +456,52 @@ actor PubkyAppProfileStore {
     /// the copy meanwhile, a later save waits for it and writes its own copy after it, and a deletion refuses it or waits for
     /// it. Nothing is written once a sign-out, forget or wipe ran since `signIn`, and the write itself is refused while any
     /// other pubky is signed in.
-    private func writeCopyLater(_ profile: PubkyProfile, for key: String, generation: Int, readAt: Int?, signIn: Int) {
+    private func writeCopyLater(
+        _ profile: PubkyProfile, for key: String, generation: Int, readAt: Int?, signIn: Int, held: HeldCopy? = nil
+    ) {
         let id = UUID()
         writeGate.beginSave(key)
-        writingNewCopy.insert(key)
         copyRefreshes[key, default: [:]][id] = Task {
             defer {
                 writeGate.endSave(key)
-                writingNewCopy.remove(key)
                 copyRefreshes[key]?[id] = nil
+            }
+            if let held, await !mayWrite(over: held.shown, for: key) {
+                return
             }
             do {
                 try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
             } catch {
                 Logger.warn("Created the profile without Bitkit's copy: \(error)", context: "PubkyAppProfileStore")
             }
+        }
+    }
+
+    /// Writes the copy held back for a new profile's photo, without it, as `writeCopyLater` does. Does nothing once a save wrote
+    /// a later one, or where a copy is stored by then other than the one the profile was restored from.
+    func writeHeldCopy(publicKey: String) async {
+        let key = Self.normalized(publicKey)
+        guard let held = heldCopies.removeValue(forKey: key) else { return }
+        writeCopyLater(held.profile, for: key, generation: held.generation, readAt: held.readAt, signIn: held.signIn, held: held)
+    }
+
+    /// Whether a copy may be written after time has passed, in which another device can have written one: only where none is
+    /// stored, or the one there is `shown`, which the profile was restored from. Where it may not, a new profile's note is kept
+    /// as failed, so a later load takes the copy that is there as the profile's own, or writes a missing one.
+    private func mayWrite(over shown: PubkyProfileData?, for key: String) async -> Bool {
+        do {
+            guard let stored = try await profileIO.fetchBitkitProfile(key), stored != shown else { return true }
+            noteTags(stored.tags, in: key)
+        } catch {
+            Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+        }
+        markNewCopyFailed(key)
+        return false
+    }
+
+    private func markNewCopyFailed(_ key: String) {
+        if writingNewCopy[key] != nil {
+            writingNewCopy[key] = true
         }
     }
 
@@ -480,7 +587,10 @@ actor PubkyAppProfileStore {
                 revisionOrder[key] = nil
             }
             try await profileIO.deleteBitkitProfile(key)
-            taggedCopies.remove(key)
+            copyTags[key] = nil
+            writingNewCopy[key] = nil
+            shownFromCopy[key] = nil
+            heldCopies[key] = nil
         }
     }
 
@@ -644,18 +754,17 @@ actor PubkyAppProfileStore {
                 try await profileIO.publishBitkitProfile(PubkyProfileData.from(profile: profile), expectedIdentity, signIn)
             }
             noteTags(profile.tags, in: expectedIdentity)
+            writingNewCopy[expectedIdentity] = nil
+            shownFromCopy[expectedIdentity] = nil
         } catch {
+            markNewCopyFailed(expectedIdentity)
             Logger.warn("Failed to update Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
             throw error
         }
     }
 
     private func noteTags(_ tags: [String], in key: String) {
-        if tags.isEmpty {
-            taggedCopies.remove(key)
-        } else {
-            taggedCopies.insert(key)
-        }
+        copyTags[key] = tags.isEmpty ? nil : tags
     }
 
     /// The homeserver refuses an ended session, and one from a build before pubky.app profile writes lacks its scope: signs in

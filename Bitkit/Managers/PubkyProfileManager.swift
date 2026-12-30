@@ -68,6 +68,7 @@ class PubkyProfileManager: ObservableObject {
     typealias ProfilePublisher = @Sendable (_ profile: PubkyProfileData, _ expectedIdentity: String?) async throws -> Void
     typealias SavedProfile = @Sendable (_ saveId: UUID) async -> PubkyProfile?
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
+    typealias HeldCopyWriter = @Sendable (_ publicKey: String) async -> Void
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
     typealias DeletionCheck = @Sendable (_ endsSubscriptions: Bool) async throws -> Void
     typealias ListTakeBack = @Sendable () async throws -> Void
@@ -178,6 +179,7 @@ class PubkyProfileManager: ObservableObject {
     /// The profile a publication stored, by the id its data carried.
     private let savedProfile: SavedProfile
     private let avatarUploader: AvatarUploader
+    private let heldCopyWriter: HeldCopyWriter
     private let profileDeleter: ProfileDeleter
     /// Throws while a subscription still runs, or when it can't tell that for now. Ends those first where the user was told so.
     private let requireDeletable: DeletionCheck
@@ -266,6 +268,7 @@ class PubkyProfileManager: ObservableObject {
         avatarUploader: @escaping AvatarUploader = {
             try await PubkyAppProfileStore.shared.uploadAvatar($0, expectedIdentity: $1)
         },
+        heldCopyWriter: @escaping HeldCopyWriter = { await PubkyAppProfileStore.shared.writeHeldCopy(publicKey: $0) },
         profileDeleter: @escaping ProfileDeleter = {
             // A Ring identity's profile belongs to Ring, so unlinking it leaves its pubky.app profile in place.
             try await PubkyAppProfileStore.shared.deleteProfile(
@@ -281,6 +284,7 @@ class PubkyProfileManager: ObservableObject {
         self.profilePublisher = profilePublisher
         self.savedProfile = savedProfile
         self.avatarUploader = avatarUploader
+        self.heldCopyWriter = heldCopyWriter
         self.profileDeleter = profileDeleter
         self.requireDeletable = requireDeletable
         self.takeBackLists = takeBackLists
@@ -1304,6 +1308,14 @@ class PubkyProfileManager: ObservableObject {
         }
         let imageUrl = Self.resolvedImageUrl(newImageUrl: avatarUri, existingImageUrl: existingImageUrl)
 
+        // With a photo to follow, a copy without tags is written with it, and without it only where the photo doesn't get there.
+        let isPhotoToFollow = avatarImage != nil && !isOnPubkyApp
+        defer {
+            if isPhotoToFollow {
+                Task { [heldCopyWriter] in await heldCopyWriter(publicKey) }
+            }
+        }
+
         // A profile whose only miss is its tags is created all the same; its tags can be added from Profile.
         let (savedProfile, tagsNotSavedAt) = try await writeProfile(
             name: name,
@@ -1313,7 +1325,8 @@ class PubkyProfileManager: ObservableObject {
             tags: tags,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
-            expectedIdentity: publicKey
+            expectedIdentity: publicKey,
+            isPhotoToFollow: isPhotoToFollow
         )
         if tagsNotSavedAt != nil {
             Logger.warn("Created the profile without its tags", context: "PubkyProfileManager")
@@ -1335,8 +1348,10 @@ class PubkyProfileManager: ObservableObject {
         commitProfile(createdProfile)
         endProfileSetup()
         Self.removeV01EndpointsOnce(publicKey)
-        if let avatarImage, !isOnPubkyApp {
-            await addAvatar(avatarImage, to: createdProfile, tags: tags, since: began)
+        if let avatarImage, isPhotoToFollow {
+            // With the tags the save kept from the copy, which the form didn't show; one it didn't store is tried again.
+            let kept = createdProfile.tags
+            await addAvatar(avatarImage, to: createdProfile, tags: kept + tags.filter { !kept.contains($0) }, since: began)
         }
     }
 
@@ -1762,7 +1777,8 @@ class PubkyProfileManager: ObservableObject {
         tags: [String] = [],
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
-        expectedIdentity: String? = nil
+        expectedIdentity: String? = nil,
+        isPhotoToFollow: Bool = false
     ) async throws -> (profile: PubkyProfile?, tagsNotSavedAt: String?) {
         var profileData = PubkyProfileData(
             name: name,
@@ -1773,6 +1789,7 @@ class PubkyProfileManager: ObservableObject {
         )
         profileData.baseRevision = baseRevision
         profileData.baseTagsUnread = baseTagsUnread
+        profileData.isPhotoToFollow = isPhotoToFollow
         let saveId = UUID()
         profileData.saveId = saveId
 
