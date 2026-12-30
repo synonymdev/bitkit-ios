@@ -9328,6 +9328,52 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(shown.paymentOption, .usdt)
     }
 
+    /// A request that was refused a transfer and paid in bitcoin can still hold it, with a receipt that names no payment.
+    func testTheRequestWhoseReceiptNamesAUsdtTransferTakesItFromOneThatDoesNot() async throws {
+        let credited = transfer(units: 5_000_000)
+        var refused = usdtOrder(hash: 6, address: "bcrt1q")
+        (refused.status, refused.usdtReceived, refused.receipt) = (.paid, credited, PaykitSentReceipt(msgId: "a", state: .sent))
+        var order = usdtOrder()
+        (order.status, order.usdtReceived) = (.paid, credited)
+        order.receipt = PaykitSentReceipt(msgId: "b", state: .sent, payments: [credited.transfer])
+        let restored = try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+        var withoutTransfer = restored
+        withoutTransfer.usdtReceived = nil
+
+        // The transfer comes with the backup, or only with the check of a proof that fails.
+        for isRestored in [true, false] {
+            orders = PaykitMemorySentRequests(isRestored ? [refused] : [refused, withoutTransfer])
+            wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")]])
+            let host = host()
+            if isRestored {
+                try host.restore([restored])
+            } else {
+                await wallet.set(receiptMsgId: nil, duringConfirm: {
+                    host.usdtReceived(attemptId: "a", credited)
+                    throw SendFailed()
+                })
+                await host.afterReceive(wallet)
+            }
+
+            XCTAssertEqual(orders.saved.map(\.usdtReceived), [nil, credited], "restored: \(isRestored)")
+        }
+    }
+
+    func testARestoredReceiptBringsItsUsdtTransferToARequestThatHasItWithoutOne() throws {
+        let credited = transfer(units: 5_000_000)
+        var here = usdtOrder()
+        (here.status, here.usdtReceived) = (.paid, credited)
+        var backedUp = here
+        backedUp.usdtReceived = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+        backedUp.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer])
+        orders = PaykitMemorySentRequests([here])
+
+        try host().restore([XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))])
+
+        XCTAssertEqual(orders.saved.map(\.usdtReceived), [credited])
+    }
+
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
         let order = usdtOrder()
         await start(order, .proofReceived)

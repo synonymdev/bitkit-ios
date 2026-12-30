@@ -2705,8 +2705,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 for other in orders.indices {
                     guard other != index, let transfer = copy.usdtReceived?.transfer, orders[other].usdtReceived?.transfer == transfer
                     else { continue }
-                    // One transfer shows with one order only: the one it was credited to.
-                    if copy.receipt != nil, orders[other].receipt == nil {
+                    // One transfer shows with one order only: the one it was credited to, which the receipt that names it says.
+                    if !orders[other].receiptNames(transfer), copy.receiptNames(transfer) || copy.receipt != nil && orders[other].receipt == nil {
                         orders[other].usdtReceived = nil
                     } else {
                         copy.usdtReceived = nil
@@ -3671,9 +3671,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     // One transfer shows with one order only. A paid order keeps what paid it, whatever an older proof names, and takes
                     // only the one its receipt names, which it can lack after a restore.
                     guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
-                          orders[index].receipt.map({ $0.payments?.contains(transfer.transfer) == true }) ?? !orders[index].isCredited,
-                          !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == transfer.transfer })
+                          orders[index].receipt.map({ $0.payments?.contains(transfer.transfer) == true }) ?? !orders[index].isCredited
                     else { return }
+                    // Another order keeps it, unless only this one's receipt names it.
+                    let isNamed = orders[index].receiptNames(transfer.transfer)
+                    let holders = orders.indices.filter { $0 != index && orders[$0].usdtReceived?.transfer == transfer.transfer }
+                    guard holders.allSatisfy({ isNamed && !orders[$0].receiptNames(transfer.transfer) }) else { return }
+                    for holder in holders {
+                        orders[holder].usdtReceived = nil
+                    }
                     isNew = orders[index].usdtReceived != transfer
                     orders[index].usdtReceived = transfer
                 }

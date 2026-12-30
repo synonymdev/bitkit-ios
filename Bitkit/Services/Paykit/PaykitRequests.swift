@@ -207,7 +207,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             let known = isPaidUnknown ? copy.usdtReceived ?? usdtReceived : usdtReceived ?? copy.usdtReceived
             // Over another one this phone has, the transfer that the receipt's payments name.
             let named = [usdtReceived, copy.usdtReceived].compactMap(\.self).first { copy.receipt?.payments?.contains($0.transfer) == true }
-            usdtReceived = hasSameReceipt ? named ?? known : copy.usdtReceived
+            usdtReceived = named ?? (hasSameReceipt ? known : copy.usdtReceived)
             var taken = copy.receipt
             // A backup that can't tell how it was delivered takes away nothing this phone knows of that.
             if hasSameReceipt, let state = receipt?.state, taken?.state == .unknown {
@@ -264,6 +264,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             return .underpaid
         }
         return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : nil
+    }
+
+    /// Whether its receipt says that `payment` paid it.
+    func receiptNames(_ payment: String) -> Bool {
+        receipt?.payments?.contains(payment) == true
     }
 
     /// The payment hash of its invoice.
