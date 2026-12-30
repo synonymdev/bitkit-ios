@@ -125,13 +125,20 @@ struct SendEnterManuallyView: View {
         Task { await wallet.loadMissingFeeRate(isCurrentSend: isSameSend) }
     }
 
-    /// A Continue routes only into the visit it started from, still showing with the path it saw.
-    static func continueOwnsVisit(isShowing: Bool, pathAtContinue: [SendRoute], path: [SendRoute]) -> Bool {
-        isShowing && path == pathAtContinue
+    /// A Continue routes only into the visit it started from, still showing with the path it saw, and only while the
+    /// recipient it was tapped with is still the typed one.
+    static func continueOwnsVisit(
+        isShowing: Bool, pathAtContinue: [SendRoute], path: [SendRoute], continuedRecipient: String, recipient: String
+    ) -> Bool {
+        isShowing && path == pathAtContinue && recipient == continuedRecipient
+    }
+
+    private var typedRecipient: String {
+        app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
     }
 
     func handleContinue() async {
-        let uri = app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
+        let uri = typedRecipient
 
         guard !uri.isEmpty, app.isManualEntryInputValid else { return }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
@@ -158,23 +165,32 @@ struct SendEnterManuallyView: View {
         // A lookup (LNURL, Lightning address) can outlast a PIN lock; its result must not route, or choose QuickPay,
         // after the unlock.
         let isBeforeLock = app.lockCheck()
-        let isSameSheet = { sheets.activeSheetConfiguration?.presentationID == presentationID }
-        // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
+        // Back or another recipient while the lookup runs abandons it, so its target must not open
         let pathAtContinue = navigationPath
         let visit = visit
         visit.continueInFlight = true
         defer { visit.continueInFlight = false }
         // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
-        let ownsVisit = { Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) }
+        let ownsVisit = { Self.continueOwnsVisit(
+            isShowing: visit.isShowing,
+            pathAtContinue: pathAtContinue,
+            path: navigationPath,
+            continuedRecipient: uri,
+            recipient: typedRecipient
+        ) }
         let isCurrentContinue = { isBeforeLock() && ownsVisit() }
+        let defaultSpeed = settings.defaultTransactionSpeed
+        wallet.resetSendState(speed: defaultSpeed)
+        // The next reset of the send or pick of a speed ends this choice, and with it the reloads of this Continue
+        let choice = wallet.beginFeeRateChoice(defaultSpeed)
+        let isSameSend = {
+            sheets.activeSheetConfiguration?.presentationID == presentationID && wallet.isCurrentFeeRateChoice(choice, speed: defaultSpeed)
+        }
         do {
-            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-
             // Nothing an input only Lightning can pay opens needs the on-chain fee rate, so that loads behind its decode
             if ScannedPaymentRequest.isPaidByLightningOnly(uri) {
-                reloadClearedFeeRate(isSameSend: isSameSheet)
+                reloadClearedFeeRate(isSameSend: isSameSend)
             } else {
-                let defaultSpeed = settings.defaultTransactionSpeed
                 do {
                     try await wallet.setFeeRate(speed: defaultSpeed) {
                         isCurrentContinue() || Self.abandonedLookupFillsRate(
@@ -190,7 +206,7 @@ struct SendEnterManuallyView: View {
 
             guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue(isSameSend: isSameSheet)
+                abandonContinue(isSameSend: isSameSend)
                 return
             }
             try await app.handleScannedData(
@@ -205,7 +221,7 @@ struct SendEnterManuallyView: View {
 
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue(isSameSend: isSameSheet)
+                abandonContinue(isSameSend: isSameSend)
                 return
             }
             if let route = PaymentNavigationHelper.appropriateSendRoute(
@@ -220,7 +236,7 @@ struct SendEnterManuallyView: View {
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
             guard isBeforeLock() else { return }
             guard ownsVisit() else {
-                abandonContinue(isSameSend: isSameSheet)
+                abandonContinue(isSameSend: isSameSend)
                 return
             }
             app.toast(error)

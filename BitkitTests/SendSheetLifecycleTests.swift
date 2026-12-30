@@ -336,6 +336,17 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertFalse(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 31999), "Edited after the tap")
     }
 
+    func testAManualContinueRoutesOnlyForTheRecipientStillTyped() {
+        func owns(_ recipient: String) -> Bool {
+            SendEnterManuallyView.continueOwnsVisit(
+                isShowing: true, pathAtContinue: [.manual], path: [.manual], continuedRecipient: "alice@example.com", recipient: recipient
+            )
+        }
+        XCTAssertTrue(owns("alice@example.com"))
+        XCTAssertFalse(owns("bcrt1qrequest"), "Replaced while its lookup runs")
+        XCTAssertFalse(owns("alice@example.co"), "Still being typed")
+    }
+
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
         XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
         XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))

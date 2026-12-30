@@ -431,7 +431,10 @@ final class PaymentNavigationHelperTests: XCTestCase {
         // The old Continue resumes and scans with the visit check it now carries
         do {
             try await app.handleScannedData(abandoned, isCurrentScan: {
-                SendEnterManuallyView.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: path)
+                SendEnterManuallyView.continueOwnsVisit(
+                    isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: path, continuedRecipient: abandoned,
+                    recipient: abandoned
+                )
             })
             XCTFail("An abandoned Manual Continue must not scan")
         } catch is CancellationError {}

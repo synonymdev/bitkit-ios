@@ -2711,10 +2711,15 @@ extension ChannelFreeRailTests {
     }
 
     func testAManualContinueRoutesOnlyIntoTheVisitItStartedFrom() {
-        XCTAssertTrue(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: [.manual]))
+        func owns(isShowing: Bool, path: [SendRoute]) -> Bool {
+            SendEnterManuallyView.continueOwnsVisit(
+                isShowing: isShowing, pathAtContinue: [.manual], path: path, continuedRecipient: "a", recipient: "a"
+            )
+        }
+        XCTAssertTrue(owns(isShowing: true, path: [.manual]))
         // Back, then Enter Manually again: an equal path, but a new visit
-        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: false, pathAtContinue: [.manual], path: [.manual]))
-        XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
+        XCTAssertFalse(owns(isShowing: false, path: [.manual]))
+        XCTAssertFalse(owns(isShowing: true, path: []))
     }
 
     func testSavingsConfirmEstimatesFromStoredCoinsOnlyWhenTheyCoverTheAmount() {
