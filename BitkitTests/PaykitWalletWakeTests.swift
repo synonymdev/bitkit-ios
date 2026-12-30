@@ -73,6 +73,37 @@ final class PaykitWalletWakeTests: XCTestCase {
         }
     }
 
+    private final class ListedWallet: NativeWallet, @unchecked Sendable {
+        private let list: OneTimeRequestList
+        private let pause: WalletPause?
+
+        init(_ list: OneTimeRequestList, pause: WalletPause? = nil) {
+            self.list = list
+            self.pause = pause
+            super.init(noPointer: NoPointer())
+        }
+
+        required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+            fatalError("fakes have no pointer")
+        }
+
+        override func requests() async throws -> OneTimeRequestList {
+            list
+        }
+
+        override func paused() async throws -> WalletPause? {
+            pause
+        }
+
+        override func blockedCounterparties() async throws -> [Data] {
+            []
+        }
+
+        override func allowances() async throws -> AllowanceList {
+            AllowanceList(entries: [], leftOut: 0, neverOpen: 0, complete: true)
+        }
+    }
+
     private final class MemoryStateStore: PaykitEnrollmentStateStore, @unchecked Sendable {
         var state: PaykitEnrollmentState?
 
@@ -199,6 +230,21 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(list?.requests.map(\.status), [.payable, .paid])
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.receive, .reminders, .requests, .offers, .shutdown])
+    }
+
+    func testARecordThatCannotBeReadHoldsUpNoneOfTheOtherRequests() async throws {
+        let payee = try key(1).bytes
+        let entries = [oneTime(payee: payee, hash: 1, status: .open), oneTime(payee: payee, hash: 2, status: .paid)]
+        let cases: [(isComplete: Bool, pause: WalletPause?, isRead: Bool)] = [
+            (true, nil, true), (false, nil, false), (true, WalletPause(n: 2, seenAtMs: 1), false),
+        ]
+        for (isComplete, pause, isRead) in cases {
+            let list = OneTimeRequestList(entries: entries, leftOut: 1, notLoaded: 0, complete: isComplete)
+            let wallet = PaykitWakeNativeWallet(wallet: ListedWallet(list, pause: pause), notificationAppId: Data([4]))
+            let requests = try? await wallet.requests()
+
+            XCTAssertEqual(requests?.map(\.status), isRead ? [.open, .paid] : nil)
+        }
     }
 
     func testANotificationAlsoLearnsOfTheContactsOffers() async throws {
