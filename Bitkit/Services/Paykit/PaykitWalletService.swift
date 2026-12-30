@@ -719,10 +719,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
-    /// count and the allowances reload, and show none once the wallet is gone.
+    /// The identity's reminders, its Allowances' notifications and the allowance state kept in memory go with it; the requests
+    /// screens, the header's count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState(keepsPause: Bool = false) async {
         await forgetReminders()
+        await PaykitAllowanceNotifier.removeAll().value
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         if !keepsPause {
@@ -1185,6 +1186,8 @@ final class PaykitWalletService: Sendable {
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
         otherClosed: {
             PaykitRingNote.forgetOthers(than: heldIdentity())
+            // Its messages about payments too, which the pubky signed in meanwhile isn't to read.
+            await ToastWindowManager.shared.removePaymentToasts()
             await forgetIdentityState()
         },
         feed: { wallet, attempt in

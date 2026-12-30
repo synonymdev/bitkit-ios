@@ -142,9 +142,10 @@ class ToastWindowManager: ObservableObject {
     }
 
     /// Drops the messages about payment requests, payments to contacts and Allowances, on screen and waiting, as the identity they
-    /// are for is gone. The others stay, such as the one that says why it is.
+    /// are for is gone, and the Allowances' notifications with them. The others stay, such as the one that says why it is.
     func removePaymentToasts() {
         Self.removals.withLock { $0 += 1 }
+        PaykitAllowanceNotifier.removeAll()
         let isForPayment = { (toast: Toast) in
             ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }
         }
