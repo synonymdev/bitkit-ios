@@ -9636,23 +9636,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
             order.receipt = payment.map { PaykitSentReceipt(msgId: "receipt \(hash)", state: .sent, payments: [$0]) }
             return try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
         }
+        var unreadable = try copy(7)
+        (unreadable.status, unreadable.receipt) = (.paid, PaykitSentReceipt(msgId: "unreadable", state: .sent))
         // The request with hash 7 holds `credited` here, and nothing else does.
-        let cases: [(name: String, backup: [PaykitSentRequest], holds: [UInt8: PaykitUsdtReceived])] = try [
+        let cases: [(name: String, backup: [PaykitSentRequest], kept: [(UInt8, PaykitUsdtReceived?)])] = try [
             ("Its receipt names bitcoin, two others the transfer", [
                 copy(7, receiptFor: "bitcoin"), copy(6, receiptFor: credited.transfer), copy(4, receiptFor: credited.transfer),
-            ], [:]),
-            ("Its receipt names bitcoin", [copy(7, receiptFor: "bitcoin"), copy(6, holding: credited)], [6: credited]),
-            ("Its receipt names another transfer", [copy(7, receiptFor: "0xef:1"), copy(6, holding: credited)], [6: credited]),
+            ], [(7, nil), (4, nil), (6, nil)]),
+            ("Its receipt names bitcoin", [copy(7, receiptFor: "bitcoin"), copy(6, holding: credited)], [(7, nil), (6, credited)]),
+            ("Its receipt names another transfer", [copy(7, receiptFor: "0xef:1"), copy(6, holding: credited)], [(7, nil), (6, credited)]),
             ("Two receipts name it", [
                 copy(7, holding: other, isPaid: true), copy(5, holding: other), copy(6, receiptFor: credited.transfer),
                 copy(4, receiptFor: credited.transfer),
-            ], [7: credited, 5: other]),
+            ], [(7, credited), (4, nil), (5, other), (6, nil)]),
             ("What would replace it goes elsewhere", [
                 copy(7, holding: other, isPaid: true), copy(6, receiptFor: other.transfer),
-            ], [7: credited, 6: other]),
+            ], [(7, credited), (6, other)]),
+            ("Its receipt's payments can't be read", [unreadable], [(7, nil)]),
         ]
 
-        for (name, backup, holds) in cases {
+        for (name, backup, kept) in cases {
             for backedUp in [backup, Array(backup.reversed())] {
                 orders = PaykitMemorySentRequests([usdtOrder(hash: 7, holding: credited)])
                 let host = host()
@@ -9660,11 +9663,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 for _ in 0 ..< 2 {
                     try host.restore(backedUp)
 
-                    for order in orders.saved {
-                        let hash = try XCTUnwrap(order.requestHash?.first)
-                        XCTAssertEqual(order.usdtReceived, holds[hash], "\(name): \(hash)")
-                    }
+                    XCTAssertEqual(orders.saved.map { $0.requestHash?.first }, kept.map { Optional($0.0) }, name)
+                    XCTAssertEqual(orders.saved.map(\.usdtReceived), kept.map(\.1), name)
                 }
+            }
+        }
+    }
+
+    func testARestoreKeepsBothOfTwoRequestsWithTheSameTermsWhicheverComesFirst() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let here = request()
+        var own = here
+        (own.requestHash, own.status) = (Data(repeating: 7, count: 32), .requested)
+        var twin = request()
+        (twin.requestHash, twin.status) = (Data(repeating: 6, count: 32), .paid)
+
+        for backedUp in [[own, twin], [twin, own]] {
+            orders = PaykitMemorySentRequests([here])
+            let host = host()
+
+            for _ in 0 ..< 2 {
+                try host.restore(backedUp)
+
+                XCTAssertEqual(orders.saved.map(\.id), [here.id, twin.id])
+                XCTAssertEqual(orders.saved.map(\.requestHash), [own.requestHash, twin.requestHash])
             }
         }
     }

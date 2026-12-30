@@ -2828,7 +2828,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The requests with `backedUp` merged in. All but their USDT transfers is merged first, which nothing else depends on. Then
     /// each transfer goes to one request and each request gets one, in an order that doesn't depend on that of the copies, and none
-    /// that the request's own receipt doesn't name. `known` has the transfers as they were before the merge.
+    /// that the request's own receipt doesn't name. One whose payments aren't known takes a transfer only from who has that same
+    /// receipt. `known` has the transfers as they were before the merge.
     private static func settled(
         _ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest], transfers known: [PaykitUsdtReceived]
     ) -> [PaykitSentRequest] {
@@ -2845,10 +2846,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         var given: Set<String> = []
-        func give(_ transfer: PaykitUsdtReceived?, to index: Int) {
-            let payments = result[index].receipt?.payments ?? []
+        // `source` is the receipt of the request or copy that has the transfer.
+        func give(_ transfer: PaykitUsdtReceived?, to index: Int, from source: String? = nil) {
+            let receipt = result[index].receipt
+            let payments = receipt?.payments ?? []
             guard let transfer, result[index].usdtReceived == nil, !given.contains(transfer.transfer),
-                  payments.isEmpty || payments.contains(transfer.transfer)
+                  payments.contains(transfer.transfer) || payments.isEmpty && (receipt == nil || receipt?.msgId == source)
             else { return }
             result[index].usdtReceived = transfer
             given.insert(transfer.transfer)
@@ -2867,11 +2870,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let isReplaced = namings[held.transfer, default: 0] < 2 && order.status != .paid && order.paidAtMs == nil &&
                 copies.contains { $0.index == index && $0.isPaid && ($0.copy.usdtReceived?.transfer ?? held.transfer) != held.transfer }
             if !isReplaced {
-                give(held, to: index)
+                give(held, to: index, from: order.receipt?.msgId)
             }
         }
-        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid. A receipt that doesn't
-        // name the transfer takes it from a copy with the same receipt only.
+        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
         func rank(_ entry: (index: Int, copy: PaykitSentRequest, isPaid: Bool)) -> (Int, Int, String, String) {
             let order = result[entry.index]
             return (
@@ -2880,23 +2882,28 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             )
         }
         for entry in copies.sorted(by: { rank($0) < rank($1) }) {
-            guard let transfer = entry.copy.usdtReceived else { continue }
-            let receipt = result[entry.index].receipt
-            if receipt == nil || receipt?.msgId == entry.copy.receipt?.msgId || receipt?.payments?.contains(transfer.transfer) == true {
-                give(transfer, to: entry.index)
-            }
+            give(entry.copy.usdtReceived, to: entry.index, from: entry.copy.receipt?.msgId)
         }
         // One that was to be replaced stays after all, when the one replacing it went to another request.
         for (index, order) in orders.enumerated() {
-            give(order.usdtReceived, to: index)
+            give(order.usdtReceived, to: index, from: order.receipt?.msgId)
         }
         return result
     }
 
-    /// Each request of `backedUp` added to `orders`, or filled into the one that is there.
+    /// Each request of `backedUp` added to `orders`, or filled into the one that is there. Those that match one here by ID or hash
+    /// go first: one matched by its terms could otherwise take that one's place.
     private static func merged(_ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
+        func key(_ copy: PaykitSentRequest) -> (String, String) {
+            (copy.requestHash?.hex ?? copy.id.uuidString, copy.id.uuidString)
+        }
+        func isHere(_ copy: PaykitSentRequest) -> Bool {
+            orders.contains { $0.id == copy.id || $0.requestHash != nil && $0.requestHash == copy.requestHash }
+        }
+        let sorted = backedUp.sorted { key($0) < key($1) }
+        let copies = sorted.filter(isHere) + sorted.filter { !isHere($0) }
         var orders = orders
-        for copy in backedUp {
+        for copy in copies {
             if let index = index(of: copy, in: orders) {
                 orders[index].fill(from: copy)
             } else {

@@ -79,7 +79,8 @@ final class PaykitReceipts {
         let restored = restored
         let loaded = await Task.detached {
             (try? restored.orders.load()).map { orders in
-                Dictionary(uniqueKeysWithValues: restored.load().map { ($0, .sent) }).merging(Self.states(of: orders)) { _, here in here }
+                Dictionary(uniqueKeysWithValues: restored.load().map { ($0, .sent) })
+                    .merging(Self.states(of: orders)) { restored, here in here == .sending ? restored : here }
             }
         }.value
         guard let loaded, loaded != states else { return }
@@ -92,7 +93,10 @@ final class PaykitReceipts {
             let credited = order.receiptState == nil ? [] : [order.receipt].compactMap(\.self)
             for receipt in credited + (order.periodReceipts ?? []) where receipt.state != .unknown {
                 for payment in receipt.payments ?? [] {
-                    states[payment.lowercased()] = receipt.state
+                    // One that was sent stays so beside a receipt still on its way.
+                    if states[payment.lowercased()] != .sent || receipt.state != .sending {
+                        states[payment.lowercased()] = receipt.state
+                    }
                 }
             }
         }
