@@ -893,17 +893,24 @@ final class PaykitPushRegistrationTests: XCTestCase {
 
     func testAnOfferWhoseAlertGoesAsItsContactIsBlockedIsNotNamedAgain() async throws {
         try store.save(context())
-        let answers: [(isBlocked: () throws -> Bool, isForgotten: Bool)] = [
-            ({ true }, false), ({ throw CancellationError() }, false), ({ false }, true),
+        // Before and after the offers are read, nil where the wallet can't tell.
+        let answers: [(before: Bool?, after: Bool?, isForgotten: Bool)] = [
+            (true, true, false), (nil, nil, false), (true, false, false), (false, true, false), (false, false, true),
         ]
         for offer in [tappedSubscription, tappedAllowance] {
             XCTAssertEqual(store.claimFirst([offer], for: context()), offer)
-            for (isBlocked, isForgotten) in answers {
+            for (before, after, isForgotten) in answers {
+                var answer = before
                 let settled = await PaykitOpenOffers.settled(
-                    [offer], read: { _ in PaykitOpenOffers(subscriptions: [], allowances: []) },
+                    [offer],
+                    read: { _ in
+                        answer = after
+                        return PaykitOpenOffers(subscriptions: [], allowances: [])
+                    },
                     isBlocked: {
                         XCTAssertEqual($0, offer.contact)
-                        return try isBlocked()
+                        guard let answer else { throw CancellationError() }
+                        return answer
                     }
                 )
                 XCTAssertEqual(settled.all, [offer], "Its alert goes")

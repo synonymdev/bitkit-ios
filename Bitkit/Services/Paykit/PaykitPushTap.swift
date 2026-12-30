@@ -175,9 +175,11 @@ struct PaykitOpenOffers {
     ) async -> (all: Set<PaykitPushSubject>, over: Set<PaykitPushSubject>) {
         var (all, over) = (Set<PaykitPushSubject>(), Set<PaykitPushSubject>())
         for offer in offers {
+            // The contact can be unblocked after the read left the offer out.
+            let wasBlocked = await (try? isBlocked(offer.contact)) != false
             guard let open = try? await read(offer), open.isWhole, open.review(of: offer) == nil else { continue }
             all.insert(offer)
-            if !open.leavesOutAllowances, await (try? isBlocked(offer.contact)) == false {
+            if !wasBlocked, !open.leavesOutAllowances, await (try? isBlocked(offer.contact)) == false {
                 over.insert(offer)
             }
         }
