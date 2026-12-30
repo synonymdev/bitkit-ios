@@ -34,13 +34,16 @@ struct PaykitSavingsRetry {
     func submissionCheck(_ attempt: OnchainSendAttempt) async throws -> () throws -> Void {
         guard attempt.paykitAttemptId != nil else { return {} }
         guard let payment = payment(attempt) else { throw OnchainSendAttemptError.retryUnavailable }
+        let payer = host.identity
         var reviewed: PaykitReviewedRequest?
         if let paysFor = payment.paysFor {
             guard let request = await request(paysFor, among: host.incomingRequestsNow) else { throw OnchainSendAttemptError.retryUnavailable }
             reviewed = host.review(request)
         }
-        return { [reviewed] in
-            if reviewed?.refusal != nil || PaykitWalletPause.shared.stands {
+        return { [host, reviewed] in
+            // After a sign-out nothing tells any more that the request ended.
+            let isSignedOut = reviewed != nil && host.identity != payer
+            if isSignedOut || reviewed?.refusal != nil || PaykitWalletPause.shared.stands {
                 throw OnchainSendAttemptError.retryUnavailable
             }
         }
@@ -66,8 +69,9 @@ struct PaykitSavingsRetry {
         return !PaykitWalletPause.shared.stands
     }
 
-    /// The request the payment is for, unless it is a period its subscription no longer asks for.
+    /// The request the payment is for, unless it is a period its subscription no longer asks for. One whose record the wallet can't read
+    /// now is only listed as it was before, so it doesn't count.
     private func request(_ paysFor: String, among requests: () async throws -> [PaykitIncomingRequest]) async -> PaykitIncomingRequest? {
-        try? await requests().first { $0.id.journalKey == paysFor && $0.isAskedFor }
+        try? await requests().first { $0.id.journalKey == paysFor && $0.isAskedFor && !$0.mayBeBehind }
     }
 }

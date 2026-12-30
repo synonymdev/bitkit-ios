@@ -658,9 +658,10 @@ final class PaykitOnchainRailTests: XCTestCase {
         let isExpired = OSAllocatedUnfairLock(initialState: false)
         let expiring = PaykitReviewedRequest(expiresAtMs: 2000, now: { isExpired.withLock { $0 } ? 2001 : 2000 })
         let cancelled = PaykitReviewedRequest(expiresAtMs: nil)
-        let ends: [(PaykitReviewedRequest, () -> Void)] = [
-            (expiring, { isExpired.withLock { $0 = true } }), (cancelled, { cancelled.close() }),
-            (PaykitReviewedRequest(expiresAtMs: nil), { PaykitWalletPause.shared.set(true) }),
+        let ends: [(PaykitReviewedRequest, (InterruptedPayment) -> Void)] = [
+            (expiring, { _ in isExpired.withLock { $0 = true } }), (cancelled, { _ in cancelled.close() }),
+            (PaykitReviewedRequest(expiresAtMs: nil), { $0.identity = nil }),
+            (PaykitReviewedRequest(expiresAtMs: nil), { _ in PaykitWalletPause.shared.set(true) }),
         ]
         defer { PaykitWalletPause.shared.set(false) }
 
@@ -685,7 +686,7 @@ final class PaykitOnchainRailTests: XCTestCase {
                     satsPerVbyte: 9, beforeSubmission: retry.submissionCheck(attempt)
                 ) { attempt, _ in
                     try await retry.authorize(attempt)
-                    end()
+                    end(payment)
                 }
                 XCTFail("A payment of an ended request must not go out")
             } catch {
@@ -1179,6 +1180,8 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     let openUntilTomorrow = InterruptedPayment.request(expiresAtMs: Date().addingTimeInterval(24 * 60 * 60).paykitMs)
     let divergent = InterruptedPayment.request(expiresAtMs: nil, isDivergent: true)
     lazy var requests = [request]
+    /// Nil once the user signed out.
+    var identity: Data? = Data([1])
     var readError: Error?
     lazy var reviewed = PaykitReviewedRequest(expiresAtMs: nil)
 

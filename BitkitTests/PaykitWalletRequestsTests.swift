@@ -74,9 +74,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         /// What the answers kept for the screens don't know yet.
-        func changesUntold(requests: [OneTimeRequest], blocked: Set<Data> = []) {
+        func changesUntold(requests: [OneTimeRequest], blocked: Set<Data> = [], leftOut: UInt64? = nil) {
             oneTimeRequests = requests
             self.blocked = blocked
+            requestsLeftOut = leftOut ?? requestsLeftOut
         }
 
         func set(payResult: PaymentResult) {
@@ -3592,7 +3593,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     /// The screen offers it by the kept answer, but what goes out is checked with the wallet.
-    func testAPaymentFromSavingsIsNotSentAgainOnceTheWalletHasItsRequestCancelledOrItsPayeeBlocked() async throws {
+    func testAPaymentFromSavingsIsSentAgainOnlyWhileTheWalletReadsItsRequestAsOpen() async throws {
         let suite = "PaykitWalletRequestsTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -3640,6 +3641,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.changesUntold(requests: [request(end)], blocked: end == .blocked ? [payee] : [])
             isAllowed = await allowed(check)
             XCTAssertEqual(isAllowed, [true, false], "\(name), \(end)")
+        }
+
+        for (name, check) in [("submission", submission), ("authorization", authorization)] {
+            await wallet.set(blocked: [])
+            await wallet.set(requestsLeftOut: 1)
+            await wallet.set(requests: [request(.open)])
+            var isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [true, true], "\(name), only another record can't be read")
+
+            await wallet.set(requestsLeftOut: 0)
+            isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [true, true], "\(name), all records are read")
+            await wallet.changesUntold(requests: [], leftOut: 1)
+            isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [true, false], "\(name), its own record can't be read")
+            isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [false, false], "\(name), nor is it offered from then on")
         }
     }
 
