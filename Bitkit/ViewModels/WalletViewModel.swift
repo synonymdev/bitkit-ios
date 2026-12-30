@@ -300,7 +300,11 @@ class WalletViewModel: ObservableObject {
         // A sync stores receives whose event the app missed, such as one that arrived while it was closed.
         CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
         // Only a running node's channels say where the public invoice goes, whether or not the rail is ready.
-        lightningService.nodeStarted = { PaykitPublicEndpoints.railBecameReady() }
+        lightningService.nodeStarted = {
+            PaykitPublicEndpoints.railBecameReady()
+            // The scene can miss a restart, as one from the settings.
+            PaykitPaymentResumes.shared.nodeStarted()
+        }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
             await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
