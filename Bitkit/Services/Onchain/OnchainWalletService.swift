@@ -375,6 +375,8 @@ actor OnchainWalletService: OnchainBackend {
     private func scan(_ open: OpenedWallet, stopGap: UInt32) async throws {
         // Asked before the scan pays for it: an event that an earlier drain could not apply is from before its end
         let owedRestoreLook = await (try? owesRestoreLook(open)) ?? false
+        open.work.restoreLooks += owedRestoreLook ? 1 : 0
+        defer { open.work.restoreLooks -= owedRestoreLook ? 1 : 0 }
         do {
             // Cleared once the result is on record and before the events are applied, which syncs need not wait for
             defer { open.work.isScanning = false }
@@ -384,7 +386,7 @@ actor OnchainWalletService: OnchainBackend {
             await drainEventsLogged()
             throw error
         }
-        await drainEventsLogged(owedRestoreLook: owedRestoreLook)
+        await drainEventsLogged()
     }
 
     private func scanAndRecord(_ open: OpenedWallet, stopGap: UInt32) async throws {
@@ -495,15 +497,12 @@ actor OnchainWalletService: OnchainBackend {
     /// `sync`, `runOwedScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
-        try await drainEvents(owedRestoreLook: false)
-    }
-
-    /// `owedRestoreLook`: the look of the restore was owed when the scan began whose events these are.
-    private func drainEvents(owedRestoreLook: Bool) async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
+        // Asked before anything suspends: the scan that ends meanwhile may have stored the events that are read next
+        let runsLook = open.work.restoreLooks > 0
         let owesLook = try await owesRestoreLook(open)
         return try await pump.drain(
-            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: owedRestoreLook || owesLook
+            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: runsLook || owesLook
         ) { [weak self] in
             await self?.isOpen(open.wallet) == true
         }
@@ -580,10 +579,10 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// As `drainEvents`, for whoever does not depend on it: a failure is logged, and the next sync applies what is left.
-    func drainEventsLogged(owedRestoreLook: Bool = false) async {
+    func drainEventsLogged() async {
         guard opened != nil else { return }
         do {
-            let skipped = try await drainEvents(owedRestoreLook: owedRestoreLook).skippedTxids
+            let skipped = try await drainEvents().skippedTxids
             if !skipped.isEmpty {
                 Logger.warn("Gave up \(skipped.count) on-chain events", context: Self.context)
             }
@@ -1976,6 +1975,9 @@ private struct OpenedWallet {
 /// What runs on the network for one opened wallet. Only the service reads and changes it.
 private final class NetworkWork: @unchecked Sendable {
     var isScanning = false
+    /// Scans that began while the look of the restore was owed. Each counts until its events are applied, also when its
+    /// result is on record already: another drain can read them first.
+    var restoreLooks = 0
     /// Syncs that began and did not end, also those that wait for the import.
     var syncs = 0
     var serverChanges = 0

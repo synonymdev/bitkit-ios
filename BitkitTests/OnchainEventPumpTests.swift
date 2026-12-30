@@ -2029,6 +2029,36 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.notices, [notice(2)])
     }
 
+    /// Between the record of the scan and its own drain, as by a sync or a send that ends then.
+    func testAnotherDrainRightAfterTheLookIsRecordedKeepsItsPaymentsQuiet() async throws {
+        let wallet = try await restore()
+        try await service.sync()
+        let (scanHold, recordHold, drainHold) = (Hold(), Hold(), Hold())
+        wallet.fullScanHold = scanHold
+        wallet.fullScanEvents = [Events.received(1)]
+        let service = try XCTUnwrap(service)
+        let scanning = Task { try await TestCaller.$name.withValue("scan") { try await service.runOwedScan() } }
+        await scanHold.waitUntilReached()
+        wallet.listHolds["scan"] = recordHold
+        scanHold.release()
+        await recordHold.waitUntilReached()
+        // The next list the scan asks for is the one of its own drain
+        wallet.listHolds["scan"] = drainHold
+        recordHold.release()
+        await drainHold.waitUntilReached()
+        XCTAssertFalse(try floorRecord().isScanOwed(nativeSegwit))
+
+        _ = try await service.drainEvents()
+        XCTAssertNotNil(activities.activity(1))
+        XCTAssertEqual(activities.notices, [])
+
+        drainHold.release()
+        _ = try await scanning.value
+        wallet.syncEvents = [Events.received(2)]
+        try await service.sync()
+        XCTAssertEqual(activities.notices, [notice(2)], "what comes after the look is announced")
+    }
+
     func testAnEventOfTheLookThatCouldNotBeAppliedIsStillQuietAfterIt() async throws {
         let wallet = try await restore()
         wallet.syncEvents = [Events.received(1)]
