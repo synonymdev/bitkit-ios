@@ -70,6 +70,16 @@ enum PaykitInvoiceHashes {
     /// A parse that began before a removal keeps nothing.
     private nonisolated(unsafe) static var removals = 0
 
+    /// How often the hashes were removed so far.
+    static var removalCount: Int {
+        lock.withLock { removals }
+    }
+
+    /// Replaced by a test.
+    nonisolated(unsafe) static var parse: (String) -> String? = { invoice in
+        (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
+    }
+
     static func removeAll() {
         lock.withLock {
             removals += 1
@@ -77,12 +87,13 @@ enum PaykitInvoiceHashes {
         }
     }
 
-    static func hash(of invoice: String) -> String? {
-        let before = lock.withLock { removals }
+    /// `count` is `removalCount` from before the requests that have the invoice were loaded, nil for one at hand.
+    static func hash(of invoice: String, since count: Int? = nil) -> String? {
+        let before = count ?? removalCount
         if let hash = parsed.object(forKey: invoice as NSString) {
             return hash.length == 0 ? nil : hash as String
         }
-        let hash = (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
+        let hash = parse(invoice)
         lock.withLock {
             guard removals == before else { return }
             parsed.setObject((hash ?? "") as NSString, forKey: invoice as NSString)
@@ -334,13 +345,15 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
-    static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
-        orders.first { !$0.note.isEmpty && $0.hasInvoice(paymentHash: paymentHash) }?.note
+    static func note(forPaymentHash paymentHash: String, in orders: @autoclosure () -> [PaykitSentRequest]) -> String? {
+        let removals = PaykitInvoiceHashes.removalCount
+        return orders().first { !$0.note.isEmpty && $0.hasInvoice(paymentHash: paymentHash, since: removals) }?.note
     }
 
     /// The payer of the sent request whose invoice has `paymentHash`, which a received payment of it shows as its contact.
-    static func payer(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
-        orders.first { $0.hasInvoice(paymentHash: paymentHash) }?.payer
+    static func payer(forPaymentHash paymentHash: String, in orders: @autoclosure () -> [PaykitSentRequest]) -> String? {
+        let removals = PaykitInvoiceHashes.removalCount
+        return orders().first { $0.hasInvoice(paymentHash: paymentHash, since: removals) }?.payer
     }
 
     /// The payer of the sent requests with these on-chain `addresses`, all paid by one transaction, which shows them as
@@ -351,8 +364,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         return payers.count == 1 ? payers.first : nil
     }
 
-    private func hasInvoice(paymentHash: String) -> Bool {
-        self.paymentHash?.caseInsensitiveCompare(paymentHash) == .orderedSame
+    private func hasInvoice(paymentHash: String, since removals: Int) -> Bool {
+        invoice.flatMap { PaykitInvoiceHashes.hash(of: $0, since: removals) }?.caseInsensitiveCompare(paymentHash) == .orderedSame
     }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
