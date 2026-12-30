@@ -654,12 +654,20 @@ final class UsdtWalletManagerTests: XCTestCase {
                 wallet.balances = [10]
                 wallet.refreshedBalance = 7
             }
+            // The read after the payment, where the balance shows what an earlier one brought.
+            wallet.heldBalances = reads == 2 ? [1] : []
             let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                             loadCredentials: { throw UsdtError.InvalidCredentials })
 
             try await find(manager)
 
+            if reads == 2 {
+                XCTAssertEqual(manager.balance, 10, name)
+                XCTAssertTrue(manager.balanceIsStale, "\(name) shows a balance from before the payment")
+                wallet.heldBalances = []
+            }
             await eventually("\(name) shows the balance after the payment") { manager.balance == 7 }
+            XCTAssertFalse(manager.balanceIsStale, name)
             XCTAssertEqual(wallet.balanceReads, reads, name)
         }
     }
