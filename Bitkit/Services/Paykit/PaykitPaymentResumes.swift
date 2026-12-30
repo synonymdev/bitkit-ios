@@ -348,15 +348,16 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             let hadNode = isNodeRunning()
             lock.withLock {
                 noteUncertain(resumed, after: reason)
-                isRetryOwed = false
                 if hadNode {
+                    isRetryOwed = false
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
                 } else {
                     // It stopped meanwhile, so this may have learned nothing.
+                    isRetryOwed = isRetryOwed || isAskingOwed
                     self.reason = self.reason ?? reason
                 }
             }
-            return open
+            return hadNode ? open : nil
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
             // What a read had it ask is made up for after the next one, whatever else did too.

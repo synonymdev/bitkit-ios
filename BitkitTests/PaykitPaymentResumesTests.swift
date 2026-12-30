@@ -307,6 +307,32 @@ final class PaykitPaymentResumesTests: XCTestCase {
             payments.release()
             try await waitUntil { !resumes.isOwed }
         }
+
+        // One that makes up for an ask that failed, also where the payment ended meanwhile.
+        for endsMeanwhile in [false, true] {
+            resumes.forget()
+            payments.entries = [payment(.paying)]
+            payments.error = URLError(.notConnectedToInternet)
+            let pauses = clock.pauses.count
+            try await whileOpen {
+                try await waitUntil { clock.pauses.count > pauses }
+                payments.error = nil
+                payments.onResume = { [payments] in payments.hasNode = false }
+                let before = payments.resumes
+                clock.endLast()
+                try await expect(before + 1)
+                try await waitUntil { !resumes.isOwed }
+
+                payments.entries = endsMeanwhile ? [] : payments.entries
+                payments.hold()
+                payments.hasNode = true
+                resumes.nodeStarted()
+                XCTAssertTrue(resumes.isOwed, "A payment that begins now doesn't wait, ended meanwhile: \(endsMeanwhile)")
+                try await expect(before + 2)
+                payments.release()
+                try await waitUntil { !resumes.isOwed }
+            }
+        }
     }
 
     /// Without the node Paykit is asked once about each payment Spark made, and about nothing else.
