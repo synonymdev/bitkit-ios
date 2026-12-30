@@ -465,31 +465,65 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 1012)
     }
 
-    /// The send finds the invoice paid, as after a restart, and returns without its submission check.
+    /// The send finds the invoice paid and returns without its submission check. The node lists the earlier payment, as after a
+    /// restart, or tells of its success while the send is checked.
     func testAnInvoiceThatWasPaidBeforeGoesToSuccessWithItsFeeWithoutCountingAgain() async throws {
         let invoiceHash = try Self.invoiceHash
-        let wallet = WalletViewModel()
-        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, _ in invoiceHash }, listRows: { [] })
-        defer { coordinator.detach() }
-        var route: SendRoute?
-        coordinator.pay(
-            app: appWithInvoice, wallet: wallet, settings: settings,
-            currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
-            presentation: presentation(onRoute: { route = $0 }, onConfirm: { _ in })
+        let service = Bitkit.LightningService.shared
+        let (nodePayments, attemptRail) = (service.nodePayments, service.attemptRail(paymentHash: invoiceHash))
+        defer {
+            service.nodePayments = nodePayments
+            service.noteAttempt(on: attemptRail ?? .channelFree, paymentHash: invoiceHash)
+        }
+        service.noteAttempt(on: .ldk, paymentHash: invoiceHash)
+        let paid = LDKNode.PaymentDetails(
+            id: invoiceHash, kind: .bolt11(hash: invoiceHash, preimage: nil, secret: nil, description: nil, bolt11: ""),
+            amountMsat: 1_000_000, feePaidMsat: 12000, direction: .outbound, status: .succeeded, latestUpdateTimestamp: 0
         )
-        await eventually("the payment is looked up") { !wallet.watchSendContinuations.isEmpty }
+        for isToldMeanwhile in [false, true] {
+            service.nodePayments = { isToldMeanwhile ? [] : [paid] }
+            let wallet = WalletViewModel()
+            let holder = CoordinatorHolder()
+            let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, _ in
+                if isToldMeanwhile {
+                    _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
+                }
+                return invoiceHash
+            }, listRows: { [] })
+            holder.coordinator = coordinator
 
+            let route = await firstRoute(from: coordinator, wallet: wallet)
+
+            guard case .success = route else {
+                return XCTFail("Expected success, got \(String(describing: route)), told meanwhile: \(isToldMeanwhile)")
+            }
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), 0, "Told meanwhile: \(isToldMeanwhile)")
+            XCTAssertEqual(wallet.sendAmountSats, 1012)
+        }
+    }
+
+    /// Its failure arrives while the payments are read, which still show it as pending.
+    func testAPaymentRefusedAsADuplicateEndsWithTheEarlierPaymentsFailure() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            submit: { _, _ in throw NodeError.DuplicatePayment(message: "dup") },
+            listRows: {
+                _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+                return [Self.row(invoiceHash, .pending)]
+            }
+        )
+        holder.coordinator = coordinator
+
+        let route = await firstRoute(from: coordinator)
+
+        guard case .failure = route else {
+            return XCTFail("Expected failure, got \(String(describing: route))")
+        }
         XCTAssertNil(store.record(matching: invoiceHash))
         XCTAssertEqual(store.spentCentsToday(), 0)
-        wallet.notifyEventHandlers(
-            .paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: 12000)
-        )
-        await eventually("its screen opens") { route != nil }
-
-        guard case .success = route else {
-            return XCTFail("Expected success, got \(String(describing: route))")
-        }
-        XCTAssertEqual(wallet.sendAmountSats, 1012)
     }
 
     func testAFailureToldBeforeTheSendLeavesDoesntEndIt() async throws {

@@ -26,7 +26,7 @@ final class QuickPayPaymentCoordinator {
         /// attached to it since.
         var ownerSendStateGeneration: UUID?
         var paymentId: String?
-        /// Set once this run's own send leaves, nil while there is none.
+        /// Set once this run's own send leaves, nil before that send began and after it returned or threw.
         var submission: SubmissionMark?
         var dispatched = false
         var emitted = false
@@ -208,9 +208,10 @@ final class QuickPayPaymentCoordinator {
             return .none
         }
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
-        // Nothing of this send left yet, so the failure is an earlier attempt's.
-        if !success, op?.submission?.isSet == false {
-            return .none
+        // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
+        if op?.submission?.isSet == false {
+            guard success else { return .none }
+            store.releaseBound(paymentHash: record.invoicePaymentHash)
         }
         if !success, !Self.isAttributedFailure(
             record: record,
@@ -417,6 +418,8 @@ final class QuickPayPaymentCoordinator {
         op.submission = submission
         op.dispatched = true
         do {
+            // One refused for an earlier payment of the invoice ends with that payment.
+            defer { op.submission = nil }
             let paymentId = try await submit(bolt11) {
                 try check()
                 submission.set()

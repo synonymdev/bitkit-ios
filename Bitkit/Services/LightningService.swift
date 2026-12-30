@@ -2136,6 +2136,8 @@ class LightningService: NodeLifecycleService {
         let hash = paymentHash.lowercased()
         eventCallbackLock.withLock {
             guard !unlessInFlight || !railSendsInFlight.contains(hash) else { return }
+            // Reported paid, so the failure is an earlier attempt's.
+            guard reportedPaidFees[hash] == nil else { return }
             // A send whose outcome is unknown may still go out, whatever an earlier attempt's state.
             guard uncertainRailSendFailedAt()[hash] == nil else { return }
             if let mark, attemptsLive(since: mark, key: Self.railAttemptsKey).contains(hash) {
@@ -2310,10 +2312,10 @@ class LightningService: NodeLifecycleService {
             let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.railAttemptsKey))
                 .union(uncertainRailSendFailedAt().keys)
             let paid = hashes(.succeeded).subtracting(live)
+            // The list can still show only an earlier attempt of an invoice reported paid.
+            let failed = hashes(.failed).subtracting(paid).subtracting(live).subtracting(reportedPaidFees.keys)
             let listed = Set(outbound.map { $0.paymentHash.lowercased() })
-            trimSettledAttempts(
-                paid: paid, failed: hashes(.failed).subtracting(paid).subtracting(live), listed: listed, live: live, key: Self.railAttemptsKey
-            )
+            trimSettledAttempts(paid: paid, failed: failed, listed: listed, live: live, key: Self.railAttemptsKey)
             return live
         }
     }
