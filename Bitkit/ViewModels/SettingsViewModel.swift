@@ -1006,7 +1006,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         } catch {
             Logger.error("Failed to generate new address: \(error)")
             guard isSameWallet(), selectedAddressType == addressType else { return }
-            owesAddressOfSelectedType = isSelectingAddressType
+            // Still owed: a type that was just added can refuse until its look has ended, and a change that syncs now asks again
             UserDefaults.standard.set("", forKey: "onchainAddress")
             if let wallet {
                 wallet.onchainAddress = ""

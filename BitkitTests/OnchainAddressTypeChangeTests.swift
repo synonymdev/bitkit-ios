@@ -665,6 +665,36 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         }
     }
 
+    /// The first change asks for an address of the second type, which owes its look then.
+    func testAChangeAsksAgainForTheAddressThatAnEarlierOneWasRefused() async throws {
+        settings.selectedAddressType = .nativeSegwit
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        var asked: [AddressScriptType] = []
+        settings.addressTypeWork.newAddress = { type, _ in
+            asked.append(type)
+            guard asked.count > 1 else { throw OnchainWalletScanOwed(refusesSends: false) }
+            return "mlegacy"
+        }
+        let hold = Hold()
+        var syncs = 0
+        var second: Task<AddressTypeChange, Never>?
+        wallet.onSync = { [weak self] in
+            syncs += 1
+            guard syncs == 1, let settings = self?.settings else { return await hold.wait() }
+            second = Task { await settings.updateAddressType(.legacy) }
+            await hold.waitUntilReached()
+        }
+        let first = await settings.updateAddressType(.taproot)
+        XCTAssertEqual(first, .done)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "")
+
+        hold.release()
+        let change = try await XCTUnwrap(second).value
+        XCTAssertEqual(change, .done)
+        XCTAssertEqual(asked, [.legacy, .legacy])
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "mlegacy")
+    }
+
     /// The wipe began, ended and another wallet is set up, all while the last step before the change stores something ran.
     private func replaceWallet(_ isSame: OpenFlag) {
         isSame.value = false
