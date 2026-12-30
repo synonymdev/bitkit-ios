@@ -89,6 +89,10 @@ protocol PaykitPaymentRails: Sendable {
     /// reached `sats`, none that isn't needed; nil while they don't. Throws when that can't be told now. What savings sent
     /// there itself is no payment; what came in from spending, a swap or a hardware wallet is, as from any other wallet.
     func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived?
+    /// Has the wallet look at the chain, once for each attempt, for the payment to `address` that its payer says is made,
+    /// unless it sees one there already or `isWalletOpen` turned false. Nothing waits for the look, and only
+    /// `receivedOnchain` tells what arrived.
+    func lookForOnchain(address: String, attemptId: String, isWalletOpen: @escaping @Sendable () -> Bool)
 }
 
 /// The payments to an address that together reached an amount.
@@ -1258,7 +1262,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             let received = try await Self.answered {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
-            guard let received else { return nil }
+            guard let received else {
+                // The proof can be here before the wallet's next look at the chain
+                if proof.paidFor != .unrequested {
+                    rails.lookForOnchain(address: address, attemptId: proof.attemptId, isWalletOpen: isWalletOpen)
+                }
+                return nil
+            }
             noteVerified(proof, received.txids)
             return received.confirmedAtMs
         default:

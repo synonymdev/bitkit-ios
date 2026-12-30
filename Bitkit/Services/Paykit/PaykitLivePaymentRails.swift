@@ -34,9 +34,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
     private let isNodeOn: @Sendable () -> Bool
-    /// The app's look at the chain after an accepted send from savings, as after one typed by hand, which the app sets once
-    /// it runs. Without it the Savings balance follows at the next regular look.
+    /// The app's look at the chain after an accepted send from savings, as after one typed by hand, and for a payment whose
+    /// proof is here before it is, which the app sets once it runs. Without it the Savings balance follows at the next
+    /// regular look.
     var lookAtSavings: (@Sendable () async -> Void)?
+    /// The payers' attempts it was asked to look for, as Paykit asks about a payment until it has arrived.
+    private let lookedFor = OSAllocatedUnfairLock(initialState: Set<String>())
 
     init(
         lightning: LightningService = .shared,
@@ -905,6 +908,25 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         guard !hasUnreadable else { throw PaykitRailUnavailable() }
         return nil
+    }
+
+    func lookForOnchain(address: String, attemptId: String, isWalletOpen: @escaping @Sendable () -> Bool) {
+        guard let lookAtSavings, lookedFor.withLock({ $0.insert(attemptId).inserted }) else { return }
+        Task {
+            guard await !seesUnconfirmed(address: address), isWalletOpen() else { return }
+            await lookAtSavings()
+        }
+    }
+
+    /// Whether the wallet sees a payment to `address` that only waits for its block, which no look brings sooner.
+    private func seesUnconfirmed(address: String) async -> Bool {
+        for payment in await onchainReads.history() ?? [] where payment.direction == .inbound {
+            guard case let .onchain(txid, .unconfirmed) = payment.kind, let outputs = await onchainReads.outputs(txid) else { continue }
+            if Self.paidSats(outputs, to: address) > 0 {
+                return true
+            }
+        }
+        return false
     }
 
     /// What one transaction paid to a request's address.
