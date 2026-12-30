@@ -3037,6 +3037,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     /// The acknowledgements that work before every later one fails, as for an app that died.
     var acknowledgeFailsAfter: Int?
     var listEventsHold: Hold?
+    /// Reached after a read that found nothing and before it is answered.
+    var listedNoEventsHold: Hold?
     /// Reached after the events were applied and before the wallet forgets them.
     var acknowledgeHold: Hold?
     /// The events the next sync and the next full scan store.
@@ -3107,7 +3109,15 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func listPendingEvents(limit: UInt32) async throws -> [OnchainWalletEvent] {
         await listEventsHold?.wait()
-        return try lock.withLock {
+        let events = try readEvents(limit)
+        if events.isEmpty {
+            await listedNoEventsHold?.wait()
+        }
+        return events
+    }
+
+    private func readEvents(_ limit: UInt32) throws -> [OnchainWalletEvent] {
+        try lock.withLock {
             guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
             if let listEventsError {
                 throw listEventsError

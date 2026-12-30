@@ -2069,6 +2069,30 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.notices, [notice(2)], "what comes after the look is announced")
     }
 
+    func testADrainThatReadTheEndBeforeTheScanKeepsTheLookOpen() async throws {
+        let wallet = try await restore()
+        try await service.sync()
+        wallet.fullScanEvents = [Events.received(1)]
+        let hold = Hold()
+        wallet.listedNoEventsHold = hold
+        let service = try XCTUnwrap(service)
+        let drain = Task { try await service.drainEvents() }
+        await hold.waitUntilReached()
+
+        let scan = Task { try await service.runOwedScan() }
+        for _ in 0 ..< 500 where try !floorRecord().scanEventsUnread {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(try floorRecord().scanEventsUnread)
+        hold.release()
+        _ = try await drain.value
+        _ = try await scan.value
+
+        XCTAssertNotNil(activities.activity(1))
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertFalse(try floorRecord().scanEventsUnread)
+    }
+
     func testADrainThatFailsKeepsTheLookOpen() async throws {
         let wallet = try await restore()
         try await service.sync()
