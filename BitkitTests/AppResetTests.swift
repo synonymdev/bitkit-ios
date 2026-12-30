@@ -215,15 +215,65 @@ final class AppResetTests: XCTestCase {
         withExtendedLifetime((app, wallet, session)) {}
     }
 
+    /// The app died after the phrase was deleted, or the two could not be deleted then.
+    func testTheOldPassphraseAndPinGoWhenTheirPhraseIsGone() throws {
+        let real = Bitkit.MigrationsService.shared
+        let rest: [Bitkit.RNKeychainKey] = [.passphrase(walletName: "wallet0"), .pin]
+        for key in rest + [.mnemonic(walletName: "wallet0")] {
+            try XCTSkipIf(real.loadFromRNKeychain(key: key) != nil, "This simulator holds a React Native wallet")
+        }
+        let suite = "AppReset.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            real.cleanupRNKeychain()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        func add(_ key: Bitkit.RNKeychainKey, _ value: Data) {
+            let entry: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: key.service,
+                kSecAttrAccount as String: key.service, kSecValueData as String: value,
+            ]
+            XCTAssertEqual(SecItemAdd(entry as CFDictionary, nil), errSecSuccess)
+        }
+        let unreadable: () throws -> Data? = { throw KeychainError.failedToLoad }
+        enum Phrase: CaseIterable { case absent, unreadable, noText, empty }
+        for phrase in Phrase.allCases {
+            for (isWipe, isCompleted) in [(true, false), (false, true), (false, false)] {
+                real.cleanupRNKeychain()
+                defaults.set(isCompleted, forKey: "rnMigrationCompleted")
+                for key in rest {
+                    add(key, Data("old".utf8))
+                }
+                if phrase == .noText {
+                    add(.mnemonic(walletName: "wallet0"), Data([0xFF, 0xFE]))
+                } else if phrase == .empty {
+                    add(.mnemonic(walletName: "wallet0"), Data())
+                }
+                let migrations = Bitkit.MigrationsService(
+                    userDefaults: defaults, loadOldPhrase: phrase == .unreadable ? unreadable : nil
+                )
+
+                migrations.removeImportedRNKeychain(isWipe: isWipe)
+
+                let isDeleted = phrase == .absent && (isWipe || isCompleted)
+                for key in rest {
+                    XCTAssertEqual(
+                        try real.loadFromRNKeychain(key: key) == nil, isDeleted,
+                        "\(key.service), phrase \(phrase), wipe \(isWipe), completed \(isCompleted)"
+                    )
+                }
+            }
+        }
+    }
+
     /// Without the files the next launch takes the phrase for one of a deleted app and deletes it with its passphrase.
     func testAWipeKeepsTheFilesWhileTheOldPhraseIsThereOrUnknown() throws {
         let documents = try makeOldAppFiles()
-        let migrations = Bitkit.MigrationsService(documentsUrl: documents)
         for phrase in [{ Data("words".utf8) }, { Data([0xFF, 0xFE]) }, { throw KeychainError.failedToLoad }] as [() throws -> Data?] {
-            migrations.deleteOldAppFiles(oldPhrase: phrase)
+            Bitkit.MigrationsService(documentsUrl: documents, loadOldPhrase: phrase).deleteOldAppFiles()
             XCTAssertEqual(try oldAppFiles(in: documents), Self.oldAppFiles)
         }
-        migrations.deleteOldAppFiles(oldPhrase: { nil })
+        Bitkit.MigrationsService(documentsUrl: documents, loadOldPhrase: { nil }).deleteOldAppFiles()
         XCTAssertEqual(try oldAppFiles(in: documents), Self.neighbours)
     }
 
@@ -233,7 +283,7 @@ final class AppResetTests: XCTestCase {
         try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: documents.path)
         defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: documents.path) }
 
-        Bitkit.MigrationsService(documentsUrl: documents).deleteOldAppFiles(oldPhrase: { nil })
+        Bitkit.MigrationsService(documentsUrl: documents, loadOldPhrase: { nil }).deleteOldAppFiles()
 
         XCTAssertTrue(manager.fileExists(atPath: documents.appendingPathComponent("mmkv").path))
         XCTAssertTrue(manager.fileExists(atPath: documents.appendingPathComponent("ldk").path))

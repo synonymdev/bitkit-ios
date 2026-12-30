@@ -40,17 +40,21 @@ class MigrationsService {
     private let hasSeed: () throws -> Bool
     private let savePin: (String) throws -> Void
     private let documentsUrl: URL
+    /// Instead of the entry in the React Native keychain, for a test of one that cannot be read.
+    private let loadOldPhrase: (() throws -> Data?)?
 
     init(
         userDefaults: UserDefaults = .standard,
         documentsUrl: URL = MigrationsService.sandboxDocumentsUrl,
         hasSeed: @escaping () throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: 0)) },
-        savePin: @escaping (String) throws -> Void = { try Keychain.upsert(key: .securityPin, data: Data($0.utf8)) }
+        savePin: @escaping (String) throws -> Void = { try Keychain.upsert(key: .securityPin, data: Data($0.utf8)) },
+        loadOldPhrase: (() throws -> Data?)? = nil
     ) {
         self.userDefaults = userDefaults
         self.hasSeed = hasSeed
         self.savePin = savePin
         self.documentsUrl = documentsUrl
+        self.loadOldPhrase = loadOldPhrase
     }
 
     /// Tests get their own directory, as for `InstallationMarker`: a wipe deletes files here.
@@ -114,7 +118,8 @@ extension MigrationsService {
         }
 
         Logger.debug("RN keychain key '\(key.service)' loaded successfully", context: "Migration")
-        return dataTypeRef as? Data
+        // Nil means that there is no entry
+        return dataTypeRef as? Data ?? Data()
     }
 
     func loadStringFromRNKeychain(key: RNKeychainKey) throws -> String? {
@@ -327,9 +332,9 @@ extension MigrationsService {
                 kSecAttrService as String: key.service,
             ]
             let status = SecItemDelete(query as CFDictionary)
-            if status == noErr || status == errSecItemNotFound {
+            if status == noErr {
                 Logger.info("Deleted RN keychain key: \(key.service)", context: "Migration")
-            } else {
+            } else if status != errSecItemNotFound {
                 Logger.warn("Failed to delete RN keychain key \(key.service): \(status)", context: "Migration")
             }
         }
@@ -339,11 +344,13 @@ extension MigrationsService {
     /// outlive it. Does nothing unless the import ended and this app has the same seed and the same passphrase. Also run at
     /// each launch, for an app that died here and for wallets an earlier version imported.
     ///
+    /// Without an entry for the phrase the other two are what an earlier deletion left, and belong to no wallet.
+    ///
     /// `isWipe`: a wipe deletes this app's keychain next. The same wallet is enough then, also when no import ended here.
     func removeImportedRNKeychain(isWipe: Bool = false) {
         guard isWipe || userDefaults.bool(forKey: Self.rnMigrationCompletedKey) else { return }
         do {
-            guard try hasSameWalletAsRN() else { return }
+            guard try !hasOldPhraseEntry() || hasSameWalletAsRN() else { return }
         } catch {
             Logger.warn("Kept the RN keychain, a read failed: \(error)", context: "Migration")
             return
@@ -351,18 +358,21 @@ extension MigrationsService {
         cleanupRNKeychain()
     }
 
+    /// Also true for an entry that is no text.
+    private func hasOldPhraseEntry() throws -> Bool {
+        if let loadOldPhrase {
+            return try loadOldPhrase() != nil
+        }
+        return try loadFromRNKeychain(key: .mnemonic(walletName: rnWalletName)) != nil
+    }
+
     /// For a wipe and nothing else: deletes the files of the React Native app, among them the key of its Lightning node.
     /// They stay while its phrase is in the keychain or that cannot be read. Without them the phrase and its passphrase would
     /// count as orphaned and be deleted too, and this app may not have the same ones. A file that cannot be deleted is
     /// logged and does not hold up the wipe.
-    func deleteOldAppFiles(oldPhrase: (() throws -> Data?)? = nil) {
+    func deleteOldAppFiles() {
         do {
-            let phrase: Data? = if let oldPhrase {
-                try oldPhrase()
-            } else {
-                try loadFromRNKeychain(key: .mnemonic(walletName: rnWalletName))
-            }
-            guard phrase == nil else {
+            guard try !hasOldPhraseEntry() else {
                 Logger.warn("Kept the RN files: the RN keychain still holds a phrase", context: "Migration")
                 return
             }
