@@ -467,11 +467,12 @@ final class ProfileDestinationViewTests: XCTestCase {
         name.insertText("Alice")
 
         try await requireAccessibilityTree(in: window)
-        await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
-        await eventually("the profile was read again") { await lookups.keys.count == 2 }
-        // The form is held, so Save only reads.
-        await eventually("Save was pressed again") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
-        await eventually("Save read the profile") { await lookups.keys.count == 3 }
+        // Save reads the profile again instead of creating one.
+        for reads in 2 ... 3 {
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+        }
 
         XCTAssertEqual(manager.creations, 1)
         XCTAssertEqual(looks, 1)
@@ -542,7 +543,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        // In a scene, so the page shows what changes and the name field takes what is typed.
+        // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
