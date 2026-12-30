@@ -971,12 +971,9 @@ actor PaykitContactLists {
             case let .failure(error):
                 retries[contact] = Retry(after: retries[contact], now: sources.now())
                 if Self.isEndpointReused(error) {
-                    // Paykit holds one of them in another list: the next pass takes new ones. It may hold their list, so that is
-                    // still to be taken back.
-                    try file.update { records in
-                        records.lists[contact] = nil
-                        records.withdrawing.insert(contact)
-                    }
+                    // Paykit holds one of them in another list: the next pass takes new ones. It may hold their list, which stays
+                    // theirs, and is taken back with the others they were given, as `given` has them since before the send.
+                    try file.update { $0.lists[contact] = nil }
                 }
                 Logger.warn("Private payment list not sent: \(PaykitWalletService.describe(error))", context: Self.context)
             }

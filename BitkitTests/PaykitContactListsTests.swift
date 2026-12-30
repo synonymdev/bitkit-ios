@@ -1330,8 +1330,6 @@ final class PaykitContactListsTests: XCTestCase {
         await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
         let lists = makeLists()
         await receive(lists, wallet)
-        // Read anew each time: an instance keeps what it read first.
-        XCTAssertEqual(try PaykitContactListFile(url: file).load().withdrawing, [alice.publicKey], "Paykit may hold their list")
         source.update { $0.now += 60 }
 
         await receive(lists, wallet)
@@ -1339,7 +1337,30 @@ final class PaykitContactListsTests: XCTestCase {
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"])
         XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
-        XCTAssertEqual(try PaykitContactListFile(url: file).load().withdrawing, [], "The new list took the old one's place")
+    }
+
+    func testAContactStillKeptKeepsTheirListAfterARefusedOneAndASignOutTakesItBack() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
+        await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
+        await receive(lists, wallet)
+
+        // The read of the contacts doesn't name them, and Paykit keeps them.
+        await wallet.set(contacts: [])
+        await wallet.set(standing: .kept, of: alice.bytes)
+        source.update { $0.now += PaykitContactLists.contactsReadPauseSecs + 60 }
+        await receive(lists, wallet)
+
+        var withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn, [], "The list they have stays")
+
+        await lists.withdrawAll(wallet)
+
+        withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn, [alice.bytes])
     }
 
     // MARK: - What Paykit asks for
