@@ -232,6 +232,55 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(calls, ["withdrew", "registered"])
     }
 
+    /// Each read of the feed goes by the settings again.
+    func testAWithdrawalThatFailedKeepsItsPauseWhileNotificationsStayOff() async throws {
+        var now = ContinuousClock.now
+        let registration = PaykitPushRegistration(store: store, now: { now })
+        let off = WakeRegistrationInputs(
+            isNodeReady: false, pushToken: "token", authorizationStatus: .authorized, notificationsEnabled: false, pubkyPublicKey: nil
+        )
+        var calls = 0
+        func withdraw(_ failure: Error? = nil) async -> Bool {
+            XCTAssertTrue(registration.applyPreferences(off, paykitEnabled: true))
+            return await registration.finishWithdrawal(context().installation) {
+                calls += 1
+                if let failure {
+                    throw failure
+                }
+            }
+        }
+        try await registration.register(context(), token: "token", attempt: PaykitOpenAttempt()) { throw URLError(.timedOut) }
+
+        var isReady = await withdraw(WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 600_000)))
+        XCTAssertFalse(isReady)
+        XCTAssertEqual(calls, 1, "Just turned off, so it doesn't wait for the registration's pause")
+        now = now.advanced(by: .seconds(599))
+        isReady = await withdraw()
+        XCTAssertFalse(isReady)
+        XCTAssertEqual(calls, 1)
+        now = now.advanced(by: .seconds(1))
+        isReady = await withdraw()
+        XCTAssertTrue(isReady)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testAWithdrawalAskedForWhileAnotherOneFailsWaitsForThePauseToo() async throws {
+        let registration = PaykitPushRegistration(store: store)
+        let installation = context().installation
+        try await registration.register(context(), token: "token", attempt: PaykitOpenAttempt()) {}
+        registration.suspend()
+        var second: Task<Bool, Never>?
+        _ = await registration.finishWithdrawal(installation) {
+            second = Task { await registration.finishWithdrawal(installation) { XCTFail("Too soon") } }
+            try await Task.sleep(for: .milliseconds(50))
+            throw URLError(.timedOut)
+        }
+
+        let isReady = await second?.value
+        XCTAssertEqual(isReady, false)
+        XCTAssertTrue(store.owesWithdrawal(installation))
+    }
+
     /// Another pubky can sign in while the withdrawal of the one before still fails, or without one if its wallet never opened.
     func testThePauseAfterAFailedCallIsNeitherForTheNextPubkyNorForARegistrationThatWent() async throws {
         let now = ContinuousClock.now

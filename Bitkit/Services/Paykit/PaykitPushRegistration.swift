@@ -124,7 +124,10 @@ final class PaykitPushRegistration {
 
     func suspend() {
         selection = UUID()
-        retry = nil
+        // Only as they are turned off: while they stay off, each read of the feed comes here, and a withdrawal that failed keeps its pause.
+        if active != nil {
+            retry = nil
+        }
         active = nil
         registered = nil
         if let installation = store.load()?.installation {
@@ -153,7 +156,11 @@ final class PaykitPushRegistration {
     func finishWithdrawal(_ installation: PaykitPushContext.Installation, send: @escaping () async throws -> Void) async -> Bool {
         guard store.owesWithdrawal(installation) else { return true }
         guard !waitsToRetry(installation) else { return false }
-        await withdraw(installation, send: send)
+        await withdraw(installation) {
+            // The call before it can have failed meanwhile.
+            guard !self.waitsToRetry(installation) else { throw CancellationError() }
+            try await send()
+        }
         return !store.owesWithdrawal(installation)
     }
 
