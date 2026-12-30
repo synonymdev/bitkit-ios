@@ -742,16 +742,16 @@ final class SendSheetLifecycleTests: XCTestCase {
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .onchain
         wallet.sendAmountSats = 1500
-        flow.navigationPath = [.confirm, .feeRate, .feeCustom]
-        try await Task.sleep(for: .milliseconds(500))
-        // What Continue on the custom fee does before its rate comes
-        let choice = wallet.beginFeeRateChoice(.custom(satsPerVByte: 4))
-
         flow.navigationPath = [.confirm, .feeRate]
+        try await Task.sleep(for: .milliseconds(500))
+        // What a tap on a speed does before its rate comes
+        let choice = wallet.beginFeeRateChoice(.fast)
+
+        flow.navigationPath = [.confirm]
 
         try await waitUntil { wallet.selectedSpeed == .normal }
         XCTAssertEqual(wallet.selectedSpeed, .normal)
-        XCTAssertFalse(wallet.isCurrentFeeRateChoice(choice, speed: .custom(satsPerVByte: 4)))
+        XCTAssertFalse(wallet.isCurrentFeeRateChoice(choice, speed: .fast))
     }
 
     /// Dropping a pick puts the speed back while Confirm may be loading the rate of the picked one.
