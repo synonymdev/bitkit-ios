@@ -332,6 +332,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         var letGo = 0
         // Longer than the limit, which hasn't begun yet.
         try await Task.sleep(for: .milliseconds(2500))
+        let firstRead = ContinuousClock.now
         for _ in 1 ... 3 {
             XCTAssertNotNil(pending.tap, "Its time begins with the first read")
             await model.openNotified(
@@ -342,7 +343,10 @@ final class PaymentRequestsModelTests: XCTestCase {
                 }
             )
         }
+        let reading = ContinuousClock.now - firstRead
         await eventually("the tap is let go") { pending.tap == nil }
+        // A time begun at a later read would end this much after the first one.
+        try await Task.sleep(for: reading + .milliseconds(300))
         XCTAssertEqual(letGo, 1)
         XCTAssertNil(model.opening)
     }

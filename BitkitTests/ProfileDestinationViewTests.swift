@@ -361,7 +361,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             let response = ProfileResponse(profile: profile)
             let manager = SignedInProfileManager(remoteProfileResolver: { _ in try await response.resolve() })
             manager.publicKey = SignedInProfileManager.pubky
-            let window = hostCreateProfile(manager)
+            let window = try hostCreateProfile(manager)
             defer { close(window) }
 
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -383,7 +383,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         let other = "pubky" + String(repeating: "o", count: 52)
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
-        let window = hostCreateProfile(manager)
+        let window = try hostCreateProfile(manager)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
         await eventually("the name field is there") { textField(in: window) != nil }
@@ -409,7 +409,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         })
         // A second look would miss the record.
         var looks = 0
-        let window = hostCreateProfile(manager) { _ in
+        let window = try hostCreateProfile(manager) { _ in
             looks += 1
             return looks > 1
         }
@@ -452,7 +452,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         manager.creationError = PubkyAppProfileError.changedElsewhere
         // A second look would miss the record.
         var looks = 0
-        let window = hostCreateProfile(manager) { _ in
+        let window = try hostCreateProfile(manager) { _ in
             looks += 1
             return looks > 1
         }
@@ -492,7 +492,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             }
             throw URLError(.notConnectedToInternet)
         })
-        let window = hostCreateProfile(manager)
+        let window = try hostCreateProfile(manager)
         await eventually("the form is held") { ToastWindowManager.shared.currentToast != nil }
         await eventually("the name field is there") { textField(in: window) != nil }
         let name = try XCTUnwrap(textField(in: window))
@@ -521,7 +521,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             _ = try? await lookups.resolve($0)
             throw URLError(.notConnectedToInternet)
         })
-        let window = hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
+        let window = try hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
         defer { close(window) }
 
         await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
@@ -536,19 +536,14 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func hostCreateProfile(
         _ manager: PubkyProfileManager,
         look: @escaping (String) async throws -> Bool = { _ in false }
-    ) -> UIWindow {
+    ) throws -> UIWindow {
         let view = CreateProfileView(newPubkyLook: { NewPubkyLook(setUp: {}, look: look, discard: {}) })
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
-        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        window.rootViewController?.view.layoutIfNeeded()
-        return window
+        return try hostInScene(view)
     }
 
     private func hostProfile(_ manager: PubkyProfileManager) throws -> UIWindow {
@@ -558,6 +553,11 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .preferredColorScheme(.dark)
+        return try hostInScene(view)
+    }
+
+    /// The test's window in the app's scene, which gets its key window back when the test ends.
+    private func hostInScene(_ view: some View) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -592,6 +592,7 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+        window.windowScene = nil
     }
 
     /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
