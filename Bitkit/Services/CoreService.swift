@@ -706,7 +706,7 @@ class ActivityService {
         }
 
         if !transactionDetails.isEmpty {
-            try upsertTransactionDetails(detailsList: transactionDetails)
+            try PaidOutputsRead.store(transactionDetails)
         }
 
         return !plan.toDelete.isEmpty
@@ -989,7 +989,7 @@ class ActivityService {
             let coreDetails = mapToCoreTransactionDetails(txid: txid, details)
 
             try await ServiceQueue.background(.core) {
-                try BitkitCore.upsertTransactionDetails(detailsList: [coreDetails])
+                try PaidOutputsRead.store([coreDetails])
                 try await self.processOnchainTransaction(txid: txid, details: coreDetails, context: "CoreService.handleOnchainTransactionReceived")
             }
         }
@@ -1000,7 +1000,7 @@ class ActivityService {
             let coreDetails = mapToCoreTransactionDetails(txid: txid, details)
 
             try await ServiceQueue.background(.core) {
-                try BitkitCore.upsertTransactionDetails(detailsList: [coreDetails])
+                try PaidOutputsRead.store([coreDetails])
                 try await self.processOnchainTransaction(txid: txid, details: coreDetails, context: "CoreService.handleOnchainTransactionConfirmed")
             }
         }
@@ -3159,6 +3159,36 @@ class BlocktankService {
 
 // MARK: - Utility Service
 
+/// The addresses the stored transactions paid, read once for several address checks, and again once a transaction was stored.
+final class PaidOutputsRead: Sendable {
+    /// What the address checks of the work it wraps share. Without one, each reads on its own.
+    @TaskLocal static var current: PaidOutputsRead?
+
+    private static let stored = OSAllocatedUnfairLock(initialState: 0)
+    private let kept = OSAllocatedUnfairLock<(count: Int, paid: Set<String>)?>(initialState: nil)
+
+    /// Grows with each store of transaction details.
+    static var storedCount: Int {
+        stored.withLock { $0 }
+    }
+
+    /// The only way the app stores transaction details, so no read kept from before is used after.
+    static func store(_ details: [BitkitCore.TransactionDetails]) throws {
+        defer { stored.withLock { $0 += 1 } }
+        try upsertTransactionDetails(detailsList: details)
+    }
+
+    func paid(_ read: () throws -> Set<String>) rethrows -> Set<String> {
+        let count = Self.storedCount
+        if let kept = kept.withLock({ $0 }), kept.count == count {
+            return kept.paid
+        }
+        let paid = try read()
+        kept.withLock { $0 = (count, paid) }
+        return paid
+    }
+}
+
 class UtilityService {
     private let coreService: CoreService
 
@@ -3288,13 +3318,16 @@ class UtilityService {
 
     /// Which of `addresses` got a payment, also when it was spent since.
     func usedAddresses(among addresses: Set<String>) async throws -> Set<String> {
-        try await ServiceQueue.background(.core) {
+        let history = PaidOutputsRead.current ?? PaidOutputsRead()
+        return try await ServiceQueue.background(.core) {
             let used = try addresses.filter { try BitkitCore.isAddressUsed(address: $0) }
             guard used.count < addresses.count else { return used }
             // Batch outputs remain used after spending, even when the activity displays another address.
-            let paid = try Set(BitkitCore.getAllTransactionDetails().flatMap {
-                $0.outputs.compactMap { $0.scriptpubkeyAddress.map(OnchainAddress.comparable) }
-            })
+            let paid = try history.paid {
+                try Set(BitkitCore.getAllTransactionDetails().flatMap {
+                    $0.outputs.compactMap { $0.scriptpubkeyAddress.map(OnchainAddress.comparable) }
+                })
+            }
             return used.union(addresses.filter { paid.contains(OnchainAddress.comparable($0)) })
         }
     }

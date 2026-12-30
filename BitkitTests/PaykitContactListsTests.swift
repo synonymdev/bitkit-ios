@@ -375,6 +375,9 @@ final class PaykitContactListsTests: XCTestCase {
             var unwatched: Set<String> = []
             var now: UInt64 = 1_800_000_000
             var addresses: [String] = []
+            /// The read of the transaction history each new address was checked with.
+            var histories: [Bitkit.PaidOutputsRead?] = []
+            var storedTransactions = 0
             var invoices = 0
             var duringInvoice: (@Sendable () async -> Void)?
             var backups = 0
@@ -415,6 +418,7 @@ final class PaykitContactListsTests: XCTestCase {
                 },
                 newAddress: { _, _ in
                     self.update { state in
+                        state.histories.append(Bitkit.PaidOutputsRead.current)
                         let address = "bcrt1qlist\(state.addresses.count + 1)"
                         state.addresses.append(address)
                         return address
@@ -458,7 +462,8 @@ final class PaykitContactListsTests: XCTestCase {
                 },
                 wasReadToEnd: { _ in self.update { $0.isReadToEnd } },
                 sendQueued: { self.update { $0.sends += 1 } },
-                now: { self.update { $0.now } }
+                now: { self.update { $0.now } },
+                storedTransactions: { self.update { $0.storedTransactions } }
             )
         }
     }
@@ -784,6 +789,42 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(Set(withdrawn), [alice.bytes, bob.bytes])
         let published = await wallet.published
         XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes], "Both were in the call under way")
+    }
+
+    func testTheAddressesOfEightListsShareOneReadOfTheHistory() async throws {
+        let people = try (1 ... 10).map { try key(UInt8($0)) }
+        let wallet = try makeWallet(people)
+
+        await receive(makeLists(), wallet)
+        await eventually("all lists went out") { await wallet.published.count == 10 }
+
+        let histories = source.update { $0.histories }.compactMap { $0.map(ObjectIdentifier.init) }
+        XCTAssertEqual(histories.count, 10)
+        XCTAssertEqual(Set(histories[..<8]).count, 1)
+        XCTAssertEqual(Set(histories[8...]).count, 1)
+        XCTAssertNotEqual(histories[0], histories[8])
+    }
+
+    /// A transaction can arrive between the check of an address and the send of its list.
+    func testAnAddressPaidAfterItsCheckDoesNotGoOut() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let source = source
+        source.update { state in
+            state.duringBackup = {
+                source.update {
+                    $0.paid = ["bcrt1qlist1"]
+                    $0.storedTransactions = 1
+                    $0.duringBackup = nil
+                }
+            }
+        }
+
+        await receive(makeLists(), wallet)
+        await eventually("both contacts got a list") { await wallet.published.count == 2 }
+
+        let published = await wallet.published
+        XCTAssertEqual(published.compactMap(\.address).sorted(), ["bcrt1qlist2", "bcrt1qlist3"], "A new one takes the paid one's place")
     }
 
     func testADeletionGoesBeforeTheNextEightLists() async throws {

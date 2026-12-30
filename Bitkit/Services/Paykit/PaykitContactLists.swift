@@ -251,6 +251,8 @@ actor PaykitContactLists {
         /// Has the lists and withdrawals that Paykit queued sent.
         var sendQueued: @Sendable () -> Void
         var now: @Sendable () -> UInt64
+        /// Grows with each transaction the wallet stores.
+        var storedTransactions: @Sendable () -> Int = { PaidOutputsRead.storedCount }
     }
 
     private enum Reason: Equatable, CustomStringConvertible {
@@ -342,6 +344,8 @@ actor PaykitContactLists {
     /// What the server last said about the addresses of the current lists. Kept while the wallet is closed, as it is whenever
     /// the app is in the background.
     private var balanceChecks: [String: (isFunded: Bool, at: UInt64)] = [:]
+    /// The count of stored transactions as the addresses of the lists were last checked.
+    private var storedWhenChecked = 0
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
     private var isUnreachable = false
     /// Moves on when they do, so an answer from before counts for nothing.
@@ -1009,6 +1013,7 @@ actor PaykitContactLists {
     ) async throws -> Set<String> {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
+        storedWhenChecked = sources.storedTransactions()
         let known = await paidLists(lists)
         let usdt = await usdtAddress()
         let waiting = Dictionary(
@@ -1031,6 +1036,8 @@ actor PaykitContactLists {
         var outdated = Set(due.filter { !$0.1.isStillPayable }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
+        var history = PaidOutputsRead()
+        var addresses = 0
         for (contact, reason) in due where isStillDue(contact, areAdded: areAdded) {
             do {
                 // First, so one that fails uses up no address.
@@ -1046,7 +1053,14 @@ actor PaykitContactLists {
                     list.madeAt = sources.now()
                 } else {
                     // Paykit takes no list with an address it was given before, also when nobody paid there.
-                    let address = try await sources.newAddress(contact) { attempt.isCurrent }
+                    // One read of the transaction history serves the addresses of as many lists as go out in one call.
+                    if addresses % Self.listsPerCall == 0 {
+                        history = PaidOutputsRead()
+                    }
+                    addresses += 1
+                    let address = try await PaidOutputsRead.$current.withValue(history) {
+                        try await sources.newAddress(contact) { attempt.isCurrent }
+                    }
                     list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
                 }
                 try attempt.check()
@@ -1132,7 +1146,7 @@ actor PaykitContactLists {
             let isTheirs = await sources.isTheirsAlone(list.address, contact, false)
             try attempt.check()
             guard isTheirs else {
-                try drop(list, of: contact)
+                try drop(list, of: contact, because: "another phone reserved its address")
                 continue
             }
             try file.update { records in
@@ -1143,9 +1157,9 @@ actor PaykitContactLists {
         }
     }
 
-    /// Another phone on this wallet may have given its address away too. The pass that follows makes a new list.
-    private func drop(_ list: PaykitContactListRecords.List, of contact: String) throws {
-        Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
+    /// For a list whose address may not go out any more. The pass that follows makes a new one.
+    private func drop(_ list: PaykitContactListRecords.List, of contact: String, because reason: String) throws {
+        Logger.info("Private payment list dropped: \(reason)", context: Self.context)
         try file.update { records in
             if records.lists[contact] == list {
                 records.lists[contact] = nil
@@ -1203,10 +1217,19 @@ actor PaykitContactLists {
             let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
             try attempt.check()
             guard isTheirs else {
-                try drop(list, of: contact)
+                try drop(list, of: contact, because: "another phone reserved its address")
                 continue
             }
             due.append((contact, kept, list))
+        }
+        // A transaction stored since the addresses were checked may pay one of them.
+        if !due.isEmpty, sources.storedTransactions() != storedWhenChecked {
+            let used = try await sources.usedAddresses(Set(due.map(\.list.address)))
+            try attempt.check()
+            for (contact, _, list) in due where used.contains(list.address) {
+                try drop(list, of: contact, because: "its address was paid")
+            }
+            due.removeAll { used.contains($0.list.address) }
         }
         // Removed while the others were readied.
         due = try due.filter {
