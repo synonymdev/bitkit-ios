@@ -308,6 +308,28 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(timedOutHash, "unwatched-hash")
     }
 
+    /// The end can come while the main thread is busy as the time runs out.
+    func testAPaymentThatEndedAsItsTimeRanOutOpensNoPendingScreen() async throws {
+        let wallet = WalletViewModel()
+        let hash = "ended-hash"
+        var pending: [String] = []
+        // Its own time limit never ends it here.
+        let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 3600) }
+        await eventually("the wait began") { !wallet.watchSendContinuations.isEmpty }
+        let id = try XCTUnwrap(wallet.watchSendContinuations.keys.first)
+
+        wallet.notifyEventHandlers(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .retriesExhausted))
+        wallet.timeOutWatchSend(id: id, hash: hash) { pending.append($0) }
+
+        do {
+            _ = try await wait.value
+            XCTFail("Expected the payment's failure")
+        } catch {
+            XCTAssertFalse(error is Bitkit.PaymentTimeoutError, "\(error)")
+        }
+        XCTAssertEqual(pending, [])
+    }
+
     func testWaitForLightningPaymentUnwindsOnCancel() async {
         let wallet = WalletViewModel()
         let unwound = expectation(description: "wait unwound after cancel")
