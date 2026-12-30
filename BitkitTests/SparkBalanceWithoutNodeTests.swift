@@ -736,6 +736,11 @@ private final class SetUpNode: Node, @unchecked Sendable {
         fatalError("init(unsafeFromRawPointer:) has not been implemented")
     }
 
+    /// A wallet model told that Spark became ready can sync its state while the node is set.
+    override func nodeId() -> String {
+        "02"
+    }
+
     override func status() -> NodeStatus {
         NodeStatus(
             isRunning: running, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
