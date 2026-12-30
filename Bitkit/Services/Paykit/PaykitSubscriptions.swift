@@ -268,11 +268,14 @@ enum PaykitSubscriptionReminders {
     }
 
     static func removePending(center: PaykitNoticeCenter, in generation: Generation) async {
-        let pending = await center.pendingIds().filter { $0.hasPrefix(idPrefix) }
-        // iOS can answer only once the next identity has some of its own, which stay.
+        await remove(center.pendingIds().filter { $0.hasPrefix(idPrefix) }, from: center, in: generation)
+    }
+
+    /// iOS can answer only once the next identity has reminders of its own, which stay.
+    private static func remove(_ ids: [String], from center: PaykitNoticeCenter, in generation: Generation) async {
         let next = Generation.shared
         let others = await next === generation ? [] : next.scheduled
-        center.removePendingNotificationRequests(withIdentifiers: pending.filter { !others.contains($0) })
+        center.removePendingNotificationRequests(withIdentifiers: ids.filter { !others.contains($0) })
     }
 
     /// Replaces the pending subscription reminders with `subscriptions`' ones, when the user allows notifications in iOS and in
@@ -291,23 +294,29 @@ enum PaykitSubscriptionReminders {
               [.authorized, .provisional].contains(settings.authorizationStatus)
         else { return }
         for reminder in reminders(subscriptions, now: now) where reminder.date > now {
-            guard await generation.schedules(reminder.id, at: started) else { return }
-            let content = UNMutableNotificationContent()
-            content.title = t("subscriptions__payment_due_title")
-            content.body = t("subscriptions__payment_due_description")
-            content.sound = .default
-            content.userInfo = reminder.userInfo
-            let trigger = Self.trigger(at: reminder.date)
-            do {
-                try await center.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
-                // A removal that ran while it was added takes it back out.
-                if await !isCurrent(started, in: generation) {
-                    center.removePendingNotificationRequests(withIdentifiers: [reminder.id])
-                    return
-                }
-            } catch {
-                Logger.warn("Subscription reminder not scheduled: \(error)", context: "PaykitSubscriptionReminders")
-            }
+            guard await add(reminder, to: center, at: started, in: generation) else { return }
         }
+    }
+
+    /// False once a removal or another refresh came after `started`.
+    static func add(_ reminder: Reminder, to center: PaykitNoticeCenter, at started: Int, in generation: Generation) async -> Bool {
+        guard await generation.schedules(reminder.id, at: started) else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = t("subscriptions__payment_due_title")
+        content.body = t("subscriptions__payment_due_description")
+        content.sound = .default
+        content.userInfo = reminder.userInfo
+        let trigger = Self.trigger(at: reminder.date)
+        do {
+            try await center.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
+            // A removal that ran while it was added takes it back out.
+            if await !isCurrent(started, in: generation) {
+                await remove([reminder.id], from: center, in: generation)
+                return false
+            }
+        } catch {
+            Logger.warn("Subscription reminder not scheduled: \(error)", context: "PaykitSubscriptionReminders")
+        }
+        return true
     }
 }

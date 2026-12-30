@@ -435,6 +435,43 @@ final class ForegroundNotificationTests: XCTestCase {
         XCTAssertEqual(center.pending, [ids[1]])
     }
 
+    /// The same subscription's reminder has the same ID once its pubky is back.
+    @MainActor
+    func testAReminderAddedLateGoesUnlessItsPubkyIsBackAndHasItAgain() async {
+        let reminder = PaykitSubscriptionReminders.Reminder(
+            requestHash: Data(repeating: 7, count: 32), periodStart: Date().addingTimeInterval(3600).paykitMs
+        )
+        for isBack in [false, true] {
+            let center = NoticeCenter()
+            center.showsLater = true
+            let (answers, answer) = AsyncStream<Void>.makeStream()
+            defer { answer.finish() }
+            let isAdding = expectation(description: "iOS is given the first one")
+            center.whileAdding = {
+                isAdding.fulfill()
+                for await _ in answers {}
+            }
+            let left = PaykitSubscriptionReminders.Generation.shared
+            let started = await left.value
+            let first = Task { await PaykitSubscriptionReminders.add(reminder, to: center, at: started, in: left) }
+            await fulfillment(of: [isAdding], timeout: 5)
+
+            await PaykitSubscriptionReminders.removeAll(in: left, removePending: {})
+            PaykitSubscriptionReminders.Generation.identityLeft()
+            center.whileAdding = {}
+            if isBack {
+                let next = PaykitSubscriptionReminders.Generation.shared
+                let isAdded = await PaykitSubscriptionReminders.add(reminder, to: center, at: next.value, in: next)
+                XCTAssertTrue(isAdded)
+            }
+            answer.finish()
+            let isFirstAdded = await first.value
+
+            XCTAssertFalse(isFirstAdded)
+            XCTAssertEqual(center.pending.contains(reminder.id), isBack)
+        }
+    }
+
     /// An opening closes the wallet of a pubky that isn't signed in any more.
     @MainActor
     func testTheMessagesAboutPaymentsAreGoneOnceTheWalletOfAnotherIdentityIsClosed() async throws {
@@ -480,7 +517,7 @@ final class ForegroundNotificationTests: XCTestCase {
         /// Shows them once it answered either question.
         var showsWhileAsked = false
         /// Runs before a notification shows.
-        var whileAdding: @MainActor () -> Void = {}
+        var whileAdding: @MainActor () async -> Void = {}
         /// It answers which ones it has only once this ends.
         var answers: AsyncStream<Void>?
         private(set) var isAsked = false
