@@ -881,6 +881,101 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testADeletionKeepsTheProfileWhileTheListsCantBeTakenBack() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager(
+                profileDeleter: { _ in XCTFail("The profile's files stay") },
+                requireDeletable: { _ in },
+                takeBackLists: { throw PaykitRequestsError.walletUnavailable }
+            )
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                try await manager.deleteProfile { XCTFail("The contacts stay") }
+                XCTFail("Expected the deletion to fail")
+            } catch {}
+
+            XCTAssertEqual(manager.currentSession, session)
+        }
+    }
+
+    @MainActor
+    func testADeletionThatFailsAtTheProfileGivesTheListsAgain() async throws {
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer { PubkyProfileManager.startPaykitWallet = savedStart }
+        var starts = 0
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        // Also when the deletion is cancelled while the lists go out.
+        for isCancelled in [false, true] {
+            starts = 0
+            try await withEmptyIdentityStorage {
+                let steps = OSAllocatedUnfairLock(initialState: [String]())
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in
+                        steps.withLock { $0.append("profile") }
+                        throw PubkyServiceError.sessionNotActive
+                    },
+                    requireDeletable: { _ in },
+                    takeBackLists: {
+                        steps.withLock { $0.append("lists back") }
+                        if isCancelled {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        }
+                    },
+                    giveListsAgain: { steps.withLock { $0.append("lists again") } }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+
+                do {
+                    try await Task { try await manager.deleteProfile() }.value
+                    XCTFail("Expected the deletion to fail")
+                } catch {}
+
+                XCTAssertEqual(steps.withLock { $0 }, isCancelled ? ["lists back", "lists again"] : ["lists back", "profile", "lists again"])
+                XCTAssertEqual(starts, 1, "The wallet may have been closed meanwhile")
+            }
+        }
+    }
+
+    @MainActor
+    func testADeletionStopsWhereItWasTakenOverOrCancelledWhileTheListsWentOut() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        for isCancelled in [false, true] {
+            PaykitWalletPause.shared.set(false)
+            try await withEmptyIdentityStorage {
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in XCTFail("The profile's files stay") },
+                    requireDeletable: { _ in },
+                    takeBackLists: {
+                        if isCancelled {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        } else {
+                            PaykitWalletPause.shared.set(true)
+                        }
+                    },
+                    giveListsAgain: {}
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+
+                do {
+                    try await Task { try await manager.deleteProfile() }.value
+                    XCTFail("Expected the deletion to fail")
+                } catch {
+                    if isCancelled {
+                        XCTAssertTrue(error is CancellationError, "\(error)")
+                    } else {
+                        XCTAssertEqual(error as? PaykitRequestsError, .walletPaused)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testADeletionEndsSubscriptionsOnlyWhereTheUserWasToldAndBeforeTheProfileGoes() async throws {
         try await withEmptyIdentityStorage {
             for endsSubscriptions in [true, false] {
@@ -2123,8 +2218,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
             )
 
-            let expected = Array(repeating: 5.0, count: 8) + [10, 20, 40]
-            XCTAssertEqual(delays, expected.map { .seconds($0 * multiplier) })
+            let expected: [Double] = [1] + Array(repeating: 5.0, count: 7) + [10, 20, 40]
+            XCTAssertEqual(delays, expected.map { Duration.seconds($0) * multiplier })
             XCTAssertEqual(manager.publicKey, "existing-identity")
             XCTAssertFalse(manager.sessionRestorationFailed)
         }
@@ -2147,7 +2242,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
             }
         )
-        XCTAssertEqual(delays, [.seconds(5), .seconds(10)])
+        XCTAssertEqual(delays, [.seconds(1), .seconds(10)])
         XCTAssertEqual(manager.publicKey, "existing-identity")
     }
 
@@ -3855,6 +3950,32 @@ final class PubkyProfileManagerTests: XCTestCase {
             approveAuth: {},
             activateIdentity: { _ in try await activate() }
         )
+    }
+
+    @MainActor
+    func testCreateIdentityForAPubkyThatIsNotSignedInAnyMoreWritesNothing() async throws {
+        for signedIn in [nil, ringKeyB] {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                let manager = KeyDerivationProbeProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                manager.deriveKeysOperation = { (ringKeyB, "key") }
+                manager.publicKey = signedIn
+
+                do {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [], onlyFor: ringKeyA,
+                        loadStoredSecretKey: { nil }, signUp: { _, _ in XCTFail("Nobody signs up") }
+                    )
+                    XCTFail("Expected the creation to be refused")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(manager.publicKey, signedIn)
+                XCTAssertFalse(manager.didDeriveKeys)
+                XCTAssertFalse(manager.isProfileSetupPending)
+                let published = await publications.published
+                XCTAssertTrue(published.isEmpty)
+            }
+        }
     }
 
     /// Nobody else came, so the session goes with the profile that wasn't stored.

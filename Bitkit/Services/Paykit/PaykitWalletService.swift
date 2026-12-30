@@ -168,8 +168,8 @@ final class PaykitWalletService: Sendable {
     static let feedReadPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: feedReadNotification)
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
-    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back, and for what else
-    /// waits for contacts to be sent.
+    /// How long a sign-out or a wipe waits for the contacts' payment lists to be taken back, and for what else waits for contacts to
+    /// be sent. A profile deletion takes them back before its sign-out, see `takeBackListsBeforeProfileDeletion`.
     static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long a wipe waits for the public endpoints to be taken back.
     static let endpointWithdrawalLimit: Duration = .seconds(3)
@@ -179,6 +179,8 @@ final class PaykitWalletService: Sendable {
     static let leaveLimit: Duration = .seconds(5)
     /// How long the deletion of a profile waits for its wallet to open, and then for the read of its feed.
     static let deletionLimit: Duration = .seconds(30)
+    /// How long a profile deletion waits for the withdrawals of the contacts' payment lists to be sent.
+    static let deletionListSendLimit: Duration = .seconds(3)
     /// Whether the start for the last deletion of a profile ended because another installation signs for the pubky.
     private static let foundOtherSigner = OSAllocatedUnfairLock(initialState: false)
     /// What Paykit said as the app was to leave its identity.
@@ -492,6 +494,33 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Of a call that sent nothing, these are about what it asked: made again as it was, it gets the same answer.
+    private static let refusedCodes: Set<String> = [
+        "usage", "client_usage", "invalid_input", "dispatch_not_admitted",
+        "message_too_large", "body_over_cap", "dispatch_too_large", "transport_invalid_request",
+    ]
+
+    /// Whether what made the call fail may pass, so it is worth making again. It doesn't where Paykit or the app refused what
+    /// was asked, where the user would have to act first, which may hold one contact or a full account for good, or where the
+    /// app left its identity or was removed. Anything else may pass, also a wallet that reports its account as gone, which
+    /// alone is no proof of that.
+    static func canPass(_ error: Error) -> Bool {
+        if lacksConnection(error) || PaykitWalletPause.isRefusal(error) || PaykitWalletRequests.waitsBehindKept(error) {
+            return true
+        }
+        if PaykitSdkEnrollmentSteps.hasEnded(error) {
+            return false
+        }
+        switch error {
+        case let WalletError.NotSent(failure):
+            return !refusedCodes.contains(failure.code())
+        case WalletError.NeedsUser, WalletError.Permanent, WalletError.InvalidInput, PaykitContactsError.invalidPublicKey:
+            return false
+        default:
+            return true
+        }
+    }
+
     /// How long a server that limits the rate asks to wait before the next try, an hour at most.
     static func pauseAsked(by error: Error) -> Duration {
         .milliseconds(min(failure(of: error)?.retryAfterMs() ?? 0, 3_600_000))
@@ -586,26 +615,30 @@ final class PaykitWalletService: Sendable {
     /// As in a wipe, at a sign-out, where the public endpoints are taken back meanwhile. What the sending delivers is noted at once, as the
     /// limit can end the rest.
     static func takeBackAtSignOut(
-        from wallet: NativeWallet,
+        from wallet: NativeWallet, lists: PaykitContactLists = .shared, endsDeletion: Bool = false,
         push: @escaping @Sendable (NativeWallet) async -> Void = { await PaykitPushRegistration.shared.leave(wallet: $0) }
     ) async {
         // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
         openSigningWallet.withLock { $0 }?.close()
         await takeBackLists(
-            from: wallet, lists: .shared, sendsRest: true, partSent: { await PaykitWalletRequests.shared.followDeliveries(wallet) }, push: push
+            from: wallet, lists: lists, sendsRest: true, endsDeletion: endsDeletion,
+            partSent: { await PaykitWalletRequests.shared.followDeliveries(wallet) }, push: push
         )
     }
 
     /// Takes back the contacts' payment lists, sends what waits, and ends the request notifications last, all within one limit. `partSent`
     /// runs while that is sent and once more after it. With `sendsRest`, a withdrawal that found no connection doesn't keep back what waits.
     private static func takeBackLists(
-        from wallet: NativeWallet, lists: PaykitContactLists, sendsRest: Bool, partSent: @escaping @Sendable () async -> Void = {},
+        from wallet: NativeWallet, lists: PaykitContactLists, sendsRest: Bool, endsDeletion: Bool = false,
+        partSent: @escaping @Sendable () async -> Void = {},
         push: @escaping @Sendable (NativeWallet) async -> Void
     ) async {
         let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
         // With many contacts, the last second is for sending what was taken back until then.
         _ = await withDeadline(end) {
-            let answers = await lists.withdrawAll(wallet, startsUntil: end - .seconds(1), sendsRest: sendsRest, partSent: partSent)
+            let answers = await lists.withdrawAll(
+                wallet, startsUntil: end - .seconds(1), sendsRest: sendsRest, endsDeletion: endsDeletion, partSent: partSent
+            )
             await partSent()
             guard answers, !Task.isCancelled else { return }
             await push(wallet)
@@ -887,6 +920,54 @@ final class PaykitWalletService: Sendable {
         } ?? false
     }
 
+    /// The store of a deleted profile's wallet goes at the sign-out, with whatever still waits in it, so the contacts' payment
+    /// lists are taken back and sent before anything is deleted. Throws when something that can pass kept that from ending, and
+    /// while the wallet this phone has or may get is closed. With an account the server lost nothing can be sent, and the deletion goes on.
+    static func takeBackListsBeforeProfileDeletion(
+        lists: PaykitContactLists = .shared,
+        within timeout: Duration = deletionLimit,
+        sendingFor sendLimit: Duration = deletionListSendLimit,
+        wallet: () async -> PaykitListsWallet? = { await shared.nativeWallet },
+        hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
+        isAccountLost: () -> Bool = { PaykitAccountLoss.shared.state != .none }
+    ) async throws {
+        await lists.forgetSendTime()
+        guard !isAccountLost() else {
+            // Nothing of an earlier deletion that was cancelled is left to this one's sign-out.
+            await lists.forgetDeletion()
+            return
+        }
+        let closings = await lists.closings
+        guard let wallet = await wallet() else {
+            guard try await !hasWallet() else { throw PaykitRequestsError.walletUnavailable }
+            return
+        }
+        guard await lists.takeBackForDeletion(wallet, within: timeout, sendingFor: sendLimit, unlessClosedSince: closings) else {
+            throw PaykitWalletPause.shared.stands ? PaykitRequestsError.walletPaused : PaykitRequestsError.walletUnavailable
+        }
+        // A read under way can have found another phone before the app heard of it.
+        let pause: WalletPause?
+        do {
+            pause = try await wallet.paused()
+        } catch {
+            guard !canPass(error) else { throw PaykitRequestsError.walletUnavailable }
+            pause = nil
+        }
+        guard pause == nil else {
+            PaykitWalletPause.shared.set(true)
+            throw PaykitRequestsError.walletPaused
+        }
+    }
+
+    /// After a deletion that failed past `takeBackListsBeforeProfileDeletion`.
+    static func giveListsAgainAfterFailedDeletion(
+        lists: PaykitContactLists = .shared, wallet: () async -> PaykitListsWallet? = { await shared.nativeWallet }
+    ) async {
+        await lists.forgetSendTime()
+        guard let wallet = await wallet() else { return }
+        await lists.giveListsAgain(wallet)
+    }
+
     /// Refuses the deletion of the profile while a subscription runs. With `endsSubscriptions`, as the user was told, those end first,
     /// and it returns only once each did and the contacts know. Where the user wasn't told of any it ends none, and throws
     /// `subscriptionsToEnd`. None ends either where one can't, as for a pubky of Pubky Ring, which stays.
@@ -898,9 +979,19 @@ final class PaykitWalletService: Sendable {
         flush: @escaping @Sendable () async -> Void = {
             guard let wallet = await shared.nativeWallet else { return }
             await sendWaiting(wallet)
-        }
+        },
+        lists: PaykitContactLists = .shared
     ) async throws {
-        guard let found = try await found() else { return }
+        // The wallet answers one call at a time, and the check gives up on one that stays silent.
+        await lists.makeRoom(within: timeout)
+        let check: Result<PaykitBeforeProfileDeletion?, Error>
+        do {
+            check = try await .success(found())
+        } catch {
+            check = .failure(error)
+        }
+        await lists.endMakingRoom()
+        guard let found = try check.get() else { return }
         let toEnd = try found.toEnd()
         guard toEnd.isEmpty || endsSubscriptions else { throw PaykitContactsError.subscriptionsToEnd }
         guard !toEnd.isEmpty || found.isCancelOnItsWay else { return }
@@ -1180,6 +1271,7 @@ final class PaykitWalletService: Sendable {
             }
         },
         identityLeaves: { await takeBackAtSignOut(from: $0) },
+        deletedProfileLeaves: { await takeBackAtSignOut(from: $0, endsDeletion: true) },
         leaveAsked: { PaykitNoticeDelivery.identityLeaves() },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
@@ -1375,6 +1467,8 @@ final class PaykitWalletService: Sendable {
     /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
     static func storeRemoved() {
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitSentRequestFile.removeKept()
+        PaykitInvoiceHashes.removeAll()
         PaykitAppOutcomeEffects.live.toldPayments.forget()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()

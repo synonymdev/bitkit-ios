@@ -11404,13 +11404,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAProfileStaysWhileItsFeedIsntReadToTheEnd() async throws {
         await wallet.set(activity: [[]])
-        for end in [PaykitFeedReadEnd.more, .deferred, .stopped, .incomplete] {
+        for end in [PaykitFeedReadEnd.deferred, .stopped, .incomplete] {
             await wallet.set(readEnds: [end])
             let refusal = try await refusedDeletion(host(), "\(end)")
             XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable, "\(end)")
         }
         let reads = await wallet.calls.count
-        XCTAssertEqual(reads, 23, "A feed that keeps growing is read twenty times")
+        XCTAssertEqual(reads, 3, "Each is read once")
 
         await wallet.set(readEnds: [.complete])
         let new = host(awaitsFirstRead: { true }, feedWasRead: { _ in throw PaykitRequestsError.walletUnavailable })
@@ -11419,6 +11419,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(catchUpError: URLError(.notConnectedToInternet))
         let offline = try await refusedDeletion(host())
         XCTAssertTrue(offline is URLError, "\(String(describing: offline))")
+    }
+
+    /// While other calls wait, Paykit ends each read after one message, so the end can take more reads than a payment waits for.
+    func testTheCheckBeforeADeletionReadsALongFeedToItsEnd() async throws {
+        await wallet.set(activity: [[]])
+        await wallet.set(readEnds: Array(repeating: .more, count: 30) + [.complete])
+
+        let found = try await host().readBeforeProfileDeletion(canEnd: true)
+
+        XCTAssertEqual(found.running.subscriptions, [])
+        let long = await wallet.calls.count
+        XCTAssertEqual(long, 31)
+
+        // One that never ends is read no further than the deletion waits.
+        await wallet.set(readEnds: [.more])
+        await wallet.set(duringCatchUp: { try? await Task.sleep(for: .milliseconds(2)) })
+        let host = host()
+        do {
+            _ = try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
+                isOpen: { true }, isOfRing: { false }, within: .seconds(2),
+                readNow: { try await host.readBeforeProfileDeletion(canEnd: $0) }, wakeFeed: {}
+            )
+            XCTFail("The profile stays")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let stopped = await wallet.calls.count
+        try await Task.sleep(for: .milliseconds(100))
+        let later = await wallet.calls.count
+        XCTAssertEqual(later, stopped, "Nobody waits for more")
+        XCTAssertGreaterThan(stopped, long + 20)
     }
 
     /// That read is as good as the feed's first, which may still wait for the screens.
@@ -12448,6 +12480,91 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.releaseRecurring()
     }
 
+    func testTheSentRequestsFileIsDecodedAgainOnlyOnceItChanged() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decodes = OSAllocatedUnfairLock(initialState: 0)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            decodes.withLock { $0 += 1 }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 1)
+
+        try file.save([order, sentOrder()])
+        XCTAssertEqual(try file.load().count, 2, "Saved")
+        try JSONEncoder().encode([order]).write(to: url, options: .atomic)
+        XCTAssertEqual(try file.load(), [order], "Replaced")
+        try FileManager.default.removeItem(at: url)
+        XCTAssertEqual(try file.load(), [], "Deleted")
+        XCTAssertEqual(decodes.withLock { $0 }, 3)
+
+        try file.save([order])
+        XCTAssertEqual(try file.load(), [order])
+        PaykitSentRequestFile.removeKept()
+        XCTAssertEqual(try file.load(), [order])
+        XCTAssertEqual(decodes.withLock { $0 }, 5, "Nothing is kept once a store was removed")
+    }
+
+    /// Only its file number tells such a replacement apart.
+    func testAReplacementOfTheSameSizeAndTimeIsReadAgain() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = PaykitSentRequestFile(url: url)
+        var order = sentOrder()
+        // A whole second, which the file system keeps exactly.
+        let changedAt: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_000_000)]
+        try file.save([order])
+        try FileManager.default.setAttributes(changedAt, ofItemAtPath: url.path)
+        XCTAssertEqual(try file.load(), [order])
+        let before = try FileManager.default.attributesOfItem(atPath: url.path)
+
+        order.requestHash = Data(repeating: 6, count: 32)
+        try file.save([order])
+        try FileManager.default.setAttributes(changedAt, ofItemAtPath: url.path)
+
+        let after = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(after[.size] as? Int, before[.size] as? Int)
+        XCTAssertEqual(after[.modificationDate] as? Date, before[.modificationDate] as? Date)
+        XCTAssertEqual(try file.load(), [order])
+    }
+
+    func testEachInvoiceKeepsItsOwnPaymentHashAlsoAmongTextsThatAreNone() throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let orders = [Self.invoice, "lnbcrt1none", Self.invoice, nil, "lnbcrt1none"].map { invoice in
+            PaykitSentRequest(id: UUID(), payer: "a", sats: 20, note: "", createdAt: paidAt, expiresAt: nil, invoice: invoice, address: nil)
+        }
+
+        for _ in 0 ..< 2 {
+            XCTAssertEqual(orders.map(\.paymentHash), [hash, nil, hash, nil, nil])
+        }
+    }
+
+    func testAFailedReadOfTheSentRequestsIsNotKept() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let isFailing = OSAllocatedUnfairLock(initialState: true)
+        var file = PaykitSentRequestFile(url: url)
+        file.decode = { data in
+            if isFailing.withLock({ $0 }) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: data)
+        }
+        let order = sentOrder()
+        try file.save([order])
+
+        XCTAssertThrowsError(try file.load())
+        isFailing.withLock { $0 = false }
+
+        XCTAssertEqual(try file.load(), [order])
+    }
+
     func testASavedOrderKeepsTheMessageOfItsCancelAndOneFromBeforeLoads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sent-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -12496,9 +12613,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// The draft can have been filled in long before, and a month is the one that follows the proposal.
     func testAProposalsOfferCountsFromWhenItIsProposed() async throws {
         await wallet.set(sendResult: .success(queued))
-        let calendar = Calendar.current
-        let proposed = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 3, day: 1, hour: 12)))
-        let monthLater = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 4, day: 1, hour: 12)))
+        // The first of March 2030, a month of 31 days.
+        let proposed = Date(timeIntervalSince1970: 1_898_596_800)
+        let monthLater = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: proposed))
 
         let order = try await host(now: { proposed }).sendSubscription(proposal(expiration: .month), to: key(2).publicKey)
 
@@ -14934,7 +15051,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [byHand, request])
         let paid = PaymentResult(decision: .outcome(outcome: .paid(attemptId: "a1", proofMessageId: nil)), publicFailures: [])
         await wallet.set(payResult: paid)
-        for isFirstByHand in [true, false] {
+        // By hand first, and how long before.
+        for byHandBefore: TimeInterval? in [5, 1, nil] {
             let before = await wallet.calls.count
             // Nothing else has Paykit asked again.
             let resumes = PaykitPaymentResumes(sleep: { _ in throw CancellationError() })
@@ -14948,25 +15066,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             defer { asking.cancel() }
             await eventually("Paykit can't tell before the read") { resumes.uncertain == ["a0"] && !resumes.isOwed }
-            await wallet.set(duringCatchUp: { _ = resumes.feedAnswered() })
+            await wallet.set(duringCatchUp: { resumes.feedAnsweredApart() })
             let now = OSAllocatedUnfairLock(initialState: Date())
             let host = host(
                 resumes: resumes, destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans),
                 now: { now.withLock { $0 } }
             )
 
-            if isFirstByHand {
+            if let byHandBefore {
                 _ = try await host.pay(requestId, plan: lightningPlan)
                 try await Task.sleep(for: .milliseconds(100))
                 XCTAssertEqual(asks.withLock { $0 }, 1)
                 XCTAssertTrue(resumes.isOwed)
-                now.withLock { $0 += 5 }
+                now.withLock { $0 += byHandBefore }
             }
             let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
             XCTAssertEqual(result, .outcome(.paid(attemptId: "a1", proofMessageId: nil)))
-            XCTAssertEqual(asks.withLock { $0 }, 2, "by hand first: \(isFirstByHand)")
+            let name = "by hand before: \(String(describing: byHandBefore))"
+            XCTAssertEqual(asks.withLock { $0 }, 2, name)
             let calls = await wallet.calls.dropFirst(before)
-            XCTAssertEqual(Array(calls), isFirstByHand ? ["receive", "pay", "receive", "pay"] : ["receive", "pay"])
+            let own = byHandBefore == 1 ? ["pay"] : ["receive", "pay"]
+            XCTAssertEqual(Array(calls), (byHandBefore == nil ? [] : ["receive", "pay"]) + own, name)
         }
     }
 

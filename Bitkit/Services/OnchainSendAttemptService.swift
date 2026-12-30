@@ -999,11 +999,11 @@ actor OnchainSendAttemptService {
         _ prepared: PreparedOnchainSendDispatch, isSparkFunding: Bool, beforeSubmission: @escaping () throws -> Void
     ) async throws -> OnchainSendResult {
         if isSparkFunding {
-            WalletViewModel.forgetSatsWithoutSpark()
+            WalletViewModel.sparkMoveBegins()
         }
         defer {
             if isSparkFunding {
-                WalletViewModel.forgetSatsWithoutSpark()
+                WalletViewModel.sparkMoveEnds()
             }
         }
         return try await prepared.broadcast(beforeSubmission)

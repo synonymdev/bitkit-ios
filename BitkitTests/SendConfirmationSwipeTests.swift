@@ -23,6 +23,14 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertFalse(SwipeButton.completes(way: 71, width: 100, wasBusy: true, isBusy: false, began: nil, now: nil))
     }
 
+    /// The button shows off while such a finger stays on it, as it can't complete the swipe.
+    @MainActor
+    func testAFingerThatCannotCompleteNoLongerCounts() {
+        XCTAssertTrue(SwipeButton.counts(wasBusy: false, began: AnyHashable(1), now: AnyHashable(1)))
+        XCTAssertFalse(SwipeButton.counts(wasBusy: true, began: AnyHashable(1), now: AnyHashable(1)), "Came down while off")
+        XCTAssertFalse(SwipeButton.counts(wasBusy: false, began: AnyHashable(1), now: AnyHashable(2)), "Another amount or fee under it")
+    }
+
     /// A contact's details read again can keep the callback, and the comment can be edited with another finger.
     @MainActor
     func testAnLnurlSwipeApprovesTheShownAddressAndComment() {

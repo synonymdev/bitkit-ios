@@ -57,6 +57,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let isNodeRunning: @Sendable () -> Bool
     private let lock = NSLock()
     private var waking: AsyncStream<Void>.Continuation?
     private var reason: Reason?
@@ -68,6 +69,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Those still open when it asked last, among them one that was paid but whose end it couldn't write.
     private var lastOpen: Set<String> = []
     private var readsAnswered = 0
+    /// The last of them that wasn't the feed's own, by its number.
+    private var readApart = 0
     /// The last whole read of which all it brought is handled, by its number.
     private var readHandled = 0
     /// How many whole reads there were when Paykit couldn't tell of each payment, until it is asked after the next one.
@@ -94,8 +97,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isWithoutNode = false
     private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.sleep = sleep
+    init(
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
+    ) {
+        (self.sleep, self.isNodeRunning) = (sleep, isNodeRunning)
     }
 
     /// Those Paykit couldn't tell of when it asked last.
@@ -130,7 +136,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// Called with the lock held.
     private var isOwedNow: Bool {
-        guard waking != nil, !isWithoutNode else { return false }
+        // The node runs a moment before its start is told.
+        guard waking != nil, !isWithoutNode || isNodeRunning() else { return false }
         return isAskingOwed || isRetryOwed || reason?.waitsForPayments == true || uncertainSince.values.contains { readsAnswered > $0 }
     }
 
@@ -216,6 +223,20 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             readsAnswered += 1
             return readsAnswered
         }
+    }
+
+    /// As `feedAnswered`, for a read that isn't the feed's own. It doesn't have Paykit asked by itself, as that would hold up a payment
+    /// by hand.
+    func feedAnsweredApart() {
+        lock.withLock {
+            readsAnswered += 1
+            readApart = readsAnswered
+        }
+    }
+
+    /// Has Paykit asked at once about what the last read that wasn't the feed's own can decide, as before a payment nobody waits for.
+    func askAfterReadApart() {
+        news { $0.readHandled = max($0.readHandled, $0.readApart) }
     }
 
     /// What the whole read with this number brought is handled, or won't be before the next read.
@@ -320,6 +341,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> PaykitResumedPayments) async -> Set<String>? {
+        let startsBefore = LightningService.shared.nodeStarts
         let (callsBefore, readsBefore) = lock.withLock {
             // A read can have ended while the payments were looked at.
             isAskingOwed = isAskingOwed || uncertainSince.values.contains { readHandled > $0 }
@@ -329,18 +351,20 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         do {
             let resumed = try await resume()
             let open = resumed.open
-            let hadNode = isNodeRunning()
-            lock.withLock {
+            // The node can also have stopped and be back by now.
+            let hadNode = isNodeRunning() && LightningService.shared.nodeStarts == startsBefore
+            return lock.withLock {
                 noteUncertain(resumed, after: reason)
-                isRetryOwed = false
                 if hadNode {
+                    isRetryOwed = false
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
-                } else {
-                    // It stopped meanwhile, so this may have learned nothing.
-                    self.reason = self.reason ?? reason
+                    return open
                 }
+                // It stopped meanwhile, so this may have learned nothing.
+                isRetryOwed = isRetryOwed || isAskingOwed
+                self.reason = self.reason ?? reason
+                return nil
             }
-            return open
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
             // What a read had it ask is made up for after the next one, whatever else did too.

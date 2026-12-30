@@ -6,6 +6,8 @@ struct CreateProfileView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
+    /// The pubky that was signed in when the page opened, if any. The page creates a profile for no other one.
+    @State private var openedFor: String?
     @State private var derivedPublicKey: String = ""
     @State private var username: String = ""
     @State private var isLoading = false
@@ -168,7 +170,14 @@ struct CreateProfileView: View {
         defer { isLoading = false }
 
         do {
-            let publicKey = try await pubkyProfile.activePublicKey()
+            if openedFor == nil {
+                openedFor = pubkyProfile.publicKey
+            }
+            let publicKey = if let openedFor {
+                openedFor
+            } else {
+                try await pubkyProfile.activePublicKey()
+            }
             derivedPublicKey = publicKey
 
             // Restore existing profile if one is found on the network
@@ -192,7 +201,7 @@ struct CreateProfileView: View {
     /// With a session or a stored key the pubky has signed up before, so a failed lookup is not treated as
     /// "no profile": saving then could replace an existing profile with an empty one.
     private func remoteProfile(publicKey: String) async -> PubkyProfile? {
-        guard pubkyProfile.publicKey != nil || PubkyProfileManager.hasLocalSecretKey(for: publicKey) else {
+        guard openedFor != nil || PubkyProfileManager.hasLocalSecretKey(for: publicKey) else {
             return await pubkyProfile.fetchRemoteProfile(publicKey: publicKey)
         }
 
@@ -237,7 +246,8 @@ struct CreateProfileView: View {
                 existingImageUrl: existingProfile?.imageUrl,
                 baseRevision: existingProfile?.revision,
                 baseTagsUnread: existingProfile?.tagsUnread ?? false,
-                avatarImage: avatarImage
+                avatarImage: avatarImage,
+                onlyFor: openedFor
             )
             if PaykitFeatureFlags.isUIEnabled {
                 navigation.path = [.payContacts]

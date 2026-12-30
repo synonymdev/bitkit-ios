@@ -336,18 +336,29 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func allowances() async throws -> [PaykitAllowance] {
-        try await shownAllowances().listed()
+        try await read(openWallet()).allowances.listed()
     }
 
-    /// The same for the screen, also while the wallet hasn't listed all.
-    func shownAllowances() async throws -> PaykitShownList<PaykitAllowance> {
-        try await read(openWallet()).allowances
+    /// The list for the screen, also while the wallet hasn't listed all, and why its automatic payments are paused. Both come
+    /// from one read of Paykit, so the pause is of the rows beside it. A look that decides about a payment reads for itself.
+    func shownAllowancesAndPause() async throws
+        -> (list: PaykitShownList<PaykitAllowance>, paused: Result<PaykitPausedPayments?, Error>)
+    {
+        let wallet = try await openWallet()
+        let (list, _, _, views) = try await read(wallet)
+        do {
+            return try await (list, .success(pausedPayments(of: views, wallet)))
+        } catch {
+            return (list, .failure(error))
+        }
     }
 
     /// `hasAllThatOpen` and `isWhole` as in `AllowanceList`.
     private func read(
         _ wallet: PaykitAllowancesWallet
-    ) async throws -> (allowances: PaykitShownList<PaykitAllowance>, hasAllThatOpen: Bool, isWhole: Bool) {
+    ) async throws -> (
+        allowances: PaykitShownList<PaykitAllowance>, hasAllThatOpen: Bool, isWhole: Bool, views: PaykitShownList<AllowanceView>
+    ) {
         // Another one can have been signed in while this waited for the wallet.
         let identity = identity()
         let (views, hasAllThatOpen, isWhole) = try await listedAllowances(wallet)
@@ -371,7 +382,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if views.refusal == nil {
             lock.withLock { lastShown = (identity, allowances) }
         }
-        return (PaykitShownList(entries: allowances, refusal: views.refusal), hasAllThatOpen, isWhole)
+        return (PaykitShownList(entries: allowances, refusal: views.refusal), hasAllThatOpen, isWhole, views)
     }
 
     /// The Allowances as Paykit lists them, with those listed before in place of the ones left out.
@@ -525,7 +536,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         // Asked before the list is read, which can lack what a read that ends later brings.
         let wasReadWhole = wasReadWhole(wallet, sentAt)
-        let (allowances, hasAllThatOpen, isWhole) = try await read(wallet)
+        let (allowances, hasAllThatOpen, isWhole, _) = try await read(wallet)
         // Also in what came before a read that failed or stopped.
         let unseen = allowances.refusal != nil ? [] : allowances.entries.filter {
             $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !attempt.seen.contains($0.record)
@@ -706,14 +717,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
     /// the user resumes all of them at once. One whose resume can't be read, as without a connection, is paused all the same.
-    /// Nil also while the whole wallet stands still, which has its own notice.
-    func pausedPayments() async throws -> PaykitPausedPayments? {
-        let wallet = try await openWallet()
+    /// Nil also while the whole wallet stands still, which has its own notice. Only a list read to the end says it.
+    private func pausedPayments(
+        of list: PaykitShownList<AllowanceView>, _ wallet: PaykitAllowancesWallet
+    ) async throws -> PaykitPausedPayments? {
         guard !PaykitWalletPause.shared.stands else { return nil }
         guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
         var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
-        let views = try await listedAllowances(wallet).views.listed()
+        let views = try list.listed()
         // There is nothing to resume of one the user ended.
         let ending = automaticPayments.endingAllowances
         for allowance in views where Self.isPaused(allowance) && !ending.contains(allowance.record.hex) {
