@@ -325,7 +325,8 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds the sent requests of `other` to `requests`, field by field, but for what a receipt says of its delivery: that
-    /// stays with its own receipt, and one of the two knowing it as sent is enough.
+    /// stays with its own receipt, and one of the two knowing it as sent is enough. A USDT transfer that the receipt's
+    /// payments name wins over another one.
     private static func adding(sentRequests other: JSONValue, to requests: JSONValue) -> JSONValue {
         var (own, theirs) = (requests, other)
         for (identity, requests) in own.object ?? [:] {
@@ -334,12 +335,22 @@ struct PaykitWalletBackup: Codable, Equatable {
                       let there = theirs.object?[identity]?.object?[id]?.object?["receipt"]?.object
                 else { continue }
                 if there["msgId"] == here["msgId"], there["deliveryUnknown"] == nil {
-                    own = own.removing([identity, id, "receipt", "deliveryUnknown"])
+                    own = own.setting([identity, id, "receipt", "deliveryUnknown"], to: nil)
                 }
-                theirs = theirs.removing([identity, id, "receipt", "deliveryUnknown"])
+                theirs = theirs.setting([identity, id, "receipt", "deliveryUnknown"], to: nil)
             }
         }
-        return ending(own, as: theirs).addingMissing(from: theirs)
+        var added = ending(own, as: theirs).addingMissing(from: theirs)
+        for (identity, all) in added.object ?? [:] {
+            for (id, request) in all.object ?? [:] {
+                let payments = request.object?["receipt"]?.object?["payments"]?.array ?? []
+                let transfers = [requests, other].compactMap { $0.object?[identity]?.object?[id]?.object?["usdtReceived"] }
+                if let named = transfers.first(where: { $0.object?["transfer"].map(payments.contains) == true }) {
+                    added = added.setting([identity, id, "usdtReceived"], to: named)
+                }
+            }
+        }
+        return added
     }
 
     /// The sent `requests`, each paid or ended as `other` has it where only that knows so.
@@ -410,10 +421,10 @@ struct PaykitWalletBackup: Codable, Equatable {
 }
 
 private extension JSONValue {
-    /// Without the field at the end of `path`, the fields that lead to it.
-    func removing(_ path: [String]) -> JSONValue {
+    /// With `value` in the field at the end of `path`, without that field for nil. The fields that lead to it stay as they are.
+    func setting(_ path: [String], to value: JSONValue?) -> JSONValue {
         guard var fields = object, let name = path.first else { return self }
-        fields[name] = path.count == 1 ? nil : fields[name]?.removing(Array(path.dropFirst()))
+        fields[name] = path.count == 1 ? value : fields[name]?.setting(Array(path.dropFirst()), to: value)
         return .object(fields)
     }
 }
