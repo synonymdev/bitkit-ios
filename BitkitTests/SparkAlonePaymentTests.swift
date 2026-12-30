@@ -226,28 +226,48 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(spark.sends, 1)
     }
 
-    func testAnOrdinarySendCancelledWhileItWaitsForSparksFirstSyncSendsNothing() async throws {
-        spark.listsPayments = false
-        var send: Task<PaymentHash, Error>?
-        atRound = { [unowned self] in
-            if $0 == 2 {
-                send?.cancel()
+    /// Also not by the way that asks the node, which an unreadable record leads to.
+    func testAnOrdinarySendCancelledBeforeItGoesOutWithoutTheNodeSendsNothing() async throws {
+        enum Moment: CaseIterable {
+            case duringTheWait, asTheRecordIsRead, asTheRecordIsReadAfterTheWait, byTheReadItself
+        }
+        for moment in Moment.allCases {
+            startOver()
+            spark.listsPayments = moment == .asTheRecordIsRead || moment == .byTheReadItself
+            var send: Task<PaymentHash, Error>?
+            atRound = { [unowned self] in
+                guard $0 == 2 else { return }
+                if moment == .duringTheWait {
+                    send?.cancel()
+                }
                 spark.listsPayments = true
             }
-        }
-        let started = Task { try await service.send(bolt11: Self.invoice) }
-        send = started
+            var reads = 0
+            recorded = {
+                reads += 1
+                if moment == .byTheReadItself {
+                    throw CancellationError()
+                }
+                if moment == .asTheRecordIsRead || moment == .asTheRecordIsReadAfterTheWait && reads == 2 {
+                    send?.cancel()
+                }
+                return nil
+            }
+            let started = Task { try await service.send(bolt11: Self.invoice) }
+            send = started
 
-        do {
-            _ = try await started.value
-            XCTFail("Expected nothing to be sent")
-        } catch {
-            XCTAssertTrue(error is CancellationError, "\(error)")
-        }
+            do {
+                _ = try await started.value
+                XCTFail("Expected nothing to be sent, cancelled \(moment)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(moment): \(error)")
+            }
 
-        XCTAssertEqual(spark.sends, 0)
-        XCTAssertEqual(nodeAsked, 0)
-        XCTAssertEqual(service.railAttemptsStore.stringArray(forKey: "channelFreeRailAttemptedPaymentHashes") ?? [], [])
+            XCTAssertEqual(reads, moment == .asTheRecordIsReadAfterTheWait ? 2 : 1, "\(moment)")
+            XCTAssertEqual(spark.sends, 0, "\(moment)")
+            XCTAssertEqual(nodeAsked, 0, "\(moment)")
+            XCTAssertEqual(service.railAttemptsStore.stringArray(forKey: "channelFreeRailAttemptedPaymentHashes") ?? [], [], "\(moment)")
+        }
     }
 
     /// What became known during the wait counts: the node's list, which has the invoice paid, then decides.
@@ -274,6 +294,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
             let paid = try await service.send(bolt11: Self.invoice)
 
+            XCTAssertTrue(spark.listsPayments, "It waited until \(name) was known")
             try XCTAssertEqual(paid, invoiceHash, name)
             XCTAssertEqual(nodeAsked, index + 1, name)
             XCTAssertEqual(spark.sends, 0, name)
@@ -291,7 +312,7 @@ final class SparkAlonePaymentTests: XCTestCase {
             ("never listed", { self.markNeverListed() }),
             ("a kept node send", { try self.service.recordLdkAttempt(paymentHash: self.invoiceHash) }),
             ("a recorded send", { self.recorded = { sent } }),
-            ("the record not read", { self.recorded = { throw CancellationError() } }),
+            ("the record not read", { self.recorded = { throw ChannelFreeRailUnavailable() } }),
         ]
         for (index, (name, arrange)) in (cases + cases).enumerated() {
             startOver()

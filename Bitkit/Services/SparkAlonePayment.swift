@@ -63,22 +63,29 @@ extension LightningService {
     ) async throws -> Bool {
         guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else { return false }
         let hash = String(invoice.paymentHash())
-        func mayHaveBeenSent() async -> Bool {
+        func mayHaveBeenSent() async throws -> Bool {
+            var isSent = false
             do {
-                guard case let .lightning(earlier) = try await activity(hash) else { return false }
-                return earlier.txType == .sent
+                if case let .lightning(earlier) = try await activity(hash) {
+                    isSent = earlier.txType == .sent
+                }
+            } catch let error as CancellationError {
+                throw error
             } catch {
                 Logger.warn("An earlier send of the invoice not read: \(error)", context: "LightningService")
-                return true
+                isSent = true
             }
+            // The read itself doesn't end with a cancelled send.
+            try Task.checkCancellation()
+            return isSent
         }
-        guard await !mayHaveBeenSent() else { return false }
+        guard try await !mayHaveBeenSent() else { return false }
         if sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats) {
             let deadline = ContinuousClock.now + timeout
             repeat {
                 try await Task.sleep(for: .milliseconds(50))
             } while ContinuousClock.now < deadline && sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats)
-            guard await !mayHaveBeenSent() else { return false }
+            guard try await !mayHaveBeenSent() else { return false }
         }
         // Asked after the read, so it counts what is known now.
         return sparkAlonePays(bolt11: bolt11, amountSats: amountSats)
