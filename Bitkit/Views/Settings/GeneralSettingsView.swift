@@ -144,10 +144,7 @@ struct GeneralSettingsView: View {
         isUpdatingUsdt = true
         defer { isUpdatingUsdt = false }
         do {
-            if !enabled {
-                try await usdt.checkCanDisable()
-            }
-            settings.setUsdtPreference(enabled ? .enabled : .disabled)
+            try await settings.switchUsdt(on: enabled, wallet: usdt)
         } catch is CancellationError {
         } catch {
             if case UsdtWalletError.cannotDisable = error {

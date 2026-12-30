@@ -7,6 +7,7 @@ import Observation
 enum UsdtWalletError: Error {
     case selfSend
     case cannotDisable
+    case balanceOutdated
 }
 
 @Observable @MainActor
@@ -67,6 +68,7 @@ final class UsdtWalletManager {
     private let rpcUrl: String?
     private let bundlerUrl: String?
     private let loadCredentials: @MainActor () async throws -> (String, String?)
+    private let depositClient: @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient
     private var wiping = false
     private var recoveryPaused = false
     private var activeOperations = 0
@@ -76,8 +78,10 @@ final class UsdtWalletManager {
     private var historyRefreshRequested = false
     /// The confirmed payments the balance was read for, so it is read once for each.
     private var balanceReadFor: Set<String> = []
-    /// Counts the balance reads begun, so one that ends after a later one began shows nothing.
+    /// Counts the balance reads asked for, so one that ends after a later one was asked for shows nothing.
     private var balanceReads = 0
+    /// Which of them `balance` was last set by.
+    private var balanceRead = 0
     private var nextRefresh = Date.distantPast
     /// When a payment was last sent here, by this phone's clock. A block can be dated by another one.
     private var lastSentAt = Date.distantPast
@@ -114,9 +118,10 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         guard !isSendPresented else { throw UsdtWalletError.cannotDisable }
         let wallet = try await wallet()
-        balance = try await wallet.balance()
         transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
-        guard !UsdtPreference.protectsFunds(balance: balance, transfers: transfers) else { throw UsdtWalletError.cannotDisable }
+        // Read after them, so it counts the payments they show as confirmed.
+        try await updateBalance(from: wallet)
+        try requireEmpty(!UsdtPreference.protectsFunds(balance: balance, transfers: transfers))
         if depositsConfigured {
             var offset: UInt32 = 0
             repeat {
@@ -130,8 +135,16 @@ final class UsdtWalletManager {
                 guard let next = page.nextOffset, next > offset else { break }
                 offset = next
             } while true
+            // One can have ended since the read above and brought its money.
+            try await updateBalance(from: wallet)
         }
-        guard !hasProtectedFunds else { throw UsdtWalletError.cannotDisable }
+        try requireEmpty(!hasProtectedFunds)
+    }
+
+    private func requireEmpty(_ isEmpty: Bool) throws {
+        guard isEmpty else { throw UsdtWalletError.cannotDisable }
+        // Money can have just come in, which only the read asked for it shows.
+        guard balanceRead == balanceReads else { throw UsdtWalletError.balanceOutdated }
     }
 
     func recordDepositStatus(id: String, status: String) {
@@ -159,6 +172,9 @@ final class UsdtWalletManager {
                 guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: 0)) else { throw UsdtError.InvalidCredentials }
                 return try (mnemonic, Keychain.loadString(key: .bip39Passphrase(index: 0)))
             }
+        },
+        depositClient: @escaping @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient = {
+            try UsdtDepositClient(address: $0, serviceUrl: $1)
         }
     ) {
         self.now = now
@@ -169,6 +185,7 @@ final class UsdtWalletManager {
         self.rpcUrl = rpcUrl
         self.bundlerUrl = bundlerUrl
         self.loadCredentials = loadCredentials
+        self.depositClient = depositClient
     }
 
     func loadCachedBalance() async {
@@ -229,11 +246,8 @@ final class UsdtWalletManager {
             var settlementError: Error?
             do {
                 try await updateBalance(from: wallet)
-                transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
-                // The balance above can be from before these were confirmed.
-                for transfer in transfers where transfer.status == .confirmed && sending.contains(transfer.id) {
-                    readBalanceAfterPayment(transfer.id)
-                }
+                // The balance above can be from before some were confirmed, also of those sent since.
+                try await refreshTransfers(of: wallet, confirmed: Self.confirmedSends(saved).subtracting(sending))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -250,7 +264,9 @@ final class UsdtWalletManager {
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
                 historyComplete = historyComplete || complete
                 transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
-                announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil)
+                for receipt in announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil) {
+                    readBalanceAfterPayment(receipt.id)
+                }
             }
             if let settlementError {
                 throw settlementError
@@ -277,7 +293,20 @@ final class UsdtWalletManager {
         Set(transfers.filter { !$0.isIncoming && $0.status == .pending }.map(\.id))
     }
 
-    private func announceReceipts(after previous: [UsdtTransfer]?) {
+    private static func confirmedSends(_ transfers: [UsdtTransfer]) -> Set<String> {
+        Set(transfers.filter { !$0.isIncoming && $0.status == .confirmed }.map(\.id))
+    }
+
+    /// Asks how the pending payments ended, and has the balance read for each that is confirmed now and isn't one of `confirmed`.
+    private func refreshTransfers(of wallet: UsdtWallet, confirmed: Set<String>) async throws {
+        transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+        for id in Self.confirmedSends(transfers).subtracting(confirmed) {
+            readBalanceAfterPayment(id)
+        }
+    }
+
+    @discardableResult
+    private func announceReceipts(after previous: [UsdtTransfer]?) -> [UsdtTransfer] {
         let received = Self.newIncomingTransfers(
             previous: previous, current: transfers, since: receiptsSince ?? 0, announced: announcedReceiptIds
         )
@@ -285,6 +314,7 @@ final class UsdtWalletManager {
         for transfer in received {
             receivedTxPublisher.send(transfer)
         }
+        return received
     }
 
     /// Without `previous` (history not yet complete), only receipts with a block time at or after `since` are new.
@@ -487,7 +517,7 @@ final class UsdtWalletManager {
             let history = try BackgroundTime.during("usdt history") { try wallet.history() }
             guard let transfer = history.first(where: { $0.id == id }) else { throw UsdtError.InvalidBackup }
             guard transfer.status == .pending else { return }
-            transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+            try await refreshTransfers(of: wallet, confirmed: Self.confirmedSends(history))
         }
     }
 
@@ -544,12 +574,15 @@ final class UsdtWalletManager {
         guard !balanceReadFor.contains(id) else { return }
         do { try beginOperation() } catch { return }
         balanceReadFor.insert(id)
+        balanceReads += 1
+        let read = balanceReads
         Task {
             defer { finishOperation() }
             do {
                 let wallet = try await wallet()
-                try await withRateLimit { try await updateBalance(from: wallet) }
+                try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
+                balanceReadFor.remove(id)
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
                 Logger.warn("Failed to read the USDT balance after payment '\(id)': \(Self.message(for: error))", context: "UsdtWalletManager")
             }
@@ -558,10 +591,14 @@ final class UsdtWalletManager {
 
     private func updateBalance(from wallet: UsdtWallet) async throws {
         balanceReads += 1
-        let read = balanceReads
+        try await updateBalance(from: wallet, read: balanceReads)
+    }
+
+    private func updateBalance(from wallet: UsdtWallet, read: Int) async throws {
         let current = try await wallet.balance()
         if read == balanceReads {
             balance = current
+            balanceRead = read
         }
     }
 
@@ -619,9 +656,9 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         guard depositsConfigured, let url = Env.usdtDepositsUrl else { throw UsdtError.NotConfigured }
         let credentials = try await loadCredentials()
-        return try await ServiceQueue.background(.core, wrapErrors: false) {
+        return try await ServiceQueue.background(.core, wrapErrors: false) { [depositClient] in
             let owner = try usdtAddress(mnemonic: credentials.0, passphrase: credentials.1)
-            let client = try UsdtDepositClient(address: owner, serviceUrl: url)
+            let client = try depositClient(owner, url)
             return try await operation(client, credentials.0, credentials.1)
         }
     }
