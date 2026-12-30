@@ -150,6 +150,71 @@ final class AppResetTests: XCTestCase {
         withExtendedLifetime((app, wallet, session)) {}
     }
 
+    /// No import ended here, as when 3.2.1 was cut short in the middle of one.
+    func testAWipeDeletesTheOldKeychainAndFilesOnlyOfTheSameWallet() async throws {
+        let old = Bitkit.MigrationsService.shared
+        let keys: [Bitkit.RNKeychainKey] = [.mnemonic(walletName: "wallet0"), .passphrase(walletName: "wallet0"), .pin]
+        for key in keys {
+            try XCTSkipIf(old.loadFromRNKeychain(key: key) != nil, "This simulator holds a React Native wallet")
+        }
+        snapshotAppDefaultsDomain()
+        addTeardownBlock {
+            Bitkit.MigrationsService.shared = old
+            old.cleanupRNKeychain()
+            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
+                try? Keychain.delete(key: key)
+            }
+        }
+        let app = AppViewModel()
+        let wallet = WalletViewModel()
+        let session = SessionManager()
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: HwWalletManager())
+
+        let mine = Data("mine".utf8)
+        let cases: [(name: String, phrase: String?, oldPassphrase: Data, isDeleted: Bool)] = [
+            ("the same wallet", "old words", mine, true),
+            ("another phrase", "new words", mine, false),
+            ("another passphrase", "old words", Data("other".utf8), false),
+            ("unreadable", "old words", Data([0xFF, 0xFE]), false),
+            ("cut short after this app's keychain was gone", nil, mine, false),
+        ]
+        for test in cases {
+            old.cleanupRNKeychain()
+            let documents = try makeOldAppFiles()
+            let migrations = Bitkit.MigrationsService(documentsUrl: documents)
+            Bitkit.MigrationsService.shared = migrations
+            UserDefaults.standard.removeObject(forKey: "rnMigrationCompleted")
+            for (key, value) in zip(keys, [Data("old words".utf8), test.oldPassphrase, Data("1234".utf8)]) {
+                let entry: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: key.service,
+                    kSecAttrAccount as String: key.service, kSecValueData as String: value,
+                ]
+                XCTAssertEqual(SecItemAdd(entry as CFDictionary, nil), errSecSuccess, test.name)
+            }
+            try Keychain.delete(key: .bip39Mnemonic(index: 0))
+            try Keychain.delete(key: .bip39Passphrase(index: 0))
+            if let phrase = test.phrase {
+                try Keychain.saveString(key: .bip39Passphrase(index: 0), str: "mine")
+                try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: phrase)
+            }
+            migrations.removeImportedRNKeychain()
+            XCTAssertTrue(try migrations.hasRNMnemonic(), "a launch deletes nothing without an import, \(test.name)")
+
+            try AppReset.wipeKeychain()
+            // It ends with checks of the Paykit state, which other tests may have left
+            try? await XCTUnwrap(AppReset.attached()).run(.resetSettings)
+
+            for key in keys {
+                XCTAssertEqual(try migrations.loadFromRNKeychain(key: key) == nil, test.isDeleted, "\(key.service), \(test.name)")
+            }
+            XCTAssertEqual(try oldAppFiles(in: documents), test.isDeleted ? Self.neighbours : Self.oldAppFiles, test.name)
+            // The next launch imports nothing, and takes nothing for the keychain of a deleted app
+            XCTAssertTrue(migrations.isMigrationChecked, test.name)
+            XCTAssertFalse(try migrations.checkOrphanedRNKeychain(), test.name)
+        }
+        withExtendedLifetime((app, wallet, session)) {}
+    }
+
     /// Without the files the next launch takes the phrase for one of a deleted app and deletes it with its passphrase.
     func testAWipeKeepsTheFilesWhileTheOldPhraseIsThereOrUnknown() throws {
         let documents = try makeOldAppFiles()

@@ -287,6 +287,8 @@ final class AppReset: WipeStepExecutor {
     /// pairing credentials follow the seeds, as they are saved outside the access group the keychain wipe clears, so a failure
     /// to clear them keeps the wipe pending without keeping a seed.
     static func wipeKeychain() throws {
+        // While this app's seed can still be compared with the old app's. Its files go in the settings step
+        MigrationsService.shared.removeImportedRNKeychain(isWipe: true)
         try Keychain.wipeEntireKeychain(retaining: [.securityPin, .pinFailedAttempts, .wipePending])
         // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
         // restored in this process would otherwise get.

@@ -338,8 +338,10 @@ extension MigrationsService {
     /// Deletes the React Native seed, passphrase and PIN once this app has them: a wipe does not reach them, so they would
     /// outlive it. Does nothing unless the import ended and this app has the same seed and the same passphrase. Also run at
     /// each launch, for an app that died here and for wallets an earlier version imported.
-    func removeImportedRNKeychain() {
-        guard userDefaults.bool(forKey: Self.rnMigrationCompletedKey) else { return }
+    ///
+    /// `isWipe`: a wipe deletes this app's keychain next. The same wallet is enough then, also when no import ended here.
+    func removeImportedRNKeychain(isWipe: Bool = false) {
+        guard isWipe || userDefaults.bool(forKey: Self.rnMigrationCompletedKey) else { return }
         do {
             guard try hasSameWalletAsRN() else { return }
         } catch {
