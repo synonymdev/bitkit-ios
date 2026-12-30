@@ -94,6 +94,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isRetryOwed = false
     /// Whether the node was off when that was last looked at, so that Paykit isn't asked before it runs.
     private var isWithoutNode = false
+    private var nodeStarts = 0
     private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -120,7 +121,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// The payment method can tell how a payment ended only while the node runs.
     func nodeStarted() {
-        news { $0.isWithoutNode = false }
+        news {
+            $0.isWithoutNode = false
+            $0.nodeStarts += 1
+        }
     }
 
     /// Whether Paykit is still to hear how the earlier payments ended, as the wallet opened, the app came back or the feed was read: from
@@ -336,28 +340,30 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> PaykitResumedPayments) async -> Set<String>? {
-        let (callsBefore, readsBefore) = lock.withLock {
+        let (callsBefore, readsBefore, startsBefore) = lock.withLock {
             // A read can have ended while the payments were looked at.
             isAskingOwed = isAskingOwed || uncertainSince.values.contains { readHandled > $0 }
-            return (callsMade, readHandled)
+            return (callsMade, readHandled, nodeStarts)
         }
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
             let resumed = try await resume()
             let open = resumed.open
-            let hadNode = isNodeRunning()
-            lock.withLock {
+            let hasNode = isNodeRunning()
+            return lock.withLock {
                 noteUncertain(resumed, after: reason)
-                if hadNode {
+                // One that makes up for a failed one counts only if the node didn't start again meanwhile. For others a start that is told
+                // late would have Paykit asked twice.
+                if hasNode, !isRetryOwed || nodeStarts == startsBefore {
                     isRetryOwed = false
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
-                } else {
-                    // It stopped meanwhile, so this may have learned nothing.
-                    isRetryOwed = isRetryOwed || isAskingOwed
-                    self.reason = self.reason ?? reason
+                    return open
                 }
+                // It stopped meanwhile, so this may have learned nothing.
+                isRetryOwed = isRetryOwed || isAskingOwed
+                self.reason = self.reason ?? reason
+                return nil
             }
-            return hadNode ? open : nil
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
             // What a read had it ask is made up for after the next one, whatever else did too.

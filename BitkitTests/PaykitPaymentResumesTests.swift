@@ -323,7 +323,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
                 try await expect(before + 1)
                 try await waitUntil { !resumes.isOwed }
 
-                payments.entries = endsMeanwhile ? [] : payments.entries
+                if endsMeanwhile {
+                    (payments.entries, payments.uncertain) = ([], [])
+                }
                 payments.hold()
                 payments.hasNode = true
                 resumes.nodeStarted()
@@ -331,7 +333,26 @@ final class PaykitPaymentResumesTests: XCTestCase {
                 try await expect(before + 2)
                 payments.release()
                 try await waitUntil { !resumes.isOwed }
+                if endsMeanwhile {
+                    resumes.feedWasRead()
+                    try await expect(before + 2, "Nothing is left to ask about")
+                }
             }
+        }
+
+        // The node is back before Paykit answers, so the answer can be from the time without it.
+        resumes.forget()
+        payments.entries = [payment(.paying)]
+        payments.error = URLError(.notConnectedToInternet)
+        let pauses = clock.pauses.count
+        try await whileOpen {
+            try await waitUntil { clock.pauses.count > pauses }
+            payments.error = nil
+            payments.onResume = { [resumes] in resumes.nodeStarted() }
+            let before = payments.resumes
+            clock.endLast()
+            try await expect(before + 2)
+            XCTAssertFalse(resumes.isOwed)
         }
     }
 

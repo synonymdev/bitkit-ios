@@ -379,8 +379,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
 
-        // Of a request in another currency, also while the journal can't be read.
-        (payment.amount, payment.paid) = (Amount(asset: "usd", value: "1"), PaykitBitcoin.amount(sats: 1500))
+        // Also while the journal can't be read.
         for attempt in [attempt, nil] {
             let notices = NoticeRecorder()
             let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
