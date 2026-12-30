@@ -1798,7 +1798,7 @@ class WalletViewModel: ObservableObject {
             guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
-            let isCurrent = state.sparkMoves == lightningService.sparkMoves
+            let isCurrent = state.sparkMove == lightningService.lastSparkMove
             // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what
             // Spark holds beyond them stays in Spending.
             let outsideExitSats = SparkExitManager.shared.record.flatMap {

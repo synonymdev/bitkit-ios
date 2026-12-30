@@ -444,7 +444,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testSparkFundingThatGrewAfterApprovalIsRefusedBeforeBroadcast() async throws {
-        snapshotAppDefaults(WalletViewModel.satsWithoutSparkKey)
+        snapshotAppDefaults(WalletViewModel.satsWithoutSparkKey, "lastSparkMove")
         // The approved quote: 99000 reaches Spark for a 500 sat mining fee.
         for (isMax, amount, fee, valid): (Bool, UInt64, UInt64?, Bool) in [
             (true, 99000, 500, true), (true, 99000, 400, true),
@@ -478,7 +478,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     /// What the node reported besides Spark's balance doesn't go with it once a funding goes out, also a second time.
     func testAFundingOfSparkForgetsWhatTheBalanceHoldsBesidesSpark() async throws {
         let key = WalletViewModel.satsWithoutSparkKey
-        snapshotAppDefaults(key)
+        snapshotAppDefaults(key, "lastSparkMove")
         for isSparkFunding in [true, false] {
             let store = MemoryAttemptStore()
             let funding = OnchainSendAttemptService(store: store)

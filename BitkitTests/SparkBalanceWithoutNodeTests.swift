@@ -664,6 +664,27 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.balanceInTransferToSpending, 8000)
     }
 
+    /// The node answers with what it knew in an earlier launch, and that launch kept whether money moved since the node ran.
+    /// What isn't Spark's is unknown in both cases, as in a wallet that never stored it.
+    func testANodeThatDoesNotStartShowsItsBalanceUnlessMoneyMovedSinceItLastRan() async throws {
+        for (move, sats, shown): (String?, UInt64, Int) in [(nil, 30000, 30000), ("withdrawal", 0, 40000)] {
+            leave(channels: 0, spark: 40000, isKnown: false)
+            defaults.removeObject(forKey: "lastSparkMove")
+            node.setCachedBalancesForTesting(nil)
+            defaults.set(move, forKey: "lastSparkMove")
+            let wallet = try openWallet()
+            sdk.balanceSats = sats
+            await spark.onSdkEvent(.synced)
+
+            await readNode(isRunning: false, savings: 50000)
+            await assertStays(wallet, spending: shown)
+
+            await readNode(isRunning: true, savings: 50000)
+            await assertStays(wallet, spending: Int(sats))
+            XCTAssertEqual(defaults.string(forKey: "sparkMoveBeforeBalances"), move, "The next launch would wait for the node again")
+        }
+    }
+
     /// Its last report tells what isn't Spark's, also after a transfer once the node has reported since.
     func testAPaymentShowsBesideTheLastReportOfAStoppedNode() async throws {
         let wallet = try openWallet()
