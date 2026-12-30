@@ -229,7 +229,6 @@ final class PaykitPushRegistration {
         isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
     ) async throws {
         await payments.areMade()
-        // Looked at before `callPush` too, as that counts as a read of the feed whether it makes the call or not.
         guard isCurrent(), !isUserPaying(), !payments.isAnyAwaited else { throw CancellationError() }
         try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() && !payments.isAnyAwaited }, call)
     }
@@ -239,7 +238,8 @@ final class PaykitPushRegistration {
     static func callPush(
         of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared, isCurrent: () -> Bool = { true }, _ call: () async throws -> Void
     ) async throws {
-        guard try await wallet.paused() == nil else { throw CancellationError() }
+        // Looked at before the edit too, as that counts as a read of the feed whether it makes the call or not.
+        guard try await wallet.paused() == nil, isCurrent() else { throw CancellationError() }
         try await payments.editingRecord(of: wallet) {
             guard isCurrent() else { throw CancellationError() }
             try await call()
