@@ -1221,6 +1221,7 @@ final class PaykitWalletService: Sendable {
             closedSigningWallet.withLock { $0 = nil }
             unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
+            PaykitWalletRequests.shared.endRetries()
             PaykitPaymentResumes.shared.forget()
             PaykitStoreBackups.shared.closed()
             // The screens empty, also when the wallet opens again: it can be another one, or this one restored.
