@@ -894,7 +894,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
         defer { close(sheets, window) }
         connect(spark)
-        await knowNoChannel()
+        try await knowNoChannel()
         ToastWindowManager.shared.hideToast()
 
         try await showWithoutNode(
@@ -921,7 +921,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
         defer { close(sheets, window) }
         connect(spark)
-        await knowNoChannel()
+        try await knowNoChannel()
         ToastWindowManager.shared.hideToast()
 
         let flow = try await openHeldPayment(
@@ -941,10 +941,12 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     /// The node ran, listed no channel and all its sends, and the invoice is still valid.
-    private func knowNoChannel() async {
+    private func knowNoChannel() async throws {
         // The refusal also reads the app's own Spark, where an earlier test can have left a deposit on its way. A wipe
-        // clears it, and also deletes from the app's preferences.
+        // clears it, and also deletes the app's preferences, Spark's records and the exit reminders, which are kept.
         snapshotAppDefaultsDomain()
+        keepExitReminders()
+        try keepSparkRecords()
         let spark = SparkManager.shared
         let (connected, stateChanged) = (spark.sdk, spark.onStateChanged)
         (spark.sdk, spark.onStateChanged) = (nil, nil)

@@ -20,6 +20,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         snapshotAppDefaultsDomain()
         // Registered first, so it outlasts the wipe in the teardown below.
         keepExitReminders()
+        try keepSparkRecords()
         let (node, spark) = (node, spark)
         let (connected, stateChanged) = (spark.sdk, spark.onStateChanged)
         let (received, confirmed, stored) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
