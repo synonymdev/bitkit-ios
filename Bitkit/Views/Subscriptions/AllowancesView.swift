@@ -67,13 +67,7 @@ final class PaykitAllowancesModel {
     private func read(_ load: Int) async {
         var listRead = PaykitListRead.read
         do {
-            let paused: Result<PaykitPausedPayments?, Error>
-            do {
-                paused = try await .success(host.pausedPayments())
-            } catch {
-                paused = .failure(error)
-            }
-            let list = try await host.shownAllowances()
+            let (list, paused) = try await host.shownAllowancesAndPause()
             guard load == loads else { return }
             (entries, hasEntries) = (list.entries, list.refusal == nil)
             if let refusal = list.refusal {

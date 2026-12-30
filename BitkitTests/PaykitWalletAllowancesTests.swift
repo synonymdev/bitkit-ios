@@ -652,6 +652,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testTheScreenReadsTheListOnceForItsRowsAndTheirPause() async throws {
+        try await wallet.set(views: [view(1, confirmationNeeded: true)])
+        let model = PaykitAllowancesModel(host: host())
+        await wallet.set(isComplete: false)
+        await model.load()
+        XCTAssertNil(model.paused, "A list that isn't complete shows no pause")
+
+        await wallet.set(isComplete: true)
+        let reads = await wallet.reads
+        await model.load()
+        let readsAfter = await wallet.reads
+
+        XCTAssertEqual(readsAfter - reads, 1)
+        XCTAssertEqual(model.entries.map(\.record), [Data([1])])
+        XCTAssertEqual(model.paused?.pause, .needsConfirmation)
+        XCTAssertEqual(model.paused?.offers.map(\.record), [Data([1])])
+    }
+
+    @MainActor
     func testTheAllowancesLoadUntilTheWalletHasReadWhatItHolds() async throws {
         let isOpen = OSAllocatedUnfairLock(initialState: true)
         let host = PaykitWalletAllowances(
@@ -3972,5 +3991,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await first.value
 
         XCTAssertEqual(model.entries.map(\.record), [Data([2])])
+    }
+}
+
+private extension PaykitWalletAllowances {
+    /// The pause as the screen reads it.
+    func pausedPayments() async throws -> PaykitPausedPayments? {
+        try await shownAllowancesAndPause().paused.get()
     }
 }
