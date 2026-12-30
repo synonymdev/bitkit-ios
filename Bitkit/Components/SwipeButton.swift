@@ -29,10 +29,20 @@ struct SwipeButton: View {
         let confirms: AnyHashable?
     }
 
-    /// Whether a lifted finger completes the swipe: far enough on a button that was on as it touched and still is, over what it
-    /// began on.
+    /// Whether a finger on the knob can still complete a swipe: its button was on as it came down, and what it came down on
+    /// is still what is shown.
+    static func counts(wasBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
+        !wasBusy && began == now
+    }
+
+    /// Whether a lifted finger completes the swipe: one that still counts, far enough on a button that is still on.
     static func completes(way: CGFloat, width: CGFloat, wasBusy: Bool, isBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
-        !wasBusy && !isBusy && way > width * 0.7 && began == now
+        counts(wasBusy: wasBusy, began: began, now: now) && !isBusy && way > width * 0.7
+    }
+
+    /// The finger on the knob can't complete, so the button must not look ready until it lifts.
+    private var isTouchSpent: Bool {
+        drag.map { !Self.counts(wasBusy: $0.wasBusy, began: $0.confirms, now: confirms) } ?? false
     }
 
     private var isBusy: Bool {
@@ -44,7 +54,7 @@ struct SwipeButton: View {
     }
 
     private var contentOpacity: Double {
-        isDisabled && !isLoading && !isSubmitted && !isSubmitting && !isComplete ? 0.5 : 1
+        (isDisabled || isTouchSpent) && !isLoading && !isSubmitted && !isSubmitting && !isComplete ? 0.5 : 1
     }
 
     private let buttonHeight: CGFloat = 76
