@@ -840,11 +840,27 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let off = try XCTUnwrap(store.load())
         XCTAssertNil(off.text(for: tappedAllowance))
         XCTAssertNotNil(off.text(for: tappedSubscription))
-        // Its alert goes with them.
-        store.forgetNotified([tappedAllowance], for: off)
 
         try store.save(context())
         XCTAssertNil(store.claimFirst([tappedAllowance], for: context()))
+    }
+
+    func testAnAllowanceWhoseAlertGoesAsTheyAreTurnedOffIsNotNamedAgain() async throws {
+        try store.save(context())
+        XCTAssertEqual(store.claimFirst([tappedAllowance], for: context()), tappedAllowance)
+        for (before, after) in [(false, false), (true, false), (true, true)] {
+            var isOn = before
+            let settled = await PaykitOpenOffers.settled([tappedAllowance]) { offer in
+                try await PaykitOpenOffers.read(for: offer, areAllowancesEnabled: { isOn }, allowances: {
+                    isOn = after
+                    return PaykitShownList(entries: [], refusal: nil)
+                })
+            }
+            XCTAssertEqual(settled.all, [tappedAllowance], "Its alert goes")
+            // As long as the alerts still have their text.
+            store.forgetNotified(settled.over, for: context())
+            XCTAssertEqual(store.claimFirst([tappedAllowance], for: context()), after ? tappedAllowance : nil, "Only one that is over is forgotten")
+        }
     }
 
     func testOnlyTheReviewOfTheTappedOfferIsTheOneThatIsOpenAlready() throws {

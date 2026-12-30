@@ -170,8 +170,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         func forgetNotified(_ settled: Set<PaykitPushSubject>, for context: PaykitPushContext) {
             try? update(wait: false) { snapshot in
                 guard snapshot.context == context else { return }
-                // An offer that is only left out, as while Allowances are off, isn't over.
-                snapshot.notified.subtract(settled.filter { context.text(for: $0) != nil }.map(\.text))
+                snapshot.notified.subtract(settled.map(\.text))
             }
         }
 
