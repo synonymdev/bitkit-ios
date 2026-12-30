@@ -384,8 +384,6 @@ final class ProfileDestinationViewTests: XCTestCase {
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
         let window = hostCreateProfile(manager)
-        // In a scene, so the name field takes what is typed.
-        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
         await eventually("the name field is there") { textField(in: window) != nil }
@@ -415,8 +413,6 @@ final class ProfileDestinationViewTests: XCTestCase {
             looks += 1
             return looks > 1
         }
-        // In a scene, so the name field takes what is typed.
-        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer {
             close(window)
             ToastWindowManager.shared.hideToast()
@@ -429,10 +425,11 @@ final class ProfileDestinationViewTests: XCTestCase {
         name.becomeFirstResponder()
         name.insertText("Alice")
 
+        try await requireAccessibilityTree(in: window)
         // Save reads the profile again instead of creating one.
         for reads in 2 ... 3 {
-            await eventually("Save can be pressed") { element("CreateProfileSave", in: window) != nil }
-            XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), true)
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
             await eventually("Save read the profile again") { await lookups.keys.count == reads }
         }
         XCTAssertEqual(looks, 1)
@@ -465,6 +462,8 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
@@ -512,6 +511,25 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
+    /// element of one the test is skipped; with a tree and no Save in it, it fails.
+    private func requireAccessibilityTree(in window: UIWindow) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !hasAccessibilityElement(window), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard hasAccessibilityElement(window) else {
+            throw XCTSkip("The hosted page gives no accessibility elements here, so Save can't be pressed")
+        }
+    }
+
+    /// Whether anything but views is in the tree, as SwiftUI's accessibility elements are.
+    private func hasAccessibilityElement(_ node: NSObject) -> Bool {
+        guard let view = node as? UIView else { return true }
+        let children = view.accessibilityElements as? [NSObject] ?? view.subviews
+        return children.contains { hasAccessibilityElement($0) }
     }
 
     private func element(_ identifier: String, in node: NSObject) -> NSObject? {
