@@ -461,17 +461,7 @@ struct SendSheet: View {
             return
         }
         // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever.
-        flow.feeRateReloadTask = Task {
-            do {
-                try await wallet.loadFeeRateWithRetry(speed: defaultSpeed, fetch: {
-                    try await wallet.setFeeRate(speed: $0) { canApplyFeeRate(defaultSpeed: defaultSpeed) }
-                })
-            } catch is CancellationError {
-                return
-            } catch {
-                Logger.error("Failed to reload the fee rate after a contact change: \(error)", context: "SendSheet")
-            }
-        }
+        flow.feeRateReloadTask = Task { await loadSetupFeeRate(speed: defaultSpeed) }
     }
 
     private func canApplyFeeRate(defaultSpeed: TransactionSpeed) -> Bool {

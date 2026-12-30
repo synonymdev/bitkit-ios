@@ -5,6 +5,21 @@ import XCTest
 final class ScannedPaymentRequestTests: XCTestCase {
     private let invoice = PosNfcFixtures.squareInvoice
 
+    /// Manual entry does not wait for the on-chain fee rate for these.
+    func testInputsOnlyLightningCanPayAreToldBeforeDecoding() {
+        for input in [invoice, invoice.uppercased(), "LNURL1DP68GURN8GHJ7", "alice@example.com"] {
+            XCTAssertTrue(ScannedPaymentRequest.isPaidByLightningOnly(input), input)
+        }
+        for input in [
+            "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk",
+            "bitcoin:bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk?lightning=\(invoice)",
+            "bitcoin:?lightning=\(invoice)",
+            "https://example.com/?lightning=lnurl1dp68gurn8ghj7",
+        ] {
+            XCTAssertFalse(ScannedPaymentRequest.isPaidByLightningOnly(input), input)
+        }
+    }
+
     func testAddresslessRequestsAreLeftToTheDecoder() {
         for request in [
             PosNfcFixtures.bip321Uri,
