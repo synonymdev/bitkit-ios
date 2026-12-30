@@ -4418,6 +4418,31 @@ final class PubkyProfileManagerTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    @MainActor
+    func testASignupThroughALinkDiscardsTheLookAheadBeforeItRegisters() async throws {
+        let homeserver = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let request = try PubkyAuthRequest.parse(url: "pubkyauth://direct_signup?hs=\(homeserver)")
+        try await withEmptyIdentityStorage {
+            let manager = KeyDerivationProbeProfileManager()
+            manager.deriveKeysOperation = { (ringKeyA, "key") }
+            var calls: [String] = []
+
+            await XCTAssertThrowsErrorAsync {
+                try await manager.approveSignupAuth(
+                    request: request,
+                    discardPreparedSignUp: { calls.append("discard") },
+                    registerIdentity: { _, _, _, _ in
+                        calls.append("register")
+                        throw URLError(.notConnectedToInternet)
+                    },
+                    approve: { _, _ in }
+                )
+            }
+
+            XCTAssertEqual(calls, ["discard", "register"])
+        }
+    }
+
     /// The sign-out comes and ends once the key is read, or once the homeserver has the new identity.
     @MainActor
     func testASignupThroughALinkEndsWithASignOutThatRanSinceItsKeyWasRead() async throws {

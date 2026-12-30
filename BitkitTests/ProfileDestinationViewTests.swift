@@ -421,11 +421,9 @@ final class ProfileDestinationViewTests: XCTestCase {
             ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
         }
         await eventually("the name field is there") { textField(in: window) != nil }
-        let name = try XCTUnwrap(textField(in: window))
-        name.becomeFirstResponder()
-        name.insertText("Alice")
 
-        // Save reads the profile again instead of creating one.
+        try await requireAccessibilityTree(in: window)
+        // Save reads the profile again instead of creating one, also without a name.
         for reads in 2 ... 3 {
             ToastWindowManager.shared.hideToast()
             // Refused while Save is disabled, so until it takes the press.
@@ -468,6 +466,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         name.becomeFirstResponder()
         name.insertText("Alice")
 
+        try await requireAccessibilityTree(in: window)
         await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
         await eventually("the profile was read again") { await lookups.keys.count == 2 }
         // The form is held, so Save only reads.
@@ -498,6 +497,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         let name = try XCTUnwrap(textField(in: window))
         name.becomeFirstResponder()
         name.insertText("Alice")
+        try await requireAccessibilityTree(in: window)
         ToastWindowManager.shared.hideToast()
         await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
         await fulfillment(of: [retry.started], timeout: 5)
@@ -512,7 +512,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         close(window)
     }
 
-    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
+    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async throws {
         snapshotAppDefaultsDomain()
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
@@ -526,6 +526,9 @@ final class ProfileDestinationViewTests: XCTestCase {
         await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
         await eventually("the name field is there") { textField(in: window) != nil }
         XCTAssertNil(ToastWindowManager.shared.currentToast)
+        try await requireAccessibilityTree(in: window)
+        // Nothing holds the form, so Save creates a profile and needs a name.
+        XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), false)
     }
 
     /// By default every pubky has a record here, so the page reads its profile.
@@ -588,6 +591,25 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
+    /// element of one the test is skipped; with a tree and no Save in it, it fails.
+    private func requireAccessibilityTree(in window: UIWindow) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !hasAccessibilityElement(window), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard hasAccessibilityElement(window) else {
+            throw XCTSkip("The hosted page gives no accessibility elements here, so Save can't be pressed")
+        }
+    }
+
+    /// Whether anything but views is in the tree, as SwiftUI's accessibility elements are.
+    private func hasAccessibilityElement(_ node: NSObject) -> Bool {
+        guard let view = node as? UIView else { return true }
+        let children = view.accessibilityElements as? [NSObject] ?? view.subviews
+        return children.contains { hasAccessibilityElement($0) }
     }
 
     private func element(_ identifier: String, in node: NSObject) -> NSObject? {

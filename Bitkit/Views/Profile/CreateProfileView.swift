@@ -111,7 +111,8 @@ private struct CreateProfileForm: View {
         ) {
             await saveProfile()
         }
-        .disabled(!PubkyAppProfileLimits.isValidName(username))
+        // A held form only reads the profile again, which needs no name.
+        .disabled(!remoteLookupFailed && !PubkyAppProfileLimits.isValidName(username))
         .accessibilityIdentifier("CreateProfileSave")
         .padding(.top, 16)
         .padding(.horizontal, 16)
