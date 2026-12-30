@@ -1827,25 +1827,8 @@ struct SendSheet: View {
         }
 
         if let lnurlPayData = Self.paidLnurl(app: app), let requestedAmount {
-            let minimumAmount = max(1, lnurlPayData.minSendableSat)
-            guard requestedAmount >= minimumAmount else {
-                showPaymentSetupFailure(
-                    title: t("wallet__lnurl_pay__error_min__title"),
-                    description: t(
-                        "wallet__lnurl_pay__error_min__description",
-                        variables: ["amount": CurrencyFormatter.formatSats(minimumAmount)]
-                    ),
-                    accessibilityIdentifier: "LnurlPayAmountTooLowToast"
-                )
-                flow.hasValidatedAfterSync = true
-                return .failed
-            }
-            guard requestedAmount <= lnurlPayData.maxSendableSat else {
-                showPaymentSetupFailure(
-                    title: t("wallet__lnurl_pay__error_max__title"),
-                    description: t("wallet__lnurl_pay__error_max__description"),
-                    accessibilityIdentifier: "LnurlPayAmountTooHighToast"
-                )
+            guard app.validateLnurlAmount(lnurlPayData, amountSats: requestedAmount) else {
+                sheets.hideSheet()
                 flow.hasValidatedAfterSync = true
                 return .failed
             }

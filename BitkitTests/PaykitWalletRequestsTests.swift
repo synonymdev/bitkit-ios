@@ -3644,6 +3644,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await expires("resume that fails") { _ = try await host.resumePayments(wallet) }
         try await expires("block") { try await contacts.blockContact(publicKey: other.publicKey, evenIfSaved: { true }, isStillCurrent: { true }) }
         try await expires("unblock") { try await contacts.saveContact(publicKey: other.publicKey) }
+        for blocked in [[other.bytes], []] {
+            try await expires("\(blocked.count) blocked in another app") {
+                await wallet.changesUntold(requests: [oneTime(payee: requestId.payee)], blocked: Set(blocked))
+                _ = try await contacts.savedAndBlocked()
+            }
+        }
+        let kept = try await reads()
+        _ = try await contacts.savedAndBlocked()
+        _ = try await host.incomingRequests()
+        let again = try await reads()
+        XCTAssertEqual(again, kept, "The same are blocked as before")
         try await expires("close") { await host.walletClosed() }
     }
 
@@ -3768,6 +3779,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let isSent = await (try? sent.value) != nil
             XCTAssertEqual(isSent, isAllowed, name)
         }
+
+        // The node waits for it, so it doesn't wait for the screens.
+        await wallet.set(recurring: [])
+        await wallet.set(requests: [request(.open)])
+        let screens = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { _ = screens.wait(timeout: .now() + 10) }
+        let isSent = await (try? last()) != nil
+        screens.signal()
+        XCTAssertTrue(isSent, "While the main thread is busy")
     }
 
     func testAListThatLeavesSomethingOutIsReadAgain() async throws {

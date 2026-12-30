@@ -25,6 +25,15 @@ extension LnurlPayData {
         return amountSats >= max(1, minSendableSat) && amountSats <= maxSendableSat
     }
 
+    /// Why it doesn't take `amountSats`, or exactly the `requestMsats` of a request, which can ask for a fraction of a sat.
+    func refusal(amountSats: UInt64, requestMsats: UInt64?) -> PaykitPaymentRefusal? {
+        if let requestMsats {
+            return PaykitLnurlLimits(minMsats: minSendable, maxMsats: maxSendable).refusal(amountMsats: requestMsats)
+        }
+        guard !accepts(amountSats: amountSats) else { return nil }
+        return amountSats < max(1, minSendableSat) ? .belowMinimum : .aboveMaximum
+    }
+
     /// Returns the amount in millisatoshis for the LNURL-pay callback.
     ///
     /// For fixed-amount requests the original msat value is returned verbatim,

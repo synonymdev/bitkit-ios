@@ -307,33 +307,6 @@ final class SparkWithdrawalTests: XCTestCase {
         XCTAssertEqual(withdrawnFeeSats, 1470, "Spark withdrew at a fee priced after the commit")
     }
 
-    /// What the node reported besides Spark's balance doesn't go with it once a withdrawal begins, however it ends.
-    @MainActor
-    func testAWithdrawalForgetsWhatTheBalanceHoldsBesidesSpark() async throws {
-        snapshotAppDefaultsDomain()
-        for isSent in [true, false] {
-            let transfer = await pricedTransfer()
-            transfer.sparkBalanceSats = { 40000 }
-            var withdrawals = 0
-            try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
-            UserDefaults.standard.set([0, 0, 0], forKey: WalletViewModel.satsWithoutSparkKey)
-            transfer.withdrawSpark = { _, _ in
-                withdrawals += 1
-                XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey), "As it begins")
-                // The node reports while the withdrawal runs.
-                UserDefaults.standard.set([0, 0, 0], forKey: WalletViewModel.satsWithoutSparkKey)
-                if !isSent {
-                    throw URLError(.timedOut)
-                }
-            }
-
-            _ = try await transfer.closeSelectedChannels()
-
-            XCTAssertEqual(withdrawals, 1, "Sent: \(isSent)")
-            XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey), "Sent: \(isSent)")
-        }
-    }
-
     @MainActor
     func testSparkIsNotWithdrawnToASavingsAddressOnAnotherChain() async throws {
         let transfer = await pricedTransfer()
@@ -352,8 +325,6 @@ final class SparkWithdrawalTests: XCTestCase {
 
     @MainActor
     private func pricedTransfer() async -> TransferViewModel {
-        // A withdrawal forgets part of the balance in the app's preferences.
-        snapshotAppDefaultsDomain()
         let transfer = TransferViewModel()
         transfer.sparkReadsSavingsChain = { true }
         transfer.priceSparkWithdrawal = { _ in 1470 }

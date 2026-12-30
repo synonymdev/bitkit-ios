@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import Paykit
+import struct Paykit.Amount
 import SwiftUI
 import XCTest
 
@@ -208,7 +209,7 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(app.paykitRoute, routed, "Savings asks the router again on Continue")
     }
 
-    func testAnLnurlOutsideItsLimitsLeavesTheSparkLegToTheRouter() {
+    func testAnLnurlOutsideItsLimitsLeavesTheSparkLegToTheRouter() throws {
         let route = PaykitRouteUi(endpoints: [lightning, onchain], offersSparkLeg: true, lnurl: lnurlData(minSendableMsats: 5_000_000))
         let leg = sparkLeg(amountSats: 1000, feeSats: 2190)
 
@@ -231,6 +232,25 @@ final class PaykitRouteTests: XCTestCase {
             serviceLegs: []
         )
         XCTAssertEqual(within.contactEndpoints, [lightning, onchain])
+
+        // A request for 500.5 sats, which are 501 to the router.
+        let price = Amount(asset: PaykitBitcoin.asset, value: "0.000005005")
+        let context = ContactPaymentContext(publicKey: "contact", incomingPaymentRequest: Self.request(price), destinations: [
+            Self.destination(lightning.methodId, lightning.value, amount: price), Self.destination(onchain.methodId, onchain.value, amount: price),
+        ])
+        var ofRequest = try XCTUnwrap(PaykitRouteService.routeUi(for: context, canRouteThroughSpark: true))
+        for (least, endpoints) in [(500_500, [lightning, onchain]), (500_501, [onchain])] as [(UInt64, [PaykitEndpoint])] {
+            ofRequest.lnurl = lnurlData(minSendableMsats: least)
+            let asked = PaykitRouteService.request(
+                route: ofRequest,
+                amountSats: 501,
+                source: .spending,
+                lightningSpendableSats: 4000,
+                onchainSpendableSats: 0,
+                serviceLegs: [leg]
+            )
+            XCTAssertEqual(asked.contactEndpoints, endpoints, "\(least)")
+        }
     }
 
     /// A route built after the scan, once Spark became ready, holds a contact's LNURL that was never decoded; the router
@@ -597,16 +617,8 @@ final class PaykitRouteTests: XCTestCase {
                     sparkAlonePays: { _, _ in sparkAlonePays }
                 )
             )
-            let request = PaykitIncomingRequest(
-                OneTimeRequest(
-                    id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
-                    amount: PaykitBitcoin.amount(sats: 1000), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil,
-                    status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
-                ),
-                payee: "contact"
-            )
             let context = ContactPaymentContext(
-                publicKey: "contact", incomingPaymentRequest: isRequest ? request : nil,
+                publicKey: "contact", incomingPaymentRequest: isRequest ? Self.request(PaykitBitcoin.amount(sats: 1000)) : nil,
                 destinations: [Self.destination(PaykitBitcoin.lightningBolt11, "lnbcrt1fake", sats: isRequest ? 1000 : 0)]
             )
             XCTAssertTrue(app.claimContactPaymentContext(context))
@@ -1609,8 +1621,21 @@ final class PaykitRouteTests: XCTestCase {
 
     /// A contact names no amount, so each endpoint is priced by what the user enters.
     private static func destination(_ endpoint: String, _ payload: String, sats: UInt64 = 0) -> PaykitDestination {
-        PaykitDestination(
-            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
+        destination(endpoint, payload, amount: PaykitBitcoin.amount(sats: sats))
+    }
+
+    private static func destination(_ endpoint: String, _ payload: String, amount: Amount) -> PaykitDestination {
+        PaykitDestination(appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: amount)
+    }
+
+    private static func request(_ amount: Amount) -> PaykitIncomingRequest {
+        PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: amount, paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open, held: nil,
+                manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "contact"
         )
     }
 }

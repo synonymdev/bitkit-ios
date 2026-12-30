@@ -162,19 +162,22 @@ final class LnurlPayConfirmTests: XCTestCase {
             ("The payee canceled the request", .success(PaykitPayment(result: .refused(code: "cancelled"), attempt: nil)), false),
         ]
         for (name, answer, isScreenGone) in endings {
-            let app = AppViewModel()
+            let (app, wallet) = (AppViewModel(), WalletViewModel())
             let lnurl = "https://example.com/pay"
+            // It takes exactly what the request asks for at most, which the review shows as 223 sats.
+            let price = Amount(asset: PaykitBitcoin.asset, value: "0.000002225")
             app.lnurlPayData = LnurlPayData(
-                uri: lnurl, callback: "https://example.com/callback", minSendable: 222_000, maxSendable: 222_000,
+                uri: lnurl, callback: "https://example.com/callback", minSendable: 1000, maxSendable: 222_500,
                 metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
             )
             app.selectedWalletToPayFrom = .lightning
-            app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
+            app.contactPaymentContext = requestContext(lnurl: lnurl, price: price)
+            wallet.sendAmountSats = 223
             let host = AnsweringHost()
             host.answer = answer
             host.whilePaying = { @MainActor [self] in
                 if isScreenGone {
-                    app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
+                    app.contactPaymentContext = requestContext(lnurl: lnurl, price: price)
                 }
             }
             let payment = try firstPayment(sats: 222)
@@ -190,7 +193,7 @@ final class LnurlPayConfirmTests: XCTestCase {
                     paykit: host
                 )
                 .environmentObject(app)
-                .environmentObject(WalletViewModel())
+                .environmentObject(wallet)
                 .environmentObject(SheetViewModel())
                 .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
                 .environmentObject(settings)
@@ -416,16 +419,19 @@ final class LnurlPayConfirmTests: XCTestCase {
     private let requestId = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
 
     private func requestContext(lnurl: String, sats: UInt64) -> ContactPaymentContext {
+        requestContext(lnurl: lnurl, price: PaykitBitcoin.amount(sats: sats))
+    }
+
+    private func requestContext(lnurl: String, price: Amount) -> ContactPaymentContext {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
-                id: requestId, record: Data([3]), amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Gym", label: nil,
+                id: requestId, record: Data([3]), amount: price, paymentReference: "Gym", label: nil,
                 proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
             ),
             payee: "pubkycontact"
         )
         return ContactPaymentContext(publicKey: "pubkycontact", incomingPaymentRequest: request, destinations: [PaykitDestination(
-            appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: lnurl, payloadHash: Data(lnurl.utf8),
-            amount: PaykitBitcoin.amount(sats: sats)
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: lnurl, payloadHash: Data(lnurl.utf8), amount: price
         )])
     }
 

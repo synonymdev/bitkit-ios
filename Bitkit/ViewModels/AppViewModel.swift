@@ -79,6 +79,12 @@ struct ContactPaymentContext: Equatable {
         return destination(kind, value: value)?.units
     }
 
+    /// What paying the request at its LNURL costs exactly; nil for a contact.
+    var requestedLnurlMsats: UInt64? {
+        guard incomingPaymentRequest != nil else { return nil }
+        return destination(.lnurl).flatMap { PaykitBitcoin.msats($0.amount) }
+    }
+
     /// Whether an invoice for `satoshis`, as decoded, asks for what the request does. One without an amount takes any.
     func acceptsLightningInvoiceAmount(satoshis: UInt64) -> Bool {
         guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11) else { return true }
@@ -1738,9 +1744,7 @@ extension AppViewModel {
 
     func handleLnurlPayInvoice(_ data: LnurlPayData) throws {
         let requestedAmount = contactPaymentContext?.requestedSats(.lnurl)
-        if let requestedAmount,
-           requestedAmount < data.minSendableSat || requestedAmount > data.maxSendableSat
-        {
+        if let requestedAmount, lnurlRefusal(data, amountSats: requestedAmount) != nil {
             throw PaykitAmountError.invalidAmount
         }
 

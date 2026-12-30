@@ -285,6 +285,8 @@ class LightningService: NodeLifecycleService {
     /// How often a wallet's Lightning data was wiped, so a read begun before a wipe isn't kept for the next wallet.
     @MainActor private(set) var wipeCount = 0
     @MainActor private var cachedBalances: BalanceDetails?
+    /// When the node was read for them. The reads take turns, but each task that asked goes on by itself.
+    @MainActor private var balancesReadAt = ContinuousClock.now
     @MainActor private var cachedPeers: [PeerDetails]?
     @MainActor private var cachedChannels: [ChannelDetails]? {
         didSet {
@@ -3240,11 +3242,12 @@ extension LightningService {
         do {
             let wipes = await MainActor.run { wipeCount }
             let move = lastSparkMove
-            // A report from during a move can miss the money, so it never counts, not even in the next launch
+            // A report from during a move can miss the money, so the total never counts it, not even in the next launch
             let isMoving = sparkMovesUnderWay.withLock { $0 > 0 }
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
+            let (readAt, newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
+                    ContinuousClock.now,
                     node.status(),
                     node.listBalances(),
                     node.listPeers(),
@@ -3257,9 +3260,13 @@ extension LightningService {
                 // A node released meanwhile would put back the status its stop cleared
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
-                cachedBalances = newBalances
+                let isCurrent = !isMoving && move == lastSparkMove
+                // One from before or during a move can get here after a later one, which then stays
+                if readAt >= balancesReadAt {
+                    (cachedBalances, balancesReadAt) = (newBalances, readAt)
+                }
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if newStatus.isRunning, !isMoving {
+                if isCurrent, newStatus.isRunning {
                     sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers
@@ -3299,7 +3306,7 @@ extension LightningService {
     /// Replaces the cached balances in tests, which have no node to read them from.
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        (cachedBalances, sparkMoveBeforeBalances) = (balances, lastSparkMove)
+        (cachedBalances, balancesReadAt, sparkMoveBeforeBalances) = (balances, .now, lastSparkMove)
     }
 
     /// Replaces the cached channels in tests, which have no node to read them from.

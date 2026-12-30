@@ -10,6 +10,8 @@ struct PaykitRouteUi: Equatable {
     var serviceLeg: ServiceRouteLeg?
     var invoice: LightningInvoice?
     var lnurl: LnurlPayData?
+    /// What a request costs exactly at the LNURL; nil for a contact.
+    var requestMsats: UInt64?
 
     var deliveredSat: UInt64? {
         serviceLeg?.deliveredSat
@@ -69,7 +71,7 @@ enum PaykitRouteService {
             .map { PaykitEndpoint(methodId: $0.endpoint, value: $0.value) }
         guard !endpoints.isEmpty else { return nil }
         let offersSparkLeg = canRouteThroughSpark && endpoints.contains(where: \.isOnchain)
-        return PaykitRouteUi(endpoints: endpoints, offersSparkLeg: offersSparkLeg)
+        return PaykitRouteUi(endpoints: endpoints, offersSparkLeg: offersSparkLeg, requestMsats: context.requestedLnurlMsats)
     }
 
     /// What the router is asked from `source`: Spending offers every endpoint but an LNURL whose limits refuse the amount,
@@ -86,7 +88,9 @@ enum PaykitRouteService {
         case .spending:
             PaykitRouteRequest(
                 amount: .sats(amountSats),
-                contactEndpoints: route.endpoints.filter { !$0.isLnurl || route.lnurl?.accepts(amountSats: amountSats) != false },
+                contactEndpoints: route.endpoints.filter {
+                    !$0.isLnurl || route.lnurl?.refusal(amountSats: amountSats, requestMsats: route.requestMsats) == nil
+                },
                 balances: PaykitBalance.sats(lightning: lightningSpendableSats, onchain: 0, network: Env.bitkitCoreNetwork),
                 serviceLegs: serviceLegs,
                 // Only bitkit-core's Pubky Swaps route reads these, and the app never asks it, so no swap comes back.
@@ -334,7 +338,7 @@ extension AppViewModel {
             guard isCurrent() else { return .stale }
             guard !holdsRefusal else { return refuse(sparkLegShort: false) }
             // A short balance and an LNURL limit name themselves first, as for any other refusal.
-            let lnurlRefuses = unrouted.lnurl.map { !$0.accepts(amountSats: amountSats) } ?? false
+            let lnurlRefuses = unrouted.lnurl.map { lnurlRefusal($0, amountSats: amountSats) != nil } ?? false
             if lnurlRefuses || PaykitRouteService.isBalanceShort(
                 amountSats: amountSats,
                 lightningSpendableSats: lightningSpendableSats,
@@ -537,17 +541,21 @@ extension AppViewModel {
         return validateLnurlAmount(lnurlPayData, amountSats: amountSats)
     }
 
-    /// Shows `lnurl`'s too-low or too-high toast when `amountSats` is outside its limits; true when it accepts it.
+    /// Why `lnurl` doesn't take `amountSats`, or for a request exactly what it asks for.
+    func lnurlRefusal(_ lnurl: LnurlPayData, amountSats: UInt64) -> PaykitPaymentRefusal? {
+        lnurl.refusal(amountSats: amountSats, requestMsats: contactPaymentContext?.requestedLnurlMsats)
+    }
+
+    /// Shows `lnurl`'s too-low or too-high toast when `lnurlRefusal` has one; true when it takes the amount.
     func validateLnurlAmount(_ lnurlPayData: LnurlPayData, amountSats: UInt64) -> Bool {
-        guard !lnurlPayData.accepts(amountSats: amountSats) else { return true }
-        let minimumAmount = max(1, lnurlPayData.minSendableSat)
-        if amountSats < minimumAmount {
+        guard let refusal = lnurlRefusal(lnurlPayData, amountSats: amountSats) else { return true }
+        if refusal == .belowMinimum {
             toast(
                 type: .error,
                 title: t("wallet__lnurl_pay__error_min__title"),
                 description: t(
                     "wallet__lnurl_pay__error_min__description",
-                    variables: ["amount": CurrencyFormatter.formatSats(minimumAmount)]
+                    variables: ["amount": CurrencyFormatter.formatSats(max(1, lnurlPayData.minSendableSat))]
                 ),
                 accessibilityIdentifier: "LnurlPayAmountTooLowToast"
             )
