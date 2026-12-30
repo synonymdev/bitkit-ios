@@ -28,7 +28,7 @@ final class ContactActivityViewTests: XCTestCase {
     @MainActor
     func testTheNameComesFromTheContactsListSentNotTheOneStillStored() {
         let publicKey = "pubky\(rawKey)"
-        let manager = ContactsManager()
+        let manager = ContactsManager(isPaykitUIEnabled: { false })
         var names: [String] = []
         let subscription = manager.$contacts.dropFirst().sink {
             names.append(ContactActivityView.savedName(of: publicKey, in: $0))

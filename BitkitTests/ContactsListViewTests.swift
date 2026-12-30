@@ -151,7 +151,7 @@ private final class SuspendedContactsListManager: ContactsManager {
     init(error: Error?, hasLoaded: Bool = true) {
         self.error = error
         (stream, continuation) = AsyncStream<Void>.makeStream()
-        super.init()
+        super.init(isPaykitUIEnabled: { false })
         self.hasLoaded = hasLoaded
         let key = "pubky" + String(repeating: "y", count: 52)
         contacts = [PubkyContact(

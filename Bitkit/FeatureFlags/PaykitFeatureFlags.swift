@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-/// Paykit is off in every build while it moves to v0.2: no Paykit screen, row, deep link or background job is reachable.
 enum PaykitFeatureFlags {
     /// Only the Dev Settings switch stores this key, and it counts only while dev mode is on.
     static let allowancesEnabledKey = "allowancesEnabled"
@@ -26,7 +25,16 @@ enum PaykitFeatureFlags {
     }
 
     static var isUIAvailable: Bool {
-        false
+        isUIAvailable(dispatchOrigin: Env.paykitDispatchOrigin)
+    }
+
+    /// The Paykit wallet everything needs opens only with a Dispatch, which mainnet has none of.
+    static func isUIAvailable(dispatchOrigin: String?) -> Bool {
+        #if FEATURE_PAYKIT_UI_DISABLED
+            false
+        #else
+            dispatchOrigin != nil
+        #endif
     }
 
     /// Off keeps payments, requests and contacts away; the profile stays. A view that reads it follows the switch.

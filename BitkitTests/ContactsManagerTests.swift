@@ -1444,6 +1444,7 @@ final class ContactsManagerTests: XCTestCase {
             fetchFollows: { _ in follows },
             fetchRemoteProfile: { try await lookups.fetch($0) },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            isPaykitUIEnabled: { false },
             importLookupTimeout: timeout
         )
     }
@@ -1945,7 +1946,7 @@ final class ContactsManagerTests: XCTestCase {
 
     func testACounterpartyShowsAsItsContactNameOrItsShortKey() {
         // Its own wallet starts, so a start of the app's Paykit wallet meanwhile can't hold the names back.
-        let manager = ContactsManager(walletStarts: PaykitWalletStarts())
+        let manager = ContactsManager(walletStarts: PaykitWalletStarts(), isPaykitUIEnabled: { false })
         let short = PubkyPublicKeyFormat.displayTruncated(bobKey)
 
         XCTAssertEqual(manager.shownName(bobKey), short, "Offline no load runs, so the key shows")
