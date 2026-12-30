@@ -129,8 +129,9 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let loaded = try await store.load(publicKey: newKey)
 
         XCTAssertEqual(loaded.tags, ["friend"])
+        // The load may write the copy, to follow pubky.app
         let writes = await io.copyWrites
-        XCTAssertTrue(writes.isEmpty)
+        XCTAssertTrue(writes.allSatisfy { $0.tags == ["friend"] })
     }
 
     func testALoadWritesTheCopyOfANewProfileThatFailedToBeWritten() async throws {
@@ -328,6 +329,31 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertTrue(writes.isEmpty)
         let loaded = try await store.load(publicKey: newKey)
         XCTAssertEqual(loaded.tags, ["friend"])
+    }
+
+    func testAnEditFromALoadBeforeTheHeldCopyIsGivenUpKeepsTagsAddedElsewhere() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        await io.changeCopyElsewhere(to: newer)
+
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertTrue(loaded.tagsUnread)
+        await store.writeHeldCopy(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alicia"
+        try await store.save(edit, expectedIdentity: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [["friend"]])
     }
 
     func testAnEditBeforeANewProfilesPhotoLeavesItsCopyAsTheOnlyOne() async throws {
