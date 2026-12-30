@@ -12808,7 +12808,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(decodes.withLock { $0 }, 2)
     }
 
-    func testAnInvoiceParsedAfterARemovalDuringItsLookUpIsNotKept() {
+    func testAnInvoiceParsedAfterARemovalDuringTheLoadIsNotKept() {
         let parse = PaykitInvoiceHashes.parse
         defer {
             PaykitInvoiceHashes.parse = parse
@@ -12816,9 +12816,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let parsed = OSAllocatedUnfairLock(initialState: [String]())
         PaykitInvoiceHashes.parse = { invoice in
-            if parsed.withLock({ $0.isEmpty }) {
-                PaykitInvoiceHashes.removeAll()
-            }
             parsed.withLock { $0.append(invoice) }
             return "hash of \(invoice)"
         }
@@ -12827,7 +12824,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaykitSentRequest(id: UUID(), payer: invoice, sats: 20, note: "", createdAt: paidAt, expiresAt: nil, invoice: invoice, address: nil)
         }
 
-        XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: "hash of two", in: orders), "two")
+        // The removal comes while the requests are loaded.
+        let load = {
+            PaykitInvoiceHashes.removeAll()
+            return orders
+        }
+
+        XCTAssertEqual(PaykitSentRequest.payer(forPaymentHash: "hash of two", in: load()), "two")
         XCTAssertEqual(PaykitInvoiceHashes.hash(of: "two"), "hash of two")
         XCTAssertEqual(parsed.withLock { $0 }, ["one", "two", "two"])
     }
