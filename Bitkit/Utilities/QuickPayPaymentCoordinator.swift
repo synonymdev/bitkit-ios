@@ -28,8 +28,9 @@ final class QuickPayPaymentCoordinator {
         var paymentId: String?
         /// Set once this run's own send is admitted, nil before that send began and after it returned or threw.
         var submission: SubmissionMark?
-        /// An earlier payment of the invoice failed before this run's send was admitted.
-        var earlierPaymentFailed = false
+        /// The earlier payment of the invoice that failed before this run's send was admitted, under the invoice's hash where its
+        /// failure named none.
+        var failedEarlierPaymentId: String?
         /// This run's send was refused as a duplicate, so a success of the invoice is another payment's.
         var refusedAsDuplicate = false
         var dispatched = false
@@ -218,7 +219,7 @@ final class QuickPayPaymentCoordinator {
         // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
         if op?.submission?.isSet == false {
             guard success else {
-                op?.earlierPaymentFailed = true
+                op?.failedEarlierPaymentId = paymentId.flatMap { $0.isEmpty ? nil : $0 } ?? record.invoicePaymentHash
                 return .none
             }
             store.releaseBound(paymentHash: record.invoicePaymentHash)
@@ -518,8 +519,11 @@ final class QuickPayPaymentCoordinator {
         let record = store.record(matching: op.invoiceHash)
         let match = record.flatMap { settlingRow(of: $0, in: rows) }
         // The earlier payment this send was refused for has failed since, though its row can still show it as pending.
+        // A payment of the invoice pending under another id leaves the outcome open.
         let applied: AmbiguousApply
-        if op.refusedAsDuplicate, op.earlierPaymentFailed, match?.status != .succeeded, reportedPaidFeeSats(op.invoiceHash) == nil {
+        if op.refusedAsDuplicate, let failedId = op.failedEarlierPaymentId, match?.status != .succeeded,
+           reportedPaidFeeSats(op.invoiceHash) == nil, !Self.hasPendingPayment(of: op.invoiceHash, besides: failedId, in: rows)
+        {
             store.releaseBound(paymentHash: op.invoiceHash)
             applied = .failed
         } else if let record, let match {
@@ -651,6 +655,13 @@ final class QuickPayPaymentCoordinator {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
             return .failed
         }
+    }
+
+    private static func hasPendingPayment(of invoiceHash: String, besides paymentId: String, in rows: [QuickPayReconcileRow]?) -> Bool {
+        rows?.contains {
+            $0.isOutboundBolt11 && ($0.invoicePaymentHash == invoiceHash || $0.paymentId == invoiceHash)
+                && $0.status == .pending && $0.paymentId != paymentId
+        } == true
     }
 
     private func loadPaymentRows() async -> [QuickPayReconcileRow]? {

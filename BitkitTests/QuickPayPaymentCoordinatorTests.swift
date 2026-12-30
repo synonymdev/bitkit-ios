@@ -546,6 +546,26 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
+    func testAPaymentPendingUnderAnotherIdKeepsARefusedDuplicatePending() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let holder = CoordinatorHolder()
+        let other = QuickPayReconcileRow(paymentId: "other", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: .pending)
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, _ in
+            _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+            try beforeSubmission()
+            throw NodeError.DuplicatePayment(message: "dup")
+        }, listRows: { [other] })
+        holder.coordinator = coordinator
+
+        let route = await firstRoute(from: coordinator)
+
+        guard case .pending = route else {
+            return XCTFail("Expected pending, got \(String(describing: route))")
+        }
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertGreaterThan(store.spentCentsToday(), 0)
+    }
+
     func testAnotherSendsSuccessDuringTheLookUpOfARefusedDuplicateIsntCounted() async throws {
         let invoiceHash = try Self.invoiceHash
         let holder = CoordinatorHolder()
