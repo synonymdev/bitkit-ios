@@ -26,8 +26,12 @@ final class QuickPayPaymentCoordinator {
         /// attached to it since.
         var ownerSendStateGeneration: UUID?
         var paymentId: String?
-        /// Set once this run's own send leaves, nil before that send began and after it returned or threw.
+        /// Set once this run's own send is admitted, nil before that send began and after it returned or threw.
         var submission: SubmissionMark?
+        /// An earlier payment of the invoice failed before this run's send was admitted.
+        var earlierPaymentFailed = false
+        /// This run's send was refused as a duplicate, so a success of the invoice is another payment's.
+        var refusedAsDuplicate = false
         var dispatched = false
         var emitted = false
         var runActive = false
@@ -49,8 +53,8 @@ final class QuickPayPaymentCoordinator {
     }
 
     private let store: QuickPaySpendStore
-    /// Submits a BOLT11 payment, running the check it is given right before the payment leaves.
-    private let submit: (String, @escaping () throws -> Void) async throws -> String
+    /// Submits a BOLT11 payment, running the check it is given before the payment leaves and telling it once the send is admitted.
+    private let submit: (String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
     private let reportedPaidFeeSats: (String) -> UInt64?
 
@@ -69,7 +73,7 @@ final class QuickPayPaymentCoordinator {
     init(
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
-        submit: ((String, @escaping () throws -> Void) async throws -> String)? = nil,
+        submit: ((String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String)? = nil,
         listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
         reportedPaidFeeSats: @escaping (String) -> UInt64? = { LightningService.shared.reportedPaidFeeSats(paymentHash: $0) }
     ) {
@@ -78,14 +82,17 @@ final class QuickPayPaymentCoordinator {
         if let submit {
             self.submit = submit
         } else if let sendBolt11 {
-            // A test that fakes only the send runs the check right before it.
-            self.submit = { bolt11, beforeSubmission in
+            // A test that fakes only the send runs the check and admits it right before it.
+            self.submit = { bolt11, beforeSubmission, onAdmitted in
                 try beforeSubmission()
+                onAdmitted()
                 return try await sendBolt11(bolt11)
             }
         } else {
-            self.submit = { bolt11, beforeSubmission in
-                try await String(LightningService.shared.send(bolt11: bolt11, beforeSubmission: beforeSubmission))
+            self.submit = { bolt11, beforeSubmission, onAdmitted in
+                try await String(LightningService.shared.send(
+                    bolt11: bolt11, beforeSubmission: beforeSubmission, onAdmitted: { _ in onAdmitted() }
+                ))
             }
         }
         self.listRows = listRows ?? {
@@ -210,7 +217,12 @@ final class QuickPayPaymentCoordinator {
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
         // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
         if op?.submission?.isSet == false {
-            guard success else { return .none }
+            guard success else {
+                op?.earlierPaymentFailed = true
+                return .none
+            }
+            store.releaseBound(paymentHash: record.invoicePaymentHash)
+        } else if success, op?.refusedAsDuplicate == true {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
         }
         if !success, !Self.isAttributedFailure(
@@ -331,10 +343,22 @@ final class QuickPayPaymentCoordinator {
         app.beginQuickPay(paymentHash: invoiceHash)
 
         // One that shows as pending, or whose screen is gone, is over once it was reported paid: its record is settled below.
-        if let existing = operations[invoiceHash], existing.emitted || !existing.runActive, reportedPaidFeeSats(invoiceHash) != nil {
+        if let existing = operations[invoiceHash], existing.emitted || !existing.runActive,
+           let feeSats = reportedPaidFeeSats(invoiceHash)
+        {
             existing.presentation = nil
             existing.ownerSendStateGeneration = nil
             removeOp(existing)
+            // Refused as a duplicate, it sent nothing, so the payment isn't counted.
+            if existing.refusedAsDuplicate {
+                store.releaseBound(paymentHash: invoiceHash)
+                let op = InFlightOp(invoiceHash: invoiceHash, bolt11: bolt11, presentation: presentation)
+                op.ownerSendStateGeneration = sendStateGeneration
+                register(op)
+                applyFee(op, app: app, wallet: wallet, feePaidSats: feeSats)
+                emitSuccess(op)
+                return
+            }
         }
 
         if let existing = operations[invoiceHash] {
@@ -420,10 +444,7 @@ final class QuickPayPaymentCoordinator {
         do {
             // One refused for an earlier payment of the invoice ends with that payment.
             defer { op.submission = nil }
-            let paymentId = try await submit(bolt11) {
-                try check()
-                submission.set()
-            }
+            let paymentId = try await submit(bolt11, { try check() }, { submission.set() })
             if submission.isSet {
                 store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
             } else {
@@ -445,6 +466,7 @@ final class QuickPayPaymentCoordinator {
             attached.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
             return
         } catch {
+            op.refusedAsDuplicate = !submission.isSet && Self.isDuplicatePayment(error)
             await handleDispatchError(error, op: op, app: app, wallet: wallet)
             return
         }
@@ -493,15 +515,22 @@ final class QuickPayPaymentCoordinator {
         }
 
         let rows = await loadPaymentRows()
-        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
-            applyAmbiguousLookup(
+        let record = store.record(matching: op.invoiceHash)
+        let match = record.flatMap { settlingRow(of: $0, in: rows) }
+        // The earlier payment this send was refused for has failed since, though its row can still show it as pending.
+        let applied: AmbiguousApply
+        if op.refusedAsDuplicate, op.earlierPaymentFailed, match?.status != .succeeded, reportedPaidFeeSats(op.invoiceHash) == nil {
+            store.releaseBound(paymentHash: op.invoiceHash)
+            applied = .failed
+        } else if let record, let match {
+            applied = applyAmbiguousLookup(
                 record: record,
                 match: match,
                 duplicate: Self.isDuplicatePayment(error),
                 op: op
             )
         } else {
-            .unchanged
+            applied = .unchanged
         }
 
         if store.record(matching: op.invoiceHash) != nil {
