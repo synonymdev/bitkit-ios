@@ -276,7 +276,7 @@ final class RNMigrationCleanupTests: XCTestCase {
             XCTAssertTrue(next.isMigrationChecked)
             XCTAssertFalse(try next.hasRNMnemonic(), "the import ended, so the old copies go")
             XCTAssertNil(try next.loadFromRNKeychain(key: .pin))
-            XCTAssertFalse(next.finishInterruptedImport(), "once")
+            XCTAssertFalse(try next.finishInterruptedImport(), "once")
             defaults.removeObject(forKey: "rnMigrationChecked")
             try Keychain.delete(key: .bip39Mnemonic(index: 0))
         }
@@ -330,18 +330,76 @@ final class RNMigrationCleanupTests: XCTestCase {
         }
     }
 
+    /// A note can outlive its import when the keychain could not be read, and the user made a wallet or a PIN meanwhile.
+    func testANoteFinishesTheImportOfItsOwnWalletOnly() throws {
+        let passphrase = RNKeychainKey.passphrase(walletName: rnWalletName).service
+        let cases: [(name: String, phrase: String, passphrase: String?, pin: String?, result: MigrationsService.NativeWallet, pinAfter: String?)] = [
+            ("another phrase", "another mnemonic", "mine", nil, .found, nil),
+            ("another passphrase", importedWords, "other", nil, .found, nil),
+            ("no passphrase", importedWords, nil, nil, .found, nil),
+            ("a PIN set meanwhile", importedWords, "mine", "9999", .foundAndPinImported, "9999"),
+            ("its own", importedWords, "mine", nil, .foundAndPinImported, "1234"),
+        ]
+        for test in cases {
+            migrations.cleanupRNKeychain()
+            try? Keychain.wipeEntireKeychain()
+            let defaults = try makeDefaults(isCompleted: false)
+            defaults.set(true, forKey: "rnPinImportOwed")
+            for (service, value) in [(rnWalletName, importedWords), (passphrase, "mine"), ("pin", "1234")] {
+                createRNKeychainEntry(walletName: service, mnemonic: value)
+            }
+            try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: test.phrase)
+            if let value = test.passphrase {
+                try Keychain.saveString(key: .bip39Passphrase(index: 0), str: value)
+            }
+            if let pin = test.pin {
+                try Keychain.saveString(key: .securityPin, str: pin)
+            }
+
+            let service = MigrationsService(userDefaults: defaults)
+            XCTAssertEqual(try service.checkNativeWallet(), test.result, test.name)
+
+            XCTAssertEqual(try Keychain.loadString(key: .securityPin), test.pinAfter, test.name)
+            XCTAssertTrue(service.isMigrationChecked, test.name)
+            XCTAssertNil(defaults.object(forKey: "rnPinImportOwed"), test.name)
+            XCTAssertEqual(try service.hasRNMnemonic(), test.result == .found, test.name)
+        }
+    }
+
+    func testAnOldKeychainThatCannotBeReadLeavesTheNoteToTheNextLaunch() throws {
+        let defaults = try makeDefaults(isCompleted: false)
+        defaults.set(true, forKey: "rnPinImportOwed")
+        createRNKeychainEntry(walletName: rnWalletName, mnemonic: importedWords)
+        createRNKeychainEntry(walletName: "pin", mnemonic: "1234")
+        let unreadable: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "\(rnWalletName)passphrase", kSecAttrAccount as String: "\(rnWalletName)passphrase",
+            kSecValueData as String: Data([0xFF, 0xFE]),
+        ]
+        XCTAssertEqual(SecItemAdd(unreadable as CFDictionary, nil), errSecSuccess)
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: importedWords)
+        let service = MigrationsService(userDefaults: defaults)
+
+        XCTAssertThrowsError(try service.checkNativeWallet())
+
+        XCTAssertFalse(service.isMigrationChecked)
+        XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"))
+        XCTAssertFalse(try Keychain.exists(key: .securityPin))
+        XCTAssertTrue(try service.hasRNMnemonic())
+    }
+
     func testAWalletThatWasNotImportedNeverGetsTheOldPin() async throws {
         let defaults = try makeDefaults(isCompleted: false)
         let service = MigrationsService(userDefaults: defaults)
         await dieInTheImport(service, savesSeed: false)
         try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "another mnemonic")
-        XCTAssertFalse(service.finishInterruptedImport())
+        XCTAssertFalse(try service.finishInterruptedImport())
 
         // An import that failed is over
         try Keychain.delete(key: .bip39Mnemonic(index: 0))
         await dieInTheImport(service, savesSeed: true)
         service.markMigrationChecked()
-        XCTAssertFalse(service.finishInterruptedImport())
+        XCTAssertFalse(try service.finishInterruptedImport())
         XCTAssertFalse(try Keychain.exists(key: .securityPin))
         XCTAssertTrue(try service.hasRNMnemonic())
     }

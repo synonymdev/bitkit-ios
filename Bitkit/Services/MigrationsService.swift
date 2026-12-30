@@ -159,7 +159,7 @@ extension MigrationsService {
     /// Throws when the keychain cannot be read, and leaves all of it to the next launch.
     func checkNativeWallet() throws -> NativeWallet {
         guard try hasSeed() else { return .none }
-        let isPinImported = finishInterruptedImport()
+        let isPinImported = try finishInterruptedImport()
         markMigrationChecked()
         return isPinImported ? .foundAndPinImported : .found
     }
@@ -229,11 +229,13 @@ extension MigrationsService {
     }
 
     /// For a wallet that is there before the migration was checked: imports the PIN when the app died between the seed and
-    /// the PIN, and answers whether it did. A PIN that cannot be saved does not keep the user from the wallet.
-    func finishInterruptedImport() -> Bool {
-        guard userDefaults.bool(forKey: Self.rnPinImportOwedKey) else { return false }
+    /// the PIN, and answers whether it did. Another wallet than the old one never gets the old PIN, and a PIN that is here
+    /// stays. One that cannot be saved does not keep the user from the wallet. Throws when a keychain cannot be read.
+    func finishInterruptedImport() throws -> Bool {
+        guard userDefaults.bool(forKey: Self.rnPinImportOwedKey), try hasSameWalletAsRN() else { return false }
+        let hasPin = try Keychain.exists(key: .securityPin)
         do {
-            try finishImport()
+            try finishImport(importsPin: !hasPin)
             return true
         } catch {
             Logger.error("Failed to import the RN PIN: \(error)", context: "Migration")
@@ -243,13 +245,27 @@ extension MigrationsService {
 
     /// A PIN that cannot be read or saved is not tried again: the import ends without it, and the old phrase and passphrase,
     /// which would outlive a wipe, go all the same. The error is thrown after that.
-    private func finishImport() throws {
-        let pin = Result { try migratePin() }
+    private func finishImport(importsPin: Bool = true) throws {
+        let pin = Result {
+            if importsPin {
+                try migratePin()
+            }
+        }
         userDefaults.set(true, forKey: Self.rnMigrationCompletedKey)
         markMigrationChecked()
         removeImportedRNKeychain()
         try pin.get()
         Logger.info("RN migration completed", context: "Migration")
+    }
+
+    /// Whether this app has the phrase and the passphrase of the old keychain. Throws when a passphrase or a keychain cannot
+    /// be read.
+    private func hasSameWalletAsRN() throws -> Bool {
+        guard let phrase = try loadStringFromRNKeychain(key: .mnemonic(walletName: rnWalletName)),
+              try Keychain.loadString(key: .bip39Mnemonic(index: 0)) == phrase
+        else { return false }
+        let passphrase = try Self.rnPassphrase { try loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)) }
+        return try passphrase ?? "" == Keychain.loadString(key: .bip39Passphrase(index: 0)) ?? ""
     }
 
     private func readRNMnemonic() throws -> String {
@@ -325,14 +341,7 @@ extension MigrationsService {
     func removeImportedRNKeychain() {
         guard userDefaults.bool(forKey: Self.rnMigrationCompletedKey) else { return }
         do {
-            guard let imported = try loadStringFromRNKeychain(key: .mnemonic(walletName: rnWalletName)),
-                  try Keychain.loadString(key: .bip39Mnemonic(index: 0)) == imported
-            else { return }
-            let passphrase = try Self.rnPassphrase { try loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)) }
-            guard try passphrase ?? "" == Keychain.loadString(key: .bip39Passphrase(index: 0)) ?? "" else {
-                Logger.warn("Kept the RN keychain: its passphrase is another one", context: "Migration")
-                return
-            }
+            guard try hasSameWalletAsRN() else { return }
         } catch {
             Logger.warn("Kept the RN keychain, a read failed: \(error)", context: "Migration")
             return
