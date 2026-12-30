@@ -70,14 +70,16 @@ final class ChannelFreeRailTests: XCTestCase {
         XCTAssertEqual(received, [hash])
     }
 
-    /// Only the failure of an earlier attempt, which waited as the invoice was reported paid.
-    func testAnEarlierFailureOfAnInvoiceReportedPaidIsNotToldOnceTheNodeCallbackIsSet() {
+    /// Only the failure of an earlier attempt, which waited as the invoice was reported paid or sent again.
+    func testAnEarlierFailureOfAnInvoicePaidOrSentAgainIsNotToldOnceTheNodeCallbackIsSet() {
         let service = Bitkit.LightningService.shared
         let paid = LDKNode.Event.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: 0)
         let failed = { (hash: String) in LDKNode.Event.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil) }
-        for event in [failed("aa"), failed("bb"), paid, failed("aa")] {
+        for event in [failed("aa"), failed("bb"), paid, failed("aa"), failed("d4d4")] {
             service.emitChannelFreeRailEvent(event)
         }
+        service.noteAttempt(on: .channelFree, paymentHash: "d4d4")
+        service.emitChannelFreeRailEvent(failed("d4d4"))
         var told: [String] = []
 
         service.setEventCallback { event in
@@ -88,7 +90,7 @@ final class ChannelFreeRailTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(told, ["bb failed", "aa paid", "aa failed"])
+        XCTAssertEqual(told, ["bb failed", "aa paid", "aa failed", "d4d4 failed"])
     }
 
     func testLightningWaitFinishesWhenTheRailSettledBeforeWatching() async throws {
