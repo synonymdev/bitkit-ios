@@ -1115,6 +1115,9 @@ final class SparkManager: ChannelFreeLightningRail {
             let prepared = try await prepareWithdrawAll(to: address)
             try Self.checkWithdrawalFee(Self.withdrawalFeeSats(prepared), shownFeeSats: maxFeeSats)
             let sdk = try await requireSdk()
+            // Only here: the quote above moves no money and can stay unanswered.
+            WalletViewModel.sparkMoveBegins()
+            defer { WalletViewModel.sparkMoveEnds() }
             // Preparing suspends, so an exit can start meanwhile.
             let response = try await spends.run {
                 try await sdk.sendPayment(request: SendPaymentRequest(

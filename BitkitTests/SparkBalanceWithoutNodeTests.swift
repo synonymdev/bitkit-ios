@@ -608,11 +608,11 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     /// meanwhile can report before it hears of the money.
     func testAWithdrawalKeepsTheLastTotalUntilTheNodeReports() async throws {
         let wallet = try openWallet()
-        nodeReports(savings: 0)
+        nodeReports(savings: 500)
         sdk.balanceSats = 40000
         await spark.onSdkEvent(.synced)
         await wallet.updateBalanceState()
-        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        XCTAssertEqual(wallet.totalBalanceSats, 40500)
         let service = try Bitkit.TransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
         let transfer = TransferViewModel(transferService: service, sheetViewModel: SheetViewModel()) { await wallet.updateBalanceState() }
         transfer.sparkReadsSavingsChain = { true }
@@ -620,7 +620,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfer.priceSparkWithdrawal = { _ in 1470 }
         let kept = ["totalBalanceSats", "totalLightningSats", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances"]
         var keptMeanwhile: [Any?] = []
-        transfer.withdrawSpark = { [self] _, _ in
+        sdk.onSend = { [unowned self] in
             sdk.balanceSats = 0
             await spark.refreshState()
             await readNode(isRunning: true, savings: 0)
@@ -633,7 +633,16 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
         try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
 
-        _ = try await transfer.closeSelectedChannels()
+        // Spark is asked for a new quote first. Until that comes, if it does, no money moves and the node's reports count.
+        sdk.holdsQuote = true
+        let closing = Task { try await transfer.closeSelectedChannels() }
+        await sdk.waitUntilHeld()
+        await readNode(isRunning: true, savings: 0)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        sdk.release()
+
+        _ = try await closing.value
         await wallet.updateBalanceState()
 
         XCTAssertNil(transfer.sparkWithdrawError)
@@ -662,6 +671,31 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await readNode(isRunning: true, savings: 38530)
         await reopened.updateBalanceState()
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
+    }
+
+    /// What the node reported besides Spark's balance doesn't go with it once a withdrawal is sent, however that ends.
+    func testAWithdrawalForgetsWhatTheBalanceHoldsBesidesSpark() async {
+        let key = WalletViewModel.satsWithoutSparkKey
+        for isSent in [true, false] {
+            sdk.balanceSats = 40000
+            await spark.onSdkEvent(.synced)
+            var sends = 0
+            sdk.onSend = { [unowned self] in
+                sends += 1
+                XCTAssertNil(defaults.object(forKey: key), "As it is sent")
+                // The node reports while the withdrawal runs.
+                defaults.set([0, 0, 0], forKey: key)
+                if !isSent {
+                    throw URLError(.timedOut)
+                }
+            }
+            defaults.set([0, 0, 0], forKey: key)
+
+            try? await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+
+            XCTAssertEqual(sends, 1, "Sent: \(isSent)")
+            XCTAssertNil(defaults.object(forKey: key), "Sent: \(isSent)")
+        }
     }
 
     /// The reads of the node take turns, but each task that asked goes on by itself.
@@ -996,6 +1030,9 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     var failingReads: Set<Int> = []
     var heldReads: Set<Int> = []
     var holdsClaim = false
+    var holdsQuote = false
+    /// Runs as a withdrawal is sent, which fails with what it throws.
+    var onSend: @MainActor () async throws -> Void = {}
     private var _lastSyncedAt: UInt64 = 1
     private var _syncsAsked = 0
     private var _syncAskedAt: UInt64 = 0
@@ -1023,8 +1060,8 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
 
     func release() {
         lock.withLock {
-            // A claim that only gets here now isn't left waiting.
-            holdsClaim = false
+            // A claim or a quote that only gets here now isn't left waiting.
+            (holdsClaim, holdsQuote) = (false, false)
             defer { held = nil }
             return held
         }?.resume()
@@ -1092,6 +1129,30 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }
         return ClaimDepositResponse(outcome: .submitted)
+    }
+
+    override func prepareSendPayment(request _: PrepareSendPaymentRequest) async throws -> PrepareSendPaymentResponse {
+        if holdsQuote {
+            await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
+        }
+        let fee = SendOnchainSpeedFeeQuote(userFeeSat: 1000, l1BroadcastFeeSat: 470)
+        let savings = BitcoinAddressDetails(
+            address: "bcrt1q-savings", network: .regtest, source: PaymentRequestSource(bip21Uri: nil, bip353Address: nil)
+        )
+        return PrepareSendPaymentResponse(
+            paymentMethod: .bitcoinAddress(address: savings, feeQuote: SendOnchainFeeQuote(
+                id: "quote", expiresAt: 0, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
+            )),
+            amount: 40000, tokenIdentifier: nil, conversionEstimate: nil, feePolicy: .feesIncluded
+        )
+    }
+
+    override func sendPayment(request _: SendPaymentRequest) async throws -> SendPaymentResponse {
+        try await onSend()
+        return SendPaymentResponse(payment: Payment(
+            id: "withdrawal", paymentType: .send, status: .pending, amount: 38530, fees: 1470, timestamp: 1, method: .withdraw,
+            details: .withdraw(txId: "withdrawal", vout: 0, destinationAddress: "bcrt1q-savings"), conversionDetails: nil
+        ))
     }
 
     /// An exit then asks the chain.
