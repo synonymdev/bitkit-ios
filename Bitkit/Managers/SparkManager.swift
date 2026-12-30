@@ -471,6 +471,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     func start(walletIndex: Int) async {
         guard let network = Self.sparkNetwork, !isWiping else { return }
+        let generation = connectGeneration
         // A retry reads as connecting until it fails again.
         hasStartFailed = false
         self.walletIndex = walletIndex
@@ -478,7 +479,6 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             if sdk == nil {
                 if connectTask == nil {
-                    let generation = connectGeneration
                     connectTask = Task { try await connect(walletIndex: walletIndex, network: network, generation: generation) }
                 }
                 let task = connectTask
@@ -503,7 +503,7 @@ final class SparkManager: ChannelFreeLightningRail {
                     PaykitPublicEndpoints.republishInvoice()
                 }
             }
-            activitiesSynced = try await Self.startConnected(
+            let synced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,
                 refresh: { try await refresh() },
                 syncWallet: {
@@ -512,6 +512,9 @@ final class SparkManager: ChannelFreeLightningRail {
                 },
                 syncActivities: { try await syncActivities() }
             )
+            // A start that a wipe overtook leaves the next wallet its own first activity sync.
+            guard generation == connectGeneration else { return }
+            activitiesSynced = synced
             await settleContactWithdrawal(allowClear: false)
             await settleCrossChainSend()
         } catch {
@@ -2572,7 +2575,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
     /// nil when it wasn't.
     private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
-        guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments else { return nil }
+        let generation = connectGeneration
+        guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments,
+              // A wipe while the list was read leaves the next wallet's activity alone.
+              generation == connectGeneration
+        else { return nil }
         let isEarlierAttempt = { LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
         if let own = Self.expiredSendDecidingAttempt(payments, paymentHash: paymentHash, isEarlierAttempt: isEarlierAttempt) {
             guard await recordActivity(own) else { return nil }
@@ -2649,16 +2656,27 @@ final class SparkManager: ChannelFreeLightningRail {
         return failed.filter { !live.contains($0) }
     }
 
+    /// Stops at a wipe, so nothing read from the wiped wallet is written, settled or released for the next one. An exit's
+    /// reconnect meanwhile keeps the wallet, and the sync goes on.
     private func syncActivities() async throws {
+        let generation = connectGeneration
         let payments = try await requireSdk().listPayments(request: ListPaymentsRequest()).payments
         var recordError: Error?
         do {
-            try await Self.recordAll(payments) { await self.recordActivity($0) }
+            try await Self.recordAll(payments) { payment in
+                guard generation == self.connectGeneration else { return false }
+                return await self.recordActivity(payment)
+            }
         } catch {
             recordError = error
         }
+        guard generation == connectGeneration else { return }
         // A send that failed while the app was closed released no hold on a channel retry.
-        await Self.releaseFailedSendHolds { try await self.requireSdk().listPayments(request: ListPaymentsRequest()).payments }
+        await Self.releaseFailedSendHolds {
+            let latest = try await self.requireSdk().listPayments(request: ListPaymentsRequest()).payments
+            guard generation == self.connectGeneration else { throw CancellationError() }
+            return latest
+        }
         await LightningService.shared.endExpiredRailSendUncertainties()
         if let recordError {
             throw recordError

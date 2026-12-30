@@ -237,41 +237,71 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     func testAWipeWhilePaymentsAreWrittenAgainKeepsTheRestOutOfActivity() async throws {
-        let activity = CoreService.shared.activity
-        // Fresh ones, as the activity store outlives a test run.
-        let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }
-        let previous = ActivityService.swapHoldActivity
-        addTeardownBlock {
-            ActivityService.swapHoldActivity = previous
-            for hash in hashes {
-                _ = try? await activity.delete(id: hash)
-            }
-        }
+        let hashes = freshHashes()
         // Written before Spark knew their fees, so the next read writes them again.
         for hash in hashes {
             await spark.onSdkEvent(.paymentPending(payment: sent(hash, fees: 0)))
         }
         sdk.payments = hashes.map { sent($0, fees: 2) }
-        let (writing, goOn) = (expectation(description: "The first payment is being written"), DispatchSemaphore(value: 0))
+
+        try await wipe(whileWriting: hashes[0], of: hashes) { await self.spark.refreshState() }
+
+        let row = try await CoreService.shared.activity.getActivity(id: hashes[1])
+        XCTAssertNil(row, "A payment of the wiped wallet was written")
+    }
+
+    func testAWipeDuringTheFirstActivitySyncLeavesTheNextWalletItsOwn() async throws {
+        let (node, expired) = (self.node, self.node.railSendExpired)
+        addTeardownBlock { node.railSendExpired = expired }
+        let (hashes, nextHashes) = (freshHashes(), freshHashes())
+        sdk.payments = hashes.map { sent($0, fees: 2) }
+
+        try await wipe(whileWriting: hashes[0], of: hashes) { await self.spark.start(walletIndex: self.spark.walletIndex) }
+
+        let row = try await CoreService.shared.activity.getActivity(id: hashes[1])
+        XCTAssertNil(row, "A payment of the wiped wallet was written")
+
+        let next = BalanceSdk()
+        next.payments = nextHashes.map { sent($0, fees: 2) }
+        spark.sdk = next
+        await spark.start(walletIndex: spark.walletIndex)
+        for hash in nextHashes {
+            let own = try await CoreService.shared.activity.getActivity(id: hash)
+            XCTAssertNotNil(own, "The next wallet's first sync was skipped")
+        }
+    }
+
+    /// Two payments of this run only, as the activity store outlives it.
+    private func freshHashes() -> [String] {
+        let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }
+        addTeardownBlock {
+            for hash in hashes {
+                _ = try? await CoreService.shared.activity.delete(id: hash)
+            }
+        }
+        return hashes
+    }
+
+    /// Wipes the wallet and empties its activity while `read` writes the payment `held`, which goes on only after that.
+    private func wipe(whileWriting held: String, of hashes: [String], _ read: @escaping @MainActor () async -> Void) async throws {
+        let previous = ActivityService.swapHoldActivity
+        defer { ActivityService.swapHoldActivity = previous }
+        let (writing, goOn) = (expectation(description: "The payment is being written"), DispatchSemaphore(value: 0))
         ActivityService.swapHoldActivity = { row in
-            if row.id == hashes[0] {
+            if row.id == held {
                 writing.fulfill()
-                _ = goOn.wait(timeout: .now() + 10)
+                XCTAssertEqual(goOn.wait(timeout: .now() + 10), .success, "The write went on before the wipe was over")
             }
             return nil
         }
-
-        let read = Task { await spark.refreshState() }
+        let reading = Task { await read() }
         await fulfillment(of: [writing], timeout: 10)
         try await spark.wipe(walletIndex: 97)
         for hash in hashes {
-            _ = try await activity.delete(id: hash)
+            _ = try? await CoreService.shared.activity.delete(id: hash)
         }
         goOn.signal()
-        await read.value
-
-        let row = try await activity.getActivity(id: hashes[1])
-        XCTAssertNil(row, "A payment of the wiped wallet was written")
+        await reading.value
     }
 
     private func sent(_ hash: String, fees: U128) -> Payment {
