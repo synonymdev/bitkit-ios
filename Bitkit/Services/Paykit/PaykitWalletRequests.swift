@@ -191,19 +191,54 @@ protocol PaykitSentRequestStoring: Sendable {
     func save(_ requests: [PaykitSentRequest]) throws
 }
 
+/// Payment syncs look requests up once or twice per payment, so what was decoded is kept until the file changes.
 struct PaykitSentRequestFile: PaykitSentRequestStoring {
+    /// What changes with every write of the file, as each makes a new one.
+    private struct Stamp: Equatable {
+        let number: Int
+        let size: Int
+        let changedAt: Date
+    }
+
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var kept: [URL: (stamp: Stamp, requests: [PaykitSentRequest])] = [:]
+
     let url: URL
+    var decode: @Sendable (Data) throws -> [PaykitSentRequest] = { try JSONDecoder().decode([PaykitSentRequest].self, from: $0) }
 
     static var live: PaykitSentRequestFile {
         PaykitSentRequestFile(url: Env.paykitStorage.appendingPathComponent("sent-requests.json"))
     }
 
+    /// Drops what was decoded of every file, as for a store that was removed.
+    static func removeKept() {
+        lock.withLock { kept = [:] }
+    }
+
     func load() throws -> [PaykitSentRequest] {
+        // Taken before the read, so a write during it is read the next time.
+        let stamp = stamp()
+        if let stamp, let kept = Self.lock.withLock({ Self.kept[url] }), kept.stamp == stamp {
+            return kept.requests
+        }
+        Self.lock.withLock { Self.kept[url] = nil }
         do {
-            return try JSONDecoder().decode([PaykitSentRequest].self, from: Data(contentsOf: url))
+            let requests = try decode(Data(contentsOf: url))
+            if let stamp {
+                Self.lock.withLock { Self.kept[url] = (stamp, requests) }
+            }
+            return requests
         } catch CocoaError.fileReadNoSuchFile {
             return []
         }
+    }
+
+    private func stamp() -> Stamp? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let number = attributes[.systemFileNumber] as? Int, let size = attributes[.size] as? Int,
+              let changedAt = attributes[.modificationDate] as? Date
+        else { return nil }
+        return Stamp(number: number, size: size, changedAt: changedAt)
     }
 
     func save(_ requests: [PaykitSentRequest]) throws {
