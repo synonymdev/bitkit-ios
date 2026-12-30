@@ -74,6 +74,10 @@ final class UsdtWalletManager {
     private var wipeTask: Task<Void, Error>?
     private var nextHistoryRefresh = Date.distantPast
     private var historyRefreshRequested = false
+    /// The confirmed payments the balance was read for, so it is read once for each.
+    private var balanceReadFor: Set<String> = []
+    /// Counts the balance reads begun, so one that ends after a later one began shows nothing.
+    private var balanceReads = 0
     private var nextRefresh = Date.distantPast
     /// When a payment was last sent here, by this phone's clock. A block can be dated by another one.
     private var lastSentAt = Date.distantPast
@@ -224,8 +228,12 @@ final class UsdtWalletManager {
             announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil)
             var settlementError: Error?
             do {
-                balance = try await wallet.balance()
+                try await updateBalance(from: wallet)
                 transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+                // The balance above can be from before these were confirmed.
+                for transfer in transfers where transfer.status == .confirmed && sending.contains(transfer.id) {
+                    readBalanceAfterPayment(transfer.id)
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -486,7 +494,11 @@ final class UsdtWalletManager {
     func verifyPayment(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
         try beginOperation()
         defer { finishOperation() }
-        return try await wallet().verifyPaymentProof(binding: binding, proof: proof)
+        let verified = try await wallet().verifyPaymentProof(binding: binding, proof: proof)
+        if let verified {
+            readBalanceAfterPayment(verified.transferId)
+        }
+        return verified
     }
 
     /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
@@ -509,6 +521,9 @@ final class UsdtWalletManager {
                 transfers.removeAll { $0.id == transfer.id }
                 transfers.insert(transfer, at: 0)
                 errorMessage = nil
+                if transfer.status == .confirmed {
+                    readBalanceAfterPayment(transfer.id)
+                }
                 guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
             } while clock.now < deadline
@@ -521,6 +536,32 @@ final class UsdtWalletManager {
             guard !Task.isCancelled else { return }
             errorMessage = Self.message(for: error)
             Logger.warn("Failed to check USDT payment: \(Self.message(for: error))", context: "UsdtWalletManager")
+        }
+    }
+
+    /// Reads the balance after payment `id`, sent or received, was confirmed: once, and without anything waiting for it.
+    private func readBalanceAfterPayment(_ id: String) {
+        guard !balanceReadFor.contains(id) else { return }
+        do { try beginOperation() } catch { return }
+        balanceReadFor.insert(id)
+        Task {
+            defer { finishOperation() }
+            do {
+                let wallet = try await wallet()
+                try await withRateLimit { try await updateBalance(from: wallet) }
+            } catch {
+                nextRefresh = max(nextRefresh, rateLimitedUntil)
+                Logger.warn("Failed to read the USDT balance after payment '\(id)': \(Self.message(for: error))", context: "UsdtWalletManager")
+            }
+        }
+    }
+
+    private func updateBalance(from wallet: UsdtWallet) async throws {
+        balanceReads += 1
+        let read = balanceReads
+        let current = try await wallet.balance()
+        if read == balanceReads {
+            balance = current
         }
     }
 
@@ -624,6 +665,7 @@ final class UsdtWalletManager {
         displayBalanceCache.clear()
         cachedBalance = nil
         balance = nil
+        balanceReadFor.removeAll()
         address = ""
         receiveUri = ""
         transfers = []
