@@ -14,7 +14,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
     let request: Text
     let subscription: Text
     /// Nil while Allowances are off, so that no alert names one.
-    let allowance: Text?
+    private(set) var allowance: Text?
     /// Pubky Ring keeps the identity's key, which the extension can't read.
     var isLinkedFromRing = false
 
@@ -152,6 +152,11 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
                 }
                 snapshot.context = context
             }
+        }
+
+        /// No alert names an Allowance until a context with their text is saved again.
+        func leaveOutAllowances() throws {
+            _ = try update { $0.context?.allowance = nil }
         }
 
         /// The wallet lock was released when the wake ended. Another wake or a sign-out could have won the race since.

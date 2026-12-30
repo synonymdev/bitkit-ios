@@ -10,6 +10,8 @@ protocol PaykitWakeWallet: Sendable {
     /// Returns once the contacts whose messages wait were looked up, or after a limit. It also sends what waits.
     func lookUpContacts() async
     func requests() async throws -> [OneTimeRequest]
+    /// Takes the reminders away of subscriptions that ended.
+    func removeEndedReminders() async
     /// What contacts offer this identity, for an alert.
     func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView])
     func shutdown() async
@@ -194,6 +196,9 @@ struct PaykitWalletWake {
                 await wallet.shutdown()
                 return nil
             }
+            if forNotification {
+                await wallet.removeEndedReminders()
+            }
             let requests = try await wallet.requests().compactMap { request -> PaykitIncomingRequest? in
                 guard let payee = try? Self.publicKey(request.id.payee) else { return nil }
                 return PaykitIncomingRequest(request, payee: payee)
@@ -333,7 +338,6 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
         let blocked = try await Set(wallet.blockedCounterparties())
         let subscriptions = try await wallet.recurringRequests()
-        await removeEndedReminders(subscriptions.entries)
         let allowances = try await wallet.allowances()
         guard subscriptions.complete, allowances.complete else { throw NotListed() }
         return (
@@ -342,11 +346,11 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         )
     }
 
-    private func removeEndedReminders(_ subscriptions: [RecurringRequest]) async {
+    func removeEndedReminders() async {
         let center = UNUserNotificationCenter.current()
         let planned = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(PaykitPushWake.reminderIdPrefix) }
-        guard !planned.isEmpty else { return }
-        center.removePendingNotificationRequests(withIdentifiers: PaykitPushWake.endedReminders(planned, subscriptions: subscriptions))
+        guard !planned.isEmpty, let subscriptions = try? await wallet.recurringRequests(), subscriptions.complete else { return }
+        center.removePendingNotificationRequests(withIdentifiers: PaykitPushWake.endedReminders(planned, subscriptions: subscriptions.entries))
     }
 
     func shutdown() async {

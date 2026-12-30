@@ -109,9 +109,10 @@ struct PaykitPushWake: Sendable {
     }
 
     /// Takes the alerts of requests that were paid or ended away, and of offers that were answered or ended, in the extension and while the
-    /// app shows its lists.
+    /// app shows its lists. All are over, unless `over` says which.
     static func clearSettled(
-        _ settled: Set<PaykitPushSubject>, of context: PaykitPushContext, isCurrent: () -> Bool = { true }
+        _ settled: Set<PaykitPushSubject>, over: Set<PaykitPushSubject>? = nil, of context: PaykitPushContext,
+        isCurrent: () -> Bool = { true }
     ) async {
         guard !settled.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
@@ -121,7 +122,7 @@ struct PaykitPushWake: Sendable {
             subject(of: $0.content.userInfo, for: context.identity).map(settled.contains) == true
         }.map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
-        context.forgetNotified(settled)
+        context.forgetNotified(over ?? settled)
     }
 
     /// Those of the `planned` reminders whose subscription asks for no more payments, as once the contact cancelled it. The app plans
@@ -151,7 +152,7 @@ struct PaykitPushWake: Sendable {
         let requests = list.requests.filter {
             $0.period == nil && $0.status == .payable && $0.isAskedFor && !$0.mayBeBehind && !$0.isExpired(at: now)
                 && !$0.awaitsAutomaticPayment && !$0.isBeingPaidAutomatically
-                && ($0.sats != nil || (context.includesUsdt && $0.usdtUnits != nil))
+                && PaykitAmount($0.amount) != nil && (context.includesUsdt || !$0.isUsdt)
         }.sorted { $0.createdAt > $1.createdAt }.map { (subject: PaykitPushSubject.request($0.requestId), sender: $0.payee) }
         let offers = list.offers.filter { $0.isOpen(at: now) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.map { (subject: $0.subject, sender: $0.contact) }

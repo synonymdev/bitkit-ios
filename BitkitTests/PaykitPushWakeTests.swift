@@ -8,9 +8,11 @@ final class PaykitPushWakeTests: XCTestCase {
     private let payee = "pubky" + String(repeating: "b", count: 52)
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func wake(name: String = "Alice", isLinkedFromRing: Bool = false, hasAllowances: Bool = true) -> PaykitPushWake {
+    private func wake(
+        name: String = "Alice", isLinkedFromRing: Bool = false, hasAllowances: Bool = true, includesUsdt: Bool = false
+    ) -> PaykitPushWake {
         PaykitPushWake(context: PaykitPushContext(
-            identity: identity, appId: Data([4]), includesUsdt: false, names: [payee: name],
+            identity: identity, appId: Data([4]), includesUsdt: includesUsdt, names: [payee: name],
             request: PaykitPushContext.Text(title: "New Payment Request", body: "{name} requests a payment."),
             subscription: PaykitPushContext.Text(title: "New Subscription Request", body: "{name} proposes a subscription."),
             allowance: hasAllowances ? PaykitPushContext.Text(title: "New Allowance Request", body: "{name} asks for an allowance.") : nil,
@@ -18,10 +20,12 @@ final class PaykitPushWakeTests: XCTestCase {
         ))
     }
 
-    private func request(_ status: OneTimeRequestStatus = .open, hash: UInt8 = 1) -> PaykitIncomingRequest {
+    private func request(
+        _ status: OneTimeRequestStatus = .open, hash: UInt8 = 1, amount: Amount = Amount(asset: PaykitBitcoin.asset, value: "0.000015")
+    ) -> PaykitIncomingRequest {
         PaykitIncomingRequest(OneTimeRequest(
             id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([3]),
-            amount: Amount(asset: PaykitBitcoin.asset, value: "0.000015"), paymentReference: "Private note", label: nil,
+            amount: amount, paymentReference: "Private note", label: nil,
             proposalExpiresAtMs: 1_800_000_000_000, status: status, held: nil, manualOnly: false, divergent: false, receipt: nil
         ), payee: payee)
     }
@@ -240,13 +244,26 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertTrue(duplicate.body.isEmpty)
     }
 
+    func testARequestHasAnAlertForEveryAmountTheAppShows() {
+        let cases: [(asset: String, value: String, includesUsdt: Bool, isNamed: Bool)] = [
+            ("btc", "0.0000000015", false, true), ("usd", "5", false, true),
+            ("usdt", "5.5", true, true), ("usdt", "5.5", false, false), ("points", "5", true, false),
+        ]
+        for (asset, value, includesUsdt, isNamed) in cases {
+            let content = UNMutableNotificationContent()
+            let list = PaykitWakeList(requests: [request(amount: Amount(asset: asset, value: value))])
+            wake(includesUsdt: includesUsdt).present(list, in: content, shown: PaykitPushShown(), now: now) { $0.first }
+            XCTAssertEqual(content.title == "New Payment Request", isNamed, "\(value) \(asset), USDT: \(includesUsdt)")
+        }
+    }
+
     private func subscription(
         _ status: RecurringRequestStatus = .open, hash: UInt8 = 1, expiresAt: Date? = nil, endsAt: Date? = nil,
-        asset: String = PaykitBitcoin.asset
+        amount: Amount = Amount(asset: PaykitBitcoin.asset, value: "0.000015")
     ) -> PaykitPushOffer? {
         PaykitPushOffer(RecurringRequest(
             id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)),
-            amount: Amount(asset: asset, value: "0.000015"), paymentReference: "Private note", proposalExpiresAtMs: expiresAt?.paykitMs,
+            amount: amount, paymentReference: "Private note", proposalExpiresAtMs: expiresAt?.paykitMs,
             acceptanceCreatedAtMs: nil, status: status,
             recurrence: Recurrence(every: 1, unit: .month, anchor: 1, startsAt: 1, endsAt: endsAt?.paykitMs)
         ), contact: payee)
@@ -330,11 +347,18 @@ final class PaykitPushWakeTests: XCTestCase {
         for status in [.held, .unrecorded, .divergent, .other] as [RecurringRequestStatus] {
             XCTAssertNil(subscription(status), "\(status)")
         }
-        XCTAssertNil(subscription(asset: "points"))
+        XCTAssertNil(subscription(amount: Amount(asset: "points", value: "5")))
+        XCTAssertNil(subscription(amount: Amount(asset: "usd", value: "5.001")))
         XCTAssertNil(allowance(role: .allowee), "The app accepts it by itself")
         XCTAssertNil(allowance(proposedHere: true))
         XCTAssertNil(allowance(.awaitingConflictCheck))
         XCTAssertNil(allowance(hasBitkitTerms: false), "The app doesn't show it")
+    }
+
+    func testASubscriptionHasAnAlertForEveryAmountTheAppShows() {
+        for (asset, value) in [("btc", "0.0000000015"), ("usd", "5"), ("usdt", "5.5")] {
+            XCTAssertNotNil(subscription(amount: Amount(asset: asset, value: value)), "\(value) \(asset)")
+        }
     }
 
     func testAnAlertsNameIsReadBackOnlyAsItWasWritten() {

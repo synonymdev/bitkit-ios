@@ -6,7 +6,7 @@ import XCTest
 final class PaykitWalletWakeTests: XCTestCase {
     private actor FakeWallet: PaykitWakeWallet {
         enum Call: Equatable {
-            case receive, lookUp, requests, offers, shutdown
+            case receive, lookUp, reminders, requests, offers, shutdown
         }
 
         private(set) var calls: [Call] = []
@@ -48,6 +48,10 @@ final class PaykitWalletWakeTests: XCTestCase {
         func requests() async throws -> [OneTimeRequest] {
             calls.append(.requests)
             return listed
+        }
+
+        func removeEndedReminders() async {
+            calls.append(.reminders)
         }
 
         func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
@@ -194,7 +198,7 @@ final class PaykitWalletWakeTests: XCTestCase {
 
         XCTAssertEqual(list?.requests.map(\.status), [.payable, .paid])
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.receive, .requests, .offers, .shutdown])
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .offers, .shutdown])
     }
 
     func testANotificationAlsoLearnsOfTheContactsOffers() async throws {
@@ -223,7 +227,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(list?.requests.count, 1)
         XCTAssertEqual(list?.offers.isEmpty, true)
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.receive, .requests, .offers, .shutdown])
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .offers, .shutdown])
     }
 
     func testOffersThatTakeLongHoldNoRequestUp() async throws {
@@ -254,7 +258,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(list?.requests.count, 1)
         XCTAssertEqual(list?.offers.isEmpty, true)
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.receive, .requests, .shutdown])
+        XCTAssertEqual(calls, [.receive, .reminders, .requests, .shutdown], "The reminders of ended subscriptions go all the same")
     }
 
     func testAWakeReadsTheFeedListsTheNewPayableRequestsAndShutsDown() async throws {

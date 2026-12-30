@@ -125,11 +125,16 @@ final class PaykitPushRegistration {
         return (0 ..< Self.registrationLife).contains(date().timeIntervalSince(registered.at))
     }
 
-    /// Stop the extension immediately, even if there is no open wallet to unregister with.
-    func applyPreferences(_ inputs: WakeRegistrationInputs, paykitEnabled: Bool) -> Bool {
+    /// Stop the extension immediately, even if there is no open wallet to unregister with. Without Allowances it names none from now on.
+    func applyPreferences(
+        _ inputs: WakeRegistrationInputs, paykitEnabled: Bool, allowancesEnabled: Bool = PaykitFeatureFlags.areAllowancesEnabled
+    ) -> Bool {
         if !paykitEnabled || !inputs.notificationsEnabled || inputs.authorizationStatus == .denied {
             suspend()
             return true
+        }
+        if !allowancesEnabled {
+            try? store.leaveOutAllowances()
         }
         return false
     }

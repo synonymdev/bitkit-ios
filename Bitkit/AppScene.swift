@@ -126,6 +126,7 @@ struct AppScene: View {
     @State private var isContactRefreshForeground = false
     /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
     @State private var isSceneActive = false
+    @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
     @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
     @State private var isSheetSlidingOut = false
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
@@ -430,7 +431,7 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
             .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
-            .onChange(of: allowancesOverride) {
+            .onChange(of: areAllowancesEnabled) {
                 Task { await updateRequestNotifications() }
                 clearSettledOffers()
             }
@@ -1606,6 +1607,10 @@ struct AppScene: View {
                 }
             }
         }
+    }
+
+    private var areAllowancesEnabled: Bool {
+        PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled: showDevSettings, override: allowancesOverride)
     }
 
     private func updateRequestNotifications() async {
