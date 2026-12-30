@@ -11,10 +11,15 @@ final class NewPubkyLookTests: XCTestCase {
     private var looks = 0
     private var reads = 0
     private var discards = 0
+    private var readWithRecord: Bool?
+    private var duringSetUp: () -> Void = {}
+    private var duringLook: () -> Void = {}
 
     private lazy var subject = NewPubkyLook(
+        setUp: { [unowned self] in duringSetUp() },
         look: { [unowned self] _ in
             looks += 1
+            duringLook()
             return try answer.get()
         },
         discard: { [unowned self] in discards += 1 },
@@ -40,6 +45,7 @@ final class NewPubkyLookTests: XCTestCase {
 
         XCTAssertEqual(profile?.name, "Alice")
         XCTAssertEqual(reads, 1)
+        XCTAssertEqual(readWithRecord, true)
     }
 
     func testAFailedLookReadsTheProfile() async {
@@ -49,6 +55,7 @@ final class NewPubkyLookTests: XCTestCase {
 
         XCTAssertEqual(profile?.name, "Alice")
         XCTAssertEqual(reads, 1)
+        XCTAssertEqual(readWithRecord, false)
     }
 
     func testAnOldAnswerIsRenewedOnce() async {
@@ -83,9 +90,63 @@ final class NewPubkyLookTests: XCTestCase {
         XCTAssertNil(subject.renew(publicKey: publicKey))
     }
 
+    func testAPageLeftWhileTheClientIsSetUpLooksAndReadsNothing() async {
+        duringSetUp = { [unowned self] in subject.leave() }
+
+        let profile = await openPage()
+
+        XCTAssertNil(profile)
+        XCTAssertEqual(looks, 0)
+        XCTAssertEqual(reads, 0)
+    }
+
+    func testAnAnswerThatComesAfterLeavingIsDiscarded() async {
+        duringLook = { [unowned self] in subject.leave() }
+
+        _ = await openPage()
+
+        XCTAssertEqual(discards, 2)
+        time = NewPubkyLook.renewAfter
+        XCTAssertNil(subject.renew(publicKey: publicKey))
+    }
+
+    func testARecordFoundAfterLeavingIsNotRead() async {
+        answer = .success(false)
+        duringLook = { [unowned self] in subject.leave() }
+
+        let profile = await openPage()
+
+        XCTAssertNil(profile)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(discards, 2)
+    }
+
+    func testARenewalThatAnswersAfterLeavingIsDiscarded() async {
+        _ = await openPage()
+        duringLook = { [unowned self] in subject.leave() }
+
+        time = NewPubkyLook.renewAfter
+        await subject.renew(publicKey: publicKey)?.value
+
+        XCTAssertEqual(looks, 2)
+        XCTAssertEqual(discards, 2)
+    }
+
+    func testAPageThatComesBackLooksAgain() async {
+        _ = await openPage()
+        subject.leave()
+
+        subject.enter()
+        _ = await openPage()
+
+        XCTAssertEqual(looks, 2)
+        XCTAssertEqual(discards, 1)
+    }
+
     private func openPage() async -> PubkyProfile? {
-        await subject.profile(publicKey: publicKey) {
+        await subject.profile(publicKey: publicKey) { hasRecord in
             reads += 1
+            readWithRecord = hasRecord
             return existing
         }
     }

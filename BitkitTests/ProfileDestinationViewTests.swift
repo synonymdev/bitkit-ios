@@ -400,9 +400,44 @@ final class ProfileDestinationViewTests: XCTestCase {
         await eventually("its name field is empty") { textField(in: window).map { ($0.text ?? "").isEmpty } == true }
     }
 
-    private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
-        // Every pubky has a record here, so the page reads its profile.
-        let view = CreateProfileView(newPubkyLook: { NewPubkyLook(look: { _ in false }, discard: {}) })
+    /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
+    func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let manager = SignedInProfileManager(remoteProfileResolver: { _ in throw URLError(.notConnectedToInternet) })
+        let window = hostCreateProfile(manager)
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+
+        await eventually("the page said that the profile can't be read") {
+            ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
+        }
+    }
+
+    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
+        defer { close(window) }
+
+        await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    /// By default every pubky has a record here, so the page reads its profile.
+    private func hostCreateProfile(
+        _ manager: PubkyProfileManager,
+        look: @escaping (String) async throws -> Bool = { _ in false }
+    ) -> UIWindow {
+        let view = CreateProfileView(newPubkyLook: { NewPubkyLook(setUp: {}, look: look, discard: {}) })
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
