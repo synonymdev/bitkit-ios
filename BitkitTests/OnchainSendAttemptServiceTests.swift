@@ -652,23 +652,21 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         let expired = PaykitPreciseInstant(date: Date(timeIntervalSince1970: 1000))
         let requestId = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil)
         typealias Case = (
-            reason: String, deadline: PaykitPreciseInstant, refusedBeforeAdmission: Bool,
+            reason: String, deadline: PaykitPreciseInstant,
             changeSender: (PreparedAttemptNodeMock) -> Void, changePayment: (inout UInt64, inout PaykitPaymentRequest.ID?) -> Void
         )
         let cases: [Case] = [
-            ("its coins were spent", future, false, { $0.spendable = [] }, { _, _ in }),
-            ("the request expired", expired, true, { _ in }, { _, _ in }),
-            ("the node changed", future, true, { $0.dispatchNode = NSObject() }, { _, _ in }),
-            ("the wallet changed", future, true, { $0.currentWalletIndex = 1 }, { _, _ in }),
-            ("the amount changed", future, true, { _ in }, { amount, _ in amount = 1001 }),
-            ("the request changed", future, true, { _ in }, { _, request in request = nil }),
+            ("the request expired", expired, { _ in }, { _, _ in }),
+            ("the node changed", future, { $0.dispatchNode = NSObject() }, { _, _ in }),
+            ("the wallet changed", future, { $0.currentWalletIndex = 1 }, { _, _ in }),
+            ("the amount changed", future, { _ in }, { amount, _ in amount = 1001 }),
+            ("the request changed", future, { _ in }, { _, request in request = nil }),
         ]
         for testCase in cases {
             let reason = testCase.reason
             let store = MemoryAttemptStore()
             let service = OnchainSendAttemptService(store: store)
             let sender = reviewedSender()
-            sender.spendable = Set(sender.inputs)
             // The first approval is refused for its fee before any deadline is read.
             let increased = try await refusedForHigherFee(service, sender: sender, requestId: requestId, paymentDeadline: testCase.deadline)
             testCase.changeSender(sender)
@@ -690,9 +688,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             XCTAssertEqual(sender.preparations, 1, "No other transaction may be prepared when \(reason)")
             XCTAssertEqual(sender.broadcasts, 0, "Nothing may be sent when \(reason)")
             XCTAssertTrue(store.snapshot().isEmpty, "The attempt must be released when \(reason)")
-            if testCase.refusedBeforeAdmission {
-                XCTAssertEqual(store.saves, savesBefore, "No attempt may be saved when \(reason)")
-            }
+            XCTAssertEqual(store.saves, savesBefore, "No attempt may be saved when \(reason)")
         }
     }
 
@@ -2293,14 +2289,9 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     var result: OnchainSendOutcome?
     var deadlineClock: () -> Date = Date.init
     var onNativeQueueDispatch: (() -> Void)?
-    var spendable: Set<OnchainOutpoint>?
     var status: OnchainBroadcastStatus = .unlisted
     var spender: OnchainSpender?
     var statusError: Error?
-
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        spendable
-    }
 
     var beforeNodeStop: (() async -> Void)?
 

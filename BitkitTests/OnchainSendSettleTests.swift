@@ -477,12 +477,11 @@ final class OnchainSendSettleTests: XCTestCase {
         let before = attempt()
         let (service, store) = try journal([before])
         let wallet = PreparedAttemptNodeMock()
-        wallet.spendable = []
         wallet.spender = nil
         let settled = try await service.settle(using: wallet)
         XCTAssertNil(settled)
         let spent = try await OnchainSendAttemptService.isSpentWithoutPayment(before, wallet: wallet)
-        XCTAssertFalse(spent, "A coin that is missing from the spendable coins proves nothing")
+        XCTAssertFalse(spent, "No spender is known")
         XCTAssertEqual(store.snapshot(), [before])
     }
 

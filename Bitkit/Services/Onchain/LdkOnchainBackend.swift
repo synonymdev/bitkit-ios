@@ -159,11 +159,6 @@ extension LdkOnchainBackend {
         lightning.onchainDispatchNode
     }
 
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        try await LightningService.waitForWalletSync()
-        return try await Set(lightning.listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
-    }
-
     func beforeWalletStops(_ action: @escaping () async -> Void) {
         lightning.beforeNodeStop = action
     }

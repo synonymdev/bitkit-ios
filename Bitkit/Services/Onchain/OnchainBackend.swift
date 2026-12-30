@@ -58,8 +58,6 @@ protocol OnchainSendWallet {
     var currentWalletIndex: Int { get }
     /// The object that prepares and sends. A prepared transaction can only be sent while this is unchanged.
     var sendingWallet: AnyObject? { get }
-    /// The coins the wallet can spend now, nil when the wallet cannot tell.
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>?
     /// Runs `action` before the wallet stops, while it is still the one that prepares.
     func beforeWalletStops(_ action: @escaping () async -> Void)
 
@@ -116,10 +114,6 @@ extension OnchainBackend {
 }
 
 extension OnchainSendWallet {
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        nil
-    }
-
     func beforeWalletStops(_: @escaping () async -> Void) {}
 }
 
