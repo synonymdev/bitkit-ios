@@ -30,6 +30,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         private(set) var writes: [Write] = []
         private var failing: Set<String> = []
         private var failure: Error = Dropped()
+        private var ownFailures: [String: Error] = [:]
         private var listFailures: [Error] = []
         private(set) var reads = 0
         /// How many contacts each call that keeps many had.
@@ -61,6 +62,11 @@ final class LegacyPaykitImportTests: XCTestCase {
             (failing, failure) = (keys, error)
         }
 
+        /// Fails that one with an error of its own.
+        func failAlso(_ key: String, with error: Error) {
+            ownFailures[key] = error
+        }
+
         func failNextList(with error: Error) {
             listFailures = [error]
         }
@@ -82,6 +88,9 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
 
         private func write(_ write: Write, of peer: Data) throws {
+            if let error = ownFailures[key(peer)] {
+                throw error
+            }
             guard !failing.contains(key(peer)) else { throw failure }
             writes.append(write)
         }
@@ -1763,6 +1772,55 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
         XCTAssertEqual(try names, [Self.alex: "Alex"], "Robin, saved before the failure, is the user's own")
         XCTAssertTrue(try isDone)
+    }
+
+    func testAPauseAskedForBesideAnotherContactsFailureStopsTheImport() async throws {
+        // Real keys, derived from secrets, since not every 32 bytes are a valid Pubky public key. The owner's is one of them.
+        let people = try (1 ... 42).map { seed in
+            let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: String(format: "%02x", seed), count: 32))
+            return try String(BitkitCore.normalizePubkyPublicKey(value: raw).dropFirst(5))
+        }.filter { $0 != Self.owner }.sorted()
+        let pause = WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 1000))
+        state = .success(old(people.map { contact($0, nil) }))
+        // In a group after the one whose contact failed, and in the same one. A group goes in one call, so its others are saved.
+        for (paused, added) in [(20, Set(people[1 ..< 40]).subtracting([people[20]])), (1, Set(people[2 ..< 20]))] {
+            wallet = FakeWallet()
+            saved.withLock { $0 = nil }
+            await wallet.fail([people[0]], with: WalletError.Storage(failure: .Unknown))
+            await wallet.failAlso(people[paused], with: pause)
+
+            do {
+                try await run(start())
+                XCTFail("The failure is reported")
+            } catch {
+                guard case WalletError.Storage = error else { return XCTFail("The first one: \(error)") }
+            }
+
+            await assertLists(saved: added, blocked: [], "paused at \(paused)")
+        }
+    }
+
+    func testAContactWhoseSaveInAGroupAnswersWithAStorageErrorStaysTheUsersOwn() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.robin)": "Robin"], except: [], of: identity) }
+        await wallet.fail([Self.robin], with: WalletError.Storage(failure: .Unknown))
+        let picked = [Self.robin, Self.alex].map { PubkyContact(publicKey: "pubky\($0)", profile: profile($0, name: "Public")) }
+        let manager = manager()
+
+        do {
+            try await manager.importContacts(contacts: picked)
+            XCTFail("The failed contact is reported")
+        } catch {}
+        await assertLists(saved: [Self.alex], blocked: [])
+        XCTAssertEqual(try names, [:])
+
+        // The save took effect after all, and shows once the wallet has caught up.
+        await wallet.fail([])
+        try await wallet.keepPeer(peer: PaykitWalletContacts.peer(Self.robin))
+        state = .success(old([], blocked: [Self.robin]))
+        try await manager.importSavedContacts(for: Self.owner) { true }
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
     }
 
     func testAContactWhoseSaveMayStillGoThroughStaysTheUsersOwn() async throws {
