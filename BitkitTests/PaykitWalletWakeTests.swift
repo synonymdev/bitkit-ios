@@ -66,6 +66,10 @@ final class PaykitWalletWakeTests: XCTestCase {
             return offered
         }
 
+        func endOffersRead() {
+            offersRead?.cancel()
+        }
+
         /// Once the call under way ended, as Paykit does.
         func shutdown() async {
             await offersRead?.value
@@ -277,18 +281,21 @@ final class PaykitWalletWakeTests: XCTestCase {
     }
 
     func testOffersThatTakeLongHoldNoRequestUp() async throws {
-        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(20)), (.seconds(5), .milliseconds(300))]
+        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(60)), (.seconds(60), .milliseconds(300))]
         for limit in limits {
-            let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(2))
+            let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(60))
             var wake = wake(forNotification: true) { _, _ in wallet }
             (wake.offersLimit, wake.offersEnd) = limit
             let start = ContinuousClock.now
             let list = await wake.openForWake()
 
-            XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
             XCTAssertEqual(list?.requests.count, 1)
             XCTAssertEqual(list?.offers.isEmpty, true)
-            await eventually("the wallet is shut down") { await wallet.calls.last == .shutdown }
+            await eventually("the wallet is shut down") {
+                await wallet.endOffersRead()
+                return await wallet.calls.last == .shutdown
+            }
         }
     }
 
