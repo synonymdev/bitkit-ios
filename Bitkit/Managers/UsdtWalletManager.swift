@@ -708,6 +708,7 @@ final class UsdtWalletManager {
         cachedBalance = nil
         balance = nil
         balanceReadFor.removeAll()
+        (balanceReads, balanceRead) = (0, 0)
         address = ""
         receiveUri = ""
         transfers = []
