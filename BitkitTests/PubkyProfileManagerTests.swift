@@ -3857,6 +3857,32 @@ final class PubkyProfileManagerTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testCreateIdentityForAPubkyThatIsNotSignedInAnyMoreWritesNothing() async throws {
+        for signedIn in [nil, ringKeyB] {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                let manager = KeyDerivationProbeProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                manager.deriveKeysOperation = { (ringKeyB, "key") }
+                manager.publicKey = signedIn
+
+                do {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [], onlyFor: ringKeyA,
+                        loadStoredSecretKey: { nil }, signUp: { _, _ in XCTFail("Nobody signs up") }
+                    )
+                    XCTFail("Expected the creation to be refused")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(manager.publicKey, signedIn)
+                XCTAssertFalse(manager.didDeriveKeys)
+                XCTAssertFalse(manager.isProfileSetupPending)
+                let published = await publications.published
+                XCTAssertTrue(published.isEmpty)
+            }
+        }
+    }
+
     /// Nobody else came, so the session goes with the profile that wasn't stored.
     @MainActor
     func testCreateIdentityEndsTheSessionOfASignUpWithoutAProfile() async throws {
