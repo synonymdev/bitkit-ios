@@ -98,7 +98,8 @@ final class ChannelFreeRailTests: XCTestCase {
             _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
             XCTFail("Expected the fee limit to stop the payment")
         } catch {
-            XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused, "A refusal before sending must read as never left: \(error)")
+            let refused = error as? Bitkit.ChannelFreeRailSendRefused
+            XCTAssertEqual(refused?.reason, t("wallet__max_possible_fee_rate"), "A refusal before sending must read as never left: \(error)")
             XCTAssertNil(rail.sentBolt11)
         }
 
@@ -113,19 +114,48 @@ final class ChannelFreeRailTests: XCTestCase {
 
 @MainActor
 extension ChannelFreeRailTests {
-    func testFailedFeeEstimateIsARefusalBeforeSending() async {
-        rail.estimateError = NSError(domain: "spark", code: 1)
+    func testFailedQuoteIsARefusalBeforeSending() async {
+        rail.quoteError = NSError(domain: "spark", code: 1)
         let limit = RouteParametersConfig(
             maxTotalRoutingFeeMsat: 1000, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
         )
 
         do {
             _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
-            XCTFail("Expected the failed estimate to stop the payment")
+            XCTFail("Expected the failed quote to stop the payment")
         } catch {
-            XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused)
+            XCTAssertEqual((error as? Bitkit.ChannelFreeRailSendRefused)?.reason, t("wallet__payment_failed_description"), "\(error)")
             XCTAssertNil(rail.sentBolt11)
         }
+    }
+
+    func testARailSendWithAFeeLimitAsksForOneQuote() async throws {
+        let limit = RouteParametersConfig(
+            maxTotalRoutingFeeMsat: 1000, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
+        )
+
+        _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
+
+        XCTAssertEqual(rail.sends, 1)
+        XCTAssertEqual(rail.quotes, 1)
+    }
+
+    func testAQuoteOverTheFeeLimitIsToldAsThatWhenTheBalanceCannotCoverItEither() async {
+        rail.refusal = Bitkit.ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"), quotedFeeSats: 5)
+
+        for (limitMsat, reason) in [(1000, "wallet__max_possible_fee_rate"), (10000, "other__pay_insufficient_spending_description")] {
+            let limit = RouteParametersConfig(
+                maxTotalRoutingFeeMsat: UInt64(limitMsat), maxTotalCltvExpiryDelta: 1008, maxPathCount: 10,
+                maxChannelSaturationPowerOfHalf: 2
+            )
+            do {
+                _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
+                XCTFail("Expected the refusal")
+            } catch {
+                XCTAssertEqual((error as? Bitkit.ChannelFreeRailSendRefused)?.reason, t(reason), "\(error)")
+            }
+        }
+        XCTAssertNil(rail.sentBolt11)
     }
 
     func testAnInvoiceTheNodeIsStillPayingIsNotSentAgainThroughSpark() async throws {
@@ -3224,7 +3254,8 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     var balanceSats: UInt64 = 9572
     var payments: [Bitkit.ChannelFreeRailPayment] = []
     var routingFeeSats: UInt64 = 0
-    var estimateError: Error?
+    var quoteError: Error?
+    var quotes = 0
     var listError: Error?
     var sentBolt11: String?
     var sends = 0
@@ -3276,6 +3307,8 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
         if let refusal {
             throw refusal
         }
+        let feeSats = try await estimateRoutingFees(bolt11: bolt11, amountSats: sats)
+        try Bitkit.SparkManager.checkSendFee(feeSats, maxFeeSats: maxFeeSats)
         try await recheckBeforeSubmission()
         beforeSubmit?()
         for check in 0 ..< submissionChecks {
@@ -3298,8 +3331,9 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     }
 
     func estimateRoutingFees(bolt11: String, amountSats: UInt64?) async throws -> UInt64 {
-        if let estimateError {
-            throw estimateError
+        quotes += 1
+        if let quoteError {
+            throw Bitkit.ChannelFreeRailSendRefused(reason: "quote", underlying: quoteError, isFailedQuote: true)
         }
         return routingFeeSats
     }

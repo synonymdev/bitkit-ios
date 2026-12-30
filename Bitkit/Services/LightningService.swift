@@ -72,6 +72,10 @@ struct ChannelFreeRailSendRefused: LocalizedError {
     var underlying: Error?
     /// A still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
     var isRestoredInvoiceUnverified = false
+    /// The rail got no quote for the payment.
+    var isFailedQuote = false
+    /// The fee of a quote whose amount and fee the balance can't cover.
+    var quotedFeeSats: UInt64?
 
     static func restoredInvoiceUnverified() -> ChannelFreeRailSendRefused {
         ChannelFreeRailSendRefused(reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true)
@@ -1807,31 +1811,13 @@ class LightningService: NodeLifecycleService {
                     endRailSend(paymentHash: paymentHash)
                 }
             }
-            // Spark takes no route parameters, so a caller's routing fee cap is checked against its estimate instead.
-            if let maxFeeMsat = params?.maxTotalRoutingFeeMsat {
-                let feeSats: UInt64
-                do {
-                    feeSats = try await rail.estimateRoutingFees(bolt11: bolt11, amountSats: sats)
-                } catch {
-                    Logger.warn("Spark fee estimate failed: \(error)", context: "LightningService")
-                    try throwPendingIfInDoubt(paymentHash: paymentHash)
-                    throw error as? ChannelFreeRailSendRefused ?? ChannelFreeRailSendRefused(
-                        reason: t("wallet__payment_failed_description"),
-                        underlying: error
-                    )
-                }
-                guard feeSats * 1000 <= maxFeeMsat else {
-                    Logger.info("Spark routing fee of \(feeSats) sats exceeds the limit of \(maxFeeMsat / 1000) sats", context: "LightningService")
-                    try throwPendingIfInDoubt(paymentHash: paymentHash)
-                    throw ChannelFreeRailSendRefused(reason: t("wallet__max_possible_fee_rate"))
-                }
-            }
             var isRefusedAtAdmission = false
             var didRecordAttempt = false
             do {
                 return try await rail.send(
                     bolt11: bolt11,
                     sats: sats,
+                    // Spark takes no route parameters, so it checks a caller's routing fee cap against the quote it sends.
                     maxFeeSats: params?.maxTotalRoutingFeeMsat.map { $0 / 1000 }
                         ?? Self.paymentAmountSats(bolt11: bolt11, sats: sats).map(Self.defaultMaxFeeSats),
                     recheckBeforeSubmission: recheckBeforeSubmission,
@@ -1869,7 +1855,7 @@ class LightningService: NodeLifecycleService {
                     releaseRailAttempt(paymentHash: paymentHash, unlessInFlight: false)
                 }
                 try throwPendingIfInDoubt(paymentHash: paymentHash)
-                throw refusal
+                throw Self.refusal(refusal, underFeeLimitMsat: params?.maxTotalRoutingFeeMsat)
             } catch where isRefusedAtAdmission {
                 // Nothing of this send left. Refused for a Spark send recorded since the checks, its caller gets that
                 // send's outcome, as it may miss its completion.
@@ -2759,6 +2745,19 @@ class LightningService: NodeLifecycleService {
     private func throwPendingIfInDoubt(paymentHash: String?) throws {
         guard let paymentHash, eventCallbackLock.withLock({ uncertainRailSendFailedAt()[paymentHash.lowercased()] != nil }) else { return }
         throw Self.pendingDuplicate(paymentHash: paymentHash)
+    }
+
+    /// What a caller that set its own fee limit is told: a payment the rail got no quote for only failed, and a quote over
+    /// that limit says so, also when the balance can't cover it either.
+    private static func refusal(_ refusal: ChannelFreeRailSendRefused, underFeeLimitMsat limit: UInt64?) -> ChannelFreeRailSendRefused {
+        guard let limit else { return refusal }
+        if refusal.isFailedQuote {
+            return ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"), underlying: refusal.underlying ?? refusal)
+        }
+        if let feeSats = refusal.quotedFeeSats, feeSats > limit / 1000 {
+            return ChannelFreeRailSendRefused(reason: t("wallet__max_possible_fee_rate"))
+        }
+        return refusal
     }
 
     private static func pendingDuplicate(paymentHash: String?) -> NodeError {
