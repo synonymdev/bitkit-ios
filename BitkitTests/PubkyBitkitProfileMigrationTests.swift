@@ -440,6 +440,7 @@ actor ProfileIOStub {
     private var pubkyProfile: PubkyProfileSnapshot?
     private let copyWriteError: Error?
     private var nextCopyReadError: Error?
+    private var nextCopyReadWatch: XCTestExpectation?
     private(set) var published: [(update: PubkyProfileUpdate, revision: String?)] = []
     private(set) var copyWrites: [PubkyProfileData] = []
     private(set) var deleted: [String] = []
@@ -571,7 +572,16 @@ actor ProfileIOStub {
         nextCopyReadError = error
     }
 
+    /// Fulfilled by the next read of the copy.
+    func watchNextCopyRead() -> XCTestExpectation {
+        let read = XCTestExpectation(description: "The copy is read")
+        nextCopyReadWatch = read
+        return read
+    }
+
     private func readCopy() throws -> PubkyProfileData? {
+        nextCopyReadWatch?.fulfill()
+        nextCopyReadWatch = nil
         if let error = nextCopyReadError {
             nextCopyReadError = nil
             throw error

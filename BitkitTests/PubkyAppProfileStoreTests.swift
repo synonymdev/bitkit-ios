@@ -116,13 +116,11 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         edit.baseTagsUnread = loaded.tagsUnread
         edit.name = "Alicia"
         let form = edit
+        // The edit reads the copy only once the write of it has landed
+        let earlyRead = await io.watchNextCopyRead()
+        earlyRead.isInverted = true
         let saving = Task { try await store.save(form, expectedIdentity: newKey) }
-        for _ in 0 ..< 200 {
-            guard await io.published.count < 2 else { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        // Long enough for the save to read the copy, were it not waiting for the write of it
-        try await Task.sleep(for: .milliseconds(100))
+        await fulfillment(of: [earlyRead], timeout: 1)
         copyWrite.open()
         try await saving.value
         await store.waitForCopyWrites(publicKey: newKey)
@@ -374,6 +372,35 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             let writes = await io.copyWrites
             XCTAssertEqual(writes.map(\.tags), [["friend"]], "read fails: \(readFails)")
         }
+    }
+
+    func testAnEditFromALoadThatFoundNoCopyKeepsTagsAddedWhileItRan() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: newer)
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, [])
+        XCTAssertTrue(loaded.tagsUnread)
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alicia"
+        try await store.save(edit, expectedIdentity: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [["friend"]])
     }
 
     func testAnEditBeforeANewProfilesPhotoLeavesItsCopyAsTheOnlyOne() async throws {

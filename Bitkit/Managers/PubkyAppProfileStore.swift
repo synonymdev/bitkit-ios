@@ -275,8 +275,9 @@ actor PubkyAppProfileStore {
         if profile.imageUrl == nil, let pending = pendingAvatarUris[key], copyReadError == nil {
             profile = profile.withImageUrl(pending)
         }
-        // While the new copy is being written, one that is there may be another device's, whose tags an edit must keep.
-        profile.tagsUnread = note == false && copy != nil || copyReadError != nil
+        // While the new copy is being written, another device's may be there, or appear after this load's read, with tags an edit
+        // must keep.
+        profile.tagsUnread = note == false || copyReadError != nil
         if isStale {
             profile = profile.withTags([])
             profile.tagsUnread = true
