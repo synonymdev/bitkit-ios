@@ -1,4 +1,5 @@
 @testable import Bitkit
+import Combine
 import Foundation
 import os
 import Paykit
@@ -20,6 +21,10 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private let away = OSAllocatedUnfairLock(initialState: false)
         private let openIdentity = OSAllocatedUnfairLock<Data?>(initialState: nil)
         private var failure: Error?
+        /// What an acceptance waits for, then each list read after it.
+        private var acceptStep: (@Sendable () async -> Void)?
+        private var subscriptionsStep: (@Sendable () async -> Void)?
+        private var requestsStep: (@Sendable () async -> Void)?
         private(set) var reads = 0
         private(set) var accepted: [RequestId] = []
         private(set) var declined: [RequestId] = []
@@ -82,13 +87,25 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             return try await PaykitShownList(entries: subscriptions(), refusal: refusal)
         }
 
+        func setSteps(
+            accept: (@Sendable () async -> Void)? = nil, subscriptions: (@Sendable () async -> Void)? = nil,
+            requests: (@Sendable () async -> Void)? = nil
+        ) {
+            acceptStep = accept
+            subscriptionsStep = subscriptions
+            requestsStep = requests
+        }
+
         func release() {
             held?.resume()
             held = nil
         }
 
         func incomingRequests() async throws -> [PaykitIncomingRequest] {
-            incoming
+            if !accepted.isEmpty {
+                await requestsStep?()
+            }
+            return incoming
         }
 
         func subscriptions() async throws -> [PaykitSubscription] {
@@ -101,12 +118,19 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
                 holdsFirst = false
                 await withCheckedContinuation { held = $0 }
             }
+            if !accepted.isEmpty {
+                await subscriptionsStep?()
+                if let failure {
+                    throw failure
+                }
+            }
             return answer
         }
 
         func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
             accepted.append(id)
             await holdChange()
+            await acceptStep?()
             if let acceptError {
                 throw acceptError
             }
@@ -430,6 +454,47 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    func testUsdtAndADollarPriceAreApprovedOnlyAsTheAmountOfASubscriptionThatTakesOnlyUsdt() async throws {
+        let usdtPrice = PaykitUsdt.amount(units: 5_000_000)
+        let dollars = Amount(asset: "usd", value: "5")
+        let usdt = destination(usdtPrice, endpoint: PaykitUsdt.identifier)
+        let sats = destination(PaykitBitcoin.amount(sats: 500))
+        let both = [PaykitUsdt.identifier, PaykitBitcoin.lightningBolt11]
+        let rates = RequestConversion.fixed(rates: [
+            ConversionRate(asset: "usdt", value: "1"), ConversionRate(asset: "btc", value: "0.00001"),
+        ])
+        typealias Case = (price: Amount, takes: [String], conversion: RequestConversion?, paid: PaykitDestination, isApproved: Bool)
+        let cases: [Case] = [
+            (usdtPrice, [PaykitUsdt.identifier], nil, usdt, true),
+            (dollars, [PaykitUsdt.identifier], rates, usdt, true),
+            (dollars, [PaykitUsdt.identifier], .perPeriod, usdt, false),
+            (dollars, both, rates, usdt, false),
+            (dollars, both, rates, sats, false),
+        ]
+        for (index, (price, takes, conversion, paid, isApproved)) in cases.enumerated() {
+            var request = recurring(1)
+            request.amount = price
+            request.acceptedEndpointIdentifiers = takes
+            request.conversion = conversion
+            let accepted = try XCTUnwrap(PaykitSubscription(request, payee: payee))
+            let due = try XCTUnwrap(PaykitIncomingRequest.requests(
+                request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000)
+            ).first)
+            let host = try FakeHost(
+                incoming: [due], subscriptions: [[accepted]],
+                acceptance: .sent(PaykitApprovedPeriod(period: XCTUnwrap(due.period), destinations: [paid]))
+            )
+            request.status = .open
+            request.acceptanceCreatedAtMs = nil
+
+            guard case let .sent(payment) = try await subscriptions(host).accept(XCTUnwrap(PaykitSubscription(request, payee: payee)))
+            else { return XCTFail("Case \(index) went out") }
+
+            XCTAssertEqual(payment?.request.id, due.id, "Case \(index)")
+            XCTAssertEqual(payment?.destinations, isApproved ? [paid] : nil, "Case \(index)")
+        }
+    }
+
     func testADollarCostsOneUsdtAndNothingElse() throws {
         let price = try PaykitAmount(asset: .usd, value: "5")
         let usdt = { self.destination(Amount(asset: PaykitUsdt.asset, value: $0), endpoint: PaykitUsdt.identifier) }
@@ -552,7 +617,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertTrue(hasEnded)
     }
@@ -563,7 +628,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -575,7 +640,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -588,7 +653,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         _ = try await model.accept(proposal)
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -598,7 +663,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let ended = try subscription(1, status: .ended)
         let model = subscriptions(FakeHost(subscriptions: [[ended]]))
 
-        let hasEnded = await model.hasEnded(ended.id)
+        let hasEnded = await model.hasEnded(ended)
 
         XCTAssertTrue(hasEnded)
         // The lists show it as before.
@@ -611,9 +676,28 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let host = FakeHost(subscriptions: [[canceled]])
         await host.failSentOnes()
 
-        let hasEnded = await subscriptions(host).hasEnded(canceled.id)
+        let hasEnded = await subscriptions(host).hasEnded(canceled)
 
         XCTAssertTrue(hasEnded)
+    }
+
+    func testASubscriptionPastItsOwnEndDateHasEndedAlsoWhileTheListCannotBeRead() async throws {
+        var request = recurring(1)
+        request.recurrence = Recurrence(every: 1, unit: .day, anchor: startMs, startsAt: startMs, endsAt: startMs + 3000)
+        let ran = try XCTUnwrap(PaykitSubscription(request, payee: payee))
+        let host = FakeHost(subscriptions: [[ran]])
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+
+        // The end date passes while the list is read.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let model = SubscriptionsModel(host: host, underWay: underWay, now: { [startMs] in
+            let time = asked.withLock { $0 += 1; return $0 }
+            return Date(paykitMs: startMs + (time == 1 ? 2000 : 4000))
+        })
+
+        let isShown = await model.showsSubscribed(ran) { true }
+
+        XCTAssertFalse(isShown)
     }
 
     /// The user can swipe the sheet away while the list is read.
@@ -623,7 +707,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             let host = FakeHost(subscriptions: [[listed]], holdsFirst: true)
             let model = subscriptions(host)
             var isOpen = true
-            let shown = Task { await model.showsSubscribed(listed.id) { isOpen } }
+            let shown = Task { await model.showsSubscribed(listed) { isOpen } }
             while await host.reads == 0 {
                 await Task.yield()
             }
@@ -694,6 +778,209 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         while sheets.activeSheetConfiguration != nil {
             guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
             try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// A slow connection that answers each step in time gets to the first payment, however long all of them take.
+    func testEachFinishedStepOfAnAcceptanceStartsTheSheetsWaitAnew() async throws {
+        ToastWindowManager.shared.hideToast()
+        let (proposal, running) = try (subscription(1, status: .open), subscription(1))
+        let due = try XCTUnwrap(payments(1).first)
+        let approved = [destination(PaykitBitcoin.amount(sats: 1500))]
+        let host = try FakeHost(
+            incoming: [due], subscriptions: [[proposal], [running]],
+            acceptance: .sent(PaykitApprovedPeriod(period: XCTUnwrap(due.period), destinations: approved))
+        )
+        let underWay = underWay
+        let (swipe, paymentRequests) = (PassthroughSubject<Void, Never>(), requests(host))
+        let ended = expectation(description: "The acceptance is over")
+        let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
+            .review(proposal), answerLimit: .seconds(2), model: subscriptions(host), paymentRequests: paymentRequests,
+            swipes: swipe.eraseToAnyPublisher(), acceptanceEnded: { ended.fulfill() },
+            // The system's question waits for the user, longer than the sheet waits for an answer.
+            decidePermission: { try? await Task.sleep(for: .milliseconds(2500)) }
+        )
+        let close = try await PaykitActionsUnderWayTests.present(sheet)
+        defer { close() }
+        await untilRead(host)
+        let step: @Sendable () async -> Void = {
+            try? await Task.sleep(for: .milliseconds(900))
+            await underWay.finishedStep(on: .subscription(proposal.id))
+        }
+        await host.setSteps(
+            accept: {
+                await step()
+                await step()
+                await step()
+            },
+            subscriptions: { try? await Task.sleep(for: .milliseconds(900)) },
+            requests: { try? await Task.sleep(for: .milliseconds(900)) }
+        )
+
+        swipe.send()
+        await fulfillment(of: [ended], timeout: 30)
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while paymentRequests.opening == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(sheets.activeSheetConfiguration, "The payment takes the sheet's place")
+        XCTAssertEqual(paymentRequests.opening?.request.id, due.id)
+        XCTAssertEqual(paymentRequests.opening?.firstPayment?.destinations, approved)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        let accepted = await host.accepted.count
+        XCTAssertEqual(accepted, 1)
+    }
+
+    func testStepsThatComeAtOnceStartTheWaitAnew() async throws {
+        ToastWindowManager.shared.hideToast()
+        defer { ToastWindowManager.shared.removePaymentToasts() }
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+        let underWay = underWay
+        let (swipe, ended) = (PassthroughSubject<Void, Never>(), expectation(description: "The acceptance is over"))
+        let (sheets, close) = try await shownReview(proposal, host: host, answerLimit: .seconds(3), swipe: swipe, ended: ended)
+        defer { close() }
+        let stalled = AsyncStream.makeStream(of: Void.self)
+        let stepped = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        await host.setSteps(accept: {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await MainActor.run {
+                for _ in 0 ..< 3 {
+                    underWay.finishedStep(on: .subscription(proposal.id))
+                }
+                stepped.withLock { $0 = .now }
+                // The sheet gets to start its wait anew only 2 seconds after the step.
+                Thread.sleep(forTimeInterval: 2)
+            }
+            for await _ in stalled.stream {}
+        })
+        swipe.send()
+
+        try await waitUntilClosed(sheets)
+        let waited = ContinuousClock.now - stepped.withLock { $0 }
+
+        // No upper bound, which a slow machine misses: nothing here tells that the wait isn't longer than from the step.
+        XCTAssertGreaterThan(waited, .milliseconds(2500))
+        stalled.continuation.finish()
+        await fulfillment(of: [ended], timeout: 30)
+    }
+
+    /// The wait ends that long after the last step, not after the swipe.
+    func testTheSheetClosesOnceAStepOfAnAcceptanceTakesTooLong() async throws {
+        ToastWindowManager.shared.hideToast()
+        defer { ToastWindowManager.shared.removePaymentToasts() }
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+        let underWay = underWay
+        let (swipe, ended) = (PassthroughSubject<Void, Never>(), expectation(description: "The acceptance is over"))
+        let (sheets, close) = try await shownReview(proposal, host: host, answerLimit: .seconds(3), swipe: swipe, ended: ended)
+        defer { close() }
+        let stalled = AsyncStream.makeStream(of: Void.self)
+        await host.setSteps(accept: {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await underWay.finishedStep(on: .subscription(proposal.id))
+            for await _ in stalled.stream {}
+        })
+        swipe.send()
+
+        try await Task.sleep(for: .milliseconds(3600))
+        XCTAssertNotNil(sheets.activeSheetConfiguration)
+
+        try await waitUntilClosed(sheets)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t("subscriptions__unanswered_description"))
+        stalled.continuation.finish()
+        await fulfillment(of: [ended], timeout: 30)
+    }
+
+    /// The first payment's list is read after the acceptance is over. The sheet doesn't load for good meanwhile, and nothing
+    /// is paid from the "Subscribed" it then shows.
+    func testASlowListForTheFirstPaymentShowsSubscribedAndOpensNoPayment() async throws {
+        ToastWindowManager.shared.hideToast()
+        let (proposal, running) = try (subscription(1, status: .open), subscription(1))
+        let host = FakeHost(incoming: payments(1), subscriptions: [[proposal], [running]])
+        let paymentRequests = requests(host)
+        let (swipe, list) = (PassthroughSubject<Void, Never>(), AsyncStream.makeStream(of: Void.self))
+        let ended = expectation(description: "The acceptance is over, its payment opened or not")
+        let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
+            .review(proposal), answerLimit: .seconds(4), model: subscriptions(host), paymentRequests: paymentRequests,
+            swipes: swipe.eraseToAnyPublisher(), acceptanceEnded: { ended.fulfill() }
+        )
+        let close = try await PaykitActionsUnderWayTests.present(sheet)
+        defer { close() }
+        await untilRead(host)
+        // The acceptance reads the requests first, then the list for the payment.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        await host.setSteps(requests: {
+            guard asked.withLock({ $0 += 1; return $0 }) > 1 else { return }
+            for await _ in list.stream {}
+        })
+
+        swipe.send()
+        // While the list is still held. How soon after the last step it comes isn't checked: only the clock could tell.
+        _ = await recognizedTexts(once: "Subscribed", name: "Subscribed while the payment's list is read") { sheet.view }
+
+        list.continuation.finish()
+        await fulfillment(of: [ended], timeout: 30)
+
+        XCTAssertGreaterThan(asked.withLock { $0 }, 1)
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "No payment took its place")
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    func testTheSheetSaysSubscribedWhenOnlyTheListsAreSlowAfterTheAcceptance() async throws {
+        // A list that then fails says nothing over it, unless it shows that there is no subscription after all.
+        let cases: [(PaykitRequestsError, Bool)] = [(.walletUnavailable, true), (.requestUnavailable, false)]
+        for (failure, staysOpen) in cases {
+            ToastWindowManager.shared.hideToast()
+            let (proposal, running) = try (subscription(1, status: .open), subscription(1))
+            let host = FakeHost(subscriptions: [[proposal], [running]])
+            let (swipe, ended) = (PassthroughSubject<Void, Never>(), expectation(description: "The acceptance is over"))
+            let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
+                .review(proposal), answerLimit: .milliseconds(500), model: subscriptions(host),
+                swipes: swipe.eraseToAnyPublisher(), acceptanceEnded: { ended.fulfill() }
+            )
+            let close = try await PaykitActionsUnderWayTests.present(sheet)
+            defer { close() }
+            await untilRead(host)
+            let lists = AsyncStream.makeStream(of: Void.self)
+            await host.setSteps(subscriptions: {
+                for await _ in lists.stream {}
+            })
+
+            swipe.send()
+            _ = await recognizedTexts(once: "Subscribed", name: "Subscribed while the lists are read") { sheet.view }
+
+            XCTAssertNotNil(sheets.activeSheetConfiguration)
+            XCTAssertNil(ToastWindowManager.shared.currentToast)
+            await host.fail(with: failure, isAway: false)
+            lists.continuation.finish()
+            await fulfillment(of: [ended], timeout: 30)
+            try await Task.sleep(for: .milliseconds(200))
+
+            XCTAssertEqual(sheets.activeSheetConfiguration != nil, staysOpen, "\(failure)")
+            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, staysOpen, "\(failure)")
+        }
+    }
+
+    /// Once the sheet has read its list, which still has the proposal. `swipe` makes its swipe, and `ended` hears the end.
+    private func shownReview(
+        _ proposal: PaykitSubscription, host: FakeHost, answerLimit: Duration, swipe: PassthroughSubject<Void, Never>,
+        ended: XCTestExpectation
+    ) async throws -> (SheetViewModel, () -> Void) {
+        let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
+            .review(proposal), answerLimit: answerLimit, model: subscriptions(host), swipes: swipe.eraseToAnyPublisher(),
+            acceptanceEnded: { ended.fulfill() }
+        )
+        let close = try await PaykitActionsUnderWayTests.present(sheet)
+        await untilRead(host)
+        return (sheets, close)
+    }
+
+    private func untilRead(_ host: FakeHost) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while await host.reads == 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 

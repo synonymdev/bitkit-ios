@@ -49,6 +49,32 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOutcomeIsANotificationOnlyWhileIOSAndBitkitAllowThem() async {
+        for (isEnabled, status) in [(true, .authorized), (true, .denied), (false, .authorized)] as [(Bool, UNAuthorizationStatus)] {
+            let center = useNoticeCenter(isEnabled: isEnabled)
+            var isToast = false
+            await PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", authorization: { status }) { isToast = true }?.value
+
+            let isNotice = isEnabled && status == .authorized
+            XCTAssertEqual(center.shown.count, isNotice ? 1 : 0)
+            XCTAssertEqual(isToast, !isNotice)
+        }
+    }
+
+    @MainActor
+    func testNotificationsTurnedOffWhileIOSAnswersAreOff() async {
+        let center = useNoticeCenter()
+        var isToast = false
+        await PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", authorization: {
+            await MainActor.run { SettingsViewModel.shared.enableNotifications = false }
+            return .authorized
+        }) { isToast = true }?.value
+
+        XCTAssertEqual(center.shown, [])
+        XCTAssertTrue(isToast)
+    }
+
+    @MainActor
     func testAMessageStillOnItsWayIsNotShownOnceItsIdentityLeft() async {
         for leaves in [false, true] {
             var isShown = false
@@ -64,6 +90,138 @@ final class ForegroundNotificationTests: XCTestCase {
 
             await posted?.value
             XCTAssertEqual(isShown, !leaves)
+        }
+    }
+
+    @MainActor
+    func testAMessageWaitsUntilItCanBeReadAndGoesWithItsIdentity() {
+        var shown = [String]()
+        var message = PaykitAllowanceMessage()
+        message.wait { shown.append("first") }
+        message.show(if: false)
+        XCTAssertEqual(shown, [], "Behind the PIN screen, or with the app not in front")
+        message.wait { shown.append("second") }
+        message.show(if: true)
+        message.show(if: true)
+        XCTAssertEqual(shown, ["second"], "The latest, once")
+
+        message.wait { shown.append("third") }
+        ToastWindowManager.shared.removePaymentToasts()
+        message.show(if: true)
+        XCTAssertEqual(shown, ["second"])
+    }
+
+    @MainActor
+    func testTheNotificationsOfAnAllowanceGoWithTheIdentityTheyAreFor() async {
+        let center = useNoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await postNotice()
+        XCTAssertEqual(center.shown.count, 2)
+        ToastWindowManager.shared.removePaymentToasts()
+        // The next identity's.
+        await postNotice()
+        XCTAssertEqual(center.shown, ["spark-exit-1"] + center.added.suffix(1))
+
+        // One that iOS takes only while the identity leaves.
+        center.whileAdding = { ToastWindowManager.shared.removePaymentToasts() }
+        await postNotice()
+        center.whileAdding = {}
+        await postNotice()
+        XCTAssertEqual(center.shown, ["spark-exit-1"] + center.added.suffix(1))
+    }
+
+    @MainActor
+    func testTheNotificationsOfAnAllowanceAreGoneOnceTheWalletOfItsIdentityIsClosed() async throws {
+        try isolatePaykitStorage()
+        let center = useNoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await postNotice()
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+
+        XCTAssertEqual(center.shown, ["spark-exit-1"])
+    }
+
+    /// An opening closes the wallet of a pubky that isn't signed in any more.
+    @MainActor
+    func testTheMessagesAboutPaymentsAreGoneOnceTheWalletOfAnotherIdentityIsClosed() async throws {
+        try isolatePaykitStorage()
+        let toasts = ToastWindowManager.shared
+        toasts.removePaymentToasts()
+        toasts.hideToast()
+        toasts.showToast(Bitkit.Toast(type: .lightning, title: "Paid", accessibilityIdentifier: "AllowancePaidToast"))
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "AllowancePaidToast")
+        let removals = ToastWindowManager.paymentToastRemovals
+
+        await PaykitWalletService.operations.otherClosed()
+
+        XCTAssertNil(toasts.currentToast)
+        XCTAssertGreaterThan(ToastWindowManager.paymentToastRemovals, removals, "One still on its way doesn't show either")
+    }
+
+    @MainActor
+    private func postNotice() async {
+        await PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", authorization: { .authorized }) { XCTFail("It is a notification") }?.value
+    }
+
+    /// Takes the notices of this test. `isEnabled` is Bitkit's own setting.
+    @MainActor
+    private func useNoticeCenter(isEnabled: Bool = true) -> NoticeCenter {
+        let center = NoticeCenter()
+        let wasEnabled = SettingsViewModel.shared.enableNotifications
+        addTeardownBlock { @MainActor in
+            PaykitAllowanceNotifier.center = UNUserNotificationCenter.current()
+            SettingsViewModel.shared.enableNotifications = wasEnabled
+        }
+        PaykitAllowanceNotifier.center = center
+        SettingsViewModel.shared.enableNotifications = isEnabled
+        return center
+    }
+
+    private final class NoticeCenter: PaykitNoticeCenter {
+        var shown = [String]()
+        private(set) var added = [String]()
+        /// Runs before a notification shows.
+        var whileAdding: @MainActor () -> Void = {}
+
+        func add(_ request: UNNotificationRequest) async throws {
+            await whileAdding()
+            added.append(request.identifier)
+            shown.append(request.identifier)
+        }
+
+        /// Late, as iOS takes its time to answer.
+        func deliveredIds() async -> [String] {
+            try? await Task.sleep(for: .milliseconds(50))
+            return shown
+        }
+
+        func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+            shown.removeAll(where: identifiers.contains)
+        }
+    }
+
+    @MainActor
+    func testANotificationSentAsItsIdentityLeavesIsWithdrawn() async {
+        _ = useNoticeCenter()
+        for leaves in [false, true] {
+            var (added, withdrawn) = ([String](), [String]())
+            var isShown = false
+            let posted = PaykitAllowanceNotifier.post(
+                title: "Paid", body: "Alex", authorization: { .authorized },
+                add: { request in
+                    added.append(request.identifier)
+                    if leaves {
+                        ToastWindowManager.shared.removePaymentToasts()
+                    }
+                },
+                withdraw: { withdrawn.append($0) }
+            ) { isShown = true }
+
+            await posted?.value
+            XCTAssertEqual(added.count, 1)
+            XCTAssertEqual(withdrawn, leaves ? added : [])
+            XCTAssertFalse(isShown)
         }
     }
 

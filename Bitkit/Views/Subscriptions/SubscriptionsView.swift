@@ -1,3 +1,4 @@
+import Combine
 import Lottie
 import Paykit
 import SwiftUI
@@ -158,27 +159,36 @@ final class SubscriptionsModel {
         // The lists can wait for the wallet, which may be busy for long.
         underWay.wasConfirmed(.subscription(proposal.id))
         let accepted = try await host.incomingSubscriptions()
+        underWay.finishedStep(on: .subscription(proposal.id))
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
         guard let due = try? await host.incomingRequests().first(where: { $0.requestId == request && $0.isPayable }) else { return .sent(nil) }
+        // USDT goes out with the swipe that subscribes only when the subscription's terms settle it in USDT alone.
         let isApproved = approved.map { approved in
-            approved.period == due.period && !approved.destinations.isEmpty && approved.destinations.allSatisfy { $0.costs(proposal.price) }
+            approved.period == due.period && !approved.destinations.isEmpty
+                && approved.destinations.allSatisfy { $0.costs(proposal.price) && ($0.kind != .usdt || proposal.isSettledInUsdt) }
         }
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
 
-    /// Whether the list, as read now, shows the subscription `id` the user pays as ended: canceled, listed as ended or past its end
-    /// date. False where it isn't listed or can't be read, which says nothing about it.
-    func hasEnded(_ id: PaykitSubscription.ID) async -> Bool {
-        guard let listed = try? await host.shownIncomingSubscriptions().entries.first(where: { $0.id == id }) else { return false }
-        return listed.lifecycleState == .canceled || listed.isListedEnded || listed.recurrence.endDate.map { $0 <= now() } ?? false
+    /// Whether the subscription the user pays has ended: past its own end date, or shown by the list, as read now, as canceled,
+    /// listed as ended or past its end date. A list that lacks it or can't be read says nothing about it.
+    func hasEnded(_ subscription: PaykitSubscription) async -> Bool {
+        let isPast = { (end: Date?) in end.map { $0 <= self.now() } ?? false }
+        if isPast(subscription.recurrence.endDate) {
+            return true
+        }
+        let listed = try? await host.shownIncomingSubscriptions().entries.first(where: { $0.id == subscription.id })
+        let isListedAsEnded = listed.map { $0.lifecycleState == .canceled || $0.isListedEnded || isPast($0.recurrence.endDate) }
+        // The end date can have passed while the list was read.
+        return isListedAsEnded == true || isPast(subscription.recurrence.endDate)
     }
 
-    /// Whether the sheet goes on to call `id` subscribed. `isOpen` is asked after the list was read, as the user can have closed
-    /// the sheet meanwhile.
-    func showsSubscribed(_ id: PaykitSubscription.ID, isOpen: () -> Bool) async -> Bool {
-        let hasEnded = await hasEnded(id)
+    /// Whether the sheet goes on to call `subscription` subscribed. `isOpen` is asked after the list was read, as the user can have
+    /// closed the sheet meanwhile.
+    func showsSubscribed(_ subscription: PaykitSubscription, isOpen: () -> Bool) async -> Bool {
+        let hasEnded = await hasEnded(subscription)
         return !hasEnded && isOpen()
     }
 
@@ -818,6 +828,9 @@ struct SubscriptionSheet: View {
     private let answerLimit: Duration?
     private let askAboutNotifications: () -> Void
     private let isInBackground: () -> Bool
+    private let decidePermission: () async -> Void
+    private let swipes: AnyPublisher<Void, Never>
+    private let acceptanceEnded: () -> Void
 
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
@@ -826,6 +839,10 @@ struct SubscriptionSheet: View {
     @State private var now = Date()
     /// This sheet's own acceptance, until it shows how that went.
     @State private var isAccepting = false
+    /// When Paykit took that acceptance, whose sheet still reads what came of it.
+    @State private var acceptedAt: ContinuousClock.Instant?
+    /// The system's question about notifications is up, which waits for the user.
+    @State private var isAskingPermission = false
     /// What it asks for went through, so it closes.
     @State private var isAnswered = false
     @State private var creationDraft = PaykitSubscriptionDraft.empty
@@ -839,12 +856,18 @@ struct SubscriptionSheet: View {
         model: SubscriptionsModel? = nil,
         answerLimit: Duration? = nil,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() },
-        isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
+        isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background },
+        decidePermission: @escaping () async -> Void = { await PushNotificationManager.shared.decidePermission() },
+        swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
+        acceptanceEnded: @escaping () -> Void = {}
     ) {
         self.config = config
         self.answerLimit = answerLimit
         self.askAboutNotifications = askAboutNotifications
         self.isInBackground = isInBackground
+        self.decidePermission = decidePermission
+        self.swipes = swipes
+        self.acceptanceEnded = acceptanceEnded
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
         let allowances = allowances ?? PaykitAllowancesModel()
@@ -961,11 +984,37 @@ struct SubscriptionSheet: View {
                 allowances.shows(allowance.record, for: contact)
             }
         }
+        // For tests, which can't make the swipe.
+        .onReceive(swipes) {
+            guard case let .review(subscription) = route else { return }
+            Task { try? await subscribe(subscription) }
+        }
         .task(id: awaited) {
-            guard let subject = awaited else { return }
-            try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: subject))
-            // The answer can have come just now.
-            guard !Task.isCancelled, awaited != nil else { return }
+            guard var waited = awaited else { return }
+            let limit = answerLimit ?? Self.answerLimit(for: waited.subject)
+            // Its own swipe's wait counts from the last step, also when SwiftUI starts this late. A sheet opened again meanwhile
+            // pays nothing, so it waits in full.
+            var deadline = (isAccepting ? waited.steppedAt ?? .now : .now) + limit
+            while true {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                // The answer, or a step towards it, can have come just now.
+                guard !Task.isCancelled, let now = awaited else { return }
+                if now == waited {
+                    break
+                }
+                // SwiftUI doesn't always start this anew when several steps come within one frame.
+                waited = now
+                deadline = (now.steppedAt ?? .now) + limit
+            }
+            let subject = waited.subject
+            // Paykit accepted and only the lists are still to come, so the sheet says so instead of closing.
+            if case let .review(subscription) = route, acceptedAt != nil || model.underWay.isConfirmed(subject) {
+                // Also during a drag that may be cancelled, or the sheet would load for good.
+                guard isPresented else { return }
+                route = .success(subscription)
+                Task { await closeEndedReview() }
+                return
+            }
             tellUnconfirmed(subject)
             // As when the user closes it: Paykit's call goes on, and the list shows what it is about as it is.
             close(reason: "Paykit takes long to answer")
@@ -975,14 +1024,28 @@ struct SubscriptionSheet: View {
         }
     }
 
+    private struct AwaitedAnswer: Equatable {
+        let subject: PaykitActionsUnderWay.Subject
+        /// Each finished step of an acceptance starts the wait for its answer anew, as does Paykit taking it.
+        var steppedAt: ContinuousClock.Instant?
+    }
+
     /// What its button shows as under way, also from a sheet closed since then. Not a new Allowance, which no list would show.
-    private var awaited: PaykitActionsUnderWay.Subject? {
+    private var awaited: AwaitedAnswer? {
+        // Its own acceptance loads past the end of its call, until it shows how that went.
+        if case let .review(subscription) = route, isAccepting {
+            let subject = PaykitActionsUnderWay.Subject.subscription(subscription.id)
+            let steppedAt = [model.underWay.steppedAt(on: subject), acceptedAt].compactMap { $0 }.max()
+            return isAskingPermission ? nil : AwaitedAnswer(subject: subject, steppedAt: steppedAt)
+        }
         let subject: PaykitActionsUnderWay.Subject? = switch route {
         case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
         case let .allowanceReview(entry), let .allowanceDetail(entry): .allowance(entry.record)
         case .create, .createAmount, .createRecipient, .proposalSent, .success, .details, .allowanceContact, .allowanceSet: nil
         }
-        return subject.flatMap { model.underWay.action(on: $0) == nil ? nil : $0 }
+        guard let subject, model.underWay.action(on: subject) != nil else { return nil }
+        guard case .review = route else { return AwaitedAnswer(subject: subject) }
+        return AwaitedAnswer(subject: subject, steppedAt: model.underWay.steppedAt(on: subject))
     }
 
     /// Paykit is stopped from waiting for its server before an Allowance's sheet closes, so its own answer normally still shows there.
@@ -1044,9 +1107,14 @@ struct SubscriptionSheet: View {
         if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
             app.toast(error)
         }
-        if let ended = error as? PaykitRequestsError, [.requestUnavailable, .requestExpired].contains(ended) {
+        if leavesNothingToAnswer(error) {
             close("Subscription is no longer available")
         }
+    }
+
+    private static func leavesNothingToAnswer(_ error: Error) -> Bool {
+        guard let ended = error as? PaykitRequestsError else { return false }
+        return [.requestUnavailable, .requestExpired].contains(ended)
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {
@@ -1059,36 +1127,59 @@ struct SubscriptionSheet: View {
                 previousRoute = route
                 route = .details(subscription)
             },
-            onSubscribe: {
-                do {
-                    try await accept(subscription)
-                } catch {
-                    Self.report(error, app: app, close: close)
-                    throw error
-                }
-            }
+            onSubscribe: { try await subscribe(subscription) }
         )
+    }
+
+    private func subscribe(_ subscription: PaykitSubscription) async throws {
+        do {
+            try await accept(subscription)
+        } catch {
+            // It says "Subscribed" already, as Paykit took it: a list that couldn't be read since has nothing to add to that.
+            if case .success = route, !Self.leavesNothingToAnswer(error) {
+                return
+            }
+            Self.report(error, app: app, close: close)
+            throw error
+        }
     }
 
     private func accept(_ subscription: PaykitSubscription) async throws {
         guard !isAccepting else { throw CancellationError() }
         isAccepting = true
-        defer { isAccepting = false }
+        defer {
+            isAccepting = false
+            acceptedAt = nil
+            acceptanceEnded()
+        }
         let acceptance = try await model.accept(subscription) { tellUnconfirmed(.subscription(subscription.id)) }
         guard case let .sent(due) = acceptance, isOpen else {
             // The user left, or nothing says yet that the subscription runs, so its proposal stays in the list.
             close(reason: "Subscription acceptance kept")
             return
         }
+        acceptedAt = .now
         // The payment opens only while the app is in front.
-        await PushNotificationManager.shared.decidePermission()
-        if let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) {
+        isAskingPermission = true
+        await decidePermission()
+        isAskingPermission = false
+        // The question waits for the user, so the wait for the payment's list starts after it.
+        acceptedAt = .now
+        // It says "Subscribed" already, as the lists took too long: nothing is paid from it any more, so the payment stays due.
+        if case .success = route {
+            return
+        }
+        // Asked after the list was read too: nothing is paid once the sheet says "Subscribed".
+        if let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen && route == .review(subscription) }) {
+            if case .success = route {
+                return
+            }
             // The payment took its place, or the user let go of a sheet they were swiping down.
             close(reason: "Subscription accepted")
             return
         }
         // The system's question can have been open for minutes, and the payee can have canceled meanwhile.
-        guard await model.showsSubscribed(subscription.id, isOpen: { isOpen }) else {
+        guard await model.showsSubscribed(subscription, isOpen: { isOpen }) else {
             close(reason: "Subscription ended or its sheet closed")
             return
         }
@@ -1099,7 +1190,7 @@ struct SubscriptionSheet: View {
     /// call subscribed.
     private func closeEndedReview() async {
         if case let .success(subscription) = route {
-            guard await model.hasEnded(subscription.id), route == .success(subscription) else { return }
+            guard await model.hasEnded(subscription), route == .success(subscription) else { return }
             close(reason: "Subscription ended")
             return
         }

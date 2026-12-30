@@ -719,10 +719,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
-    /// count and the allowances reload, and show none once the wallet is gone.
+    /// The identity's reminders, its Allowances' notifications and the allowance state kept in memory go with it; the requests
+    /// screens, the header's count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState(keepsPause: Bool = false) async {
         await forgetReminders()
+        await PaykitAllowanceNotifier.removeAll().value
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         if !keepsPause {
@@ -1185,6 +1186,8 @@ final class PaykitWalletService: Sendable {
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
         otherClosed: {
             PaykitRingNote.forgetOthers(than: heldIdentity())
+            // Its messages about payments too, which the pubky signed in meanwhile isn't to read.
+            await ToastWindowManager.shared.removePaymentToasts()
             await forgetIdentityState()
         },
         feed: { wallet, attempt in
@@ -1360,6 +1363,8 @@ final class PaykitWalletService: Sendable {
     /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
     static func storeRemoved() {
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitSentRequestFile.removeKept()
+        PaykitInvoiceHashes.removeAll()
         PaykitAppOutcomeEffects.live.toldPayments.forget()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
@@ -2429,7 +2434,7 @@ final class PaykitWalletService: Sendable {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { onAnswer in
                     try await wallet.readFeed { report in
                         onAnswer(report)
-                        if feedStep(of: report) == .waitForMore, !report.hasDeferred {
+                        if report.leavesNothing {
                             wholeRead = resumes.feedAnswered()
                         }
                     }

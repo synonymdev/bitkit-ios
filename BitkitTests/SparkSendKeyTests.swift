@@ -75,6 +75,17 @@ final class SparkSendKeyTests: XCTestCase {
         XCTAssertEqual(SparkSendAttempts.next(paymentHash: paymentHash, secret: secret, failedIds: []), 0)
     }
 
+    func testAnAttemptIsKeptUntilItsLatestExpiry() {
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 3000, now: 1000)
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 4, amountSats: 1000, expiresAt: 1500, now: 1000)
+        SparkSendAttempts.set(paymentHash: String(repeating: "ab", count: 32), attempt: 0, amountSats: 1000, expiresAt: 5000, now: 2000)
+        XCTAssertEqual(SparkSendAttempts.latest(paymentHash: paymentHash), 4)
+
+        SparkSendAttempts.restore(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 1500)
+        SparkSendAttempts.set(paymentHash: String(repeating: "cd", count: 32), attempt: 0, amountSats: 1000, expiresAt: 5000, now: 2000)
+        XCTAssertEqual(SparkSendAttempts.latest(paymentHash: paymentHash), 3)
+    }
+
     func testAShortBalanceKeepsTheSendInDoubtUnderAnyKey() {
         // The SDK selects leaves again after an operator error, so the balance can be short as its transfer goes out.
         let shortBalance = SdkError.InsufficientFunds(tokenIdentifier: nil)

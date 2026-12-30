@@ -15,7 +15,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var readError: Error?
             var uncertain: Set<String> = []
             var areUnread = false
+            var onList: (() -> Void)?
             var onResume: (() -> Void)?
+            var onLook: (() -> Void)?
             var onAnswer: (@Sendable () -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
@@ -56,10 +58,27 @@ final class PaykitPaymentResumesTests: XCTestCase {
             set { state.withLockUnchecked { $0.areUnread = newValue } }
         }
 
+        /// Runs as the payments are read next.
+        var onList: (() -> Void)? {
+            get { state.withLockUnchecked { $0.onList } }
+            set { state.withLockUnchecked { $0.onList = newValue } }
+        }
+
         /// Runs during the next resume.
         var onResume: (() -> Void)? {
             get { state.withLockUnchecked { $0.onResume } }
             set { state.withLockUnchecked { $0.onResume = newValue } }
+        }
+
+        /// Runs after each look at whether the node runs, before its answer counts.
+        var onLook: (() -> Void)? {
+            get { state.withLockUnchecked { $0.onLook } }
+            set { state.withLockUnchecked { $0.onLook = newValue } }
+        }
+
+        func isNodeRunning() -> Bool {
+            defer { onLook?() }
+            return hasNode
         }
 
         /// Runs once Paykit answered, before what it learned is handled.
@@ -90,7 +109,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
 
         func list() throws -> [PaymentEntry] {
-            state.withLockUnchecked { $0.reads += 1 }
+            let onList = state.withLockUnchecked { state in
+                state.reads += 1
+                defer { state.onList = nil }
+                return state.onList
+            }
+            onList?()
             if let readError {
                 throw readError
             }
@@ -162,7 +186,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
     private func whileOpen(asks first: Int = 1, _ check: () async throws -> Void) async throws {
         let before = payments.resumes
         let task = Task { [resumes, payments] in
-            await resumes.run(isNodeRunning: { payments.hasNode }, payments: { try payments.list() }, resume: {
+            await resumes.run(isNodeRunning: { payments.isNodeRunning() }, payments: { try payments.list() }, resume: {
                 try await payments.resume(for: resumes)
             })
         }
@@ -238,6 +262,30 @@ final class PaykitPaymentResumesTests: XCTestCase {
             payments.release()
             try await waitUntil { !resumes.isOwed }
         }
+
+        resumes.forget()
+        payments.hasNode = false
+        try await whileOpen(asks: 0) {
+            payments.hold()
+            let looks = OSAllocatedUnfairLock(initialState: 0)
+            payments.onLook = { [payments, resumes] in
+                // The last one after a wake.
+                guard looks.withLock({
+                    $0 += 1
+                    return $0 == 3
+                }) else { return }
+                payments.hasNode = true
+                let started = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    resumes.nodeStarted()
+                    started.signal()
+                }
+                _ = started.wait(timeout: .now() + 0.1)
+            }
+            resumes.returned()
+            try await expect(2)
+            XCTAssertTrue(resumes.isOwed, "It started right after it was seen off")
+        }
     }
 
     /// Then Paykit may have learned nothing, and is asked again.
@@ -258,6 +306,53 @@ final class PaykitPaymentResumesTests: XCTestCase {
             XCTAssertTrue(resumes.isOwed, "Paykit didn't answer yet")
             payments.release()
             try await waitUntil { !resumes.isOwed }
+        }
+
+        // One that makes up for an ask that failed, also where the payment ended meanwhile.
+        for endsMeanwhile in [false, true] {
+            resumes.forget()
+            payments.entries = [payment(.paying)]
+            payments.error = URLError(.notConnectedToInternet)
+            let pauses = clock.pauses.count
+            try await whileOpen {
+                try await waitUntil { clock.pauses.count > pauses }
+                payments.error = nil
+                payments.onResume = { [payments] in payments.hasNode = false }
+                let before = payments.resumes
+                clock.endLast()
+                try await expect(before + 1)
+                try await waitUntil { !resumes.isOwed }
+
+                if endsMeanwhile {
+                    (payments.entries, payments.uncertain) = ([], [])
+                }
+                payments.hold()
+                payments.hasNode = true
+                resumes.nodeStarted()
+                XCTAssertTrue(resumes.isOwed, "A payment that begins now doesn't wait, ended meanwhile: \(endsMeanwhile)")
+                try await expect(before + 2)
+                payments.release()
+                try await waitUntil { !resumes.isOwed }
+                if endsMeanwhile {
+                    resumes.feedWasRead()
+                    try await expect(before + 2, "Nothing is left to ask about")
+                }
+            }
+        }
+
+        // The node is back before Paykit answers, so the answer can be from the time without it.
+        resumes.forget()
+        payments.entries = [payment(.paying)]
+        payments.error = URLError(.notConnectedToInternet)
+        let pauses = clock.pauses.count
+        try await whileOpen {
+            try await waitUntil { clock.pauses.count > pauses }
+            payments.error = nil
+            payments.onResume = { [resumes] in resumes.nodeStarted() }
+            let before = payments.resumes
+            clock.endLast()
+            try await expect(before + 2)
+            XCTAssertFalse(resumes.isOwed)
         }
     }
 
@@ -300,48 +395,107 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
     func testAPaymentSparkMadeThatPaykitCantTellOfIsAskedAboutAgainWithEachNewsOrReturn() async throws {
         payments.hasNode = false
+        payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
         var onSpark = attempt(.paid)
         onSpark.lightningSentOn = .spark
 
-        try await whileOpen(asks: 0) {
+        try await whileOpen {
             resumes.ended(onSpark)
-            try await expect(1)
+            try await expect(2)
             XCTAssertEqual(resumes.uncertain, ["a1"])
             resumes.feedWasRead()
-            try await expect(1, "A read alone is no news of a payment")
+            try await expect(2, "A read alone is no news of a payment")
             resumes.returned()
-            try await expect(2)
-            resumes.ended(attempt(.failed, "a2"))
             try await expect(3)
+            resumes.ended(attempt(.failed, "a2"))
+            try await expect(4)
             resumes.callBegan()
             resumes.callEnded(.decided)
-            try await expect(4)
+            try await expect(5)
 
-            payments.uncertain = []
+            (payments.entries, payments.uncertain) = ([payment(.finished, paidByMethod: true)], [])
+            resumes.returned()
+            try await expect(6)
+            resumes.returned()
+            try await expect(6, "Paykit told how it ended")
+        }
+    }
+
+    /// Paykit told that it was paid, but couldn't write that down yet.
+    func testAPaymentSparkMadeThatStaysOpenIsAskedAboutWithTheNextNews() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.railPaid, paidByMethod: true)]
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+        try await whileOpen {
+            resumes.ended(onSpark)
+            try await expect(2)
+            resumes.returned()
+            try await expect(3)
+        }
+
+        resumes.returned()
+        try await whileOpen {
+            try await expect(4)
+            payments.entries = [payment(.finished, paidByMethod: true)]
             resumes.returned()
             try await expect(5)
             resumes.returned()
-            try await expect(5, "Paykit told how it ended")
+            try await expect(5, "It is over")
+        }
+    }
+
+    /// The wallet closes in the background, and opens as the app comes back.
+    func testAReturnToAClosedWalletWithoutTheNodeAsksOnce() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+        try await whileOpen {
+            resumes.ended(onSpark)
+            try await expect(2)
+        }
+
+        resumes.returned()
+        try await whileOpen {
+            try await expect(3)
+            XCTAssertEqual(resumes.uncertain, ["a1"])
+        }
+
+        resumes.returned()
+        payments.onResume = { [resumes] in resumes.returned() }
+        try await whileOpen(asks: 2) {
+            try await expect(5, "The app came back once more while Paykit was asked")
+        }
+
+        resumes.returned()
+        (payments.error, payments.uncertain) = (URLError(.notConnectedToInternet), [])
+        payments.onResume = { [payments] in payments.onResume = { payments.error = nil } }
+        try await whileOpen(asks: 2) {
+            try await expect(7, "Paykit wasn't reached the first time")
+            XCTAssertEqual(resumes.uncertain, [])
         }
     }
 
     func testAReturnWhilePaykitIsAskedWithoutTheNodeHasItAskAgain() async throws {
         payments.hasNode = false
+        payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
-        payments.onResume = { [resumes] in resumes.returned() }
         var onSpark = attempt(.paid)
         onSpark.lightningSentOn = .spark
 
-        try await whileOpen(asks: 0) {
+        try await whileOpen {
+            payments.onResume = { [resumes] in resumes.returned() }
             resumes.ended(onSpark)
-            try await expect(2)
+            try await expect(3)
         }
     }
 
     /// The one that the read has it ask, which needs the node, still comes.
     func testAPaymentAskedAboutWithoutTheNodeIsAskedAboutAtOnceAsTheNodeStartsAfterARead() async throws {
-        payments.entries = [payment(.paying)]
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
         payments.uncertain = ["a1"]
         var onSpark = attempt(.paid, "a2")
         onSpark.lightningSentOn = .spark
@@ -349,13 +503,16 @@ final class PaykitPaymentResumesTests: XCTestCase {
         try await whileOpen {
             payments.hasNode = false
             resumes.feedWasRead()
+            payments.uncertain = ["a1", "a2"]
             resumes.ended(onSpark)
             try await expect(2)
             payments.hasNode = true
             resumes.nodeStarted()
             try await expect(3, "Not only after the pause")
             resumes.feedWasRead()
-            try await expect(3)
+            try await expect(4, "The next read can tell of the second one")
+            resumes.feedWasRead()
+            try await expect(4)
         }
     }
 
@@ -467,6 +624,17 @@ final class PaykitPaymentResumesTests: XCTestCase {
         payments.error = nil
 
         try await whileOpen { try await expect(2) }
+
+        // One that failed, whose pause ended while the node was off.
+        resumes.forget()
+        payments.error = URLError(.notConnectedToInternet)
+        try await whileOpen {
+            payments.hasNode = false
+            clock.endLast()
+            try await waitUntil { !resumes.isOwed }
+        }
+        (payments.error, payments.hasNode) = (nil, true)
+        try await whileOpen { try await waitUntil { !resumes.isOwed } }
     }
 
     func testACallThatNeverReachedPaykitDoesNotCount() async throws {
@@ -620,15 +788,19 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertEqual(clock.pauses.count, 7, "None once nothing is open")
     }
 
+    /// A payment under an Allowance waits until Paykit was asked.
     func testAResumeThatFailedIsRepeatedAfterThePause() async throws {
         payments.error = URLError(.notConnectedToInternet)
         try await whileOpen {
             try await waitUntil { clock.pauses == [.seconds(60)] }
+            XCTAssertTrue(resumes.isOwed)
             clock.endLast()
             try await waitUntil { clock.pauses == [.seconds(60), .seconds(120)] }
+            XCTAssertTrue(resumes.isOwed)
             payments.error = nil
             clock.endLast()
             try await expect(3)
+            XCTAssertFalse(resumes.isOwed)
         }
         XCTAssertEqual(clock.pauses.count, 2)
     }
@@ -713,9 +885,11 @@ final class PaykitPaymentResumesTests: XCTestCase {
             payments.error = URLError(.notConnectedToInternet)
             resumes.feedWasRead()
             try await expect(2)
+            XCTAssertTrue(resumes.isOwed)
             payments.error = nil
             resumes.feedWasRead()
             try await expect(3)
+            XCTAssertFalse(resumes.isOwed)
             resumes.feedWasRead()
             try await expect(3)
         }
@@ -724,20 +898,31 @@ final class PaykitPaymentResumesTests: XCTestCase {
     func testAnAskThatFailsAfterAReadIsMadeUpForAfterTheNextReadWhateverHadItAsk() async throws {
         payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
-        try await whileOpen {
-            payments.error = URLError(.notConnectedToInternet)
-            // Both came while a payment was made.
-            resumes.callBegan()
-            resumes.returned()
-            resumes.feedWasRead()
-            resumes.callEnded(.notMade)
-            try await expect(2)
-            payments.error = nil
+        for endsAfterAPause in [false, true] {
+            resumes.forget()
+            let asked = payments.resumes
+            try await whileOpen {
+                payments.error = URLError(.notConnectedToInternet)
+                if endsAfterAPause {
+                    // The read ends while the payments are looked at.
+                    payments.onList = { [resumes] in resumes.feedWasRead() }
+                    clock.endLast()
+                } else {
+                    // Both came while a payment was made.
+                    resumes.callBegan()
+                    resumes.returned()
+                    resumes.feedWasRead()
+                    resumes.callEnded(.notMade)
+                }
+                try await expect(asked + 2)
+                XCTAssertTrue(resumes.isOwed, "after a pause: \(endsAfterAPause)")
+                payments.error = nil
 
-            resumes.feedWasRead()
-            try await expect(3, "Not only after the pause")
-            resumes.feedWasRead()
-            try await expect(3)
+                resumes.feedWasRead()
+                try await expect(asked + 3, "Not only after the pause")
+                resumes.feedWasRead()
+                try await expect(asked + 3)
+            }
         }
     }
 

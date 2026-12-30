@@ -136,6 +136,7 @@ struct AppScene: View {
     @State private var checkAfterPayments = PaykitReadAfterPayments()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
+    @State private var allowanceMessage = PaykitAllowanceMessage()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -332,6 +333,8 @@ struct AppScene: View {
                     app.noteAppUnlocked()
                     continueRingShopApproval(ringAnswerBehindLock)
                     ringAnswerBehindLock = nil
+                    // First, as the others wait behind it.
+                    showPendingAllowanceMessage()
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
                     showPendingSubscriptionsEndedToast()
@@ -397,6 +400,7 @@ struct AppScene: View {
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
             .onChange(of: scenePhase) { _, phase in
+                showPendingAllowanceMessage(isActive: phase == .active)
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
                 showPendingSubscriptionsEndedToast(isActive: phase == .active)
@@ -1525,6 +1529,7 @@ struct AppScene: View {
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
         if returnedFromBackground {
             paymentRequestPresenter.forgetFailed()
+            SparkManager.shared.appReturnedFromBackground()
         }
 
         if newPhase == .active {
@@ -1536,6 +1541,7 @@ struct AppScene: View {
         if newPhase == .background {
             // A failed start is never retried in the background; the return to the foreground retries it.
             failedStartRetry.appEnteredBackground()
+            SparkManager.shared.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 paymentRequestPreparation?.suspendForAppLock(sheets: sheets)
@@ -1755,7 +1761,7 @@ struct AppScene: View {
         switch event {
         case let .offersAccepted(counterparties):
             announceAcceptedAllowanceOffers(from: counterparties)
-        case let .paidAutomatically(counterparty, sats):
+        case let .paidAutomatically(counterparty, sats, delivery):
             let title = t("subscriptions__allowance_executed_title")
             let description = t(
                 "subscriptions__allowance_executed_description",
@@ -1764,8 +1770,8 @@ struct AppScene: View {
                     "name": contactsManager.nameInText(counterparty),
                 ]
             )
-            PaykitAllowanceNotifier.post(title: title, body: description) {
-                app.toast(type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast")
+            PaykitAllowanceNotifier.post(title: title, body: description, delivery: delivery) {
+                tellOfAllowance(.lightning, title: title, description: description, identifier: "AllowancePaidToast", delivery: delivery)
             }
         case let .limitReached(counterparty, sats):
             let title = t("subscriptions__allowance_limit_title")
@@ -1779,7 +1785,7 @@ struct AppScene: View {
             // The same request opens in Send while the app is in the foreground and unlocked; behind the PIN screen it waits,
             // so the notification is posted.
             PaykitAllowanceNotifier.post(title: title, body: description, skipsWhileActive: !isLockedForDeepLinks) {
-                app.toast(type: .warning, title: title, description: description, accessibilityIdentifier: "AllowanceLimitToast")
+                tellOfAllowance(.warning, title: title, description: description, identifier: "AllowanceLimitToast")
             }
         }
     }
@@ -1797,7 +1803,7 @@ struct AppScene: View {
             ? t("subscriptions__allowance_offer_accepted_description", variables: ["name": first])
             : t("subscriptions__allowance_offers_accepted_description", variables: ["names": ListFormatter.localizedString(byJoining: names)])
         PaykitAllowanceNotifier.post(title: title, body: description, fallback: {
-            app.toast(type: .success, title: title, description: description, accessibilityIdentifier: "AllowanceOfferAcceptedToast")
+            tellOfAllowance(.success, title: title, description: description, identifier: "AllowanceOfferAcceptedToast")
         })
     }
 
@@ -1943,6 +1949,24 @@ struct AppScene: View {
         guard hasPendingExpiryToast, scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
         hasPendingExpiryToast = false
         PaymentRequestObstacle.expired.toast(in: app)
+    }
+
+    /// Tells what an Allowance did in the app, at once or when it is next in front and unlocked.
+    private func tellOfAllowance(
+        _ type: Toast.ToastType, title: String, description: String, identifier: String, delivery: PaykitNoticeDelivery? = nil
+    ) {
+        allowanceMessage.tell(if: canShowAllowanceMessage(), delivery: delivery) {
+            app.toast(type: type, title: title, description: description, accessibilityIdentifier: identifier, interruptible: false)
+        }
+    }
+
+    private func showPendingAllowanceMessage(isActive: Bool? = nil) {
+        allowanceMessage.show(if: canShowAllowanceMessage(isActive: isActive))
+    }
+
+    /// By the live phase by default, as `showPendingSubscriptionsEndedToast`.
+    private func canShowAllowanceMessage(isActive: Bool? = nil) -> Bool {
+        (isActive ?? isSceneActive) && (isPinVerified || !settings.pinEnabled)
     }
 
     private func showPendingProfileUpdateToast() {

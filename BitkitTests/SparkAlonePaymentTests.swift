@@ -82,6 +82,50 @@ final class SparkAlonePaymentTests: XCTestCase {
         try await service.send(bolt11: Self.invoice, sparkOnly: true)
     }
 
+    func testSparkSurelyCannotPayOnlyAWalletKnownToHaveNoChannelAndAnInvoiceTheNodeNeverSent() throws {
+        let cannot = { self.service.sparkAloneCannotPay(amountSats: 20, bolt11: Self.invoice) }
+        XCTAssertFalse(cannot(), "Spark covers it")
+        spark.balanceSats = 19
+        XCTAssertTrue(cannot())
+        XCTAssertTrue(service.sparkAloneCannotPay(amountSats: 20, bolt11: nil))
+
+        channelCount = 1
+        XCTAssertFalse(cannot(), "A channel")
+        channelCount = nil
+        XCTAssertFalse(cannot(), "Channels not known")
+        channelCount = 0
+
+        spark.listsPayments = false
+        XCTAssertFalse(cannot(), "Balance not known")
+        spark.listsPayments = true
+
+        try service.recordLdkAttempt(paymentHash: invoiceHash)
+        XCTAssertFalse(cannot(), "The node may have paid it")
+    }
+
+    /// An address, a way to pay in USDT, a deposit on its way and leaving Spark each keep a request waiting.
+    @MainActor
+    func testOnlyARequestNothingElseCanPayIsRefusedWithoutTheNode() {
+        func refuses(
+            _ takesAddress: Bool, _ takesUsdt: Bool, _ depositSats: UInt64, _ isExiting: Bool, _ isTransferring: Bool,
+            isBalanceOld: Bool = false, hasChannel: Bool = false
+        ) -> Bool {
+            SendSheet.refusesWithoutNode(
+                takesAddress: takesAddress, takesUsdt: takesUsdt, sparkDepositSats: depositSats, isSparkExiting: isExiting,
+                isSparkBalanceOld: isBalanceOld, hasKnownChannel: hasChannel, hasActiveTransfer: isTransferring
+            )
+        }
+
+        XCTAssertTrue(refuses(false, false, 0, false, false))
+        XCTAssertFalse(refuses(true, false, 0, false, false), "An address")
+        XCTAssertFalse(refuses(false, true, 0, false, false), "USDT")
+        XCTAssertFalse(refuses(false, false, 1, false, false), "A deposit on its way")
+        XCTAssertFalse(refuses(false, false, 0, true, false), "Leaving Spark")
+        XCTAssertFalse(refuses(false, false, 0, false, true), "A transfer under way")
+        XCTAssertFalse(refuses(false, false, 0, false, false, isBalanceOld: true), "A balance from before the app was away")
+        XCTAssertFalse(refuses(false, false, 0, false, false, hasChannel: true), "A channel not saved yet")
+    }
+
     func testSparkAlonePaysOnlyWhatAWalletKnownToHaveNoChannelCanPayOverIt() throws {
         XCTAssertTrue(sparkAlone())
 
@@ -380,9 +424,14 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(try service.hasLdkAttempt(paymentHash: invoiceHash))
     }
 
-    func testSparkPaysAloneOnlyOnceItCanListItsPayments() async {
+    func testSparkPaysAloneOnlyOnceItCanListItsPayments() async throws {
+        // The wipe at the end forgets this run's readiness, and with it what the app keeps about Spark.
+        try keepSparkRecords()
+        keepExitReminders()
         let manager = SparkManager.shared
         let previous = manager.sdk
+        let history = service.channelFreePaymentHistory
+        defer { service.channelFreePaymentHistory = history }
         manager.sdk = InfoSdk()
         await manager.refreshState()
 
