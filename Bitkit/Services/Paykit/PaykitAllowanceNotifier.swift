@@ -92,15 +92,12 @@ final class PaykitAllowanceMessage {
     /// Whether the app can show one, asked again as the message before it is gone, as the app can be locked by then.
     private var isVisible: @MainActor () -> Bool = { false }
     private let readFeed: @MainActor () -> Void
+    /// Set with the first message, as SwiftUI makes another of these whenever it makes the view, and drops it.
     private var afterEach: AnyCancellable?
 
     /// A feed whose payment wasn't told pauses as after a read that failed.
     init(readFeed: @escaping @MainActor () -> Void = { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }) {
         self.readFeed = readFeed
-        afterEach = ToastWindowManager.shared.becameFree.sink { [weak self] in
-            guard let self else { return }
-            show(if: isVisible())
-        }
     }
 
     /// Shows a message at once or when the app next can. One with a `delivery` ends as not told instead of waiting, also behind another
@@ -111,6 +108,9 @@ final class PaykitAllowanceMessage {
         _ show: @escaping @MainActor () -> Void
     ) {
         self.isVisible = isVisible
+        if afterEach == nil {
+            afterEach = ToastWindowManager.shared.becameFree.sink { [weak self] in self?.showNext() }
+        }
         waiting.removeAll { $0.removals != ToastWindowManager.paymentToastRemovals }
         if let delivery, !isVisible() || !waiting.isEmpty || !ToastWindowManager.shared.canShowNow {
             readDueAt = ToastWindowManager.paymentToastRemovals
@@ -119,6 +119,10 @@ final class PaykitAllowanceMessage {
         }
         waiting.append((ToastWindowManager.paymentToastRemovals, show))
         self.show(if: isVisible())
+    }
+
+    private func showNext() {
+        show(if: isVisible())
     }
 
     /// Shows the next message, or else asks for the payment that couldn't be told. `isVisible` is false behind the PIN screen and while the
