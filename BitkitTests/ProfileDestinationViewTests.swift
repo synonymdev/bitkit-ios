@@ -401,19 +401,41 @@ final class ProfileDestinationViewTests: XCTestCase {
     }
 
     /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
-    func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async {
+    func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async throws {
         snapshotAppDefaultsDomain()
         ToastWindowManager.shared.hideToast()
-        let manager = SignedInProfileManager(remoteProfileResolver: { _ in throw URLError(.notConnectedToInternet) })
-        let window = hostCreateProfile(manager)
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        // A second look would miss the record.
+        var looks = 0
+        let window = hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        // In a scene, so the name field takes what is typed.
+        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer {
             close(window)
             ToastWindowManager.shared.hideToast()
         }
-
         await eventually("the page said that the profile can't be read") {
             ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
         }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+
+        // Save reads the profile again instead of creating one.
+        for reads in 2 ... 3 {
+            await eventually("Save can be pressed") { element("CreateProfileSave", in: window) != nil }
+            XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), true)
+            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+        }
+        XCTAssertEqual(looks, 1)
     }
 
     func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
@@ -490,6 +512,16 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    private func element(_ identifier: String, in node: NSObject) -> NSObject? {
+        if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+           node.value(forKey: "accessibilityIdentifier") as? String == identifier
+        {
+            return node
+        }
+        let children = node.accessibilityElements as? [NSObject] ?? (node as? UIView)?.subviews ?? []
+        return children.lazy.compactMap { self.element(identifier, in: $0) }.first
     }
 
     private func textField(in view: UIView) -> UITextField? {

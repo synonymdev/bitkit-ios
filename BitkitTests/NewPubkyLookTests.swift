@@ -13,14 +13,15 @@ final class NewPubkyLookTests: XCTestCase {
     private var discards = 0
     private var readWithRecord: Bool?
     private var duringSetUp: () -> Void = {}
-    private var duringLook: () -> Void = {}
+    private var duringLook: () async -> Void = {}
 
     private lazy var subject = NewPubkyLook(
         setUp: { [unowned self] in duringSetUp() },
         look: { [unowned self] _ in
             looks += 1
-            duringLook()
-            return try answer.get()
+            let given = answer
+            await duringLook()
+            return try given.get()
         },
         discard: { [unowned self] in discards += 1 },
         now: { [unowned self] in started + time }
@@ -141,6 +142,28 @@ final class NewPubkyLookTests: XCTestCase {
 
         XCTAssertEqual(looks, 2)
         XCTAssertEqual(discards, 1)
+    }
+
+    func testALeftVisitsLateAnswerLeavesTheNextOneAlone() async {
+        let (answered, answers) = AsyncStream<Void>.makeStream()
+        answer = .success(false)
+        duringLook = { for await _ in answered {} }
+        let first = Task { await openPage() }
+        await eventually("the first visit looks") { looks == 1 }
+
+        subject.leave()
+        subject.enter()
+        answer = .success(true)
+        duringLook = {}
+        _ = await openPage()
+        answers.finish()
+        let profile = await first.value
+
+        XCTAssertNil(profile)
+        XCTAssertEqual(reads, 0)
+        time = NewPubkyLook.renewAfter
+        await subject.renew(publicKey: publicKey)?.value
+        XCTAssertEqual(looks, 3)
     }
 
     private func openPage() async -> PubkyProfile? {
