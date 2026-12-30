@@ -161,6 +161,30 @@ final class QuickPaySpendStoreTests: XCTestCase {
         XCTAssertEqual(sut.spentCentsToday(), spentCents)
     }
 
+    func testAnInvoiceCountsOnceHoweverItsLaterReservationEnded() throws {
+        func reserve(_ hash: String) throws -> QuickPayLedgerRecord? {
+            try sut.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates)
+        }
+        let paid = QuickPayReconcileRow(paymentId: "listed", invoicePaymentHash: "listed", isOutboundBolt11: true, status: .succeeded)
+        let ends: [(hash: String, end: (QuickPaySpendStore) -> Void)] = [
+            ("told", { $0.signalCompletion(paymentId: nil, paymentHash: "told", success: true) }),
+            ("looked up", { $0.dropBound(paymentHash: "looked up") }),
+            ("listed", { $0.reconcile(rows: [paid], liveSubmittingHashes: []) }),
+            ("released too", { $0.releaseBound(paymentHash: "released too") }),
+        ]
+        for (index, (hash, end)) in ends.enumerated() {
+            let released = try XCTUnwrap(reserve(hash))
+            sut.releaseBound(paymentHash: hash)
+            XCTAssertNotNil(try reserve(hash))
+            end(sut)
+
+            sut.countAgain(released)
+            sut.countAgain(released)
+
+            XCTAssertEqual(sut.spentCentsToday(), Int64(index + 1) * 500, hash)
+        }
+    }
+
     func testReconcileFailedReleasesRecoveredRecord() throws {
         XCTAssertNotNil(try sut.reserveBound(paymentHash: "inv", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
 

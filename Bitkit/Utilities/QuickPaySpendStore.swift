@@ -171,6 +171,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private let dayKeyProvider: () -> String
+    /// The invoices whose payment counts for good, under `lock`: each counts once, however often it was reserved.
+    private var countedInvoices: Set<String> = []
 
     init(defaults: UserDefaults = .standard, dayKey: @escaping () -> String = { QuickPaySpendStore.dayKey() }) {
         self.defaults = defaults
@@ -291,7 +293,9 @@ final class QuickPaySpendStore: @unchecked Sendable {
             return .none
         }
         let record = ledger.records.remove(at: index)
-        if !success, record.dayKey == ledger.dayKey {
+        if success {
+            countedInvoices.insert(record.invoicePaymentHash)
+        } else if record.dayKey == ledger.dayKey {
             ledger.spentCents = max(ledger.spentCents - record.amountCents, 0)
         }
         lockedWriteLedger(ledger)
@@ -313,12 +317,14 @@ final class QuickPaySpendStore: @unchecked Sendable {
     }
 
     /// Counts a released reservation again, on the day it was made, as its payment went through after all. Not where the
-    /// invoice was reserved anew since, which counts it already.
+    /// invoice was reserved anew since, which counts it already, also once that reservation was settled.
     func countAgain(_ record: QuickPayLedgerRecord) {
         lock.lock()
         defer { lock.unlock() }
         var ledger = lockedLedger()
-        guard record.dayKey == ledger.dayKey, lockedRecordIndex(in: ledger, matching: record.invoicePaymentHash) == nil else { return }
+        guard record.dayKey == ledger.dayKey, lockedRecordIndex(in: ledger, matching: record.invoicePaymentHash) == nil,
+              countedInvoices.insert(record.invoicePaymentHash).inserted
+        else { return }
         ledger.spentCents += record.amountCents
         lockedWriteLedger(ledger)
     }
@@ -328,7 +334,7 @@ final class QuickPaySpendStore: @unchecked Sendable {
         defer { lock.unlock() }
         var ledger = lockedLedger()
         guard let index = lockedRecordIndex(in: ledger, matching: paymentHash) else { return }
-        ledger.records.remove(at: index)
+        countedInvoices.insert(ledger.records.remove(at: index).invoicePaymentHash)
         lockedWriteLedger(ledger)
     }
 
@@ -362,6 +368,7 @@ final class QuickPaySpendStore: @unchecked Sendable {
             case .pending:
                 remaining.append(record)
             case .succeeded:
+                countedInvoices.insert(record.invoicePaymentHash)
                 didWrite = true
             case .failed:
                 if let shouldReleaseFailed, !shouldReleaseFailed(record, match) {

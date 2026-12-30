@@ -522,30 +522,37 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     /// The failure is an earlier attempt's, told before Spark reports the payment.
     func testAReportedPaymentBeatsAFailureToldBeforeItWhileItsRecordIsLookedUp() async throws {
         let invoiceHash = try Self.invoiceHash
-        try reserveSubmittedRecord(invoiceHash)
-        let spentCents = store.spentCentsToday()
-        let wallet = WalletViewModel()
-        let holder = CoordinatorHolder()
-        var isReported = false
-        let coordinator = QuickPayPaymentCoordinator(
-            store: store,
-            sendBolt11: { _ in invoiceHash },
-            listRows: {
-                _ = holder.coordinator?.complete(paymentId: "pid", paymentHash: invoiceHash, success: false)
-                isReported = true
-                return []
-            },
-            reportedPaidFeeSats: { _ in isReported ? 12 : nil }
-        )
-        holder.coordinator = coordinator
+        for isReservedAnew in [false, true] {
+            store = QuickPaySpendStore(defaults: defaults, dayKey: { "2026-08-15" })
+            try reserveSubmittedRecord(invoiceHash)
+            let spentCents = store.spentCentsToday()
+            let wallet = WalletViewModel()
+            let holder = CoordinatorHolder()
+            var isReported = false
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in invoiceHash },
+                listRows: { [self] in
+                    _ = holder.coordinator?.complete(paymentId: "pid", paymentHash: invoiceHash, success: false)
+                    if isReservedAnew {
+                        try reserveSubmittedRecord(invoiceHash)
+                        _ = holder.coordinator?.complete(paymentId: "pid", paymentHash: invoiceHash, success: true)
+                    }
+                    isReported = true
+                    return []
+                },
+                reportedPaidFeeSats: { _ in isReported ? 12 : nil }
+            )
+            holder.coordinator = coordinator
 
-        let route = await firstRoute(from: coordinator, wallet: wallet)
+            let route = await firstRoute(from: coordinator, wallet: wallet)
 
-        guard case .success = route else {
-            return XCTFail("Expected success, got \(String(describing: route))")
+            guard case .success = route else {
+                return XCTFail("Expected success, got \(String(describing: route))")
+            }
+            XCTAssertEqual(wallet.sendAmountSats, 1012)
+            XCTAssertEqual(store.spentCentsToday(), spentCents, "reserved anew: \(isReservedAnew)")
         }
-        XCTAssertEqual(wallet.sendAmountSats, 1012)
-        XCTAssertEqual(store.spentCentsToday(), spentCents)
     }
 
     func testAnInvoiceReportedPaidAsItsSendThrowsShowsTheReportedFee() async throws {
