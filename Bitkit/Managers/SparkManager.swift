@@ -64,13 +64,17 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// The app was in the background or a deposit was claimed, and no balance read since comes with a wallet sync begun
-    /// after that, so money may be missing.
+    /// after that, or the last read failed, so money may be missing.
     var isBalanceFromBeforeAway: Bool {
-        balanceCountsFrom != nil
+        balanceCountsFrom != nil || hasReadFailed
     }
 
     /// The first second in which a wallet sync must have begun for the balance to count.
     private var balanceCountsFrom: UInt64?
+    /// How often that was set, as it can be the same second again.
+    @ObservationIgnored private var balanceMarks = 0
+    /// Whether the last read of the balance failed, so what it was to bring in is missing until the next one.
+    private var hasReadFailed = false
 
     func appEnteredBackground() {
         countBalanceOnly(from: UInt64(Date().timeIntervalSince1970))
@@ -2290,7 +2294,15 @@ final class SparkManager: ChannelFreeLightningRail {
             defer { refreshTask = nil }
             repeat {
                 refreshAgain = false
-                try await refreshOnce()
+                let sdk = sdk
+                do {
+                    try await refreshOnce()
+                } catch {
+                    if let sdk, self.sdk === sdk {
+                        hasReadFailed = true
+                    }
+                    throw error
+                }
             } while refreshAgain
         }
         refreshTask = task
@@ -2301,7 +2313,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let sdk = try await requireSdk()
         // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
         let syncedBeforeRead = syncedThisRun
-        let countsFrom = balanceCountsFrom
+        let (countsFrom, marks) = (balanceCountsFrom, balanceMarks)
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
             Logger.warn("Spark's last sync failed: \(syncError)", context: "SparkManager")
@@ -2336,13 +2348,14 @@ final class SparkManager: ChannelFreeLightningRail {
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
         balanceSats = info.balanceSats
+        hasReadFailed = false
         // The list was read after the balance, so the money of a deposit no longer on it can be missing. Only those Spark
         // listed count: one just sent stays off its list for a while.
         if pending < deposits.filter({ !$0.isClaimed && $0.isListed }).reduce(0, { $0 + $1.amountSats }) {
             syncAfterClaim()
         }
         // `lastSyncedAt` is when the last wallet sync that succeeded began. A return or a claim during this read stands.
-        if let countsFrom, countsFrom == balanceCountsFrom, Self.hasSynced(
+        if let countsFrom, marks == balanceMarks, Self.hasSynced(
             after: countsFrom - 1, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil,
             lastSyncedAt: info.lastSyncedAt
         ) {
@@ -2732,6 +2745,7 @@ final class SparkManager: ChannelFreeLightningRail {
     private func countBalanceOnly(from second: UInt64) -> UInt64 {
         let later = max(balanceCountsFrom ?? 0, second)
         balanceCountsFrom = later
+        balanceMarks += 1
         return later
     }
 

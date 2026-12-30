@@ -140,21 +140,35 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
+
+        // Also one after a balance that counted: what it was to bring in is missing. The next read makes up for it.
+        sdk.failingReads = [3]
+        await spark.onSdkEvent(.newDeposits(newDeposits: []))
+        XCTAssertTrue(spark.isBalanceFromBeforeAway, "The balance from before the failed read counts")
+
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
     }
 
     func testAReturnWhileASyncedBalanceIsReadLeavesItOld() async {
-        spark.appReturnedFromBackground()
-        sdk.lastSyncedAt = now() + 60
-        sdk.heldReads = [1]
-        let synced = Task { await spark.onSdkEvent(.synced) }
-        await sdk.waitUntilHeld()
+        for (read, isInTheSameSecond) in [(1, false), (2, true)] {
+            await nextSecond()
+            spark.appReturnedFromBackground()
+            sdk.lastSyncedAt = now()
+            sdk.heldReads = [read]
+            let synced = Task { await spark.onSdkEvent(.synced) }
+            await sdk.waitUntilHeld()
 
-        try? await Task.sleep(for: .milliseconds(1100))
-        spark.appReturnedFromBackground()
-        sdk.release()
-        await synced.value
+            if !isInTheSameSecond {
+                await nextSecond()
+                sdk.lastSyncedAt = now() + 60
+            }
+            spark.appReturnedFromBackground()
+            sdk.release()
+            await synced.value
 
-        XCTAssertTrue(spark.isBalanceFromBeforeAway)
+            XCTAssertTrue(spark.isBalanceFromBeforeAway, "In the same second: \(isInTheSameSecond)")
+        }
     }
 
     func testTheSyncThatClaimedADepositDoesNotCountAndOneBegunLaterDoes() async {
