@@ -67,6 +67,37 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(wallet.selectedSpeed, .instant)
     }
 
+    /// A load nobody picked, such as the sheet's own, can write the rate while a pick still waits for it.
+    func testARateLoadedWhileAPickWaitsLeavesThePickToBeTakenBack() async throws {
+        snapshotAppDefaultsDomain()
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        let wallet = WalletViewModel()
+        wallet.resetSendState(speed: .normal)
+
+        // The same speed as before keeps the rate
+        let same = wallet.beginFeeRateChoice(.normal)
+        try await wallet.setFeeRate(speed: .normal)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertFalse(wallet.isCurrentFeeRateChoice(same, speed: .normal))
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 7)
+
+        // Another speed's rate goes with its pick
+        wallet.selectedFeeRateSatsPerVByte = nil
+        _ = wallet.beginFeeRateChoice(.fast)
+        try await wallet.setFeeRate(speed: .fast)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertEqual(wallet.selectedSpeed, .normal)
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+
+        // A pick whose own rate came is kept
+        let kept = wallet.beginFeeRateChoice(.slow)
+        try await wallet.setFeeRate(speed: .slow) { wallet.isCurrentFeeRateChoice(kept, speed: .slow) }
+        wallet.keepFeeRateChoice(kept, speed: .slow)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertEqual(wallet.selectedSpeed, .slow)
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 3)
+    }
+
     func testFeeRateChoiceEndsWhenTheSpeedIsSetWithoutAChoice() async throws {
         snapshotAppDefaultsDomain()
         FeeEstimatesManager().devOverrideFeeEstimates = true

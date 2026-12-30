@@ -522,7 +522,7 @@ struct SendConfirmationView: View {
                 .accessibilityIdentifier("SendConfirmToggleDetails")
             }
 
-            if preparingRequest == nil, isFeeRateMissing, wallet.feeRateLoadFailed {
+            if preparingRequest == nil, offersFeeRateRetry {
                 CustomButton(title: t("common__try_again"), size: .small) {
                     await loadMissingFeeRate()
                 }
@@ -609,7 +609,7 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.feeRateLoadFailed, initial: true) { _, failed in
-                if preparingRequest == nil, failed, isFeeRateMissing {
+                if preparingRequest == nil, failed, offersFeeRateRetry {
                     showFeeRateUnavailableToast()
                 }
             }
@@ -1470,6 +1470,12 @@ struct SendConfirmationView: View {
         walletType == .onchain && !isHardwarePayment && feeRate == nil
     }
 
+    /// A hardware wallet pays at this rate too, unless it holds a payment already signed, so a rate that could not be
+    /// loaded is asked for again there as well.
+    static func offersFeeRateRetry(walletType: WalletType, hasSignedPayment: Bool, feeRate: UInt32?, loadFailed: Bool) -> Bool {
+        walletType == .onchain && !hasSignedPayment && feeRate == nil && loadFailed
+    }
+
     static func isSwipeLoading(
         isFeeRateMissing: Bool,
         feeRateLoadFailed: Bool,
@@ -1563,6 +1569,15 @@ struct SendConfirmationView: View {
             walletType: app.selectedWalletToPayFrom,
             isHardwarePayment: hwSend.isActive,
             feeRate: wallet.selectedFeeRateSatsPerVByte
+        )
+    }
+
+    private var offersFeeRateRetry: Bool {
+        Self.offersFeeRateRetry(
+            walletType: app.selectedWalletToPayFrom,
+            hasSignedPayment: retainedOrdinarySignedTx != nil,
+            feeRate: wallet.selectedFeeRateSatsPerVByte,
+            loadFailed: wallet.feeRateLoadFailed
         )
     }
 

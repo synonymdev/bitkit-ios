@@ -183,6 +183,8 @@ struct SendEnterManuallyView: View {
         wallet.resetSendState(speed: defaultSpeed)
         // The next reset of the send or pick of a speed ends this choice, and with it the reloads of this Continue
         let choice = wallet.beginFeeRateChoice(defaultSpeed)
+        // The default is not the payer's pick, so there is nothing to take back
+        wallet.keepFeeRateChoice(choice, speed: defaultSpeed)
         let isSameSend = {
             sheets.activeSheetConfiguration?.presentationID == presentationID && wallet.isCurrentFeeRateChoice(choice, speed: defaultSpeed)
         }

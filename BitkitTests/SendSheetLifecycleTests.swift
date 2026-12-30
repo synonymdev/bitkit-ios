@@ -757,6 +757,90 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertFalse(wallet.isCurrentFeeRateChoice(choice, speed: .fast))
     }
 
+    func testOpeningTheCustomFeeBeforeAPickedRateCameTakesThePickBack() async throws {
+        let rates = Gate()
+        rates.open()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Without a first sync the sync overlay covers Confirm
+        wallet.hasSyncedOnchainSinceStart = true
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer { close(sheets, window) }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+
+        wallet.resetSendState(speed: .normal)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm]
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        flow.navigationPath = [.confirm, .feeRate]
+        try await Task.sleep(for: .milliseconds(500))
+        // What a tap on a speed does before its rate comes
+        let choice = wallet.beginFeeRateChoice(.fast)
+
+        flow.navigationPath = [.confirm, .feeRate, .feeCustom]
+
+        try await waitUntil { wallet.selectedSpeed == .normal }
+        XCTAssertEqual(wallet.selectedSpeed, .normal)
+        XCTAssertFalse(wallet.isCurrentFeeRateChoice(choice, speed: .fast))
+    }
+
+    func testBackFromManualEntryLeavesAConfirmWithoutAPayment() async throws {
+        let rates = Gate()
+        rates.open()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        wallet.hasSyncedOnchainSinceStart = true
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer { close(sheets, window) }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+
+        wallet.resetSendState(speed: .normal)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm, .manual]
+        try await Task.sleep(for: .milliseconds(500))
+        // What Continue does to the payment before it has read the new recipient
+        app.resetSendState()
+
+        flow.navigationPath = [.confirm]
+
+        try await waitUntil { flow.navigationPath.isEmpty }
+        XCTAssertEqual(flow.navigationPath, [])
+        XCTAssertEqual(flow.rootRoute, .options)
+    }
+
+    func testOnlyAConfirmThatLostItsPaymentIsLeftAfterManualEntry() {
+        func leaves(root: SendRoute = .confirm, from: [SendRoute] = [.manual], to: [SendRoute] = [], hasTarget: Bool = false) -> Bool {
+            SendSheet.returnsToEmptiedConfirm(root: root, oldPath: from, newPath: to, hasPaymentTarget: hasTarget)
+        }
+        XCTAssertTrue(leaves())
+        XCTAssertTrue(leaves(root: .options, from: [.confirm, .manual], to: [.confirm]))
+        XCTAssertFalse(leaves(hasTarget: true))
+        XCTAssertFalse(leaves(root: .options), "Back to the ways to enter a recipient")
+        XCTAssertFalse(leaves(from: [.feeRate]))
+        XCTAssertFalse(leaves(from: [], to: [.manual]))
+    }
+
+    func testARateThatCouldNotBeLoadedIsAskedForAgainUnlessAPaymentIsSigned() {
+        func offers(_ walletType: WalletType = .onchain, signed: Bool = false, rate: UInt32? = nil, failed: Bool = true) -> Bool {
+            SendConfirmationView.offersFeeRateRetry(walletType: walletType, hasSignedPayment: signed, feeRate: rate, loadFailed: failed)
+        }
+        XCTAssertTrue(offers())
+        XCTAssertFalse(offers(.lightning))
+        XCTAssertFalse(offers(signed: true))
+        XCTAssertFalse(offers(rate: 2))
+        XCTAssertFalse(offers(failed: false))
+    }
+
     /// Dropping a pick puts the speed back while Confirm may be loading the rate of the picked one.
     func testConfirmAsksAgainWhenTheSpeedItNamesChangesWhileItsRateLoads() async throws {
         let rates = Gate()

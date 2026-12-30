@@ -393,6 +393,11 @@ struct SendSheet: View {
         )
     }
 
+    /// Whether Back left manual entry for a Confirm that no longer has a payment.
+    static func returnsToEmptiedConfirm(root: SendRoute, oldPath: [SendRoute], newPath: [SendRoute], hasPaymentTarget: Bool) -> Bool {
+        !hasPaymentTarget && oldPath.last == .manual && newPath.count < oldPath.count && (newPath.last ?? root) == .confirm
+    }
+
     static func didReturnToContactPicker(root: SendRoute, oldPath: [SendRoute], newPath: [SendRoute]) -> Bool {
         (newPath.last ?? root) == .contact && newPath.count < oldPath.count && oldPath.starts(with: newPath)
     }
@@ -1065,8 +1070,11 @@ struct SendSheet: View {
             }
         }
         .onChange(of: flow.navigationPath) { oldPath, newPath in
-            // A speed picked on a fee page is not taken when the payer leaves that page before its rate has come
-            if let left = oldPath.last, left == .feeRate || left == .feeCustom, newPath.count < oldPath.count {
+            // A speed picked on a fee page is not taken when the payer leaves that page before its rate has come, or goes
+            // on from the list to the custom fee
+            if let left = oldPath.last, left == .feeRate || left == .feeCustom,
+               newPath.count < oldPath.count || newPath.last == .feeCustom
+            {
                 wallet.dropPendingFeeRateChoice()
             }
             runDeferredSpendingRecheck()
@@ -1085,6 +1093,12 @@ struct SendSheet: View {
                 if Self.holdsQuickPayForValidation(result, route: newPath.last ?? currentRoot) {
                     flow.quickPayAwaitsValidation = true
                 }
+            }
+            // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it
+            if Self.returnsToEmptiedConfirm(
+                root: currentRoot, oldPath: oldPath, newPath: newPath, hasPaymentTarget: app.hasSendPaymentTarget
+            ) {
+                replaceRootRoute(with: .options)
             }
         }
         .onChange(of: app.sendStateGeneration) {

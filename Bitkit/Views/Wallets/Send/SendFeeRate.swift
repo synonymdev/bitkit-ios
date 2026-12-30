@@ -58,6 +58,7 @@ struct SendFeeRate: View {
                 } else {
                     // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
                     try await wallet.setFeeRate(speed: speed) { wallet.isCurrentFeeRateChoice(choice, speed: speed) }
+                    wallet.keepFeeRateChoice(choice, speed: speed)
                     app.selectedWalletToPayFrom = .onchain
                     if navigationPath.last == .feeRate {
                         navigationPath.removeLast()

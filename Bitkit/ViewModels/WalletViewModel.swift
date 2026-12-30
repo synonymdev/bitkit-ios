@@ -117,6 +117,8 @@ class WalletViewModel: ObservableObject {
     private var feeRateChoice: UUID?
     /// The speed to go back to while choices wait for their rate; setting a speed any other way ends it.
     private var speedBeforeChoice: TransactionSpeed?
+    /// Whether there was no rate when those choices began, so one that another load wrote since is not the earlier speed's.
+    private var hadNoRateBeforeChoice = false
     @Published var selectedUtxos: [SpendableUtxo]? {
         didSet { selectionPredatesSync = false }
     }
@@ -949,7 +951,6 @@ class WalletViewModel: ObservableObject {
 
         selectedFeeRateSatsPerVByte = speed.getFeeRate(from: feeEstimates)
         feeRateLoadFailed = false
-        speedBeforeChoice = nil
 
         Logger.info("Selected fee rate: \(selectedFeeRateSatsPerVByte ?? 0) sats/vbyte for speed: \(speed)")
     }
@@ -2523,6 +2524,9 @@ class WalletViewModel: ObservableObject {
     /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
         let earlier = speedBeforeChoice ?? selectedSpeed
+        if speedBeforeChoice == nil {
+            hadNoRateBeforeChoice = selectedFeeRateSatsPerVByte == nil
+        }
         selectedSpeed = speed
         // Lightning needs no rate, so it is taken at once
         speedBeforeChoice = speed == .instant ? nil : earlier
@@ -2536,6 +2540,13 @@ class WalletViewModel: ObservableObject {
         feeRateChoice == choice && selectedSpeed == speed
     }
 
+    /// Keeps a choice whose rate has been written, so leaving the fee pages no longer takes it back. A rate alone does not
+    /// say so, as another load can write one while the choice still waits.
+    func keepFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
+        guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
+        speedBeforeChoice = nil
+    }
+
     /// Puts the earlier speed back after the choice's rate could not be read, unless something was chosen since.
     func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
         guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
@@ -2546,6 +2557,9 @@ class WalletViewModel: ObservableObject {
     func dropPendingFeeRateChoice() {
         guard let speedBeforeChoice else { return }
         feeRateChoice = nil
+        if hadNoRateBeforeChoice, speedBeforeChoice != selectedSpeed {
+            selectedFeeRateSatsPerVByte = nil
+        }
         selectedSpeed = speedBeforeChoice
     }
 
