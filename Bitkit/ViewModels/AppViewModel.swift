@@ -2113,7 +2113,6 @@ extension AppViewModel {
             } else {
                 Logger.info("Post-migration sync incomplete, pending data will retry with backoff", context: "AppViewModel")
             }
-            migrations.isRestoringFromRNRemoteBackup = false
             migrations.isShowingMigrationLoading = false
         }
     }

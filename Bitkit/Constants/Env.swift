@@ -509,13 +509,6 @@ enum Env {
         }
     }
 
-    static var rnBackupServerHost: String {
-        switch network {
-        case .bitcoin: "https://blocktank.synonym.to/backups-ldk"
-        default: "https://bitkit.stag0.blocktank.to/backups-ldk"
-        }
-    }
-
     /// Homegate URL for auto-provisioned identity signup via IP verification.
     static var homegateUrl: String {
         if isLocalE2EBackend {

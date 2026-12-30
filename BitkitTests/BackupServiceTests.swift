@@ -284,12 +284,6 @@ final class BackupServiceTests: XCTestCase {
                         XCTFail("Restore started while wallet admission was closed: \(state)")
                     } catch is ProfileRemovalStore.StoreError {}
                 }
-                do {
-                    try await Bitkit.MigrationsService.shared.restoreFromRNRemoteBackup(mnemonic: "unused", passphrase: nil) {
-                        try await admission.withWalletRestore($0)
-                    }
-                    XCTFail("Legacy restore started while wallet admission was closed")
-                } catch is ProfileRemovalStore.StoreError {}
                 XCTAssertEqual(reads, readsBeforeRetry, "Admission must precede restore payload access")
                 XCTAssertTrue(service.hasPendingWalletRestore())
             }

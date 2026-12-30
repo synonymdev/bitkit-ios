@@ -201,7 +201,6 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         let migrations = Bitkit.MigrationsService(userDefaults: defaults, now: { now })
         migrations.needsPostMigrationSync = true
         migrations.isShowingMigrationLoading = true
-        migrations.isRestoringFromRNRemoteBackup = true
         migrations.pendingMetadata = Bitkit.RNMetadata(tags: ["missing": ["retained"]])
         migrations.recordPendingMigrationRetry()
         XCTAssertFalse(migrations.shouldRetryPendingMigrationData)
@@ -248,7 +247,6 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         XCTAssertEqual(seen["history"], true)
         XCTAssertFalse(migrations.needsPostMigrationSync)
         XCTAssertFalse(migrations.isShowingMigrationLoading)
-        XCTAssertFalse(migrations.isRestoringFromRNRemoteBackup)
         XCTAssertTrue(migrations.hasPendingMigrationRetries)
 
         seen["new-receive"] = false

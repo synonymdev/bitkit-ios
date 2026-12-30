@@ -181,7 +181,6 @@
 				Services/LightningService.swift,
 				Services/MigrationsService.swift,
 				Services/Onchain/AddressType.swift,
-				Services/RNBackupClient.swift,
 				Services/ServiceQueue.swift,
 				Services/TransferStorage.swift,
 				Services/VssBackupClient.swift,
