@@ -64,8 +64,10 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// As the app reads a node that is set up, which also answers when its start failed or it stopped itself.
-    private func readNode(isRunning: Bool, savings: UInt64) async {
-        node.setNodeForTesting(SetUpNode(isRunning: isRunning, savings: savings))
+    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = []) async {
+        let read = SetUpNode(isRunning: isRunning, savings: savings)
+        read.claims = claims
+        node.setNodeForTesting(read)
         await node.refreshCache()
         node.setNodeForTesting(nil)
     }
@@ -626,6 +628,9 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             await readNode(isRunning: true, savings: 0)
             await wallet.updateBalanceState()
             keptMeanwhile = kept.map { self.defaults.object(forKey: $0) }
+            // A deposit confirms meanwhile.
+            await readNode(isRunning: true, savings: 5000)
+            wallet.syncState()
         }
         transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
         for _ in 0 ..< 200 where transfer.sparkWithdrawFeeSats == nil {
@@ -648,6 +653,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertNil(transfer.sparkWithdrawError)
         XCTAssertEqual(wallet.totalBalanceSats, 40000)
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 5000, "Only the total waits for the next report")
 
         await readNode(isRunning: false, savings: 0)
         await wallet.updateBalanceState()
@@ -671,6 +677,22 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await readNode(isRunning: true, savings: 38530)
         await reopened.updateBalanceState()
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
+    }
+
+    /// The height is kept once, as the channel closes.
+    func testAChannelThatClosesDuringAWithdrawalKeepsWhenItsMoneyCanBeClaimed() async throws {
+        transfers = try HeldTransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        let wallet = try openWallet()
+        nodeReports(savings: 0)
+        WalletViewModel.sparkMoveBegins()
+        await readNode(isRunning: true, savings: 0, claims: [.claimableAwaitingConfirmations(
+            channelId: "closed", counterpartyNodeId: "02", amountSatoshis: 1000, confirmationHeight: 900, source: .counterpartyForceClosed
+        )])
+
+        await wallet.refreshAfterChannelClosed(channelId: "closed", reason: .commitmentTxConfirmed)
+        WalletViewModel.sparkMoveEnds()
+
+        XCTAssertEqual(wallet.forceCloseClaimableAtHeight, 900)
     }
 
     /// What the node reported besides Spark's balance doesn't go with it once a withdrawal is sent, however that ends.
@@ -982,6 +1004,7 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
 private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
     var savings: UInt64
+    var claims: [LightningBalance] = []
     /// Whether the next refresh waits for `release` with what it read.
     var holds = false
     let isHeld = XCTestExpectation(description: "read")
@@ -1014,7 +1037,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     override func listBalances() -> BalanceDetails {
         BalanceDetails(
             totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
-            totalLightningBalanceSats: 0, lightningBalances: [], pendingBalancesFromChannelClosures: []
+            totalLightningBalanceSats: 0, lightningBalances: claims, pendingBalancesFromChannelClosures: []
         )
     }
 

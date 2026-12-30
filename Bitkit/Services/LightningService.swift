@@ -3220,8 +3220,7 @@ extension LightningService {
         do {
             let wipes = await MainActor.run { wipeCount }
             let move = lastSparkMove
-            // A report from during a move can miss the money, so it never counts, not even in the next launch. It isn't kept
-            // either, nor is one from before the move, as both can get here after the report that follows the move
+            // A report from during a move can miss the money, so the total never counts it, not even in the next launch
             let isMoving = sparkMovesUnderWay.withLock { $0 > 0 }
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
@@ -3238,12 +3237,14 @@ extension LightningService {
                 // A node released meanwhile would put back the status its stop cleared
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
-                if !isMoving, move == lastSparkMove {
+                let isCurrent = !isMoving && move == lastSparkMove
+                // One from before or during a move can get here after the report that follows the move, which then stays
+                if isCurrent || sparkMoveBeforeBalances != lastSparkMove {
                     cachedBalances = newBalances
-                    // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                    if newStatus.isRunning {
-                        sparkMoveBeforeBalances = move
-                    }
+                }
+                // A node whose start failed, or that stopped itself, answers with what it knew before the move
+                if isCurrent, newStatus.isRunning {
+                    sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers
                 cachedChannels = newChannels
