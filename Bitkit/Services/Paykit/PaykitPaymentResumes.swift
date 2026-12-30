@@ -57,6 +57,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let isNodeRunning: @Sendable () -> Bool
     private let lock = NSLock()
     private var waking: AsyncStream<Void>.Continuation?
     private var reason: Reason?
@@ -96,8 +97,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isWithoutNode = false
     private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.sleep = sleep
+    init(
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
+    ) {
+        (self.sleep, self.isNodeRunning) = (sleep, isNodeRunning)
     }
 
     /// Those Paykit couldn't tell of when it asked last.
@@ -132,7 +136,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// Called with the lock held.
     private var isOwedNow: Bool {
-        guard waking != nil, !isWithoutNode else { return false }
+        // The node runs a moment before its start is told.
+        guard waking != nil, !isWithoutNode || isNodeRunning() else { return false }
         return isAskingOwed || isRetryOwed || reason?.waitsForPayments == true || uncertainSince.values.contains { readsAnswered > $0 }
     }
 

@@ -167,7 +167,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
     private let payments = Payments()
     private let clock = Clock()
-    private lazy var resumes = PaykitPaymentResumes { [clock] in try await clock.sleep($0) }
+    private lazy var resumes = PaykitPaymentResumes(
+        sleep: { [clock] in try await clock.sleep($0) }, isNodeRunning: { [payments] in payments.hasNode }
+    )
 
     private func payment(_ stage: PaymentStage, _ attemptId: String = "a1", paidByMethod: Bool = false) -> PaymentEntry {
         PaymentEntry(
@@ -257,6 +259,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
             payments.hold()
             payments.hasNode = true
+            XCTAssertTrue(resumes.isOwed, "A payment that begins before the start is told doesn't wait")
             resumes.nodeStarted()
             XCTAssertTrue(resumes.isOwed)
             try await expect(1)
