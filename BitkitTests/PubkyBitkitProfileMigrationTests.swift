@@ -448,6 +448,8 @@ actor ProfileIOStub {
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
     private var signInEpoch = 0
+    private var isSigningOut = false
+    private var nextPublishError: Error?
     private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
@@ -466,7 +468,7 @@ actor ProfileIOStub {
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
             reauthenticate: { _ in try await self.reauthenticate() },
-            admitSignIn: { await self.signInEpoch }
+            admitSignIn: { try await self.admitSignIn() }
         )
     }
 
@@ -475,6 +477,21 @@ actor ProfileIOStub {
         let gate = AsyncGate()
         heldCopyWrite = gate
         return gate
+    }
+
+    private func admitSignIn() throws -> Int {
+        guard !isSigningOut else { throw PubkyServiceError.identityChanged }
+        return signInEpoch
+    }
+
+    /// A sign-out, forget or wipe under way, which admits nothing.
+    func beginSignOut() {
+        isSigningOut = true
+    }
+
+    /// Makes the store's next publish to pubky.app fail with `error`.
+    func failNextPublish(_ error: Error) {
+        nextPublishError = error
     }
 
     /// A sign-out, forget or wipe, which ends what was admitted before it.
@@ -544,6 +561,10 @@ actor ProfileIOStub {
     }
 
     private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) throws -> PubkyProfileSnapshot {
+        if let error = nextPublishError {
+            nextPublishError = nil
+            throw error
+        }
         // As Core does, a profile is created only where there is none.
         if revision == nil, pubkyProfile != nil {
             throw PubkyError.ConcurrentUpdate(reason: "Pubky profile changed since it was read")
