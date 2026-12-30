@@ -111,10 +111,24 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let loaded = try await store.load(publicKey: newKey)
 
         XCTAssertEqual(loaded.tags, [])
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alicia"
+        let form = edit
+        let saving = Task { try await store.save(form, expectedIdentity: newKey) }
+        for _ in 0 ..< 200 {
+            guard await io.published.count < 2 else { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Long enough for the save to read the copy, were it not waiting for the write of it
+        try await Task.sleep(for: .milliseconds(100))
         copyWrite.open()
+        try await saving.value
         await store.waitForCopyWrites(publicKey: newKey)
+
         let writes = await io.copyWrites
-        XCTAssertEqual(writes.map(\.tags), [[]])
+        XCTAssertEqual(writes.map(\.tags), [[], []])
     }
 
     func testALeftoverCopyKeepsItsTagsOnceTheNewCopyFailedToBeWritten() async throws {

@@ -371,6 +371,12 @@ actor PubkyAppProfileStore {
             Self.pubkyAppAvatarPending.insert(key)
         }
         let previousTags = base?.tags ?? []
+        // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
+        if copyUnread {
+            for refresh in copyRefreshes[key, default: [:]].values {
+                await refresh.value
+            }
+        }
         // Nil while the copy still cannot be read: writing it then would drop the tags it holds.
         let stored = await storedCopy(for: key, copyUnread: copyUnread)
         let tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
