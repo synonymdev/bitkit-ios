@@ -637,6 +637,34 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(steps.first { $0.hasPrefix("node") }, "node primary legacy, nativeSegwit+taproot+legacy")
     }
 
+    /// The server can take as long as it wants to answer, and the change is made by then. The receive address is of the type
+    /// that is selected in the end, also when the second change fails.
+    func testTheSelectedTypeCanChangeAgainWhileTheSyncOfAChangeHangs() async {
+        settings.addressTypeWork.newAddress = { type, _ in type == .legacy ? "mlegacy" : type == .taproot ? "bcrt1ptaproot" : "bcrt1qnative" }
+        for fails in [false, true] {
+            settings.selectedAddressType = .nativeSegwit
+            settings.addressTypesToMonitor = [.nativeSegwit]
+            UserDefaults.standard.set("bcrt1qfirst", forKey: "onchainAddress")
+            failures = fails ? ["wallet primary legacy": Refused()] : [:]
+            wallet.monitored = [.nativeSegwit, .taproot]
+            var syncs = 0
+            var next: AddressTypeChange?
+            wallet.onSync = { [weak self] in
+                syncs += 1
+                guard syncs == 1, let settings = self?.settings else { return }
+                XCTAssertFalse(settings.isChangingAddressType)
+                next = await settings.updateAddressType(.legacy)
+                XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), fails ? "bcrt1ptaproot" : "mlegacy")
+            }
+            let change = await settings.updateAddressType(.taproot)
+            XCTAssertEqual(change, .done)
+            XCTAssertEqual(next, fails ? .failed : .done)
+            XCTAssertEqual(settings.selectedAddressType, fails ? .taproot : .legacy)
+            XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), fails ? "bcrt1ptaproot" : "mlegacy")
+            XCTAssertFalse(settings.isChangingAddressType)
+        }
+    }
+
     /// The wipe began, ended and another wallet is set up, all while the last step before the change stores something ran.
     private func replaceWallet(_ isSame: OpenFlag) {
         isSame.value = false
