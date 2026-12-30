@@ -210,6 +210,63 @@ final class RNMigrationCleanupTests: XCTestCase {
         XCTAssertTrue(try imported.hasRNMnemonic(), "the import did not end")
     }
 
+    /// The app dies once the seed is saved, or before it is.
+    private func dieInTheImport(_ service: MigrationsService, savesSeed: Bool) async {
+        struct DiedHere: Error {}
+        createRNKeychainEntry(walletName: rnWalletName, mnemonic: importedWords)
+        createRNKeychainEntry(walletName: "pin", mnemonic: "1234")
+        try? await service.migrateFromReactNative { mnemonic, _, beforeSave in
+            if savesSeed {
+                beforeSave()
+                try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: mnemonic)
+            }
+            throw DiedHere()
+        }
+    }
+
+    private let importedWords = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+
+    func testTheLaunchAfterADeathBetweenTheSeedAndThePinImportsThePin() async throws {
+        let defaults = try makeDefaults(isCompleted: false)
+        await dieInTheImport(MigrationsService(userDefaults: defaults), savesSeed: true)
+        XCTAssertFalse(try Keychain.exists(key: .securityPin))
+        // It can also have died after the PIN
+        for savedPin in [nil, "1234"] {
+            if let savedPin {
+                try Keychain.upsert(key: .securityPin, data: Data(savedPin.utf8))
+                await dieInTheImport(MigrationsService(userDefaults: defaults), savesSeed: true)
+            }
+            let next = MigrationsService(userDefaults: defaults)
+            XCTAssertFalse(next.isMigrationChecked)
+
+            XCTAssertTrue(next.finishInterruptedImport())
+
+            XCTAssertEqual(try Keychain.loadString(key: .securityPin), "1234")
+            XCTAssertTrue(next.isMigrationChecked)
+            XCTAssertFalse(try next.hasRNMnemonic(), "the import ended, so the old copies go")
+            XCTAssertNil(try next.loadFromRNKeychain(key: .pin))
+            XCTAssertFalse(next.finishInterruptedImport(), "once")
+            defaults.removeObject(forKey: "rnMigrationChecked")
+            try Keychain.delete(key: .bip39Mnemonic(index: 0))
+        }
+    }
+
+    func testAWalletThatWasNotImportedNeverGetsTheOldPin() async throws {
+        let defaults = try makeDefaults(isCompleted: false)
+        let service = MigrationsService(userDefaults: defaults)
+        await dieInTheImport(service, savesSeed: false)
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "another mnemonic")
+        XCTAssertFalse(service.finishInterruptedImport())
+
+        // An import that failed is over
+        try Keychain.delete(key: .bip39Mnemonic(index: 0))
+        await dieInTheImport(service, savesSeed: true)
+        service.markMigrationChecked()
+        XCTAssertFalse(service.finishInterruptedImport())
+        XCTAssertFalse(try Keychain.exists(key: .securityPin))
+        XCTAssertTrue(try service.hasRNMnemonic())
+    }
+
     private func makeDefaults(isCompleted: Bool) throws -> UserDefaults {
         let suite = "RNMigrationCleanup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

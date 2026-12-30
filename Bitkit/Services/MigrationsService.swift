@@ -31,6 +31,8 @@ class MigrationsService {
 
     private static let rnMigrationCompletedKey = "rnMigrationCompleted"
     private static let rnMigrationCheckedKey = "rnMigrationChecked"
+    /// Set right before the seed is saved: a wallet that is found with it was imported without its PIN.
+    private static let rnPinImportOwedKey = "rnPinImportOwed"
 
     private let fileManager = FileManager.default
     private let userDefaults: UserDefaults
@@ -186,20 +188,36 @@ extension MigrationsService {
     }
 
     /// Reads the React Native seed and its passphrase, both checked, before anything is written. `saveSeed` puts them
-    /// into the keychain; this file is also compiled into the tests, which cannot.
+    /// into the keychain and runs `beforeSave` when nothing but the save is left; this file is also compiled into the
+    /// tests, which cannot.
     func migrateFromReactNative(
-        saveSeed: (_ mnemonic: String, _ passphrase: String?) async throws -> Void
+        saveSeed: (_ mnemonic: String, _ passphrase: String?, _ beforeSave: () -> Void) async throws -> Void
     ) async throws {
         Logger.info("Starting RN migration", context: "Migration")
 
         let mnemonic = try readRNMnemonic()
         let passphrase = try Self.rnPassphrase { try loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)) }
-        try await saveSeed(mnemonic, passphrase)
+        try await saveSeed(mnemonic, passphrase) { userDefaults.set(true, forKey: Self.rnPinImportOwedKey) }
+        try finishImport()
+    }
+
+    /// For a wallet that is there before the migration was checked: imports the PIN when the app died between the seed and
+    /// the PIN, and answers whether it did. A PIN that cannot be saved does not keep the user from the wallet.
+    func finishInterruptedImport() -> Bool {
+        guard userDefaults.bool(forKey: Self.rnPinImportOwedKey) else { return false }
+        do {
+            try finishImport()
+            return true
+        } catch {
+            Logger.error("Failed to import the RN PIN: \(error)", context: "Migration")
+            return false
+        }
+    }
+
+    private func finishImport() throws {
         try migratePin()
-
         userDefaults.set(true, forKey: Self.rnMigrationCompletedKey)
-        userDefaults.set(true, forKey: Self.rnMigrationCheckedKey)
-
+        markMigrationChecked()
         removeImportedRNKeychain()
         Logger.info("RN migration completed", context: "Migration")
     }
@@ -243,11 +261,12 @@ extension MigrationsService {
             return
         }
 
-        try Keychain.saveString(key: .securityPin, str: pin)
+        try Keychain.upsert(key: .securityPin, data: Data(pin.utf8))
     }
 
     func markMigrationChecked() {
         userDefaults.set(true, forKey: Self.rnMigrationCheckedKey)
+        userDefaults.removeObject(forKey: Self.rnPinImportOwedKey)
     }
 
     // MARK: - RN Data Cleanup

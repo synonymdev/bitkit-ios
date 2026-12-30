@@ -39,9 +39,10 @@ class StartupHandler {
     ///   - bip39Passphrase: optional bip39 passphrase
     ///   - isImport: the seed comes from the React Native app on this phone and not from the user
     ///   - walletIndex: wallet index, defaults to zero for first
+    ///   - beforeSave: runs when nothing but the save is left
     static func restoreWallet(
         mnemonic: String, bip39Passphrase: String?, isImport: Bool, walletIndex: Int = 0,
-        writer: WalletSeedWriter = WalletSeedWriter()
+        writer: WalletSeedWriter = WalletSeedWriter(), beforeSave: () -> Void = {}
     ) async throws {
         let words = mnemonic.split(separator: " ")
         guard words.count == 12 || words.count == 24 else {
@@ -53,6 +54,11 @@ class StartupHandler {
             // The seed can have been paid at any address type, so all of them are monitored
             let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
             UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
+            if isImport {
+                // The ones without money are switched off again. After a restore, Get Started asks for that
+                UserDefaults.standard.set(true, forKey: "pendingRestoreAddressTypePrune")
+            }
+            beforeSave()
         }, whenSaved: {
             await forgetVssClient()
             // Loaded at launch, before the kept ones were cleared above

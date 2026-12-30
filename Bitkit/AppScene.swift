@@ -1332,6 +1332,9 @@ struct AppScene: View {
 
         guard !migrations.hasNativeWalletData() else {
             Logger.info("Native wallet data exists, skipping RN migration", context: "AppScene")
+            if migrations.finishInterruptedImport() {
+                askForImportedPin()
+            }
             migrations.markMigrationChecked()
             return
         }
@@ -1346,26 +1349,34 @@ struct AppScene: View {
         Logger.info("RN wallet data found, starting migration...", context: "AppScene")
 
         do {
-            try await migrations.migrateFromReactNative { mnemonic, passphrase in
-                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
+            try await migrations.migrateFromReactNative { mnemonic, passphrase, beforeSave in
+                try await StartupHandler.restoreWallet(
+                    mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true, beforeSave: beforeSave
+                )
             }
-            // As after a restore: all address types are looked at, and the ones without money are switched off again
-            settings.pendingRestoreAddressTypePrune = true
-            settings.updatePinEnabledState()
-            if settings.pinEnabled {
-                isPinVerified = false
-            }
+            askForImportedPin()
         } catch WalletSeedError.refused {
             // A wipe is asked for: nothing was imported, and the next launch looks again
             Logger.warn("RN migration refused", context: "AppScene")
         } catch {
             Logger.error("RN migration failed: \(error)", context: "AppScene")
             migrations.markMigrationChecked()
+            // What failed came after the seed was saved: the wallet opens, and there is nothing to restore
+            guard !migrations.hasNativeWalletData() else { return }
+            // A wallet the user restores or creates next decides this for itself
+            settings.pendingRestoreAddressTypePrune = false
             app.toast(
                 type: .error,
                 title: "Migration Failed",
                 description: Self.migrationFailureText(error)
             )
+        }
+    }
+
+    private func askForImportedPin() {
+        settings.updatePinEnabledState()
+        if settings.pinEnabled {
+            isPinVerified = false
         }
     }
 
