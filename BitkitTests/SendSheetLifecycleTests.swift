@@ -728,7 +728,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let hwSend = try XCTUnwrap(flow.hwSend)
 
         wallet.resetSendState(speed: .normal)
-        hwSend.selectWallet(HwWalletId.derive(xpubs: ["nativeSegwit": "zpubSend"]), initialAvailableSats: 49000)
+        try hwSend.selectWallet(HwWalletId.derive(xpubs: ["nativeSegwit": "zpubSend"]), initialAvailableSats: 49000)
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .onchain
         wallet.sendAmountSats = 1500
