@@ -295,7 +295,8 @@ final class PaykitRequestSendTests: XCTestCase {
             let told = expectation(description: "\(name): the user hears of it")
             told.isInverted = !isRefused
             var calls = 0
-            let start = ContinuousClock.now
+            var isAnswered = false
+            let wentOn = AsyncStream<Void>.makeStream()
 
             let result = try await run(running, lateError: { error in
                 XCTAssertTrue(error is Refused, "\(name): \(error)")
@@ -306,7 +307,9 @@ final class PaykitRequestSendTests: XCTestCase {
                 if hasLeft {
                     XCTAssertFalse(shown.leave(), "\(name): not back to what they entered")
                 }
-                _ = await Self.late(0.5)
+                // The answer comes only once the screen went on, or after a time in which it should have.
+                _ = await withDeadline(.seconds(20)) { for await _ in wentOn.stream {} }
+                isAnswered = true
                 ended.fulfill()
                 XCTAssertFalse(Task.isCancelled, name)
                 guard isRefused else { return order }
@@ -315,7 +318,8 @@ final class PaykitRequestSendTests: XCTestCase {
             }
 
             XCTAssertEqual(result, order, "\(name): as it was saved")
-            XCTAssertLessThan(ContinuousClock.now - start, .seconds(0.4), name)
+            XCTAssertFalse(isAnswered, name)
+            wentOn.continuation.finish()
             await fulfillment(of: [ended], timeout: 5)
             await fulfillment(of: [told], timeout: isRefused ? 5 : 0.3)
             XCTAssertEqual(calls, 1, name)
