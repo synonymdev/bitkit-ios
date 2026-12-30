@@ -75,7 +75,7 @@ final class WalletSessionTests: XCTestCase {
         sessions.end()
 
         await fulfillment(of: [cancelled], timeout: 5)
-        try await sessions.waitUntilOver()
+        try await sessions.openOnceOver()
     }
 
     func testTheNextWalletWaitsForTheWipedOne() async throws {
@@ -142,6 +142,21 @@ final class WalletSessionTests: XCTestCase {
         XCTAssertThrowsError(try replaced.get()) { XCTAssertTrue($0 is CancellationError) }
         try await second.value
         XCTAssertFalse(sessions.current.isEnded)
+    }
+
+    func testABroadcastRefusedByAWipeCountsAsNotSent() async throws {
+        let sessions = Bitkit.WalletSessions()
+        let wiped = sessions.current
+        sessions.end()
+
+        do {
+            _ = try await PreparedOnchainSendNotSubmitted.onWipe {
+                try await sessions.within(wiped) { XCTFail("The broadcast must not run") }
+            }
+            XCTFail("The broadcast must be refused")
+        } catch {
+            XCTAssertTrue(error is PreparedOnchainSendNotSubmitted)
+        }
     }
 
     func testALateRetryKeyOfAWipedWalletIsNotKept() async throws {

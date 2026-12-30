@@ -140,25 +140,30 @@ final class WalletSessions: @unchecked Sendable {
             latestOpening += 1
             return latestOpening
         }
-        try await waitUntilOver()
-        guard lock.withLock({ opening == latestOpening }) else { throw CancellationError() }
-        open()
-    }
-
-    /// Waits until no work of an ended session runs.
-    func waitUntilOver() async throws {
-        while lock.withLock({ ended.contains(where: \.hasRunningWork) }) {
+        while try !openIfOver(opening) {
             try await Task.sleep(for: .milliseconds(50))
         }
-        lock.withLock { ended.removeAll { $0 !== session } }
+    }
+
+    /// Checks and opens in one step, so a wipe or a later create or restore cannot come between the two.
+    private func openIfOver(_ opening: Int) throws -> Bool {
+        try lock.withLock {
+            guard opening == latestOpening else { throw CancellationError() }
+            guard !ended.contains(where: \.hasRunningWork) else { return false }
+            openLocked()
+            return true
+        }
     }
 
     /// Opens a session for the wallet that exists from now on; keeps the current one when it was never ended.
     func open() {
-        lock.withLock {
-            guard session.isEnded else { return }
-            session = WalletSession(id: session.id + 1)
-        }
+        lock.withLock { openLocked() }
+    }
+
+    private func openLocked() {
+        guard session.isEnded else { return }
+        ended.removeAll { !$0.hasRunningWork }
+        session = WalletSession(id: session.id + 1)
     }
 
     /// A task a wipe can cancel from the moment it is tracked, also before `set` stored it.

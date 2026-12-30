@@ -205,6 +205,16 @@ struct OnchainSendInput: Codable, Equatable, Hashable {
 /// Produced only by the adapter before entering the native broadcast call.
 struct PreparedOnchainSendNotSubmitted: Error {
     let underlying: Error
+
+    /// Runs a broadcast that stops with `WalletSessionEnded` only before its native call, so that a wipe reads as nothing sent.
+    static func onWipe<T>(isolation: isolated (any Actor)? = #isolation, _ broadcast: () async throws -> T) async throws -> T {
+        do {
+            return try await broadcast()
+        } catch {
+            guard ((error as? AppError)?.underlyingError ?? error) is WalletSessionEnded else { throw error }
+            throw PreparedOnchainSendNotSubmitted(underlying: WalletSessionEnded())
+        }
+    }
 }
 
 struct PreparedOnchainSendDispatch {
@@ -861,7 +871,7 @@ actor OnchainSendAttemptService {
         }
         let result: OnchainSendResult
         // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
+        do { result = try await normalized(PreparedOnchainSendNotSubmitted.onWipe { try await prepared.broadcast() }, candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
@@ -988,7 +998,10 @@ actor OnchainSendAttemptService {
         let result: OnchainSendResult
         do {
             // The approvals above can outlast the wallet, so only the broadcast holds the next one back.
-            result = try await normalized(WalletSessions.shared.bound { try await prepared.broadcast() }, candidate: prepared.txid)
+            result = try await normalized(
+                PreparedOnchainSendNotSubmitted.onWipe { try await WalletSessions.shared.bound { try await prepared.broadcast() } },
+                candidate: prepared.txid
+            )
         } catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
@@ -1107,6 +1120,7 @@ actor OnchainSendAttemptService {
     }
 
     func record(_ result: OnchainSendResult, attemptId: UUID) throws {
+        try WalletSession.requireCallerActive()
         guard var attempt = try knownAttempt ?? currentAttempt(), attempt.id == attemptId else {
             throw OnchainSendAttemptError.outcomeNotSaved
         }

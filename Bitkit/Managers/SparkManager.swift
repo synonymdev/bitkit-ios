@@ -1820,7 +1820,7 @@ final class SparkManager: ChannelFreeLightningRail {
         // A wipe while this send runs moves on to another wallet: its journal, guard and activity are left alone, and
         // the send ends as cancelled.
         let generation = connectGeneration
-        let isCurrent = { generation == self.connectGeneration && !self.isWiping }
+        let isCurrent = { generation == self.connectGeneration && !self.isWiping && !WalletSession.isCallerEnded }
         // A journaled send whose outcome is still unknown, as after a relaunch, settles before another one starts.
         if Self.pendingCrossChainSend != nil {
             await syncAndSettleCrossChainSend(isCurrent: isCurrent)
@@ -1984,7 +1984,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// payment waits, or nil when it can go.
     func crossChainSendHold(recipient: String) async -> SparkCrossChainError? {
         let generation = connectGeneration
-        let isCurrent = { generation == self.connectGeneration && !self.isWiping }
+        let isCurrent = { generation == self.connectGeneration && !self.isWiping && !WalletSession.isCallerEnded }
         let isOpen = await SparkCrossChain.hasOpenSend(
             isSending: crossChainSends.isSending,
             settle: { await syncAndSettleCrossChainSend(isCurrent: isCurrent) },
@@ -2255,8 +2255,12 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// One refresh at a time: a call during one waits for it, and it reads once more so the caller sees fresh state.
     private func refresh() async throws {
+        try await WalletSessions.shared.bound { try await refreshBound() }
+    }
+
+    /// One refresh at a time: a call during one waits for it, and it reads once more so the caller sees fresh state.
+    private func refreshBound() async throws {
         if let refreshTask {
             refreshAgain = true
             return try await refreshTask.value
@@ -2285,7 +2289,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let listedDeposits = await Self.deposits(unclaimed: unclaimed, claimed: claimed)
         let replaced = await Self.replacedSentDeposits(SparkSentDeposits().load(), listed: Set(listedDeposits.map(\.txid)))
         // A wipe while this read was in flight leaves the state it cleared.
-        guard self.sdk === sdk else { return }
+        guard self.sdk === sdk, !WalletSession.isCallerEnded else { return }
         let pending = unclaimed.reduce(0) { $0 + $1.amountSats }
         withdrawalFailedAt = Self.withdrawalFailedAt(
             withdrawalFailedAt, read: info.balanceSats, lastSyncedAt: info.lastSyncedAt, syncFailed: info.lastSyncError != nil

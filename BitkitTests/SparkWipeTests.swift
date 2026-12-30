@@ -5,8 +5,15 @@ import XCTest
 /// A Spark payment that is still being prepared when its wallet is wiped, and the wallet opened after it.
 @MainActor
 final class SparkWipeTests: XCTestCase {
+    private var originalSdk: BreezSdk?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        originalSdk = SparkManager.shared.sdk
+    }
+
     override func tearDown() async throws {
-        SparkManager.shared.sdk = nil
+        SparkManager.shared.sdk = originalSdk
         Bitkit.WalletSessions.shared.open()
         try await super.tearDown()
     }
@@ -29,6 +36,22 @@ final class SparkWipeTests: XCTestCase {
         XCTAssertEqual(next.sends, 0, "the next wallet must not pay what the wiped one prepared")
         XCTAssertEqual(wiped.sends, 0)
     }
+
+    func testTheNextWalletWaitsForARefreshOfTheWipedOne() async {
+        let wiped = FakeSparkWallet()
+        wiped.holdsReads = true
+        SparkManager.shared.sdk = wiped
+        let refresh = Task { await SparkManager.shared.refreshState() }
+        await wiped.waitUntilPreparing()
+
+        Bitkit.WalletSessions.shared.end()
+        let ended = Bitkit.WalletSessions.shared.current
+        XCTAssertTrue(ended.hasRunningWork, "a refresh from a screen must hold the next wallet back")
+        wiped.finishPreparing()
+        await refresh.value
+
+        XCTAssertFalse(ended.hasRunningWork)
+    }
 }
 
 private final class FakeSparkWallet: BreezSdk, @unchecked Sendable {
@@ -36,6 +59,7 @@ private final class FakeSparkWallet: BreezSdk, @unchecked Sendable {
 
     private let lock = NSLock()
     private var sendCount = 0
+    var holdsReads = false
     private let (preparing, didPrepare) = AsyncStream<Void>.makeStream()
     private let (gate, release) = AsyncStream<Void>.makeStream()
 
@@ -87,6 +111,10 @@ private final class FakeSparkWallet: BreezSdk, @unchecked Sendable {
     }
 
     override func getInfo(request _: GetInfoRequest) async throws -> GetInfoResponse {
+        if holdsReads {
+            didPrepare.yield()
+            for await _ in gate {}
+        }
         throw NotFaked()
     }
 

@@ -105,10 +105,12 @@ struct LnurlWithdrawConfirm: View {
                 }
 
                 // Perform the LNURL withdraw
-                try await LnurlHelper.handleLnurlWithdraw(
-                    params: withdrawData,
-                    invoice: invoice
-                )
+                try await WalletSessions.shared.bound {
+                    try await LnurlHelper.handleLnurlWithdraw(
+                        params: withdrawData,
+                        invoice: invoice
+                    )
+                }
 
                 await MainActor.run {
                     app.toast(
