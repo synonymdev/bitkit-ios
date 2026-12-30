@@ -250,6 +250,25 @@ final class OnchainWalletFactsTests: XCTestCase {
         await assertHandsOutNothing()
     }
 
+    /// The scan ended the look, and the wallet hands out addresses before the import has its answer.
+    func testAnImportAfterTheScanNeverHandsAnAddressOutAgain() async throws {
+        for (imported, next) in [(UInt32(1), UInt32(3)), (40, 41)] {
+            try await service.wipe(walletIndex: 0)
+            settings.ldkReadError = URLError(.timedOut)
+            try await open()
+            try await service.syncAndScan()
+            for expected in UInt32(0) ... 2 {
+                await assertHandsOut(expected)
+            }
+            settings.ldkReadError = nil
+            settings.ldkIndexes = [index("native_segwit", imported)]
+            try await service.importLdkIndexes()
+            XCTAssertFalse(try record().importOwed)
+            try await service.syncAndScan()
+            await assertHandsOut(next)
+        }
+    }
+
     func testAScanAndTheFactItSetsAreOneWrite() async throws {
         settings.ldkReadError = URLError(.timedOut)
         let wallet = try await open()
