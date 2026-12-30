@@ -237,7 +237,7 @@ final class PaymentRequestsModelTests: XCTestCase {
     /// Opens what was tapped, which isn't let go.
     private func open(
         _ pending: PaykitPushTap.Pending, canOpen: @escaping @MainActor () -> Bool = { true },
-        onEnded: (PaymentRequestObstacle) -> Void = { XCTFail("The tap has not ended: \($0)") }
+        onEnded: @escaping @MainActor (PaymentRequestObstacle) -> Void = { XCTFail("The tap has not ended: \($0)") }
     ) async {
         await model.openNotified(of: pending, canOpen: canOpen, onEnded: onEnded, onLetGo: { XCTFail("The tap isn't let go") })
     }
@@ -248,12 +248,10 @@ final class PaymentRequestsModelTests: XCTestCase {
         var unlocked = false
         await open(pending, canOpen: { unlocked })
         XCTAssertEqual(host.reads, 0)
-        unlocked = true
-        host.beforePeriods = { unlocked = false }
-        await open(pending, canOpen: { unlocked })
+        await open(pending, canOpen: { [host] in host.reads == 0 })
+        XCTAssertEqual(host.reads, 1)
         XCTAssertNil(model.opening)
         XCTAssertNotNil(pending.tap)
-        host.beforePeriods = nil
         unlocked = true
         await open(pending, canOpen: { unlocked })
         XCTAssertNil(pending.tap)
@@ -281,6 +279,22 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         XCTAssertNil(pending.tap)
         XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testATappedAlertOpensItsRequestBeforeTheSubscriptionsAreRead() async throws {
+        host.incoming = [received(2), received(1)]
+        await model.load()
+        let pending = try tapped(received(1).id)
+        var wasOpen = false
+        host.beforePeriods = { [unowned self] in
+            wasOpen = pending.tap == nil && model.isOpening(received(1).id)
+            host.refusal = .recordsNotListed
+        }
+
+        await open(pending)
+
+        XCTAssertTrue(wasOpen)
+        XCTAssertTrue(model.isOpening(received(1).id), "Also where they aren't all listed")
     }
 
     /// What was listed before the tap says nothing of the request, nor does a list that isn't complete.

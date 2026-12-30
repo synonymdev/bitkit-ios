@@ -114,6 +114,8 @@ final class PaymentRequestsModel {
     @ObservationIgnored private var isOnlySentUnread = false
     /// The last load that got a complete list of the one-time requests, and whether that lacks none.
     @ObservationIgnored private var oneTimeRead = (load: 0, isWhole: false)
+    /// Runs once a load has `oneTimeRead`, before it reads the rest.
+    @ObservationIgnored private var oneTimeWasRead: (@MainActor () -> Void)?
     private let importProgress: () -> LegacyPaykitImport.Progress
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
@@ -319,28 +321,33 @@ final class PaymentRequestsModel {
     /// A request alert may be hours old. Only the exact request, checked again after unlocking, can open a review. Otherwise
     /// `onEnded` gets why it doesn't: one an Allowance may still pay, or that may be paid already, opens from the list alone.
     /// The tap waits for the next read while the one-time requests can't be read, or the request is missing or behind. It needs
-    /// nothing of the subscriptions, nor of what was sent.
+    /// nothing of the subscriptions, nor of what was sent, and doesn't wait for them.
     func openNotified(
-        of pending: PaykitPushTap.Pending, canOpen: @escaping @MainActor () -> Bool, onEnded: (PaymentRequestObstacle) -> Void,
-        onLetGo: @escaping @MainActor () -> Void
+        of pending: PaykitPushTap.Pending, canOpen: @escaping @MainActor () -> Bool,
+        onEnded: @escaping @MainActor (PaymentRequestObstacle) -> Void, onLetGo: @escaping @MainActor () -> Void
     ) async {
         guard let tap = pending.tap, case let .request(requestId) = tap.subject, canOpen() else { return }
         pending.readBegins(canOpen: canOpen, onLetGo: onLetGo)
         host.forgetLists()
         let load = loads + 1
-        await self.load()
-        guard pending.tap == tap, canOpen(), oneTimeRead.load >= load, isCheckedRead else { return }
-        let id = PaykitIncomingRequest.ID(request: requestId)
-        let request = incoming.first { $0.id == id }
-        guard request.map({ !$0.mayBeBehind }) ?? oneTimeRead.isWhole else { return }
-        pending.tap = nil
-        if let obstacle = obstacle(toPaying: id, opensByItself: true) {
-            return onEnded(obstacle)
+        func openOnceRead() {
+            guard pending.tap == tap, canOpen(), oneTimeRead.load >= load, isCheckedRead else { return }
+            let id = PaykitIncomingRequest.ID(request: requestId)
+            let request = incoming.first { $0.id == id }
+            guard request.map({ !$0.mayBeBehind }) ?? oneTimeRead.isWhole else { return }
+            pending.tap = nil
+            if let obstacle = obstacle(toPaying: id, opensByItself: true) {
+                return onEnded(obstacle)
+            }
+            guard let request, request.isAskedFor else { return onEnded(.unavailable) }
+            guard !request.awaitsAutomaticPayment else { return onEnded(.beingPaid) }
+            guard request.status == .payable else { return onEnded(.mayBePaid) }
+            open(request)
         }
-        guard let request, request.isAskedFor else { return onEnded(.unavailable) }
-        guard !request.awaitsAutomaticPayment else { return onEnded(.beingPaid) }
-        guard request.status == .payable else { return onEnded(.mayBePaid) }
-        open(request)
+        oneTimeWasRead = openOnceRead
+        await self.load()
+        oneTimeWasRead = nil
+        openOnceRead()
     }
 
     /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
@@ -528,6 +535,7 @@ final class PaymentRequestsModel {
                 await self.take(requests, [part], of: load)
                 if part == .oneTime, list.refusal == nil, load >= self.oneTimeRead.load {
                     self.oneTimeRead = (load, list.isWhole)
+                    self.oneTimeWasRead?()
                 }
             }
             try await take(requestsToShow(list, of: load), [.oneTime, .periods], of: load)
