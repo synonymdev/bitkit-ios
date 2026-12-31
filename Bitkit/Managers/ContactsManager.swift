@@ -211,6 +211,7 @@ class ContactsManager: ObservableObject {
     /// the sign-in it was asked for is still this one.
     private let currentSignIn: @MainActor () -> AnyHashable?
     private let isPaykitUIEnabled: () -> Bool
+    private var usdtContactsChange: AnyCancellable?
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
@@ -262,6 +263,9 @@ class ContactsManager: ObservableObject {
             ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
         self.legacyPaykitImport = legacyPaykitImport ?? LegacyPaykitImport(deleted: deletedContacts)
         self.legacyContactsTakenOver = legacyContactsTakenOver
+        // A USDT transfer carries no contact, so the views that name one have to be told when it is saved.
+        usdtContactsChange = PaykitUsdtContacts.changed.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
