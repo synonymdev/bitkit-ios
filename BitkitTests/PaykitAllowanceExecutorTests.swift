@@ -1,4 +1,5 @@
 @testable import Bitkit
+import struct BitkitCore.OnchainActivity
 import Combine
 import Foundation
 import Paykit
@@ -796,14 +797,111 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertFalse(harness.log.entries.contains("resolve"))
     }
 
-    func testAFloorThatCannotBeSavedKeepsTheRequestManual() async throws {
+    // MARK: An earlier payment that is open
+
+    private static let earlierTxid = String(repeating: "cd", count: 32)
+
+    func testAnOpenPaymentToTheSamePersonOrToNobodyKnownLeavesTheRequestToTheUserForGood() async throws {
+        for contact in [Fixtures.counterpartyKey, nil] {
+            let harness = AllowanceHarness()
+            harness.dropPayment(Self.earlierTxid, to: contact)
+            let request = try Fixtures.paymentRequest()
+
+            let result = await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+
+            XCTAssertEqual(result, .manual)
+            let marked = await harness.sdk.manualOnlyOccurrences
+            XCTAssertEqual(marked.map(\.request.paymentRequestId), [request.paymentRequestId])
+            XCTAssertEqual(harness.notes.heldRequestTxid(request.id), Self.earlierTxid)
+            XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls), "\(harness.log.entries)")
+            let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+            XCTAssertEqual(journal, [])
+        }
+    }
+
+    func testAnOpenPaymentToSomebodyElseDoesNotHoldTheRequest() async throws {
+        let harness = AllowanceHarness()
+        harness.dropPayment(Self.earlierTxid, to: Fixtures.otherCounterpartyKey)
+        let result = try await harness.executor.autoPay(Fixtures.paymentRequest(), allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(result, .started)
+        let marked = await harness.sdk.manualOnlyOccurrences
+        XCTAssertEqual(marked, [])
+    }
+
+    /// The mark is Paykit's, so it holds also after a restart and once the earlier payment is through.
+    func testAMarkedRequestIsNotPaidOnceNothingIsOpenAnyMore() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        var occurrence = Fixtures.occurrence(requestId: request.paymentRequestId, attempts: [], allowanceId: nil)
+        occurrence.disposition = .manualOnly
+        await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [occurrence]))
+
+        let result = await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+
+        XCTAssertEqual(result, .manual)
+        XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls))
+    }
+
+    /// Kept manual in memory only, it would be paid after a restart.
+    func testARequestWaitsForALaterPassWhileSomethingCannotBeReadOrMarked() async throws {
+        let request = try Fixtures.paymentRequest()
+
+        let unmarked = AllowanceHarness()
+        unmarked.dropPayment(Self.earlierTxid, to: Fixtures.counterpartyKey)
+        await unmarked.sdk.setMarkError(AllowanceMockError.unsupported)
+        let failedMark = await unmarked.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(failedMark, .deferred)
+        XCTAssertNil(unmarked.notes.heldRequestTxid(request.id))
+        await unmarked.sdk.setMarkError(nil)
+        let nextPass = await unmarked.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(nextPass, .manual)
+
+        let unreadable = AllowanceHarness()
+        unreadable.openPayments.attemptError = AllowanceMockError.unsupported
+        let noJournal = await unreadable.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(noJournal, .deferred)
+        let marked = await unreadable.sdk.manualOnlyOccurrences
+        XCTAssertEqual(marked, [])
+
+        let noLedger = AllowanceHarness()
+        await noLedger.sdk.setAccountingError(AllowanceMockError.unsupported)
+        let unread = await noLedger.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(unread, .deferred)
+        for harness in [unmarked, unreadable, noLedger] {
+            XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls))
+        }
+    }
+
+    func testARequestWithAPaymentThatRunsOrIsDoneIsNotMarked() async throws {
+        let request = try Fixtures.paymentRequest()
+        let sent = AllowanceHarness()
+        await sent.executor.activate(identity: Fixtures.identityKey)
+        _ = await sent.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+
+        do {
+            try await sent.executor.markManualOnly(request)
+            XCTFail("it was paid")
+        } catch {
+            XCTAssertEqual(error as? PaykitAllowanceError, .paymentAlreadyRecorded)
+        }
+        let marked = await sent.sdk.manualOnlyOccurrences
+        XCTAssertEqual(marked, [])
+
+        let free = AllowanceHarness()
+        await free.executor.activate(identity: Fixtures.identityKey)
+        try await free.executor.markManualOnly(request)
+        let markedNow = await free.sdk.manualOnlyOccurrences
+        XCTAssertEqual(markedNow.map(\.request.paymentRequestId), [request.paymentRequestId])
+    }
+
+    func testARequestWaitsForALaterPassWhileTheFloorCannotBeSaved() async throws {
         let harness = AllowanceHarness()
         await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 7))
         harness.store.failSaves()
 
         let result = try await harness.executor.autoPay(Fixtures.paymentRequest(), allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
 
-        XCTAssertEqual(result, .manual)
+        XCTAssertEqual(result, .deferred)
         XCTAssertFalse(harness.log.entries.contains("acceptPaymentRequestAutomatically"))
         XCTAssertFalse(harness.log.entries.contains("resolve"))
     }
@@ -3248,6 +3346,8 @@ private struct AllowanceHarness {
     let sdk: AllowanceSdkMock
     let payer: AllowancePayerMock
     let lookup: AllowanceLightningLookupMock
+    let openPayments = OpenPaymentsSource()
+    let notes: OnchainOpenPayments
     let executor: PaykitAllowanceExecutor
 
     init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment()) {
@@ -3255,7 +3355,21 @@ private struct AllowanceHarness {
         payer = AllowancePayerMock(log: log, payment: payment)
         lookup = AllowanceLightningLookupMock(log: log)
         let clock = clock
-        executor = PaykitAllowanceExecutor(sdk: sdk, store: store, payer: payer, lightningLookup: lookup, now: { clock.now() })
+        notes = OnchainOpenPayments(environment: openPayments.environment, defaults: MemoryDefaults())
+        executor = PaykitAllowanceExecutor(
+            sdk: sdk, store: store, payer: payer, lightningLookup: lookup, openPayments: notes, now: { clock.now() }
+        )
+    }
+
+    /// A payment from Savings that the network dropped, to `contact` or to nobody known.
+    func dropPayment(_ txid: String, to contact: String?) {
+        openPayments.entries = [OnchainBroadcastEntry(txid: txid, state: .dropped, kind: .send, feeSats: 300, replacesTxid: nil, createdAt: 1)]
+        openPayments.activities = [txid: OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: 1000, fee: 300, feeRate: 2,
+            address: Self.onchainAddress, confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: false, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: contact, createdAt: nil, updatedAt: nil,
+            seenAt: nil
+        )]
     }
 
     static func candidate(blocked: Paykit.AllowanceAccountingBlock? = nil) -> Paykit.AllowanceCandidate {
@@ -3837,6 +3951,12 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
         accountingError = error
     }
 
+    private var markError: Error?
+
+    func setMarkError(_ error: Error?) {
+        markError = error
+    }
+
     func setCandidates(_ candidates: [Paykit.AllowanceCandidate]) {
         self.candidates = candidates
     }
@@ -4130,6 +4250,9 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
 
     func markPaymentManualOnly(occurrence: Paykit.PaymentOccurrence) async throws -> Paykit.PaymentOccurrenceRecord {
         log.append("markPaymentManualOnly")
+        if let markError {
+            throw markError
+        }
         manualOnlyOccurrences.append(occurrence)
         return Paykit.PaymentOccurrenceRecord(
             key: Paykit.PaymentOccurrenceKey(

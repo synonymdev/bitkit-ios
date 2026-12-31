@@ -505,6 +505,7 @@ actor PaykitAllowanceExecutor {
     private let store: any PaykitAllowanceStoring
     private let payer: any PaykitAllowancePaying
     private let lightningLookup: any PaykitLightningPaymentProofLookingUp
+    private let openPayments: OnchainOpenPayments
     private let now: @Sendable () -> Date
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
@@ -518,12 +519,14 @@ actor PaykitAllowanceExecutor {
         store: any PaykitAllowanceStoring = PaykitAllowanceKeychainStore(),
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
+        openPayments: OnchainOpenPayments = .shared,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.sdk = sdk
         self.store = store
         self.payer = payer
         self.lightningLookup = lightningLookup
+        self.openPayments = openPayments
         self.now = now
     }
 
@@ -1049,10 +1052,22 @@ actor PaykitAllowanceExecutor {
         defer { inFlightRequestIds.remove(request.id) }
 
         let activation = activeIdentity
+        let ledger: Paykit.AllowanceAccountingState
         do {
-            try await ensureReconciled(identity: identity)
+            ledger = try await ensureReconciled(identity: identity)
+        } catch PaykitAllowanceError.ledgerBehind {
+            Logger.info("Kept an incoming request manual: the ledger is behind this wallet", context: "PaykitAllowance")
+            return .manual
+        } catch {
+            // What cannot be read now is asked again in a later pass
+            Logger.warn("Deferred an incoming request: the ledger is not usable now: \(error)", context: "PaykitAllowance")
+            return .deferred
+        }
+        do {
             // An unstructured task survives a cancelled caller: stopping after the acceptance would leave the request unpaid.
-            let payment = Task { try await admitAndPay(request, allowances: allowances, identity: identity, activation: activation) }
+            let payment = Task {
+                try await admitAndPay(request, allowances: allowances, identity: identity, activation: activation, ledger: ledger)
+            }
             return try await payment.value
         } catch {
             Logger.warn("Automatic allowance payment stayed manual: \(error)", context: "PaykitAllowance")
@@ -1064,8 +1079,12 @@ actor PaykitAllowanceExecutor {
         _ request: PaykitPaymentRequest,
         allowances: [PaykitAllowance],
         identity: String,
-        activation: String?
+        activation: String?,
+        ledger reconciled: Paykit.AllowanceAccountingState
     ) async throws -> PaykitAllowanceAutoPayResult {
+        if let held = await holdForOpenPayment(request, ledger: reconciled) {
+            return held
+        }
         if localState(identity: identity).journal.contains(where: {
             $0.stage != .failed && $0.requestId.paymentRequestId == request.paymentRequestId &&
                 PubkyPublicKeyFormat.matches($0.requestId.counterparty, request.counterparty)
@@ -1214,6 +1233,73 @@ actor PaykitAllowanceExecutor {
             _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
         }
         return result
+    }
+
+    /// Leaves the request to the user for good while a payment from Savings that may be for the same thing is open: nobody
+    /// sees an automatic payment. Nil when nothing speaks against paying it. What cannot be read or marked now defers it,
+    /// because a request that is only kept manual in memory would be paid after a restart.
+    private func holdForOpenPayment(
+        _ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState
+    ) async -> PaykitAllowanceAutoPayResult? {
+        if Self.occurrence(of: request, in: ledger)?.disposition == .manualOnly {
+            Logger.info("Kept an incoming request manual: it is left to the user", context: "PaykitAllowance")
+            return .manual
+        }
+        let earlier: OnchainOpenPayment
+        do {
+            let payment = OnchainNewPayment(contact: request.counterparty, requestId: request.id)
+            switch try await openPayments.unattendedConflict(with: payment) {
+            case .none, .other: return nil
+            case let .same(payment), let .unknown(payment): earlier = payment
+            }
+        } catch {
+            Logger.warn(
+                "Deferred an incoming request: the open payments cannot be read: \(OnchainWalletService.redacted(error))", context: "PaykitAllowance"
+            )
+            return .deferred
+        }
+        do {
+            try await markManualOnly(request, ledger: ledger)
+        } catch PaykitAllowanceError.paymentAlreadyRecorded {
+            // A payment of it that runs or is done stops an automatic one too
+            return .manual
+        } catch {
+            Logger.warn("Deferred an incoming request: it could not be left to the user: \(error)", context: "PaykitAllowance")
+            return .deferred
+        }
+        openPayments.noteHeldRequest(request.id, for: earlier)
+        Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context: "PaykitAllowance")
+        return .manual
+    }
+
+    /// Leaves the request to the user for good, on every device: no allowance pays it afterwards. Throws
+    /// `paymentAlreadyRecorded` when a payment of it runs or is done.
+    func markManualOnly(_ request: PaykitPaymentRequest) async throws {
+        if let activeIdentity, localState(identity: activeIdentity).hasSentPayment(request.id) {
+            throw PaykitAllowanceError.paymentAlreadyRecorded
+        }
+        try await markManualOnly(request, ledger: sdk.allowanceAccountingState())
+    }
+
+    private func markManualOnly(_ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState?) async throws {
+        let known = ledger.flatMap { Self.occurrence(of: request, in: $0) }
+        guard known?.attempts.contains(where: { $0.status != .failed }) != true else { throw PaykitAllowanceError.paymentAlreadyRecorded }
+        guard known?.disposition != .manualOnly else { return }
+        let scope = Paykit.PaymentRequestScope(counterparty: request.counterparty, paymentRequestId: request.paymentRequestId)
+        _ = try await sdk.markPaymentManualOnly(
+            occurrence: Paykit.PaymentOccurrence(request: scope, billingPeriod: request.billingPeriod?.sdkValue)
+        )
+    }
+
+    private static func occurrence(
+        of request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState
+    ) -> Paykit.PaymentOccurrenceRecord? {
+        let startsAt = (request.billingPeriod?.sdkValue.startsAt).map(PaykitSubscriptionTimestamp.canonical)
+        return ledger.history.occurrences.first {
+            $0.key.request.paymentRequestId == request.paymentRequestId &&
+                PubkyPublicKeyFormat.matches($0.key.request.counterparty, request.counterparty) &&
+                ($0.key.billingPeriod?.startsAt).map(PaykitSubscriptionTimestamp.canonical) == startsAt
+        }
     }
 
     private func reserveAndPay(
