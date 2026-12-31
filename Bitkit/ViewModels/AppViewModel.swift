@@ -249,8 +249,8 @@ class AppViewModel: ObservableObject {
     @Published private(set) var wasSentBefore: Bool? = false
     /// The invoice of a code that a hardware wallet's own Send pays to its address, asked about again before the device signs.
     private(set) var hardwareCodeInvoice: LightningInvoice?
-    /// Why that Send doesn't pay the code: its invoice was paid over Lightning, or still may be. Set until the user has read it.
-    @Published private(set) var hardwareCodeRefusal: EarlierLightningPayment?
+    /// Set until the user has read it, that Send reads another code, or it closes.
+    @Published private(set) var hardwareCodeRefusal: HardwareCodeRefusal?
     /// The last tap whose move away from Lightning waits for that answer.
     private var leavingLightning: UUID?
     /// What was entered on Spending for the scanned code, before Savings or a hardware wallet took its address's amount.
@@ -1428,14 +1428,19 @@ extension AppViewModel {
             }
 
             // Paykit tells a contact's payments apart itself.
-            if scope == .onchainPayments, contactPaymentContext == nil, let codeInvoice = await bolt11Invoice(of: invoice) {
-                let earlier = await askForEarlierPayment(of: codeInvoice)
+            if scope == .onchainPayments, contactPaymentContext == nil {
+                let codeInvoice = await bolt11Invoice(of: invoice)
+                var earlier: EarlierLightningPayment?
+                if let codeInvoice {
+                    earlier = await askForEarlierPayment(of: codeInvoice)
+                }
+                // Also for a code without an invoice, as another one can have been read since
                 try ensureScannedDataHandlingOwnership(
                     handlingId,
                     claimedContactPaymentContext: claimedContactPaymentContext,
                     isCurrentScan: isCurrentScanGeneration
                 )
-                guard !refusesHardwareCode(after: earlier) else {
+                guard !refusesHardwareCode(after: earlier, in: sendPresentationID) else {
                     didRejectScannedPayment = true
                     return
                 }
@@ -1801,7 +1806,7 @@ extension AppViewModel {
 
     /// The invoice of a code for this network, where its Lightning part is one. An LNURL there is not looked up.
     private func bolt11Invoice(of code: OnChainInvoice) async -> LightningInvoice? {
-        guard let bolt11 = code.params?["lightning"], ScannedPaymentRequest.isBolt11Invoice(bolt11),
+        guard let bolt11 = code.params?["lightning"]?.removingLightningSchemes(), ScannedPaymentRequest.isBolt11Invoice(bolt11),
               case let .lightning(invoice) = try? await scanPaymentOperations.decodeInvoice(bolt11),
               !NetworkValidationHelper.isNetworkMismatch(
                   addressNetwork: NetworkValidationHelper.convertNetworkType(invoice.networkType), currentNetwork: Env.network
@@ -1820,20 +1825,25 @@ extension AppViewModel {
         return await withDeadline(scanPaymentOperations.wasSentLimit) { await earlierPayment(invoice.bolt11, paymentHash) } ?? nil
     }
 
-    /// Whether a hardware wallet doesn't pay a code, which Send then says. Where it can't be told, it does.
-    private func refusesHardwareCode(after earlier: EarlierLightningPayment?) -> Bool {
+    /// Whether a hardware wallet doesn't pay a code, which its Send then says. Where it can't be told, it does.
+    private func refusesHardwareCode(after earlier: EarlierLightningPayment?, in presentationID: UUID?) -> Bool {
         guard let earlier, earlier != .unsent else { return false }
-        hardwareCodeRefusal = earlier
+        hardwareCodeRefusal = HardwareCodeRefusal(presentationID: presentationID, earlier: earlier)
         return true
     }
 
     /// Asks about the invoice of a code once more right before the device signs. Ends the signing where the code isn't paid, or its
     /// Send was closed meanwhile.
-    func checkHardwareCode(_ invoice: LightningInvoice?, isShown: () -> Bool) async throws {
+    func checkHardwareCode(_ invoice: LightningInvoice?, in presentationID: UUID?, isShown: () -> Bool) async throws {
         guard let invoice else { return }
         let earlier = await askForEarlierPayment(of: invoice)
         try Task.checkCancellation()
-        guard isShown(), !refusesHardwareCode(after: earlier) else { throw CancellationError() }
+        guard isShown(), !refusesHardwareCode(after: earlier, in: presentationID) else { throw CancellationError() }
+    }
+
+    func endHardwareCodeRefusal(in presentationID: UUID?) {
+        guard hardwareCodeRefusal?.presentationID == presentationID else { return }
+        hardwareCodeRefusal = nil
     }
 
     /// The invoice of a code that Savings or a hardware wallet could pay too, while Spending does.
@@ -2234,7 +2244,7 @@ extension AppViewModel {
         scannedOnchainInvoice = nil
         wasSentBefore = false
         hardwareCodeInvoice = nil
-        hardwareCodeRefusal = nil
+        endHardwareCodeRefusal(in: ownerID)
         enteredSpendingSats = nil
         switchedAmountSats = nil
         selectedWalletToPayFrom = .onchain // Reset to default

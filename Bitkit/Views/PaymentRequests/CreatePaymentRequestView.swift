@@ -344,6 +344,11 @@ struct SheetPresentationObserver: UIViewControllerRepresentable {
 }
 
 final class SheetDismissalProbe: UIViewController {
+    /// Whether another sheet or an alert is shown over the one this is in, also while it opens or closes.
+    var isCovered: Bool {
+        presentedViewController != nil
+    }
+
     /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
     func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
         guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }

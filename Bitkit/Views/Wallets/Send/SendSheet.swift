@@ -464,6 +464,11 @@ struct SendSheet: View {
             isSubmittingPayment: flow.isSubmittingPayment
         )
         guard flow.releaseContactSelection(app: app, presentationID: config.presentationID, canRelease: canRelease) else { return }
+        resetRecipientChoices()
+    }
+
+    /// Clears what was picked for a recipient that is gone, also its fee.
+    private func resetRecipientChoices() {
         tagManager.clearSelectedTags()
 
         let defaultSpeed = settings.defaultTransactionSpeed
@@ -1077,7 +1082,7 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
-        .modifier(HardwareCodeRefusalAlert(onRead: leaveRefusedCode))
+        .modifier(HardwareCodeRefusalAlert(refusal: codeRefusal, onRead: leaveRefusedCode))
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
@@ -1343,13 +1348,25 @@ struct SendSheet: View {
         flow.ownsSendState(of: app, presentationID: config.presentationID)
     }
 
+    /// Why the hardware wallet doesn't pay the last code of this Send, while no other Send took its place.
+    private var codeRefusal: HardwareCodeRefusal? {
+        guard isCurrentPresentation, let refusal = app.hardwareCodeRefusal, refusal.presentationID == config.presentationID else { return nil }
+        return refusal
+    }
+
     /// Back to where the code was entered, with nothing of it left.
     private func leaveRefusedCode() {
-        guard app.hardwareCodeRefusal != nil else { return }
-        app.resetSendState(ownerID: config.presentationID)
+        guard codeRefusal != nil else { return }
+        app.endHardwareCodeRefusal(in: config.presentationID)
         app.resetManualEntryInput()
-        wallet.clearAmountForNewRecipient()
-        tagManager.clearSelectedTags()
+        if ownsSendState {
+            app.resetSendState(ownerID: config.presentationID)
+            resetRecipientChoices()
+        } else {
+            // A link came meanwhile, and what it brings stays
+            wallet.clearAmountForNewRecipient()
+            tagManager.clearSelectedTags()
+        }
         flow.navigationPath = Array(flow.navigationPath.prefix(while: { $0 == .manual }))
     }
 
@@ -1387,6 +1404,7 @@ struct SendSheet: View {
         flow.onDismiss = nil
         config.preparation?.isSuspendedForAppLock = false
         hwSend.cancel()
+        app.endHardwareCodeRefusal(in: config.presentationID)
         if isPreparingRequest {
             return
         }
@@ -2314,7 +2332,8 @@ struct SendSheet: View {
         case let .hardwareSign(send):
             HwSendSignView(
                 navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend, send: send,
-                isShown: { isCurrentPresentation }, onDestinationChanged: { await reviewChangedDestination($0) }
+                presentationID: config.presentationID, isShown: { isCurrentPresentation },
+                onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .feeRate:
             SendFeeRate(navigationPath: $flow.navigationPath, hwSend: hwSend)

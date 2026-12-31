@@ -9,6 +9,14 @@ enum EarlierLightningPayment {
     case paid
 }
 
+/// Why a hardware wallet's Send doesn't pay a code: its invoice was paid over Lightning, or still may be.
+struct HardwareCodeRefusal: Equatable {
+    let id = UUID()
+    /// The Send that read the code, which alone shows it.
+    let presentationID: UUID?
+    let earlier: EarlierLightningPayment
+}
+
 @MainActor
 extension LightningService {
     /// Whether a Lightning payment of `bolt11` went through or still can, nil where that can't be told.

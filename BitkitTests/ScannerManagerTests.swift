@@ -410,24 +410,19 @@ final class ScannerManagerTests: XCTestCase {
             }
 
             await scan(hardwareCode)
-            XCTAssertEqual(app.hardwareCodeRefusal, refusal, name)
+            XCTAssertEqual(app.hardwareCodeRefusal?.earlier, refusal, name)
             XCTAssertEqual(routes, [refusal == nil ? SendRoute.amount : nil], name)
             XCTAssertEqual(app.hasSendPaymentTarget, refusal == nil, name)
             guard refusal != nil else { continue }
 
-            await scan(other)
-            XCTAssertEqual(routes, [nil, nil], "\(name): read behind the alert")
+            // Its alert isn't on screen, as while another sheet closes, so the next codes are read
+            await scan(hardwareCode)
+            XCTAssertEqual(app.hardwareCodeRefusal?.earlier, refusal, "\(name): the same code again")
             XCTAssertFalse(app.hasSendPaymentTarget, name)
 
-            // As the alert's OK does
-            app.resetSendState()
-            await scan(hardwareCode)
-            XCTAssertEqual(app.hardwareCodeRefusal, refusal, "\(name): the same code again")
-
-            app.resetSendState()
             await scan(other)
             XCTAssertNil(app.hardwareCodeRefusal, name)
-            XCTAssertEqual(routes, [nil, nil, nil, .amount], "\(name): another code")
+            XCTAssertEqual(routes, [nil, nil, .amount], "\(name): another code")
         }
     }
 
@@ -437,9 +432,11 @@ final class ScannerManagerTests: XCTestCase {
         let cases: [(name: String, lightning: String?, network: NetworkType, isExpired: Bool, isAsked: Bool)] = [
             ("a plain address", nil, .regtest, false, false),
             ("an invoice", invoice, .regtest, false, true),
+            ("an invoice with its scheme", "lightning:\(invoice)", .regtest, false, true),
             ("an expired invoice", invoice, .regtest, true, true),
             ("an invoice of another network", invoice, .bitcoin, false, false),
             ("an LNURL", "lnurl1dp68gurn8ghj7", .regtest, false, false),
+            ("an LNURL with its scheme", "lightning:lnurl1dp68gurn8ghj7", .regtest, false, false),
             ("a Lightning address", "user@example.com", .regtest, false, false),
         ]
         for (name, lightning, network, isExpired, isAsked) in cases {
@@ -465,7 +462,7 @@ final class ScannerManagerTests: XCTestCase {
             XCTAssertNil(app.scannedLightningInvoice, name)
             XCTAssertEqual(wallet.sendAmountSats, 10000, name)
             XCTAssertEqual(asked, isAsked ? [invoice] : [], name)
-            XCTAssertEqual(Array(read.dropFirst()), lightning == invoice ? [invoice] : [], name)
+            XCTAssertEqual(Array(read.dropFirst()), lightning?.hasSuffix(invoice) == true ? [invoice] : [], name)
         }
     }
 
@@ -486,18 +483,20 @@ final class ScannerManagerTests: XCTestCase {
             }
             await scanner.handleSendScan(hardwareCode, scope: .onchainPayments) { _ in }
             let invoice = try XCTUnwrap(app.hardwareCodeInvoice, name)
+            let presentationID = UUID()
             earlier = answer
 
             var isSigned = true
             do {
-                try await app.checkHardwareCode(invoice, isShown: { isShown })
+                try await app.checkHardwareCode(invoice, in: presentationID, isShown: { isShown })
             } catch {
                 XCTAssertTrue(error is CancellationError, name)
                 isSigned = false
             }
 
             XCTAssertEqual(isSigned, signs, name)
-            XCTAssertEqual(app.hardwareCodeRefusal, refusal, name)
+            XCTAssertEqual(app.hardwareCodeRefusal?.earlier, refusal, name)
+            XCTAssertEqual(app.hardwareCodeRefusal?.presentationID, refusal == nil ? nil : presentationID, name)
         }
     }
 
@@ -515,8 +514,29 @@ final class ScannerManagerTests: XCTestCase {
         await scanner.handleSendScan(hardwareCode, scope: .onchainPayments) { routes.append($0) }
         XCTAssertEqual(routes, [.amount])
 
-        try await app.checkHardwareCode(XCTUnwrap(app.hardwareCodeInvoice), isShown: { true })
+        try await app.checkHardwareCode(XCTUnwrap(app.hardwareCodeInvoice), in: nil, isShown: { true })
         XCTAssertNil(app.hardwareCodeRefusal)
+    }
+
+    func testAHardwareSendCodeWhoseInvoiceCantBeReadDoesntReplaceTheNextOne() async throws {
+        let next = "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3"
+        let decode = hardwareCodeDecoder(lightning: PosNfcFixtures.squareInvoice)
+        var reading: CheckedContinuation<Void, Never>?
+        let app = configure(ScannerManager {}, decodeInvoice: { input in
+            guard input == PosNfcFixtures.squareInvoice else { return try await decode(input) }
+            await withCheckedContinuation { reading = $0 }
+            throw DecodingError.InvalidFormat
+        })
+        let code = hardwareCode
+        let first = Task { try await app.handleScannedData(code, scope: .onchainPayments) }
+        await eventually("the invoice of the first code is being read") { reading != nil }
+
+        try await app.handleScannedData("bitcoin:\(next)", scope: .onchainPayments)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, next)
+        reading?.resume()
+        await assertThrowsAsync { try await first.value }
+
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, next)
     }
 
     private var hardwareCode: String {

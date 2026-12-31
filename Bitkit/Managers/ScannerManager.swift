@@ -260,7 +260,7 @@ class ScannerManager: ObservableObject {
         completion: @escaping (SendRoute?) -> Void
     ) async {
         // A code read behind the alert about the last one is dropped.
-        guard let app, app.hardwareCodeRefusal == nil, let currency, let settings else {
+        guard let app, app.hardwareCodeRefusal == nil || !HardwareCodeRefusalAlert.isOnScreen, let currency, let settings else {
             completion(nil)
             return
         }
