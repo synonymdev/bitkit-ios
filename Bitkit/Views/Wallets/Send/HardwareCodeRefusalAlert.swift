@@ -12,24 +12,14 @@ struct HardwareCodeRefusalAlert: ViewModifier {
 
     /// Whether an alert is in front. A refusal alone doesn't say so, as it can still wait for another sheet to close.
     static var isOnScreen: Bool {
-        alertInFront != nil
-    }
-
-    /// Closes it without its animation, for a Send that ends under it. iOS ignores that while the alert still slides in or out.
-    static func close() {
-        guard let alert = alertInFront, !alert.isBeingPresented, !alert.isBeingDismissed else { return }
-        alert.dismiss(animated: false)
-    }
-
-    private static var alertInFront: UIAlertController? {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        return windows.compactMap { window in
+        return windows.contains { window in
             var front = window.rootViewController
             while let presented = front?.presentedViewController {
                 front = presented
             }
-            return front as? UIAlertController
-        }.first
+            return front is UIAlertController
+        }
     }
 
     func body(content: Content) -> some View {

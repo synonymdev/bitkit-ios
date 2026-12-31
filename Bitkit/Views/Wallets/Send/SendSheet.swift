@@ -1421,13 +1421,6 @@ struct SendSheet: View {
         flow.onDismiss = nil
         config.preparation?.isSuspendedForAppLock = false
         hwSend.cancel()
-        if app.hardwareCodeRefusal?.presentationID == config.presentationID, HardwareCodeRefusalAlert.isOnScreen {
-            HardwareCodeRefusalAlert.close()
-            sheets.keepSheet(of: config) {
-                HardwareCodeRefusalAlert.close()
-                return HardwareCodeRefusalAlert.isOnScreen
-            }
-        }
         app.endHardwareCodeRefusal(in: config.presentationID)
         if isPreparingRequest {
             return
