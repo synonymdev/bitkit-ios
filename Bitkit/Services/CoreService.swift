@@ -115,14 +115,6 @@ class ActivityService {
         self.receiptOperation = receiptOperation
     }
 
-    func withPaymentSync(_ operation: @escaping @Sendable () async throws -> Void) async throws {
-        if let receiptOperation {
-            try await receiptOperation { _ in try await operation() }
-        } else {
-            try await operation()
-        }
-    }
-
     private func withReceiptContacts(for payment: PaymentDetails, _ operation: @escaping ReceiptOperationBody) async throws {
         if payment.direction == .inbound, let receiptOperation {
             try await receiptOperation(operation)
@@ -574,47 +566,22 @@ class ActivityService {
         }
     }
 
-    // MARK: - Lightning Event Handlers
+    // MARK: - Lightning payments
 
-    /// Handle a single payment event by processing the specific payment
-    func handlePaymentEvent(paymentHash: String) async throws {
-        try await withPaymentSync { [self] in
-            guard let payments = await LightningService.shared.listPayments() else {
-                Logger.warn("No payments available for hash \(paymentHash)", context: "CoreService.handlePaymentEvent")
-                return
-            }
-
-            try await ServiceQueue.background(.core) {
-                if let payment = payments.first(where: { $0.id == paymentHash }) {
-                    try await self.processLightningPayment(payment)
-                } else {
-                    Logger.info("Payment not found for hash \(paymentHash) - syncing all payments", context: "CoreService.handlePaymentEvent")
-                    try await self.syncLdkNodePayments(payments)
-                }
-            }
-        }
-    }
-
-    /// Records a Lightning payment the channel-free rail sent or received the way an LDK payment is recorded, so it keeps
-    /// its Paykit contact and seen state across syncs. A USDT send passes Orchestra's record of its delivery.
+    /// Records a Lightning payment Spark sent or received. It keeps the Paykit contact and seen state of its stored row, and
+    /// an update without a cross-chain record keeps the one stored, so a USDT send's delivery stays on its row. A USDT send
+    /// passes Orchestra's record of its delivery.
     func recordChannelFreeRailPayment(_ payment: PaymentDetails, crossChain: CrossChainTransfer? = nil) async throws {
         try await ServiceQueue.background(.core) {
-            try await self.processLightningPayment(payment, rail: .channelFree, crossChain: crossChain)
+            try await self.withReceiptContacts(for: payment) { canAttribute in
+                try await self.storeLightningPayment(payment, crossChain: crossChain, canAttribute: canAttribute)
+            }
         }
     }
 
     /// Contacts of Lightning sends, by payment hash, kept from before the payment goes out until its activity is saved,
     /// so a send recorded after the app was killed mid-payment still names its contact.
     nonisolated(unsafe) static var sentPaymentContacts = SentPaymentContacts(defaults: .standard)
-
-    /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
-    /// from the rail that didn't carry the latest attempt is stale.
-    static func keepsLightningStatus(existing: BitkitCore.PaymentState, update: BitkitCore.PaymentState, isStaleRailFailure: Bool) -> Bool {
-        if existing == .succeeded, update != .succeeded {
-            return true
-        }
-        return update == .failed && existing != .failed && isStaleRailFailure
-    }
 
     /// Whether a USDT send from Spending keeps its settled status against a pending update, so an older view read
     /// before the settle never lands over it. A Lightning payment may retry after a failure, so this holds only for
@@ -641,21 +608,8 @@ class ActivityService {
         return update
     }
 
-    /// Saves a Lightning payment's activity. An update without a cross-chain record keeps the one stored, so a USDT
-    /// send's delivery stays on its row.
-    private func processLightningPayment(
-        _ payment: PaymentDetails,
-        rail: LightningPaymentRail = .ldk,
-        crossChain: CrossChainTransfer? = nil
-    ) async throws {
-        try await withReceiptContacts(for: payment) { canAttribute in
-            try await self.storeLightningPayment(payment, rail: rail, crossChain: crossChain, canAttribute: canAttribute)
-        }
-    }
-
     private func storeLightningPayment(
         _ payment: PaymentDetails,
-        rail: LightningPaymentRail,
         crossChain: CrossChainTransfer?,
         canAttribute: @escaping ReceiptContactValidation
     ) async throws {
@@ -678,13 +632,8 @@ class ActivityService {
         case .succeeded: .succeeded
         }
 
-        if let existing = existingLightning,
-           Self.keepsLightningStatus(
-               existing: existing.status,
-               update: state,
-               isStaleRailFailure: LightningService.shared.isStaleFailure(paymentHash: payment.id, from: rail)
-           )
-        {
+        // A settled payment stays settled
+        if existingLightning?.status == .succeeded, state != .succeeded {
             return
         }
 
@@ -696,7 +645,7 @@ class ActivityService {
             let crossChainChanging = Self.storedCrossChain(crossChain, over: existing.crossChain) != existing.crossChain
             let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
             // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
-            let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
+            let isRailFailureOverFailure = state == .failed && existing.status == .failed
             if isRailFailureOverFailure, existing.timestamp > paymentTimestamp {
                 return
             }
@@ -779,45 +728,6 @@ class ActivityService {
     private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
         guard direction == .inbound, !isContactDetached(activityId: paymentHash, walletId: WalletScope.default) else { return nil }
         return await privateInvoiceContactResolver?(paymentHash)
-    }
-
-    /// Sync all LDK node payments to activities
-    /// Use for initial wallet load, manual refresh, or after operations that create new payments.
-    /// Events handle individual payment updates, so this should not be called on every event.
-    func syncLdkNodePayments(_ payments: [PaymentDetails]) async throws {
-        try await withPaymentSync { [self] in
-            try await ServiceQueue.background(.core) {
-                var addedCount = 0
-                var updatedCount = 0
-                var latestCaughtError: Error?
-
-                for payment in payments {
-                    // Savings are bitkit-core's, whose events write their activities
-                    if case .bolt11 = payment.kind {
-                        do {
-                            let hadExistingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id) != nil
-                            try await self.processLightningPayment(payment)
-                            if hadExistingActivity {
-                                updatedCount += 1
-                            } else {
-                                addedCount += 1
-                            }
-                        } catch {
-                            Logger.error("Error processing lightning payment \(payment.id): \(error)", context: "CoreService.syncLdkNodePayments")
-                            latestCaughtError = error
-                        }
-                    }
-                }
-
-                // If any of the inserts failed, we want to throw the error up
-                if let error = latestCaughtError {
-                    throw error
-                }
-
-                Logger.info("Synced LDK payments - Added: \(addedCount) - Updated: \(updatedCount)", context: "CoreService")
-                self.activitiesChangedSubject.send()
-            }
-        }
     }
 
     func getActivity(id: String, walletId: String = WalletScope.default) async throws -> Activity? {

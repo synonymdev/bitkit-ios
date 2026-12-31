@@ -91,6 +91,8 @@ struct ChannelFreeRailPayment: Equatable {
     let preimage: String?
     var timestamp: UInt64 = 0
     var feeSats: UInt64 = 0
+    /// Without the fee; nil for a send Spark doesn't list yet.
+    var amountSats: UInt64?
 
     /// The attempt that decides an outbound payment of `paymentHash`: a retried invoice is listed once per attempt,
     /// so a pending or settled one wins over failed ones, then the newest.
@@ -1155,9 +1157,6 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// The node's payment list; tests replace it, as they run without a node.
-    lazy var nodePayments: () async -> [PaymentDetails]? = { [unowned self] in await listPayments() }
-
     /// Reads a stored activity; tests replace it.
     var storedActivity: (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
 
@@ -2095,15 +2094,10 @@ extension LightningService {
         noteAttempt(on: rail, paymentHash: String(hash))
     }
 
-    /// The rail the latest attempt to pay `paymentHash` went out on, nil when none went out since launch.
-    func attemptRail(paymentHash: String) -> LightningPaymentRail? {
-        eventCallbackLock.withLock { attemptRails[paymentHash.lowercased()] }
-    }
-
     /// A failure `rail` reports for a payment whose latest attempt went out on the other rail: it ended an earlier
     /// attempt, so it must not settle the retry.
     func isStaleFailure(paymentHash: String, from rail: LightningPaymentRail) -> Bool {
-        guard let current = attemptRail(paymentHash: paymentHash) else { return false }
+        guard let current = eventCallbackLock.withLock({ attemptRails[paymentHash.lowercased()] }) else { return false }
         return current != rail
     }
 
@@ -2225,39 +2219,12 @@ extension LightningService {
                 switch event {
                 case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
                     Logger.info("✅ Payment successful: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) feePaidMsat: \(feePaidMsat ?? 0)")
-                    Task {
-                        let hash = paymentId ?? paymentHash
-                        do {
-                            try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                        } catch {
-                            Logger.error("Failed to handle payment success for \(hash): \(error)", context: "LightningService")
-                        }
-                    }
                 case let .paymentFailed(paymentId, paymentHash, reason):
                     Logger.info(
                         "❌ Payment failed: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash ?? "") reason: \(reason.debugDescription)"
                     )
-                    Task {
-                        if let hash = paymentId ?? paymentHash {
-                            do {
-                                try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                            } catch {
-                                Logger.error("Failed to handle payment failure for \(hash): \(error)", context: "LightningService")
-                            }
-                        } else {
-                            Logger.warn("No paymentId or paymentHash available for failed payment", context: "LightningService")
-                        }
-                    }
                 case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
                     Logger.info("🤑 Payment received: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) amountMsat: \(amountMsat)")
-                    Task {
-                        let hash = paymentId ?? paymentHash
-                        do {
-                            try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                        } catch {
-                            Logger.error("Failed to handle payment received for \(hash): \(error)", context: "LightningService")
-                        }
-                    }
                 case let .paymentClaimable(paymentId, paymentHash, claimableAmountMsat, _, _):
                     Logger.info(
                         "🫰 Payment claimable: paymentId: \(paymentId) paymentHash: \(paymentHash) claimableAmountMsat: \(claimableAmountMsat)"
@@ -2269,8 +2236,6 @@ extension LightningService {
                         .info(
                             "❌ Probe failed: paymentId: \(paymentId) paymentHash: \(paymentHash) shortChannelId: \(String(describing: shortChannelId))"
                         )
-                // Payment claimable doesn't need activity update - it's still pending
-                // The payment will be updated when it succeeds or fails via paymentSuccessful/paymentFailed events
                 case let .channelPending(channelId, userChannelId, formerTemporaryChannelId, counterpartyNodeId, _):
                     Logger.info(
                         "⏳ Channel pending: channelId: \(channelId) userChannelId: \(userChannelId) formerTemporaryChannelId: \(formerTemporaryChannelId) counterpartyNodeId: \(counterpartyNodeId)"

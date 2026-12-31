@@ -249,7 +249,7 @@ enum PaykitLightningPaymentProofStatus: Equatable {
     case succeeded(preimage: String?)
     case failed
     case unknown
-    /// The node has no payment history yet, as before it starts, so it can't say whether it knows the payment.
+    /// Spark can't list its payments, as before it connects, so it can't say whether it knows the payment.
     case unavailable
 }
 
@@ -258,76 +258,16 @@ protocol PaykitLightningPaymentProofLookingUp: Sendable {
 }
 
 struct PaykitLightningPaymentProofLookup: PaykitLightningPaymentProofLookingUp {
+    /// From what the app stored and Spark's list, so a proof whose completion event was missed still settles.
     func status(paymentHash: String) async -> PaykitLightningPaymentProofStatus {
-        await Self.combined(
-            ldk: Self.ldkStatus(paymentHash: paymentHash),
-            rail: Self.railStatus(paymentHash: paymentHash),
-            latestAttempt: LightningService.shared.attemptRail(paymentHash: paymentHash)
-        )
-    }
-
-    /// One outcome from both rails, since an invoice retried on the other rail is listed by each. A settled payment is
-    /// settled whichever rail paid it; otherwise the rail that carried the latest attempt decides, and without one known
-    /// (after a restart) a pending attempt wins over a failed one.
-    static func combined(
-        ldk: PaykitLightningPaymentProofStatus,
-        rail: PaykitLightningPaymentProofStatus,
-        latestAttempt: LightningPaymentRail?
-    ) -> PaykitLightningPaymentProofStatus {
-        for status in [ldk, rail] {
-            if case .succeeded = status {
-                return status
-            }
-        }
-        let latest: PaykitLightningPaymentProofStatus? = switch latestAttempt {
-        case .ldk: ldk
-        case .channelFree: rail
-        case nil: nil
-        }
-        if let latest, latest != .unknown, latest != .unavailable {
-            return latest
-        }
-        // A rail that can't list its payments may hold a live retry, so it outranks the other rail's failure.
-        for wanted in [PaykitLightningPaymentProofStatus.pending, .unavailable, .failed] where ldk == wanted || rail == wanted {
-            return wanted
-        }
-        return .unknown
-    }
-
-    private static func ldkStatus(paymentHash: String) async -> PaykitLightningPaymentProofStatus {
-        guard let payments = await LightningService.shared.listPayments() else {
-            return .unavailable
-        }
-        guard let payment = payments.first(where: {
-            $0.id.caseInsensitiveCompare(paymentHash) == .orderedSame
-        }), payment.direction == .outbound else {
-            return .unknown
-        }
-
-        switch payment.status {
-        case .pending:
-            return .pending
-        case .failed:
-            return .failed
-        case .succeeded:
-            guard case let .bolt11(_, preimage, _, _, _) = payment.kind else { return .unknown }
-            return .succeeded(preimage: preimage)
-        }
-    }
-
-    /// Spark payments are not in LDK's list, so a proof whose completion event was missed settles from Spark's own record.
-    /// Unavailable while Spark can't list its payments.
-    static func railStatus(paymentHash: String) async -> PaykitLightningPaymentProofStatus {
-        guard let payments = try? await LightningService.shared.channelFreeRailPayments() else {
-            return .unavailable
-        }
-        guard let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: paymentHash) else {
-            return .unknown
-        }
-        switch payment.status {
-        case .pending: return .pending
-        case .failed: return .failed
-        case .succeeded: return .succeeded(preimage: payment.preimage)
+        let service = LightningService.shared
+        let payments = try? await service.channelFreeRailPayments()
+        return switch await service.storedPayments.outcome(paymentHash: paymentHash, sparkPayments: payments) {
+        case let .paid(preimage): .succeeded(preimage: preimage)
+        case .pending: .pending
+        case .failed: .failed
+        case .notKnown: .unknown
+        case .unavailable: .unavailable
         }
     }
 }

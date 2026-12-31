@@ -2013,7 +2013,6 @@ extension AppViewModel {
                     sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash))
                 }
                 if PaykitFeatureFlags.isUIEnabled {
-                    try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? [])
                     await PaykitReceiptService.shared.reconcile()
                 }
             }

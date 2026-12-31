@@ -80,10 +80,15 @@ extension PrivatePaykitService {
         return decodedInvoice.paymentHash.hex
     }
 
-    /// Whether this wallet already tried to pay `paymentHash`, or nil when the node or Spark could not list its payments.
+    /// Whether this wallet already tried to pay `paymentHash`, or nil when Spark could not list its payments, so a payment
+    /// it may have attempted isn't read as never tried.
     func hasAttemptedOutboundBolt11Payment(paymentHash: String) async -> Bool? {
-        guard let attempted = try? await attemptedOutboundBolt11PaymentHashes() else { return nil }
-        return attempted.contains(paymentHash)
+        let payments = try? await LightningService.shared.channelFreeRailPayments()
+        return switch await LightningService.shared.storedPayments.outcome(paymentHash: paymentHash, sparkPayments: payments) {
+        case .paid, .pending: true
+        case .failed, .notKnown: false
+        case .unavailable: nil
+        }
     }
 
     @MainActor
@@ -129,48 +134,28 @@ extension PrivatePaykitService {
     }
 
     func settledPrivateInvoicePaymentHashes() async -> [String] {
-        let settledHashes = await receivedSettledPaymentHashes()
-        return state.contacts.values.compactMap(\.localInvoice)
-            .map(\.paymentHash)
-            .filter(settledHashes.contains)
+        await settledPaymentHashes(among: state.contacts.values.compactMap(\.localInvoice).map(\.paymentHash))
     }
 
     func isReceivedInvoiceSettled(paymentHash: String) async -> Bool {
-        await receivedSettledPaymentHashes().contains(paymentHash)
+        await !settledPaymentHashes(among: [paymentHash]).isEmpty
     }
 
-    func receivedSettledPaymentHashes() async -> Set<String> {
-        let payments = await LightningService.shared.listPayments() ?? []
-        let ldkHashes = payments.compactMap { payment -> String? in
-            guard payment.direction == .inbound,
-                  payment.status == .succeeded,
-                  case .bolt11 = payment.kind
-            else { return nil }
-
-            return payment.id
-        }
-        let railHashes = await ((try? LightningService.shared.channelFreeRailPayments()) ?? [])
+    /// Those of this wallet's own invoices that were paid: over Spark, or before to the node, as the activity list keeps it.
+    private func settledPaymentHashes(among hashes: [String]) async -> [String] {
+        guard !hashes.isEmpty else { return [] }
+        let sparkHashes = await Set(((try? LightningService.shared.channelFreeRailPayments()) ?? [])
             .filter { $0.direction == .inbound && $0.status == .succeeded }
-            .map(\.paymentHash)
-        return Set(ldkHashes + railHashes)
-    }
-
-    /// Throws when the node or Spark could not list its payments, so a payment either may have attempted isn't read as
-    /// never tried.
-    func attemptedOutboundBolt11PaymentHashes() async throws -> Set<String> {
-        guard let payments = await LightningService.shared.nodePayments() else { throw AppError(serviceError: .nodeNotSetup) }
-        let ldkHashes = payments.compactMap { payment -> String? in
-            guard payment.direction == .outbound,
-                  payment.status != .failed,
-                  case .bolt11 = payment.kind
-            else { return nil }
-
-            return payment.id
+            .map(\.paymentHash))
+        var settled: [String] = []
+        for hash in hashes {
+            if sparkHashes.contains(hash) {
+                settled.append(hash)
+            } else if await LightningService.shared.storedPayments.isReceived(paymentHash: hash) {
+                settled.append(hash)
+            }
         }
-        let railHashes = try await LightningService.shared.channelFreeRailPayments()
-            .filter { $0.direction == .outbound && $0.status != .failed }
-            .map(\.paymentHash)
-        return Set(ldkHashes + railHashes)
+        return settled
     }
 
     func localInvoice(for publicKey: String) -> StoredInvoice? {

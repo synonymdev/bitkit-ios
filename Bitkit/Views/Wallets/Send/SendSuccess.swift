@@ -173,8 +173,7 @@ struct SendSuccess: View {
             try await activityListViewModel.setContact(
                 contactPublicKey,
                 forPaymentId: paymentId,
-                walletId: walletId,
-                syncLdkPayments: false
+                walletId: walletId
             )
             app.consumeContactPaymentContext(forPendingPaymentHash: paymentId)
         } catch {

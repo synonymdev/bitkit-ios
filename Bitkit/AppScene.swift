@@ -1217,11 +1217,9 @@ struct AppScene: View {
                 didWalletBackupRestoreFail = false
                 connectionEditor = nil
             }
-            await Self.finishStart(
-                syncPayments: { try await activity.syncLdkNodePayments() },
-                // After wallet create/restore, to prevent epoch dates in backup status
-                scheduleFullBackup: { await BackupService.shared.scheduleFullBackup() }
-            )
+            await activity.refresh()
+            // After wallet create/restore, to prevent epoch dates in backup status
+            await BackupService.shared.scheduleFullBackup()
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
@@ -1232,16 +1230,6 @@ struct AppScene: View {
                 Haptics.notify(.error)
             }
         }
-    }
-
-    /// Activities that cannot be read from the node are no reason to go without a full backup.
-    static func finishStart(syncPayments: () async throws -> Void, scheduleFullBackup: () async -> Void) async {
-        do {
-            try await syncPayments()
-        } catch {
-            Logger.warn("Failed to sync payments after the start: \(error)", context: "AppScene")
-        }
-        await scheduleFullBackup()
     }
 
     @Sendable
@@ -1618,7 +1606,7 @@ struct AppScene: View {
                 restorePubkySwaps()
             }
             BackupService.shared.startObservingBackups()
-            QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
+            QuickPayPaymentCoordinator.shared.reconcileOpenPayments()
             Task {
                 if !PaykitFeatureFlags.isUIEnabled {
                     await retryPendingPaykitEndpointRemoval()
@@ -1937,10 +1925,7 @@ struct AppScene: View {
             do {
                 _ = try await tryNTimes(
                     toTry: {
-                        if resolution.walletId == WalletScope.default {
-                            try? await activity.syncLdkNodePayments()
-                        }
-                        return try await activity.findActivity(byPaymentId: resolution.transactionId, walletId: resolution.walletId)
+                        try await activity.findActivity(byPaymentId: resolution.transactionId, walletId: resolution.walletId)
                     },
                     times: 12,
                     interval: 2
@@ -1948,8 +1933,7 @@ struct AppScene: View {
                 try await activity.setContact(
                     resolution.requestId.counterparty,
                     forPaymentId: resolution.transactionId,
-                    walletId: resolution.walletId,
-                    syncLdkPayments: false
+                    walletId: resolution.walletId
                 )
             } catch {
                 Logger.warn(

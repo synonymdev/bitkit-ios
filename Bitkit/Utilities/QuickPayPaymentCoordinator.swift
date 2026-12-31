@@ -89,8 +89,9 @@ final class QuickPayPaymentCoordinator {
         }
         self.listRows = listRows ?? {
             try await Self.reconcileRows(
-                railPayments: { try await LightningService.shared.channelFreeRailPayments() },
-                nodePayments: { await LightningService.shared.listPayments() }
+                records: store.backupSnapshot().records,
+                stored: LightningService.shared.storedPayments,
+                sparkPayments: { try await LightningService.shared.channelFreeRailPayments() }
             )
         }
     }
@@ -101,15 +102,27 @@ final class QuickPayPaymentCoordinator {
         ((error as? AppError)?.underlyingError ?? error) is SendStoppedBeforeSubmission
     }
 
-    /// Both rails' payments, nil while the node can't list its own, so reconciling waits rather than reading them as none.
+    /// Spark's payments and what the app stored of the `records`' own. A list Spark can't read throws, so reconciling waits
+    /// rather than reading its payments as none.
     static func reconcileRows(
-        railPayments: () async throws -> [ChannelFreeRailPayment],
-        nodePayments: () async -> [PaymentDetails]?
-    ) async throws -> [QuickPayReconcileRow]? {
-        // A Spark list failure throws, so reconciling waits rather than reading Spark's payments as none.
-        let railRows = try await railPayments().map(QuickPayReconcileRow.init(railPayment:))
-        guard let ldkRows = await nodePayments()?.map(QuickPayReconcileRow.init) else { return nil }
-        return ldkRows + railRows
+        records: [QuickPayLedgerRecord],
+        stored: StoredLightningPayments,
+        sparkPayments: () async throws -> [ChannelFreeRailPayment]
+    ) async throws -> [QuickPayReconcileRow] {
+        let payments = try await sparkPayments()
+        var rows = payments.map(QuickPayReconcileRow.init(railPayment:))
+        for record in records {
+            let hash = record.invoicePaymentHash
+            let status: QuickPayReconcileRow.Status
+            switch await stored.outcome(paymentHash: hash, sparkPayments: payments) {
+            case .paid: status = .succeeded
+            case .pending: status = .pending
+            case .failed: status = .failed
+            case .notKnown, .unavailable: continue
+            }
+            rows.append(QuickPayReconcileRow(paymentId: hash, invoicePaymentHash: hash, isOutboundBolt11: true, status: status))
+        }
+        return rows
     }
 
     /// Whether `sessionID` is the session whose payment this coordinator already started.
@@ -170,7 +183,7 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    func reconcileAgainstLdk() {
+    func reconcileOpenPayments() {
         Task {
             let rows = await loadPaymentRows()
             let live = liveSubmittingHashes

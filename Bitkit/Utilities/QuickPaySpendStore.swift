@@ -123,27 +123,6 @@ struct QuickPayReconcileRow {
         case pending
     }
 
-    init(payment: PaymentDetails) {
-        paymentId = payment.id
-        isOutboundBolt11 = payment.direction == .outbound && {
-            if case .bolt11 = payment.kind {
-                return true
-            }
-            return false
-        }()
-        invoicePaymentHash = {
-            if case let .bolt11(hash, _, _, _, _) = payment.kind {
-                return String(hash)
-            }
-            return payment.id
-        }()
-        status = switch payment.status {
-        case .succeeded: .succeeded
-        case .failed: .failed
-        case .pending: .pending
-        }
-    }
-
     init(railPayment: ChannelFreeRailPayment) {
         paymentId = railPayment.paymentHash
         invoicePaymentHash = railPayment.paymentHash
@@ -442,8 +421,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
         if matches.isEmpty {
             return nil
         }
-        // LDK and Spark each list an attempt under the same payment id when an invoice was retried on the other rail,
-        // so a settled or pending attempt wins over an earlier failed one.
+        // A retried invoice has a row per attempt and one for what the app stored, so a settled or pending one wins over an
+        // earlier failed one.
         if let paymentId = record.paymentId, let exact = matches.filter({ $0.paymentId == paymentId }).max(by: { $0.status.rank < $1.status.rank }) {
             return exact
         }

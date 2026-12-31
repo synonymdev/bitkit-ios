@@ -40,7 +40,6 @@ class ActivityListViewModel: ObservableObject {
     private let coreService: CoreService
     private let lightningService: LightningService
     private let transferService: TransferService
-    private let listPayments: () async -> [LDKNode.PaymentDetails]?
     private var searchCancellable: AnyCancellable?
     private var dateRangeCancellable: AnyCancellable?
     private var tagsCancellable: AnyCancellable?
@@ -65,13 +64,11 @@ class ActivityListViewModel: ObservableObject {
     init(
         coreService: CoreService = .shared,
         lightningService: LightningService = .shared,
-        transferService: TransferService,
-        listPayments: (() async -> [LDKNode.PaymentDetails]?)? = nil
+        transferService: TransferService
     ) {
         self.coreService = coreService
         self.lightningService = lightningService
         self.transferService = transferService
-        self.listPayments = listPayments ?? { await lightningService.listPayments() }
 
         // Setup search text subscription with debounce
         searchCancellable =
@@ -214,29 +211,19 @@ class ActivityListViewModel: ObservableObject {
         }
     }
 
-    private var isSyncingLdkNodePayments: Bool = false
-    func syncLdkNodePayments() async throws {
-        guard !isSyncingLdkNodePayments else {
-            Logger.warn("LDK node payments are already being synced, skipping")
-            return
-        }
+    private var isRefreshing = false
 
-        isSyncingLdkNodePayments = true
-        defer { isSyncingLdkNodePayments = false }
+    /// Shows the stored activities, and settles the transfers an earlier version or a backup left open.
+    func refresh() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
 
-        try await coreService.activity.withPaymentSync { @MainActor [self] in
-            guard let ldkPayments = await listPayments() else { return }
-            try await coreService.activity.syncLdkNodePayments(ldkPayments)
-            await syncState()
-
-            // This ensures pending transfers are marked as settled when channels become ready
-            do {
-                try await transferService.syncTransferStates()
-                Logger.debug("Transfer states synced after LDK payments sync", context: "ActivityListViewModel")
-            } catch {
-                Logger.error("Failed to sync transfer states after LDK payments sync", context: error.localizedDescription)
-                // Don't throw - we don't want to fail the entire sync if transfer sync fails
-            }
+        await syncState()
+        do {
+            try await transferService.syncTransferStates()
+        } catch {
+            Logger.error("Failed to sync transfer states: \(error)", context: "ActivityListViewModel")
         }
     }
 
@@ -282,13 +269,8 @@ class ActivityListViewModel: ObservableObject {
     func setContact(
         _ contactPublicKey: String?,
         forPaymentId paymentId: String,
-        walletId: String = WalletScope.default,
-        syncLdkPayments: Bool = true
+        walletId: String = WalletScope.default
     ) async throws {
-        if syncLdkPayments {
-            try? await syncLdkNodePayments()
-        }
-
         try await coreService.activity.setContact(contactPublicKey, forActivity: paymentId, walletId: walletId)
         await syncState()
     }

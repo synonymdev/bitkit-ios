@@ -831,9 +831,9 @@ actor PaykitAllowanceExecutor {
         return allowances.filter { !ended.contains($0.scopedId) }
     }
 
-    private struct NodeHistoryUnavailable: Error {}
+    private struct PaymentHistoryUnavailable: Error {}
 
-    /// Throws `NodeHistoryUnavailable` when the answer depends on a node that has no payment history yet.
+    /// Throws `PaymentHistoryUnavailable` when the answer depends on Spark, which can't list its payments yet.
     private func verifiedOutcome(for attempt: Paykit.PaymentAttemptRecord, identity: String) async throws -> Paykit.PaymentOutcome? {
         switch attempt.status {
         case .prepared:
@@ -849,8 +849,8 @@ actor PaykitAllowanceExecutor {
         }
         switch entry.stage {
         case .prepared, .submitted:
-            // The live journal is written before the node call, but a restored snapshot may predate the send,
-            // so a node that knows the payment decides.
+            // The live journal is written before the send, but a restored snapshot may predate it, so a payment that
+            // is on record decides.
             guard let paymentHash = entry.paymentHash else { return .failed }
             switch await lightningLookup.status(paymentHash: paymentHash) {
             case .succeeded:
@@ -860,7 +860,7 @@ actor PaykitAllowanceExecutor {
             case .failed, .unknown:
                 return .failed
             case .unavailable:
-                throw NodeHistoryUnavailable()
+                throw PaymentHistoryUnavailable()
             }
         case .succeeded:
             return .succeeded
@@ -879,7 +879,7 @@ actor PaykitAllowanceExecutor {
             case .pending, .unknown:
                 return nil
             case .unavailable:
-                throw NodeHistoryUnavailable()
+                throw PaymentHistoryUnavailable()
             }
         }
         return entry.transactionId == nil ? nil : .succeeded
