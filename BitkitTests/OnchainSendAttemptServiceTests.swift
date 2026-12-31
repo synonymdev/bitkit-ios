@@ -2186,6 +2186,10 @@ extension TestSendWallet {
     func confirmedSpender(of _: [OnchainOutpoint], notIn _: Set<String>) async throws -> OnchainSpender? {
         nil
     }
+
+    func isCoinGone(_: OnchainSendAttempt) async throws -> Bool {
+        false
+    }
 }
 
 /// The node's wallet after it saw transactions: it knows `known`, of which `confirmed` are in a block.
@@ -2324,6 +2328,7 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     var onNativeQueueDispatch: (() -> Void)?
     var status: OnchainBroadcastStatus = .unlisted
     var spender: OnchainSpender?
+    var isCoinGone = false
     var statusError: Error?
 
     var beforeNodeStop: (() async -> Void)?
@@ -2364,6 +2369,10 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
 
     func confirmedSpender(of _: [OnchainOutpoint], notIn _: Set<String>) async throws -> OnchainSpender? {
         spender
+    }
+
+    func isCoinGone(_: OnchainSendAttempt) async throws -> Bool {
+        isCoinGone
     }
 
     private func prepare(

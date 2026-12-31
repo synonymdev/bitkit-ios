@@ -1585,12 +1585,13 @@ actor OnchainSendAttemptService {
     }
 
     /// Whether a confirmed transaction that is none of the attempt's spent one of its coins without paying its
-    /// address. None of the attempt's transactions can confirm then, so the attempt can end without a payment. A coin
-    /// that is merely missing from the spendable coins proves nothing.
+    /// address, or a coin all of them spend is gone for good. None of the attempt's transactions can confirm then, so the
+    /// attempt can end without a payment. A coin that is merely missing from the spendable coins proves nothing.
     nonisolated static func isSpentWithoutPayment(_ attempt: OnchainSendAttempt, wallet: any OnchainSendWallet) async throws -> Bool {
-        guard attempt.status != .accepted, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty,
-              let spender = try await wallet.confirmedSpender(of: inputs, notIn: attempt.candidateTxids)
-        else { return false }
+        guard attempt.status != .accepted, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { return false }
+        guard let spender = try await wallet.confirmedSpender(of: inputs, notIn: attempt.candidateTxids) else {
+            return await (try? wallet.isCoinGone(attempt)) == true
+        }
         return spender.paidSats(to: attempt.address) == nil
     }
 

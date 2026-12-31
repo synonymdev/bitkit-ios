@@ -1151,6 +1151,96 @@ final class OnchainCoreSendTests: XCTestCase {
         XCTAssertEqual(Set(reads.children), [parent, third], "The one below the coin's block was not read")
     }
 
+    // MARK: - A coin that is gone for good
+
+    private let grandparent = OnchainOutpoint(txid: String(repeating: "f1", count: 32), vout: 3)
+    private let rival = String(repeating: "f2", count: 32)
+
+    /// The transaction that paid `coin` lost its own coin to `rival`, which is six blocks deep.
+    private func loseTheCoin(depth: UInt32 = 6) {
+        wallet.spendableCoins = []
+        wallet.broadcastRecords = []
+        wallet.tipHeight = 105
+        wallet.listedTransactions = [FakeOnchainWallet.transaction(rival, confirmed: true, height: 105 - depth + 1)]
+        store(parent, spends: [grandparent], outputs: [(address, 1734)])
+        store(rival, spends: [grandparent], outputs: [(address, 1000)])
+    }
+
+    private func assertGone(_ expected: Bool, _ attempt: OnchainSendAttempt? = nil, _ message: String = "", line: UInt = #line) async throws {
+        let isGone = try await send.isCoinGone(attempt ?? self.attempt())
+        XCTAssertEqual(isGone, expected, message, line: line)
+    }
+
+    func testACoinWhoseTransactionLostItsOwnCoinSixBlocksDeepIsGone() async throws {
+        loseTheCoin()
+        try await assertGone(true)
+        loseTheCoin(depth: 5)
+        try await assertGone(false, "one block less")
+        loseTheCoin()
+        wallet.tipHeight = 50
+        try await assertGone(false, "a height above the tip")
+        loseTheCoin()
+        wallet.listedTransactions = [FakeOnchainWallet.transaction(rival)]
+        try await assertGone(false, "not in a block")
+    }
+
+    private func assertGone(_ expected: Bool, _ message: String, line: UInt = #line) async throws {
+        try await assertGone(expected, nil, message, line: line)
+    }
+
+    func testACoinIsNotGoneWithoutProof() async throws {
+        loseTheCoin()
+        details[parent] = nil
+        try await assertGone(false, "what the parent spent is not known")
+        loseTheCoin()
+        store(rival, spends: [OnchainOutpoint(txid: grandparent.txid, vout: 9)], outputs: [(address, 1000)])
+        try await assertGone(false, "another coin")
+        loseTheCoin()
+        wallet.listedTransactions?.append(FakeOnchainWallet.transaction(parent, confirmed: true, height: 90))
+        try await assertGone(false, "the parent is confirmed")
+        loseTheCoin()
+        wallet.spendableCoins = [FakeOnchainWallet.coin(parent)]
+        try await assertGone(false, "the coin can be spent")
+        loseTheCoin()
+        for state in [OnchainBroadcastState.unknown, .accepted] {
+            wallet.broadcastRecords = [row(original, state)]
+            try await assertGone(false, "a version may be on the network")
+        }
+        wallet.broadcastRecords = [row(original, .dropped)]
+        try await assertGone(true, "a dropped one cannot come back either")
+        open.value = false
+        try await assertGone(false, "the wallet was closed")
+    }
+
+    func testAChainThatMovedDuringTheReadProvesNothing() async throws {
+        loseTheCoin()
+        var reads = 0
+        wallet.tipHash = {
+            reads += 1
+            return "\(reads)"
+        }
+        try await assertGone(false, "another tip")
+    }
+
+    func testEveryVersionHasToSpendTheCoinThatIsGone() async throws {
+        loseTheCoin()
+        try await assertGone(true, attemptWithSmallerVersion(), "both spend the first coin")
+        var restored = attemptWithSmallerVersion()
+        restored.restoredFromBackup = true
+        try await assertGone(false, restored, "another phone can have made one without it")
+        var other = attemptWithSmallerVersion()
+        other.recoveryContext?.candidateInputs?[second] = [OnchainOutpoint(txid: third, vout: 0)]
+        try await assertGone(false, other, "the second spends only a coin of another transaction")
+        var unknown = attemptWithSmallerVersion()
+        unknown.recoveryContext?.candidateInputs?[second] = nil
+        try await assertGone(false, unknown, "nothing tells what the second spends")
+        // One bitkit-core made counts too
+        wallet.broadcastRecords = [row(third, .dropped, replaces: second)]
+        try await assertGone(false, attemptWithSmallerVersion(), "nor what the third spends")
+        store(third, spends: [coin], outputs: [(address, 900)])
+        try await assertGone(true, attemptWithSmallerVersion(), "the third spends it as well")
+    }
+
     func testWithoutTheHeightOfTheCoinsTransactionNothingIsLeftOut() async throws {
         wallet.spendableCoins = []
         // The coin's transaction is not listed, or not in a block: no bound. The phone's clock plays no part.

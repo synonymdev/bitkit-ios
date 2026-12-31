@@ -89,6 +89,9 @@ protocol OnchainSendWallet {
     /// A confirmed transaction that spends one of `coins` and is none of `candidates`. Nil when there is none, and
     /// when its inputs or outputs cannot be read. A coin that is merely not spendable is no evidence.
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender?
+    /// Whether a coin that every transaction of the attempt spends can never come back, because the transaction that
+    /// paid it lost its own coin to another one that is six blocks deep. Then none of the attempt's can confirm.
+    func isCoinGone(_ attempt: OnchainSendAttempt) async throws -> Bool
 }
 
 extension OnchainBackend {

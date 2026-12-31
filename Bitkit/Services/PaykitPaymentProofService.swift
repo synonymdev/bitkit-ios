@@ -911,7 +911,8 @@ actor PaykitPaymentProofService {
     /// Ends an unresolved payment that can no longer be paid.
     ///
     /// When a confirmed transaction that is none of the payment's spent one of its coins without paying its address,
-    /// no transaction of the payment can confirm: the payment ends at once, whatever its kind, and nothing is sent.
+    /// no transaction of the payment can confirm: the payment ends at once, whatever its kind, and nothing is sent. So it
+    /// does when a coin all of them spend is gone for good.
     ///
     /// Otherwise the payment's request must have ended. After a fresh sync shows that none of its transactions
     /// reached the network, the original's coins are spent back to the wallet at a higher fee, so no candidate can

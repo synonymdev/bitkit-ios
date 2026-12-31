@@ -5,6 +5,21 @@ import XCTest
 /// The rules of the screens that read `OnchainReadiness`.
 @MainActor
 final class OnchainReadinessScreensTests: XCTestCase {
+    func testAViewIsFreshOnlyAfterASyncOfThisRunThatWasNotFollowedByAFailedOne() {
+        var readiness = OnchainReadiness.ready
+        XCTAssertFalse(readiness.isViewFresh, "no sync yet")
+        readiness.lastSyncAt = Date()
+        XCTAssertTrue(readiness.isViewFresh)
+        readiness.lastSyncFailed = true
+        XCTAssertFalse(readiness.isViewFresh)
+        readiness.lastSyncFailed = false
+        readiness.state = .catchingUp
+        XCTAssertFalse(readiness.isViewFresh)
+        readiness.state = .ready
+        readiness.isOpen = false
+        XCTAssertFalse(readiness.isViewFresh)
+    }
+
     private func drawn(
         _ address: String = "address", tab: ReceiveQr.ReceiveTab = .savings, isShown: Bool = true, isCovered: Bool = false, isActive: Bool = true,
         showsRequest: Bool = true, isWaiting: Bool = false

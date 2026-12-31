@@ -1301,6 +1301,14 @@ actor OnchainWalletService: OnchainBackend {
         try await sender(requireOpen()).confirmedSpender(of: coins, notIn: candidates)
     }
 
+    /// Only the view of a sync that succeeded in this run of the app can tell: a height from before a reorg cannot.
+    func isCoinGone(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              await environment.readiness().isViewFresh
+        else { return false }
+        return try await readySender().isCoinGone(attempt)
+    }
+
     /// The one check every prepare, fee bump and child passes: the wallet sends nothing before it was complete once,
     /// because until then it may not know the transactions an earlier app sent. A scan that is still owed can only
     /// find coins the wallet does not know, and those stay where they are.
@@ -2262,6 +2270,8 @@ struct OnchainWalletEnvironment: Sendable {
         await CoreService.shared.activity.unlinkCpfpChild($0, parents: $1)
     }
 
+    /// What the app knows of this wallet's last sync. Nothing is known by default.
+    var readiness: @MainActor @Sendable () -> OnchainReadiness = { OnchainReadiness() }
     /// Asks for a sync after a payment was handed over again, or was found not to be dropped any more.
     var requestSync: @Sendable () -> Void = {}
     /// Called after each read of the wallet's events: after an open, a sync and a send.
@@ -2284,6 +2294,7 @@ struct OnchainWalletEnvironment: Sendable {
         prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
         ldkNodeRan: { OnchainLdkIndexImport.ldkNodeLeftFiles(walletIndex: $0) },
         readLdkIndexes: OnchainLdkIndexImport.liveReader,
+        readiness: { OnchainReadinessSource.shared.current },
         requestSync: { Task { @MainActor in OnchainWalletStarter.shared.requestSync(afterChange: true) } },
         eventsDrained: { await OnchainOpenPayments.shared.refresh() }
     )

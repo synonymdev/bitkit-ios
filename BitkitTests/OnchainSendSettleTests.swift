@@ -485,6 +485,21 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(store.snapshot(), [before])
     }
 
+    func testACoinThatIsGoneEndsAPaymentOnlyWhenNoSpenderPaidIt() async throws {
+        let wallet = PreparedAttemptNodeMock()
+        wallet.isCoinGone = true
+        for kind in Kind.allCases {
+            let spent = try await OnchainSendAttemptService.isSpentWithoutPayment(attempt(kind, .unknown), wallet: wallet)
+            XCTAssertTrue(spent, "\(kind)")
+        }
+        wallet.spender = spender(pays: 1234)
+        let paid = try await OnchainSendAttemptService.isSpentWithoutPayment(attempt(), wallet: wallet)
+        XCTAssertFalse(paid, "that one is the payment")
+        wallet.spender = nil
+        let accepted = try await OnchainSendAttemptService.isSpentWithoutPayment(attempt(.ordinary, .accepted), wallet: wallet)
+        XCTAssertFalse(accepted)
+    }
+
     func testAnAcceptedAttemptIsNeverClosedAsUnpayable() async throws {
         let accepted = attempt(.ordinary, .accepted)
         let (service, store) = try journal([accepted])

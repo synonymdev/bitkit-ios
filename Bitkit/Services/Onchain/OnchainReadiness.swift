@@ -50,6 +50,12 @@ struct OnchainReadiness: Equatable, Sendable {
         isOpen && state == .ready && syncedOnce && !scanOwed
     }
 
+    /// A sync of this run of the app succeeded, and none failed since. A height that was stored before a reorg can be
+    /// wrong until then.
+    var isViewFresh: Bool {
+        isOpen && state == .ready && lastSyncAt != nil && !lastSyncFailed
+    }
+
     /// The number shown is not final.
     var isSyncing: Bool {
         guard case .unavailable = state else { return state == .catchingUp || scanOwed }

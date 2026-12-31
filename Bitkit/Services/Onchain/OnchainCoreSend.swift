@@ -473,6 +473,57 @@ struct OnchainCoreSend: Sendable {
         return nil
     }
 
+    /// Looks one level behind the coins of the attempt: at the transaction that paid a missing one. When another
+    /// transaction spent a coin of that parent, the parent cannot confirm any more and its coin does not come back.
+    ///
+    /// That ends the attempt only when every version spends the coin, those bitkit-core made included, and when nothing is
+    /// left open: not for one restored from a backup, for which another phone can have made a version without the coin, nor
+    /// with a version whose coins are unknown. The other transaction must be `goneDepth` blocks deep, since nothing is
+    /// sent here that would exclude the payment after a reorg.
+    func isCoinGone(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        guard attempt.restoredFromBackup != true, !attempt.originalCoins.isEmpty else { return false }
+        let tip = try await wallet.status()
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        guard !versions.isEmpty, !versions.contains(where: view.isLive) else { return false }
+        var shared: Set<OnchainOutpoint>?
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt) else { return false }
+            shared = shared?.intersection(spent) ?? spent
+        }
+        let missing = try await (shared ?? []).subtracting(spendable())
+        var isGone = false
+        for parent in Set(missing.map(\.txid)) where !isGone {
+            isGone = await hasLostACoin(parent, view: view, versions: versions, tip: tip.tipHeight)
+        }
+        // The heights are compared with the tip they were read with, or not at all
+        guard isGone, try await wallet.status().tipHash == tip.tipHash else { return false }
+        return await isOpen()
+    }
+
+    /// Whether a transaction that is none of the versions spent a coin of `parent`, and is deep enough below the tip.
+    private func hasLostACoin(_ parent: String, view: WalletView, versions: [String], tip: UInt32) async -> Bool {
+        guard view.transaction(parent)?.isConfirmed != true, let stored = await storedInputs(parent), !stored.isEmpty else { return false }
+        let coins = OnchainSendAttempt.coins(stored)
+        for transaction in view.confirmed {
+            let txid = transaction.txid.lowercased()
+            guard let height = transaction.confirmationHeight, height > 0, height <= tip, tip - height + 1 >= Self.goneDepth,
+                  txid != parent, !versions.contains(txid), let spent = await storedInputs(txid)
+            else { continue }
+            if !coins.isDisjoint(with: OnchainSendAttempt.coins(spent)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func spendable() async throws -> Set<OnchainOutpoint> {
+        try await OnchainSendAttempt.coins(wallet.listSpendableOutputs().map { OnchainUtxo(core: $0).outpoint })
+    }
+
+    /// How deep the transaction has to be that took a coin of a payment for good.
+    private static let goneDepth: UInt32 = 6
+
     /// The children among the wallet's broadcast records with the transactions their inputs spend, for the link from
     /// a boosted transaction to its child. A child without stored details is left for a later call, and one
     /// that the network dropped boosts nothing any more.
@@ -533,6 +584,15 @@ private struct WalletView {
 
     func transaction(_ txid: String) -> OnchainWalletTransaction? {
         transactions[txid.lowercased()]
+    }
+
+    /// Listed, or handed over with a record that is not dropped.
+    func isLive(_ txid: String) -> Bool {
+        transaction(txid) != nil || row(txid).map { $0.state != .dropped } ?? false
+    }
+
+    var confirmed: [OnchainWalletTransaction] {
+        transactions.values.filter(\.isConfirmed)
     }
 
     func fee(of txid: String) -> UInt64? {
