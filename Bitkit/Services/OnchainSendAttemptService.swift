@@ -9,6 +9,10 @@ struct OnchainSendRecoveryContext: Codable, Equatable {
     var candidateTxids: [String]
     var candidateFeeRates: [String: UInt32]? = nil
     var candidateFeeSats: [String: UInt64]? = nil
+    /// What each version of the payment that the journal built pays and spends, by its ID in lower case. Nil in an
+    /// attempt made before this was kept. In one that keeps them, a version without an entry is unknown.
+    var candidateAmounts: [String: UInt64]? = nil
+    var candidateInputs: [String: [OnchainOutpoint]]? = nil
 
     func feeRate(for txid: String) -> UInt32? {
         if let rate = candidateFeeRates?[txid.lowercased()] {
@@ -127,6 +131,8 @@ struct OnchainSendAttempt: Codable, Equatable {
     /// that pays another value. `amountSats` stays the amount the send was made for: a request's proof and a retry
     /// compare with that one.
     var paidAmountSats: UInt64? = nil
+    /// Whether the recipient gets the asked amount or nothing. Nil in an attempt made before this was kept.
+    var isAmountFixed: Bool? = nil
 
     var isSparkFunding: Bool {
         sparkFunding == true && requestId == nil && orderId == nil
@@ -178,6 +184,8 @@ struct OnchainSendAttempt: Codable, Equatable {
         before.recoveryContext?.candidateTxids = own
         let kept = Set(own.map { $0.lowercased() })
         before.recoveryContext?.candidateFeeSats = recovery.candidateFeeSats?.filter { kept.contains($0.key.lowercased()) }
+        before.recoveryContext?.candidateAmounts = recovery.candidateAmounts?.filter { kept.contains($0.key) }
+        before.recoveryContext?.candidateInputs = recovery.candidateInputs?.filter { kept.contains($0.key) }
         // The follow-up's fee and rate were set to the found winner's. The record carries the first transaction's, and
         // 0, the format's unknown fee, when that one is not stored. The state is unknown, so no reason of a rejection.
         before.followupContext?.feeSats = before.recoveryContext?.candidateFeeSats?[own[0].lowercased()] ?? 0
@@ -186,9 +194,10 @@ struct OnchainSendAttempt: Codable, Equatable {
         return (before, winner)
     }
 
-    /// What the payment paid: shown and stored as the payment's value.
+    /// What the payment pays the address: shown and stored as the payment's value. A retry of a payment of everything
+    /// can pay less than was asked. A request's proof compares with `amountSats`.
     var settledAmountSats: UInt64 {
-        paidAmountSats ?? amountSats
+        paidAmountSats ?? txid.flatMap { amount(of: $0) } ?? amountSats
     }
 
     /// A request's payment found paying less than the request asked.
@@ -526,6 +535,9 @@ actor OnchainSendAttemptService {
             previous.recoveryContext?.candidateFeeSats = nil
             incoming.recoveryContext?.candidateFeeSats = nil
             previous.restoredFromBackup = nil
+            // A released version writes the attempt back without these, so they do not tell two operations apart.
+            previous.forgetVersionDetails()
+            incoming.forgetVersionDetails()
             // A local release approval and its transaction are not part of the shared backup record.
             previous.releaseApproved = nil
             previous.releaseTxid = nil
@@ -729,7 +741,9 @@ actor OnchainSendAttemptService {
                 attempt.recoveryContext = OnchainSendRecoveryContext(
                     inputs: prepared.inputs, satsPerVbyte: satsPerVbyte, paymentIdentity: paymentIdentity,
                     candidateTxids: [prepared.txid], candidateFeeRates: [prepared.txid.lowercased(): satsPerVbyte],
-                    candidateFeeSats: prepared.miningFeeSats.map { [prepared.txid.lowercased(): $0] }
+                    candidateFeeSats: prepared.miningFeeSats.map { [prepared.txid.lowercased(): $0] },
+                    candidateAmounts: [prepared.txid.lowercased(): prepared.recipientAmountSats],
+                    candidateInputs: [prepared.txid.lowercased(): prepared.inputs]
                 )
                 try store.save([attempt])
                 knownAttempt = attempt
@@ -878,6 +892,7 @@ actor OnchainSendAttemptService {
         }
         let addedCandidate = !attempt.containsCandidate(prepared.txid)
         if addedCandidate {
+            attempt.keepVersion(prepared)
             attempt.recoveryContext?.candidateTxids.append(prepared.txid)
         }
         if let previousRate = attempt.recoveryContext?.candidateFeeRates?[prepared.txid.lowercased()],
@@ -927,14 +942,14 @@ actor OnchainSendAttemptService {
             _ = try? await settleNow(using: sender, flight: original.id)
             if let winner = try winningResult(attemptId: original.id) {
                 await prepared.release()
-                try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
+                try discardUnsubmittedRetryCandidate(prepared.txid, original: original, wasAdded: addedCandidate)
                 return winner
             }
         } catch {
             // The native dispatch closure has not been entered. Remove only the new
             // candidate from this retry; earlier submitted candidates remain guarded.
             await prepared.release()
-            do { try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate) }
+            do { try discardUnsubmittedRetryCandidate(prepared.txid, original: original, wasAdded: addedCandidate) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw error
         }
@@ -946,7 +961,7 @@ actor OnchainSendAttemptService {
         catch let failure as PreparedOnchainSendNotSubmitted {
             await prepared.release()
             do {
-                try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
+                try discardUnsubmittedRetryCandidate(prepared.txid, original: original, wasAdded: addedCandidate)
             } catch {
                 throw OnchainSendAttemptError.unresolved
             }
@@ -975,9 +990,9 @@ actor OnchainSendAttemptService {
         return result
     }
 
-    private func discardUnsubmittedRetryCandidate(_ txid: String, attemptId: UUID, wasAdded: Bool) throws {
+    private func discardUnsubmittedRetryCandidate(_ txid: String, original: OnchainSendAttempt, wasAdded: Bool) throws {
         guard wasAdded else { return }
-        guard var current = try currentAttempt(), current.id == attemptId, var recovery = current.recoveryContext else {
+        guard var current = try currentAttempt(), current.id == original.id, var recovery = current.recoveryContext else {
             throw OnchainSendAttemptError.unresolved
         }
         guard current.containsCandidate(txid) else { return }
@@ -989,6 +1004,8 @@ actor OnchainSendAttemptService {
         recovery.candidateTxids.removeAll { $0.caseInsensitiveCompare(txid) == .orderedSame }
         recovery.candidateFeeRates?.removeValue(forKey: txid.lowercased())
         recovery.candidateFeeSats?.removeValue(forKey: txid.lowercased())
+        recovery.candidateAmounts = original.recoveryContext?.candidateAmounts
+        recovery.candidateInputs = original.recoveryContext?.candidateInputs
         current.recoveryContext = recovery
         try store.save([current])
         knownAttempt = current
@@ -1067,7 +1084,9 @@ actor OnchainSendAttemptService {
             status: .pending,
             followupContext: followupContext,
             transferContext: transferContext,
-            sparkFunding: isSparkFunding ? true : nil
+            sparkFunding: isSparkFunding ? true : nil,
+            // Only a payment of everything is not fixed: an amount from a code or a request never counts as one
+            isAmountFixed: !isMaxAmount || requestId != nil || orderId != nil || isSparkFunding
         )
         try store.save([attempt])
         knownAttempt = attempt

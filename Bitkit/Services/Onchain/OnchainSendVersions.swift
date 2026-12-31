@@ -1,0 +1,79 @@
+import Foundation
+
+// This file must stay out of the notification extension target, see `OnchainWalletService`.
+
+/// What each version of a payment pays and spends. A version is one transaction of it: the first one, or a retry.
+extension OnchainSendAttempt {
+    /// Whether a version may never pay less than asked. A transfer counts as fixed: what is claimed there for another
+    /// amount is not known.
+    var hasFixedAmount: Bool {
+        (isAmountFixed ?? !isMaxAmount) || requestId != nil || orderId != nil || sparkFunding == true
+    }
+
+    /// An attempt made before the versions' amounts and inputs were kept. Every version pays the same then and spends
+    /// all original coins.
+    private var isWithoutVersionDetails: Bool {
+        recoveryContext?.candidateAmounts == nil && recoveryContext?.candidateInputs == nil
+    }
+
+    /// What the version `txid` pays the address, nil when the journal cannot tell.
+    func amount(of txid: String) -> UInt64? {
+        let version = txid.lowercased()
+        // Only a payment of everything has versions that pay less
+        let paysAsked = (isWithoutVersionDetails || !isMaxAmount) && candidateTxids.contains(version)
+        return recoveryContext?.candidateAmounts?[version] ?? (paysAsked ? amountSats : nil)
+    }
+
+    /// What the newest version pays: the user approved it last, so the next one never pays more. Nil when the journal
+    /// cannot tell.
+    var newestAmountSats: UInt64? {
+        guard let newest = recoveryContext?.candidateTxids.last else { return amountSats }
+        return amount(of: newest)
+    }
+
+    /// The coins the version `txid` spends, nil when neither the journal nor `stored`, the inputs the wallet keeps of it,
+    /// can tell, or when the two differ.
+    func inputs(of txid: String, stored: [OnchainOutpoint]? = nil) -> Set<OnchainOutpoint>? {
+        let version = txid.lowercased()
+        let kept = recoveryContext?.candidateInputs?[version].map(Self.coins)
+        let told = stored.map(Self.coins).flatMap { $0.isEmpty ? nil : $0 }
+        if let kept, let told, kept != told {
+            return nil
+        }
+        return kept ?? told ?? (isWithoutVersionDetails && candidateTxids.contains(version) && !originalCoins.isEmpty ? originalCoins : nil)
+    }
+
+    /// The coins the first version spends.
+    var originalCoins: Set<OnchainOutpoint> {
+        Self.coins(recoveryContext?.inputs ?? [])
+    }
+
+    /// Adds what the new version `prepared` pays and spends, before it is listed. The first time this is kept in an older
+    /// attempt, its versions get the one amount they all pay, and the first its coins; what a later one spends is read
+    /// from the wallet.
+    mutating func keepVersion(_ prepared: PreparedOnchainSend) {
+        guard let recovery = recoveryContext else { return }
+        var amounts = recovery.candidateAmounts ?? [:]
+        var inputs = recovery.candidateInputs ?? [:]
+        if isWithoutVersionDetails {
+            amounts = Dictionary(uniqueKeysWithValues: candidateTxids.map { ($0, amountSats) })
+            if let first = recovery.candidateTxids.first {
+                inputs[first.lowercased()] = recovery.inputs
+            }
+        }
+        amounts[prepared.txid.lowercased()] = prepared.recipientAmountSats
+        inputs[prepared.txid.lowercased()] = prepared.inputs
+        recoveryContext?.candidateAmounts = amounts
+        recoveryContext?.candidateInputs = inputs
+    }
+
+    mutating func forgetVersionDetails() {
+        isAmountFixed = nil
+        recoveryContext?.candidateAmounts = nil
+        recoveryContext?.candidateInputs = nil
+    }
+
+    static func coins(_ inputs: [OnchainOutpoint]) -> Set<OnchainOutpoint> {
+        Set(inputs.map(\.lowercased))
+    }
+}
