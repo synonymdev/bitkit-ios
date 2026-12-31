@@ -487,6 +487,8 @@ actor OnchainSendAttemptService {
     private var heldCandidate: HeldCandidate?
     private weak var stoppingWallet: AnyObject?
     private var nativeDispatchInProgress: UUID?
+    /// The wallet is asked for the rate of a retry. It sends nothing, so what the user starts meanwhile waits for its end.
+    private var rateLookup: Task<UInt64?, Never>?
     /// The releases whose broadcast this process entered, by ID in lower case.
     // In memory only: after a restart a prepared release is a new object that was never sent, so freeing it is right.
     private var releasesHandedOver: Set<String> = []
@@ -847,11 +849,27 @@ actor OnchainSendAttemptService {
               current.walletId == Self.walletId(index: sender.currentWalletIndex)
         else { return nil }
         nativeDispatchInProgress = current.id
-        defer { dispatchEnded() }
         var asked = current
         if !mayPayLess {
             asked.isAmountFixed = true
         }
+        let lookup = Task { [asked] in
+            defer {
+                rateLookup = nil
+                dispatchEnded()
+            }
+            return await Self.namedFeeRate(using: sender, asked: asked, satsPerVbyte: satsPerVbyte)
+        }
+        rateLookup = lookup
+        return await lookup.value
+    }
+
+    /// Waits until the wallet is no longer asked for the rate of a retry and has freed the coins of what it built.
+    func waitForRateLookup() async {
+        _ = await rateLookup?.value
+    }
+
+    private static func namedFeeRate(using sender: any OnchainSendWallet, asked: OnchainSendAttempt, satsPerVbyte: UInt32) async -> UInt64? {
         do {
             let prepared = try await sender.prepareRetry(asked, satsPerVByte: UInt64(satsPerVbyte), deadline: nil)
             await prepared.release()
@@ -872,6 +890,7 @@ actor OnchainSendAttemptService {
         approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendOutcome {
+        await waitForRateLookup()
         guard nativeDispatchInProgress == nil, let original = try currentAttempt(),
               original.id == context.attemptId, original.walletId == context.walletId,
               original.containsCandidate(context.txid), original.canRetrySamePayment,

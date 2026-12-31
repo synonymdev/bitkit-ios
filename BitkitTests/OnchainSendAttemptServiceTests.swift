@@ -970,6 +970,47 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(store.snapshot(), [original])
     }
 
+    /// A retry approved while the wallet is still asked waits until its coins are free. A second one is refused as ever.
+    func testARetryWaitsUntilTheWalletIsNoLongerAskedForTheRate() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
+        let original = try XCTUnwrap(store.snapshot().first)
+        let broadcasts = sender.broadcasts
+        let retryTxid = String(repeating: "cd", count: 32)
+        sender.txid = retryTxid
+        sender.result = .unknown(txid: retryTxid)
+        let asked = expectation(description: "the wallet is asked")
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        sender.onPrepare = {
+            asked.fulfill()
+            for await _ in answers {}
+        }
+        let lookup = Task { await service.namedRetryFeeRate(using: sender, attempt: original, satsPerVbyte: 2, mayPayLess: false) }
+        await fulfillment(of: [asked], timeout: 5)
+        sender.onPrepare = { XCTAssertEqual(sender.releases, [retryTxid], "built over the coins of the look") }
+
+        let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
+        let retries = (0 ..< 2).map { _ in
+            Task { try? await service.retrySamePayment(using: sender, context: context, satsPerVbyte: 2, authorize: { _, _ in }) }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(sender.broadcasts, broadcasts)
+        answer.finish()
+
+        let named = await lookup.value
+        XCTAssertNil(named)
+        var outcomes: [OnchainSendOutcome?] = []
+        for retry in retries {
+            await outcomes.append(retry.value)
+        }
+        XCTAssertEqual(outcomes.compactMap(\.self), [.unknown(txid: retryTxid)])
+        XCTAssertEqual(sender.broadcasts, broadcasts + 1)
+    }
+
     func testOriginalWinnerRetainsItsRateAfterHigherFeeSuccessorIsPrepared() async throws {
         let store = MemoryAttemptStore()
         let followup = CapturingWinningFeeFollowup()

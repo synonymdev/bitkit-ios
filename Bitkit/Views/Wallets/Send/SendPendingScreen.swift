@@ -208,6 +208,8 @@ struct SendPendingScreen: View {
                     title: t("wallet__onchain_retry_original"), variant: .secondary,
                     isDisabled: retryingOnchain || abandoningOnchain || findingRetryRate
                 ) {
+                    // A second tap while the wallet is asked does nothing
+                    guard !findingRetryRate else { return }
                     let asked = onchainAttempt?.id
                     await findRetryRate()
                     // The payment can have ended meanwhile
@@ -535,7 +537,7 @@ struct SendPendingScreen: View {
     /// the dialog does not wait longer than `retryRateWait` for it.
     @MainActor
     private func findRetryRate() async {
-        guard !findingRetryRate, let attempt = onchainAttempt else { return }
+        guard let attempt = onchainAttempt else { return }
         findingRetryRate = true
         defer { findingRetryRate = false }
         let start = Self.retryFeeRate(attempt, refusedMinimum: lowestRetryRate, openPayments: OnchainOpenPayments.shared.list)
@@ -832,6 +834,8 @@ struct SendPendingScreen: View {
         abandoningOnchain = true
         defer { abandoningOnchain = false }
         do {
+            // It can go on after the retry dialog opened, and holds the coins the cancel spends
+            await attemptService.waitForRateLookup()
             try await proofService.abandonUnbroadcastOnchainPayment(
                 context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
                 wallet: OnchainWallets.sending,
