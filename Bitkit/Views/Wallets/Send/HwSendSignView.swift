@@ -25,6 +25,8 @@ struct HwSendSignView: View {
         let contact: ContactPaymentContext?
         let destination: PaykitDestination?
         let tags: [String]
+        /// The Lightning invoice of the code the address came with.
+        var codeInvoice: LightningInvoice?
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(address)
@@ -164,6 +166,7 @@ struct HwSendSignView: View {
                         address: send.address,
                         sats: send.sats,
                         satsPerVByte: UInt64(feeRate),
+                        beforeSigning: { try await app.checkHardwareCode(send.codeInvoice, isShown: isShown) },
                         beforeBroadcastAttempt: { try Self.checkBroadcastAgain(retainedSignedTx) },
                         broadcast: paykit.map { context in
                             { signed, wasHandedOver in
@@ -349,7 +352,7 @@ extension HwSendSignView.ReviewedSend {
         guard let invoice = app.scannedOnchainInvoice else { return nil }
         self.init(
             address: invoice.address, sats: wallet.sendAmountSats ?? invoice.amountSatoshis, satsPerVbyte: wallet.selectedFeeRateSatsPerVByte,
-            contact: app.contactPaymentContext, destination: app.paykitDestination, tags: tags
+            contact: app.contactPaymentContext, destination: app.paykitDestination, tags: tags, codeInvoice: app.hardwareCodeInvoice
         )
     }
 }

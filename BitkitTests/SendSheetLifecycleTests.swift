@@ -420,6 +420,86 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(wallet.sendAmountSats)
     }
 
+    /// Read by the camera or typed, and found paid then or as the device is about to sign.
+    func testACodeAHardwareWalletDoesntPayIsExplainedAndNothingOfItStaysInSend() async throws {
+        let address = "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3"
+        let bolt11 = PosNfcFixtures.squareInvoice
+        typealias Alert = (title: String, text: String)
+        let paid: Alert = ("Already Paid", "This invoice has already been paid via Lightning.")
+        let pending: Alert = (
+            "Payment Pending", "A Lightning payment for this invoice is still pending. Paying again could result in a double payment."
+        )
+        let cases: [(earlier: EarlierLightningPayment, isTyped: Bool, isSigning: Bool, says: Alert)] = [
+            (.paid, false, false, paid), (.pending, true, false, pending), (.paid, true, true, paid), (.pending, false, true, pending),
+        ]
+        for (earlier, isTyped, isSigning, says) in cases {
+            let name = "\(earlier), typed: \(isTyped), signing: \(isSigning)"
+            var answer: EarlierLightningPayment = isSigning ? .unsent : earlier
+            var operations = NodeStub().operations()
+            operations.decodeInvoice = { text in
+                text.hasPrefix("bitcoin:")
+                    ? .onChain(invoice: OnChainInvoice(
+                        address: address, amountSatoshis: 1500, label: nil, message: nil, params: ["lightning": bolt11]
+                    ))
+                    : Self.invoice(sats: 1500)
+            }
+            operations.earlierPayment = { _, _ in answer }
+            let (hardware, tags) = try (fundedHardware(sats: 50000), TagManager())
+            let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations, hardware: hardware, tags: tags)
+            defer { close(sheets, window) }
+            // Alerts and navigation transitions need a scene-backed window.
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let walletId = try XCTUnwrap(hardware.wallets.first?.id)
+            sheets.showSheet(.send, data: SendConfig(hardwareWalletId: walletId))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            await eventually("\(name): Send is set up") { flow.didStartSetup }
+            try await Task.sleep(for: .seconds(1))
+            let entry: [SendRoute] = isTyped ? [.manual] : []
+            flow.navigationPath = entry
+            app.manualEntryInput = isTyped ? "bitcoin:\(address)?lightning=\(bolt11)" : ""
+
+            try await app.handleScannedData(
+                "bitcoin:\(address)?lightning=\(bolt11)", scope: .onchainPayments,
+                sendPresentationID: sheets.activeSheetConfiguration?.presentationID
+            )
+            if isSigning {
+                XCTAssertNil(app.hardwareCodeRefusal, name)
+                wallet.sendAmountSats = 1500
+                tags.addTagToSelection("coffee")
+                let send = try XCTUnwrap(HwSendSignView.ReviewedSend(app: app, wallet: wallet, tags: tags.selectedTagsArray))
+                flow.navigationPath.append(.hardwareSign(send))
+                try await Task.sleep(for: .seconds(1))
+                answer = earlier
+                await assertThrowsAsync { try await app.checkHardwareCode(send.codeInvoice, isShown: { true }) }
+            }
+
+            let alert = { () -> UIAlertController? in
+                var front = window.rootViewController
+                while let presented = front?.presentedViewController {
+                    front = presented
+                }
+                return front as? UIAlertController
+            }
+            await eventually("\(name): the alert") { alert() != nil }
+            let shown = try XCTUnwrap(alert(), name)
+            XCTAssertEqual(shown.title, says.title, name)
+            XCTAssertEqual(shown.message, says.text, name)
+            XCTAssertEqual(shown.actions.map(\.title), [t("common__ok")], name)
+
+            try press(t("common__ok"), in: shown)
+            await eventually("\(name): OK is taken") { app.hardwareCodeRefusal == nil }
+
+            XCTAssertEqual(flow.navigationPath, entry, name)
+            XCTAssertFalse(app.hasSendPaymentTarget, name)
+            XCTAssertNil(app.hardwareCodeInvoice, name)
+            XCTAssertEqual(app.manualEntryInput, "", name)
+            XCTAssertNil(wallet.sendAmountSats, name)
+            XCTAssertEqual(tags.selectedTagsArray, [], name)
+            XCTAssertEqual(flow.hwSend?.walletId, walletId, "\(name): the next code is for the same wallet")
+            XCTAssertNotNil(sheets.sendSheetItem, name)
+        }
+    }
+
     /// A link can replace the app's send before the screen is there, and while it is.
     func testTheHardwareSignScreenKeepsTheSendApprovedOnConfirm() async throws {
         let hardware = try fundedHardware(sats: 50000)

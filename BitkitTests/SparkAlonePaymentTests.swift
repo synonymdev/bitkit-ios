@@ -585,8 +585,8 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertFalse(try service.hasLdkAttempt(paymentHash: invoiceHash))
     }
 
-    /// Asked before a code with this invoice is paid from Savings. The node isn't running, so the hashes kept of its sends
-    /// answer for it.
+    /// Asked before a code with this invoice is paid from Savings or a hardware wallet, which says whether it was paid. The node
+    /// isn't running, so the hashes kept of its sends answer for it.
     func testAnInvoiceWasSentWhereARecordShowsItAndWasntOnlyWhereEveryRecordCanTell() async throws {
         let hash = try invoiceHash
         func activity(_ status: BitkitCore.PaymentState, _ type: BitkitCore.PaymentType = .sent) -> () throws -> Activity? {
@@ -600,26 +600,26 @@ final class SparkAlonePaymentTests: XCTestCase {
             [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: status, preimage: nil)]
         }
         let unreadable: () throws -> Activity? = { throw CancellationError() }
-        let cases: [(String, Bool?, () -> Void)] = [
-            ("never sent", false, {}),
-            ("a sent activity", true, { self.recorded = activity(.succeeded) }),
-            ("a pending activity", true, { self.recorded = activity(.pending) }),
-            ("a failed activity", false, { self.recorded = activity(.failed) }),
-            ("a received activity", false, { self.recorded = activity(.succeeded, .received) }),
+        let cases: [(String, EarlierLightningPayment?, () -> Void)] = [
+            ("never sent", .unsent, {}),
+            ("a sent activity", .paid, { self.recorded = activity(.succeeded) }),
+            ("a pending activity", .pending, { self.recorded = activity(.pending) }),
+            ("a failed activity", .unsent, { self.recorded = activity(.failed) }),
+            ("a received activity", .unsent, { self.recorded = activity(.succeeded, .received) }),
             ("the activity not read", nil, { self.recorded = unreadable }),
-            ("the activity not read, paid over Spark", true, {
+            ("the activity not read, paid over Spark", .paid, {
                 self.recorded = unreadable
                 self.spark.payments = onSpark(.succeeded)
             }),
-            ("a kept node send", true, { self.service.recordLdkAttempt(paymentHash: hash) }),
+            ("a kept node send", .pending, { self.service.recordLdkAttempt(paymentHash: hash) }),
             ("node sends not all kept", nil, { self.markNeverListed() }),
-            ("a sent activity, node sends not all kept", true, {
+            ("a sent activity, node sends not all kept", .paid, {
                 self.recorded = activity(.succeeded)
                 self.markNeverListed()
             }),
-            ("paid over Spark", true, { self.spark.payments = onSpark(.succeeded) }),
-            ("pending over Spark", true, { self.spark.payments = onSpark(.pending) }),
-            ("failed over Spark", false, { self.spark.payments = onSpark(.failed) }),
+            ("paid over Spark", .paid, { self.spark.payments = onSpark(.succeeded) }),
+            ("pending over Spark", .pending, { self.spark.payments = onSpark(.pending) }),
+            ("failed over Spark", .unsent, { self.spark.payments = onSpark(.failed) }),
         ]
         for (name, expected, arrange) in cases {
             service.forgetRailAttempts()
@@ -629,12 +629,15 @@ final class SparkAlonePaymentTests: XCTestCase {
             spark.payments = []
             arrange()
 
-            let wasSent = await service.wasSent(bolt11: Self.invoice, paymentHash: hash, activity: { id in
+            let readActivity: (String) async throws -> Activity? = { id in
                 XCTAssertEqual(id, hash)
-                return try recorded()
-            })
+                return try self.recorded()
+            }
+            let earlier = await service.earlierPayment(bolt11: Self.invoice, paymentHash: hash, activity: readActivity)
+            let wasSent = await service.wasSent(bolt11: Self.invoice, paymentHash: hash, activity: readActivity)
 
-            XCTAssertEqual(wasSent, expected, name)
+            XCTAssertEqual(earlier, expected, name)
+            XCTAssertEqual(wasSent, expected.map { $0 != .unsent }, name)
         }
         XCTAssertEqual(nodeAsked, 0)
         XCTAssertEqual(spark.sends, 0)

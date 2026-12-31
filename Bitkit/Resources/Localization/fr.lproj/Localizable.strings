@@ -120,6 +120,10 @@
 "hardware__send_confirm_address" = "Vers l'adresse (confirmer sur l'appareil)";
 "hardware__send_onchain_only_title" = "Adresse Bitcoin requise";
 "hardware__send_onchain_only_text" = "Ce portefeuille matériel ne peut envoyer qu'à une adresse Bitcoin.";
+"hardware__send_already_paid_title" = "Déjà payée";
+"hardware__send_already_paid_text" = "Cette facture a déjà été payée via Lightning.";
+"hardware__send_payment_pending_title" = "Paiement en attente";
+"hardware__send_payment_pending_text" = "Un paiement Lightning pour cette facture est toujours en attente. Payer à nouveau pourrait entraîner un double paiement.";
 "hardware__send_open_connect" = "Ouvrir Trezor Connect";
 "hardware__send_open_connect_jade" = "Signer avec Jade";
 "hardware__send_sign_title" = "Signer avec l'appareil";

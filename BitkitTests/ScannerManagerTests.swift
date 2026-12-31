@@ -389,6 +389,162 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNil(app.scannedLightningInvoice)
     }
 
+    func testHardwareSendRefusesACodeWhoseInvoiceWasPaidOverLightning() async {
+        let other = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3"
+        let cases: [(name: String, isQuickPayOpen: Bool, earlier: EarlierLightningPayment?, refusal: EarlierLightningPayment?)] = [
+            ("paid", false, .paid, .paid),
+            ("pending", false, .pending, .pending),
+            ("QuickPay still pays it", true, .unsent, .pending),
+            ("never sent, or failed", false, .unsent, nil),
+            ("it can't be told", false, nil, nil),
+        ]
+        for (name, isQuickPayOpen, earlier, refusal) in cases {
+            let scanner = ScannerManager {}
+            let app = configure(scanner, decodeInvoice: hardwareCodeDecoder(lightning: PosNfcFixtures.squareInvoice)) {
+                $0.hasOpenQuickPay = { _ in isQuickPayOpen }
+                $0.earlierPayment = { _, _ in earlier }
+            }
+            var routes: [SendRoute?] = []
+            func scan(_ uri: String) async {
+                await scanner.handleSendScan(uri, scope: .onchainPayments) { routes.append($0) }
+            }
+
+            await scan(hardwareCode)
+            XCTAssertEqual(app.hardwareCodeRefusal, refusal, name)
+            XCTAssertEqual(routes, [refusal == nil ? SendRoute.amount : nil], name)
+            XCTAssertEqual(app.hasSendPaymentTarget, refusal == nil, name)
+            guard refusal != nil else { continue }
+
+            await scan(other)
+            XCTAssertEqual(routes, [nil, nil], "\(name): read behind the alert")
+            XCTAssertFalse(app.hasSendPaymentTarget, name)
+
+            // As the alert's OK does
+            app.resetSendState()
+            await scan(hardwareCode)
+            XCTAssertEqual(app.hardwareCodeRefusal, refusal, "\(name): the same code again")
+
+            app.resetSendState()
+            await scan(other)
+            XCTAssertNil(app.hardwareCodeRefusal, name)
+            XCTAssertEqual(routes, [nil, nil, nil, .amount], "\(name): another code")
+        }
+    }
+
+    /// Only an invoice is asked about. Nothing else beside the address is looked up, as an LNURL would be over the network.
+    func testHardwareSendPaysACodeWhoseInvoiceWasNeverPaidAsItAsks() async {
+        let invoice = PosNfcFixtures.squareInvoice
+        let cases: [(name: String, lightning: String?, network: NetworkType, isExpired: Bool, isAsked: Bool)] = [
+            ("a plain address", nil, .regtest, false, false),
+            ("an invoice", invoice, .regtest, false, true),
+            ("an expired invoice", invoice, .regtest, true, true),
+            ("an invoice of another network", invoice, .bitcoin, false, false),
+            ("an LNURL", "lnurl1dp68gurn8ghj7", .regtest, false, false),
+            ("a Lightning address", "user@example.com", .regtest, false, false),
+        ]
+        for (name, lightning, network, isExpired, isAsked) in cases {
+            var (read, asked) = ([String](), [String]())
+            let scanner = ScannerManager {}
+            let wallet = WalletViewModel()
+            let app = configure(
+                scanner, wallet: wallet,
+                decodeInvoice: hardwareCodeDecoder(lightning: lightning, sats: 10000, network: network, isExpired: isExpired) { read.append($0) }
+            ) {
+                $0.earlierPayment = { bolt11, _ in
+                    asked.append(bolt11)
+                    return .unsent
+                }
+            }
+            var routes: [SendRoute?] = []
+
+            await scanner.handleSendScan(hardwareCode, scope: .onchainPayments) { routes.append($0) }
+
+            XCTAssertEqual(routes, [.confirm], name)
+            XCTAssertNil(app.hardwareCodeRefusal, name)
+            XCTAssertEqual(app.scannedOnchainInvoice?.address, paymentURI.replacingOccurrences(of: "bitcoin:", with: ""), name)
+            XCTAssertNil(app.scannedLightningInvoice, name)
+            XCTAssertEqual(wallet.sendAmountSats, 10000, name)
+            XCTAssertEqual(asked, isAsked ? [invoice] : [], name)
+            XCTAssertEqual(Array(read.dropFirst()), lightning == invoice ? [invoice] : [], name)
+        }
+    }
+
+    func testTheDeviceSignsForACodeUnlessItsInvoiceWasPaidMeanwhileOrItsSendClosed() async throws {
+        let cases: [(name: String, earlier: EarlierLightningPayment?, isShown: Bool, signs: Bool, refusal: EarlierLightningPayment?)] = [
+            ("paid", .paid, true, false, .paid),
+            ("pending", .pending, true, false, .pending),
+            ("never sent, or failed", .unsent, true, true, nil),
+            ("it can't be told", nil, true, true, nil),
+            ("paid, and Send closed", .paid, false, false, nil),
+            ("never sent, and Send closed", .unsent, false, false, nil),
+        ]
+        for (name, answer, isShown, signs, refusal) in cases {
+            var earlier: EarlierLightningPayment? = .unsent
+            let scanner = ScannerManager {}
+            let app = configure(scanner, decodeInvoice: hardwareCodeDecoder(lightning: PosNfcFixtures.squareInvoice)) {
+                $0.earlierPayment = { _, _ in earlier }
+            }
+            await scanner.handleSendScan(hardwareCode, scope: .onchainPayments) { _ in }
+            let invoice = try XCTUnwrap(app.hardwareCodeInvoice, name)
+            earlier = answer
+
+            var isSigned = true
+            do {
+                try await app.checkHardwareCode(invoice, isShown: { isShown })
+            } catch {
+                XCTAssertTrue(error is CancellationError, name)
+                isSigned = false
+            }
+
+            XCTAssertEqual(isSigned, signs, name)
+            XCTAssertEqual(app.hardwareCodeRefusal, refusal, name)
+        }
+    }
+
+    func testHardwareSendPaysACodeWhoseLookGetsNoAnswerInTime() async throws {
+        let scanner = ScannerManager {}
+        let app = configure(scanner, decodeInvoice: hardwareCodeDecoder(lightning: PosNfcFixtures.squareInvoice)) {
+            $0.wasSentLimit = .milliseconds(50)
+            $0.earlierPayment = { _, _ in
+                try? await Task.sleep(for: .seconds(60))
+                return .paid
+            }
+        }
+        var routes: [SendRoute?] = []
+
+        await scanner.handleSendScan(hardwareCode, scope: .onchainPayments) { routes.append($0) }
+        XCTAssertEqual(routes, [.amount])
+
+        try await app.checkHardwareCode(XCTUnwrap(app.hardwareCodeInvoice), isShown: { true })
+        XCTAssertNil(app.hardwareCodeRefusal)
+    }
+
+    private var hardwareCode: String {
+        "\(paymentURI)?lightning=\(PosNfcFixtures.squareInvoice)"
+    }
+
+    /// Reads `hardwareCode` with `lightning` beside its address, any other `bitcoin:` text as an address alone, and the rest as
+    /// an invoice.
+    private func hardwareCodeDecoder(
+        lightning: String?, sats: UInt64 = 0, network: NetworkType = .regtest, isExpired: Bool = false,
+        onRead: @escaping (String) -> Void = { _ in }
+    ) -> (String) async throws -> BitkitCore.Scanner {
+        let code = hardwareCode
+        return { input in
+            onRead(input)
+            guard input.hasPrefix("bitcoin:") else {
+                return .lightning(invoice: LightningInvoice(
+                    bolt11: input, paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 7990, timestampSeconds: 0,
+                    expirySeconds: 3600, isExpired: isExpired, description: nil, networkType: network, payeeNodeId: nil
+                ))
+            }
+            return .onChain(invoice: OnChainInvoice(
+                address: String(input.dropFirst("bitcoin:".count).prefix(while: { $0 != "?" })), amountSatoshis: sats, label: nil, message: nil,
+                params: input == code ? lightning.map { ["lightning": $0] } : nil
+            ))
+        }
+    }
+
     func testHardwareSendCameraKeepsUnreadableQRCodeWarning() async {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
@@ -793,25 +949,24 @@ final class ScannerManagerTests: XCTestCase {
         sheets: SheetViewModel = SheetViewModel(),
         wallet: WalletViewModel? = nil,
         runningNodeBalanceSats: UInt64? = nil,
-        decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+        decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) },
+        arrange: (inout ScanPaymentOperations) -> Void = { _ in }
     ) -> AppViewModel {
-        let app = AppViewModel(
-            sheetViewModel: sheets,
-            navigationViewModel: NavigationViewModel(),
-            scanPaymentOperations: ScanPaymentOperations(
-                state: {
-                    ScanPaymentState(
-                        isNodeRunning: runningNodeBalanceSats != nil,
-                        spendableOnchainBalanceSats: runningNodeBalanceSats ?? 0,
-                        totalLightningBalanceSats: runningNodeBalanceSats ?? 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
-                    )
-                },
-                canSendLightning: { _ in false },
-                decodeInvoice: decodeInvoice
-            )
+        var operations = ScanPaymentOperations(
+            state: {
+                ScanPaymentState(
+                    isNodeRunning: runningNodeBalanceSats != nil,
+                    spendableOnchainBalanceSats: runningNodeBalanceSats ?? 0,
+                    totalLightningBalanceSats: runningNodeBalanceSats ?? 0,
+                    hasChannels: false,
+                    hasUsableChannels: false
+                )
+            },
+            canSendLightning: { _ in false },
+            decodeInvoice: decodeInvoice
         )
+        arrange(&operations)
+        let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
         scanner.configure(
             app: app,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),

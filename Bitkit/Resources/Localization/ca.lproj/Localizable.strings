@@ -119,6 +119,10 @@
 "hardware__send_confirm_address" = "A l'adreça (confirma al dispositiu)";
 "hardware__send_onchain_only_title" = "Cal una adreça Bitcoin";
 "hardware__send_onchain_only_text" = "Aquesta cartera de maquinari només pot enviar a una adreça de Bitcoin.";
+"hardware__send_already_paid_title" = "Ja pagada";
+"hardware__send_already_paid_text" = "Aquesta factura ja s'ha pagat mitjançant Lightning.";
+"hardware__send_payment_pending_title" = "Pagament pendent";
+"hardware__send_payment_pending_text" = "Encara hi ha un pagament Lightning pendent per a aquesta factura. Tornar a pagar podria suposar un pagament doble.";
 "hardware__send_open_connect" = "Obrir Trezor Connect";
 "hardware__send_open_connect_jade" = "Signar amb Jade";
 "hardware__send_sign_title" = "Signar amb el dispositiu";

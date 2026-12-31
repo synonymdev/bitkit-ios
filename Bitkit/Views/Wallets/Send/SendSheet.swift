@@ -1077,6 +1077,7 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
+        .modifier(HardwareCodeRefusalAlert(onRead: leaveRefusedCode))
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
@@ -1340,6 +1341,16 @@ struct SendSheet: View {
 
     private var ownsSendState: Bool {
         flow.ownsSendState(of: app, presentationID: config.presentationID)
+    }
+
+    /// Back to where the code was entered, with nothing of it left.
+    private func leaveRefusedCode() {
+        guard app.hardwareCodeRefusal != nil else { return }
+        app.resetSendState(ownerID: config.presentationID)
+        app.resetManualEntryInput()
+        wallet.clearAmountForNewRecipient()
+        tagManager.clearSelectedTags()
+        flow.navigationPath = Array(flow.navigationPath.prefix(while: { $0 == .manual }))
     }
 
     private func cleanup() {

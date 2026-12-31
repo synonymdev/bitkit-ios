@@ -576,13 +576,15 @@ final class HwSendCoordinator {
         }
     }
 
-    /// `broadcast` sends the signed transaction in the signer's place, told whether a server may have had it before, and throws
-    /// `PreparedOnchainSendNotSubmitted` when it never went out.
+    /// `beforeSigning` runs before the device is asked for a new signature, so not for one that only goes out again, and an error
+    /// of it ends the send there. `broadcast` sends the signed transaction in the signer's place, told whether a server may have
+    /// had it before, and throws `PreparedOnchainSendNotSubmitted` when it never went out.
     func signAndBroadcast(
         manager: HwWalletManager,
         address: String,
         sats: UInt64,
         satsPerVByte: UInt64,
+        beforeSigning: @escaping () async throws -> Void = {},
         beforeFirstBroadcast: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
         beforeBroadcastAttempt: @escaping () async throws -> Void = {},
         broadcast: ((HwFundingSignedTx, _ wasHandedOver: Bool) async throws -> HwFundingBroadcastResult)? = nil,
@@ -659,6 +661,8 @@ final class HwSendCoordinator {
             {
                 signed = pendingPayment.signedTx
             } else {
+                try await beforeSigning()
+                try Task.checkCancellation()
                 signed = try await signer.prepareSignedPayment(
                     walletId: walletId,
                     address: address,

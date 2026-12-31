@@ -2116,14 +2116,6 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         return alert?.isBeingDismissed == true ? nil : alert
     }
 
-    /// Does what a tap on the button does: the alert closes, then its action runs.
-    private func press(_ title: String, in alert: UIAlertController) throws {
-        let action = try XCTUnwrap(alert.actions.first { $0.title == title })
-        let handler = try XCTUnwrap(action.value(forKey: "handler"))
-        let run = unsafeBitCast(handler as AnyObject, to: (@convention(block) (UIAlertAction) -> Void).self)
-        alert.dismiss(animated: false) { run(action) }
-    }
-
     /// A payment shows that it goes out by asking for the PIN.
     private func requirePinForPayments(_ isRequired: Bool = true) {
         snapshotAppDefaultsDomain()
