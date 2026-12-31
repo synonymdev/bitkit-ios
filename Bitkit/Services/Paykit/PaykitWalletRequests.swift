@@ -1729,7 +1729,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func noteToldUnclear(contact publicKey: String) {
         do {
             for attempt in try journal.open(to: Self.peer(publicKey)) where !canStillEnd(attempt) {
-                try journal.noteToldUnclear(attempt.attemptId)
+                try journal.noteToldUnclear(attempt.attemptId, isWalletOpen: { openIdentity() != nil })
             }
         } catch {
             Logger.warn("Not saved that an open payment was told: \(error)", context: Self.context)
