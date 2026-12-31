@@ -525,6 +525,44 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(starter.readiness.lastSyncAt, clock.now)
     }
 
+    func testAWalletThatCannotCatchUpSaysSoAndGoesOnByItself() async {
+        wallet.current = .starter(syncedOnce: false, completeOnce: false)
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        let starter = await startedStarter()
+        let failed = t("wallet__onchain_abandon_sync")
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
+        XCTAssertEqual(starter.readiness.shownRefusal, failed)
+        await clock.advance(10)
+        XCTAssertEqual(starter.readiness.shownRefusal, failed, "no other text while the next try runs into the same")
+
+        starter.setOnline(false)
+        XCTAssertEqual(starter.readiness.shownRefusal, failed)
+
+        // The network returns, and the sync takes a while
+        let hold = Hold()
+        wallet.syncHold = hold
+        wallet.syncError = nil
+        starter.setOnline(true)
+        await hold.waitUntilReached()
+        XCTAssertEqual(starter.readiness.shownRefusal, OnchainReadiness.catchingUpText)
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertEqual(starter.readiness.state, .ready)
+        XCTAssertNil(starter.readiness.shownRefusal)
+    }
+
+    func testAServerThatReturnsEndsTheFailureWithTheNextSync() async {
+        wallet.current = .starter(syncedOnce: false, completeOnce: false)
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        let starter = await startedStarter()
+        XCTAssertTrue(starter.readiness.hasFailedToCatchUp)
+        wallet.syncError = nil
+        await clock.advance(10)
+        XCTAssertEqual(starter.readiness.state, .ready)
+        XCTAssertNil(starter.readiness.shownRefusal)
+    }
+
     func testAChangeDuringASyncThatFailsWaitsForTheTimer() async {
         let starter = await startedStarter()
         let hold = Hold()
