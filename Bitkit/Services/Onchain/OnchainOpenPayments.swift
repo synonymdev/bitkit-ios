@@ -158,6 +158,8 @@ final class OnchainOpenPayments: @unchecked Sendable {
     }
 
     static let storedKey = "onchainOpenPayments"
+    /// Whether the list was read with the wallet's records since the wallet was set up.
+    static let wasReadKey = "onchainOpenPaymentsRead"
     static let heldRequestsKey = "onchainHeldRequests"
     static let replacedRequestsKey = "onchainReplacedRequests"
     private static let context = "OnchainOpenPayments"
@@ -220,7 +222,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// Reads the list again and returns when that is done. Calls made while a read runs share the one that follows it.
     ///
     /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy. A copy does
-    /// not do when it has a note of a replacement, which only the records can confirm.
+    /// not do before the first read of the records, nor when it has a note of a replacement, which only they can confirm.
     @discardableResult
     func refresh() async -> Bool {
         let task = lock.withLock {
@@ -246,7 +248,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     func clear() {
         lock.withLock {
             clears += 1
-            for key in [Self.storedKey, Self.heldRequestsKey, Self.replacedRequestsKey] {
+            for key in [Self.storedKey, Self.wasReadKey, Self.heldRequestsKey, Self.replacedRequestsKey] {
                 defaults.removeObject(forKey: key)
             }
             current = []
@@ -542,9 +544,10 @@ final class OnchainOpenPayments: @unchecked Sendable {
             }
             current = payments
             guard entries != nil else {
-                return Self.stored(in: defaults) != nil && payments.allSatisfy(\.replacedBy.isEmpty)
+                return defaults.bool(forKey: Self.wasReadKey) && Self.stored(in: defaults) != nil && payments.allSatisfy(\.replacedBy.isEmpty)
             }
             store(payments)
+            defaults.set(true, forKey: Self.wasReadKey)
             return true
         }
         publish()

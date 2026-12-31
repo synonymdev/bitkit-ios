@@ -386,12 +386,14 @@ final class WalletViewModelWipeTests: XCTestCase {
         // What the wallet before left, as on a phone set up from a device backup
         func leaveOpenPayment() {
             UserDefaults.standard.set(Data(#"[{"txids":["ab"],"isAnotherMade":false}]"#.utf8), forKey: OnchainOpenPayments.storedKey)
+            UserDefaults.standard.set(true, forKey: OnchainOpenPayments.wasReadKey)
         }
 
         _ = core.willOpen()
         leaveOpenPayment()
         _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, writer: opensSettingsSeed)
         XCTAssertNil(UserDefaults.standard.data(forKey: OnchainOpenPayments.storedKey))
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: OnchainOpenPayments.wasReadKey))
         XCTAssertEqual(core.opens.count, 1)
         let created = try await service.facts()
         XCTAssertFalse(created.scanOwed)
@@ -408,6 +410,7 @@ final class WalletViewModelWipeTests: XCTestCase {
                 mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, writer: writer
             )
             XCTAssertNil(UserDefaults.standard.data(forKey: OnchainOpenPayments.storedKey))
+            XCTAssertFalse(UserDefaults.standard.bool(forKey: OnchainOpenPayments.wasReadKey))
             XCTAssertEqual(core.opens.count, index + 1, "The start opens it, after the restore of the backup")
             XCTAssertFalse(FileManager.default.fileExists(atPath: markUrl.path))
             _ = try await service.open(walletIndex: 0)

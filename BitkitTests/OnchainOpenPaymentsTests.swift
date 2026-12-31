@@ -521,10 +521,29 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         await assertThrows("a wipe that runs")
     }
 
-    func testAClosedWalletWithoutACopyHasNothingOpen() async throws {
+    /// As after an update from a version without the list, with a dropped payment in the wallet.
+    func testBeforeTheFirstReadOfTheWalletOnlyAPaymentThatSomebodySeesGoesOn() async throws {
+        let payment = OnchainNewPayment(contact: alice)
+        func assertUnreadable(_ what: String) async throws {
+            do {
+                let result = try await payments.unattendedConflict(with: payment)
+                XCTFail("\(what): \(result)")
+            } catch is OnchainOpenPaymentsUnreadable {}
+        }
         source.entries = nil
-        let result = try await payments.unattendedConflict(with: .init(contact: alice))
-        XCTAssertEqual(result, .none)
+        try await assertUnreadable("never read")
+        let seen = await payments.conflict(with: payment)
+        XCTAssertEqual(seen, .none)
+
+        source.entries = []
+        await payments.refresh()
+        source.entries = nil
+        payments = make()
+        let result = try await payments.unattendedConflict(with: payment)
+        XCTAssertEqual(result, .none, "read once, and nothing was open")
+
+        payments.clear()
+        try await assertUnreadable("another wallet")
     }
 
     // MARK: - Notes
