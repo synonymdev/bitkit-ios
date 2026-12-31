@@ -398,6 +398,26 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(uploads, plain.map(\.rawValue))
     }
 
+    func testAHeldChangeGoesUpAfterARestoreThatFoundNoCopyAndIsNotLate() throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let held = BackupItemStatus(synced: 1, required: 2, running: false)
+        let statuses = [BackupCategory.settings.rawValue: held, BackupCategory.widgets.rawValue: held]
+        try defaults.set(JSONEncoder().encode(statuses), forKey: "backupStatuses")
+        let service = BackupService(defaults: defaults)
+
+        service.endRestore(category: .settings, hasStoredCopy: false)
+        service.endRestore(category: .widgets, hasStoredCopy: true)
+        let before = UInt64(Date().timeIntervalSince1970)
+        service.restartAgeOfHeldBackups()
+
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertGreaterThanOrEqual(service.getBackupStatus(category: .settings).required, before)
+        XCTAssertFalse(service.getBackupStatus(category: .widgets).isRequired, "The stored copy replaced the change")
+        XCTAssertFalse(service.getBackupStatus(category: .activity).isRequired)
+    }
+
     /// The upload waits for the start of the wallet, which waits for the restore.
     func testAMigratedBackupIsUploadedAfterTheRestore() throws {
         let suite = "BackupServiceTests.\(UUID().uuidString)"

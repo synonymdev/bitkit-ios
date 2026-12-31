@@ -1149,6 +1149,7 @@ class BackupService {
                 return try await performFullRestoreFromLatestBackup(retainedWalletBackup: walletData)
             }
             markRestoreComplete(category: .wallet)
+            restartAgeOfHeldBackups()
             restoreReadLimit.restored()
             Logger.info("Full restore success", context: "BackupService")
         } catch {
@@ -2408,6 +2409,7 @@ class BackupService {
         retainedData: Data? = nil,
         restoreAction: (Data) async throws -> Void
     ) async throws {
+        var hasStoredCopy = true
         do {
             let item = retainedData == nil ? try await restoredObject(category.rawValue) : nil
             let dataBytes = retainedData ?? item?.value
@@ -2418,6 +2420,7 @@ class BackupService {
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
                 Logger.warn("Restore null for: '\(category.rawValue)'", context: "BackupService")
+                hasStoredCopy = false
             }
         } catch {
             // Only a total VSS failure surfaces otherwise, so without the error every category
@@ -2431,7 +2434,24 @@ class BackupService {
         if category == .wallet, try walletRestoreGate.hasPendingRestore() {
             return
         }
+        endRestore(category: category, hasStoredCopy: hasStoredCopy)
+    }
+
+    func endRestore(category: BackupCategory, hasStoredCopy: Bool) {
+        // Without a stored copy nothing replaced a change made while the restore was owed, so it still has to go up
+        guard hasStoredCopy || !getBackupStatus(category: category).isRequired else { return }
         markRestoreComplete(category: category)
+    }
+
+    /// An upload held back while the restore was owed is not late, so its age counts from the end of the restore.
+    func restartAgeOfHeldBackups() {
+        let currentTime = UInt64(Date().timeIntervalSince1970)
+        for category in BackupCategory.allCases where getBackupStatus(category: category).isRequired {
+            updateBackupStatus(category: category) { status in
+                guard status.isRequired else { return status }
+                return BackupItemStatus(synced: status.synced, required: max(status.required, currentTime), running: status.running)
+            }
+        }
     }
 
     /// Saves a restored copy of a merged category as this device's own, so the next write never merges it back as another
