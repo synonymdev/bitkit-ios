@@ -28,6 +28,8 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case retryUnavailable
     /// The wallet builds the retry only at this rate or above.
     case retryFeeTooLow(minSatsPerVByte: UInt64)
+    /// The wallet did not build the retry, for a reason that has a text of its own.
+    case retryNotBuilt(OnchainError)
     /// The server did not take a transaction of the payment that it was given again. Another node may have it.
     case retryRefused(reason: String)
     case preDispatch(Error)
@@ -49,10 +51,22 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
             t("wallet__onchain_followup_failed")
         case .retryConstruction:
             t("wallet__onchain_retry_construction")
-        case .retryUnavailable, .retryFeeTooLow, .retryRefused:
-            t("wallet__onchain_retry_unavailable")
+        case .retryUnavailable, .retryFeeTooLow, .retryNotBuilt, .retryRefused:
+            retryRefusal?.text ?? t("wallet__onchain_retry_unavailable")
         case let .preDispatch(error):
             error.localizedDescription
+        }
+    }
+
+    /// Why a retry was refused, where that has a text of its own. It never says that nothing was sent: the first copy of
+    /// the payment can still go through.
+    var retryRefusal: OnchainRefusal? {
+        switch self {
+        case let .retryFeeTooLow(minimum): OnchainRefusal(key: "wallet__send_retry_fee_minimum", minFeeRate: minimum)
+        case let .retryNotBuilt(reason): reason.refusalOnRetry
+        case .retryRefused: OnchainRefusal(key: "wallet__send_again_refused")
+        case let .preDispatch(error): OnchainError.of(error)?.refusalOnSendAgain
+        default: nil
         }
     }
 }
@@ -820,10 +834,11 @@ actor OnchainSendAttemptService {
         } catch let error as OnchainSendAttemptError {
             throw error
         } catch {
-            switch OnchainError.of(error)?.kind {
-            case .insufficientFunds, .cannotBuild, .useCpfp, .coinsNotWorthFee, .amountBelowDust:
+            let reason = OnchainError.of(error)
+            switch reason?.kind {
+            case .insufficientFunds, .cannotBuild, .useCpfp, .amountBelowDust:
                 throw OnchainSendAttemptError.retryConstruction
-            case .coinsChanged:
+            case .coinsChanged, .coinsSpent:
                 // A coin of the payment is gone: one of its transactions, or another that pays it, may have confirmed.
                 if await (try? settleNow(using: sender, flight: original.id)) != nil, let winner = try winningResult(attemptId: original.id) {
                     return winner
@@ -831,6 +846,8 @@ actor OnchainSendAttemptService {
                 throw OnchainSendAttemptError.retryConstruction
             case let .replacementFeeTooLow(minSatsPerVByte, _):
                 throw OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: minSatsPerVByte)
+            case .feeRateTooLow, .unsettledPayment, .droppedPayment, .parentDropped, .tooManyUnconfirmed, .mayFundChannel, .coinsNotWorthFee:
+                throw reason.map(OnchainSendAttemptError.retryNotBuilt) ?? .retryUnavailable
             default:
                 throw OnchainSendAttemptError.retryUnavailable
             }

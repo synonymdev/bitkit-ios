@@ -76,6 +76,12 @@ struct SendFeeCustom: View {
         }
     }
 
+    /// The highest rate that can be chosen: the usual `limit`, or the rate the wallet `named` as the lowest that works.
+    static func highestRate(limit: UInt32, named: UInt64?) -> UInt32 {
+        guard let named, named <= 999 else { return limit }
+        return max(limit, UInt32(named))
+    }
+
     private func loadFeeLimits() async {
         let limits = await wallet.getFeeLimits()
         minFee = limits.minFee

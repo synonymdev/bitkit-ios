@@ -107,7 +107,7 @@ struct OnchainCoreSend: Sendable {
                 )
             } catch {
                 switch OnchainError.of(error)?.kind {
-                case let .replacementFeeTooLow(_, named) where named > rate:
+                case let .replacementFeeTooLow(_, named) where named > rate, let .feeRateTooLow(_, named) where named > rate:
                     floor = max(floor, named)
                     rate = named
                 case .coinsNotWorthFee where rate > floor:

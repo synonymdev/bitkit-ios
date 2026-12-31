@@ -2481,7 +2481,7 @@ struct SendConfirmationView: View {
             if let attemptError = error as? OnchainSendAttemptError {
                 switch attemptError {
                 case .unresolved, .blocked, .duplicate, .outcomeNotSaved, .localFollowupNotSaved, .retryConstruction, .retryUnavailable,
-                     .retryFeeTooLow, .retryRefused, .preDispatchCleanupFailed:
+                     .retryFeeTooLow, .retryNotBuilt, .retryRefused, .preDispatchCleanupFailed:
                     let unsentRequest = Self.isUnsentBlockedRequest(
                         incomingPaymentRequest?.id, onchainPaymentStarted: onchainPaymentStarted, error: attemptError
                     )

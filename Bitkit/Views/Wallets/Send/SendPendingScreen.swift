@@ -67,8 +67,8 @@ struct SendPendingScreen: View {
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
     @State private var retryFeeRate = ""
-    /// The lowest rate the wallet named when it refused a retry of `attemptId`.
-    @State private var refusedRetry: (attemptId: UUID, minimum: UInt64)?
+    /// Why a retry of `attemptId` was refused, and the activity of the payment that stands in its way.
+    @State private var refusedRetry: (attemptId: UUID, refusal: OnchainRefusal, earlier: Activity?)?
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -117,6 +117,10 @@ struct SendPendingScreen: View {
         hardwareWalletId ?? pendingOnchainProof?.onchainWalletId.flatMap { $0 == WalletScope.default ? nil : $0 }
     }
 
+    private var currentRefusal: (attemptId: UUID, refusal: OnchainRefusal, earlier: Activity?)? {
+        refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0 : nil }
+    }
+
     private var pendingAmountSats: UInt64? {
         if let sparkWithdrawal {
             return sparkWithdrawal.amountSats
@@ -162,17 +166,34 @@ struct SendPendingScreen: View {
 
             Spacer()
 
+            if let refused = currentRefusal, refused.refusal.earlierTxid != nil, !ordinarySendResolved {
+                BodyMText(refused.refusal.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("RetryRefusedForEarlierPayment")
+                    .padding(.bottom, 16)
+                if let earlier = refused.earlier {
+                    CustomButton(title: t("wallet__send_dropped_prompt_view"), variant: .secondary) {
+                        navigation.navigate(.activityDetail(earlier))
+                        sheets.hideSheet()
+                    }
+                    .accessibilityIdentifier("ViewEarlierPayment")
+                    .padding(.bottom, 16)
+                }
+            }
+
             if pendingHardwareWalletId == nil,
-               Self.offersRetry(onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil),
+               Self.offersRetry(
+                   onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
+                   refusal: currentRefusal?.refusal
+               ),
                !ordinarySendResolved, !onchainStateUnavailable
             {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
-                    let minimum = refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0.minimum : nil }
-                    retryFeeRate = String(
-                        Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: OnchainOpenPayments.shared.list)
-                    )
+                    retryFeeRate = String(Self.retryFeeRate(
+                        onchainAttempt, refusedMinimum: currentRefusal?.refusal.minFeeRate, openPayments: OnchainOpenPayments.shared.list
+                    ))
                     showingRetryConfirmation = true
                 }
                 .accessibilityIdentifier("RetryOriginalOnchainPayment")
@@ -403,8 +424,12 @@ struct SendPendingScreen: View {
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
     /// exit no longer needing it shows the release in its place. The retry itself checks the exit again before dispatch.
-    static func offersRetry(_ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool) -> Bool {
-        attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
+    /// Nor after a `refusal` for another payment, which has to be dealt with first.
+    static func offersRetry(
+        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, refusal: OnchainRefusal? = nil
+    ) -> Bool {
+        guard refusal?.earlierTxid == nil else { return false }
+        return attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
     }
 
     static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false) -> String {
@@ -444,9 +469,9 @@ struct SendPendingScreen: View {
         let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
         do {
             try OnchainSendAgain(open: original).checkOrder()
-            let feeLimits = await wallet.getFeeLimits()
-            guard feeRate > 0, feeRate <= feeLimits.maxFee else {
-                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: feeLimits.maxFee))
+            let maxFee = await SendFeeCustom.highestRate(limit: wallet.getFeeLimits().maxFee, named: currentRefusal?.refusal.minFeeRate)
+            guard feeRate > 0, feeRate <= maxFee else {
+                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: maxFee))
                 return
             }
             let result = try await OnchainSendAgain.retry(
@@ -495,8 +520,12 @@ struct SendPendingScreen: View {
             // A positive original observation may have won while authentication awaited.
             try? await refreshOriginalOutcome(context: context)
         } catch {
-            if case let OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte) = error {
-                refusedRetry = (original.id, minSatsPerVByte)
+            if let refusal = (error as? OnchainSendAttemptError)?.retryRefusal {
+                var earlier: OnchainActivity?
+                if let txid = refusal.earlierTxid {
+                    earlier = try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid)
+                }
+                refusedRetry = (original.id, refusal, earlier.map(Activity.onchain))
             }
             try? await refreshOriginalOutcome(context: context)
             app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
@@ -534,6 +563,9 @@ struct SendPendingScreen: View {
     static func retryRefusalText(_ error: Error, readiness: OnchainReadiness) -> String {
         if let refusal = readiness.sendRefusal {
             return refusal
+        }
+        if let refusal = (error as? OnchainSendAttemptError)?.retryRefusal {
+            return readiness.refusal(refusal.text)
         }
         if case OnchainSendAttemptError.preDispatch = error {
             return readiness.refusal(t("wallet__send_retry_not_sent"))

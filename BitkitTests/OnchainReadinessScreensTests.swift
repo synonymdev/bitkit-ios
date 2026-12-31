@@ -72,6 +72,18 @@ final class OnchainReadinessScreensTests: XCTestCase {
             SendPendingScreen.retryRefusalText(OnchainSendAttemptError.retryConstruction, readiness: .ready), t("wallet__onchain_retry_construction")
         )
         XCTAssertEqual(SendPendingScreen.retryRefusalText(OnchainError(.connection), readiness: .ready), t("wallet__onchain_retry_unavailable"))
+        XCTAssertEqual(
+            SendPendingScreen.retryRefusalText(OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: 13), readiness: .ready),
+            t("wallet__send_retry_fee_minimum", variables: ["rate": "13"])
+        )
+        XCTAssertEqual(
+            SendPendingScreen.retryRefusalText(OnchainSendAttemptError.retryRefused(reason: "missingInputs"), readiness: .ready),
+            t("wallet__send_again_refused")
+        )
+        XCTAssertEqual(
+            SendPendingScreen.retryRefusalText(OnchainSendAttemptError.preDispatch(OnchainError(.coinsSpent)), readiness: .ready),
+            t("wallet__send_again_coins_spent")
+        )
         let catchingUp = OnchainReadiness(state: .catchingUp)
         XCTAssertEqual(SendPendingScreen.retryRefusalText(refused, readiness: catchingUp), catchingUp.sendRefusal)
     }

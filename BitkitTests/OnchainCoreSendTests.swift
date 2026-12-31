@@ -1010,9 +1010,12 @@ final class OnchainCoreSendTests: XCTestCase {
         let cases: [(OnchainWalletError, Bitkit.OnchainError.Kind)] = [
             (.InsufficientFunds, .insufficientFunds),
             (.UneconomicalOutputs, .coinsNotWorthFee),
-            (.InputsAlreadySpent, .coinsChanged),
+            (.InputsAlreadySpent, .coinsSpent),
             (.UtxoNotSpendable, .coinsChanged),
             (.TooManyUnconfirmedAncestors, .tooManyUnconfirmed),
+            (.ReplacementFeeTooLow(minSatPerKwu: 3001), .replacementFeeTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001)),
+            (.FeeRateTooLow(minSatPerKwu: 3001), .feeRateTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001)),
+            (.TransactionMayFundChannel, .mayFundChannel),
             (.NoChangeOutput, .useCpfp),
             (.TransactionNotReplaceable, .useCpfp),
             (.Timeout, .connection),
@@ -1025,6 +1028,11 @@ final class OnchainCoreSendTests: XCTestCase {
         XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletScanOwed())?.kind, .notReady)
         XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletNotOpen())?.kind, .notReady)
         XCTAssertNil(Bitkit.OnchainError.of(CancellationError()))
+        // What stopped a send, however it is wrapped
+        let stopped = PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.InputsAlreadySpent)
+        XCTAssertEqual(Bitkit.OnchainError.of(stopped)?.kind, .coinsSpent)
+        XCTAssertEqual(Bitkit.OnchainError.of(OnchainSendAttemptError.preDispatch(OnchainWalletError.InputsAlreadySpent))?.kind, .coinsSpent)
+        XCTAssertNil(Bitkit.OnchainError.of(OnchainSendAttemptError.preDispatch(CancellationError())))
     }
 }
 
