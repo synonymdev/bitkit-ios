@@ -453,8 +453,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         /// Each time it was asked to stop waiting for a first try.
         nonisolated let firstTryStops = AsyncStream<Void>.makeStream()
+        nonisolated let firstTryStopTimes = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
 
         nonisolated func stopWaitingForFirstTry() {
+            firstTryStopTimes.withLock { $0.append(.now) }
             firstTryStops.continuation.yield()
         }
 
@@ -7516,31 +7518,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let results: [Result<SentRequest, Error>] = [.success(queued), .failure(WalletError.Closed)]
         let answerLimit = Duration.seconds(1)
-        // One ask for each whole limit that passed before the answer: none where it comes at once, as here unless the machine is slow.
-        var mostStops = 0
         for result in results {
             await wallet.set(sendResult: result)
+            wallet.firstTryStopTimes.withLock { $0 = [] }
             let sending = PaykitRequestSend(answerLimit: answerLimit)
             let send = try XCTUnwrap(sends(to: key(2).publicKey).first)
-            let (answered, answer) = AsyncStream<Duration>.makeStream()
+            // The screen can go on before the answer, so the send's time is taken where it ends.
+            let times = OSAllocatedUnfairLock<(start: ContinuousClock.Instant, end: ContinuousClock.Instant)?>(initialState: nil)
+            let answered = expectation(description: "The send ends")
             _ = try await run(sending) {
                 let start = ContinuousClock.now
-                defer { answer.yield(ContinuousClock.now - start) }
+                defer {
+                    times.withLock { $0 = (start, .now) }
+                    answered.fulfill()
+                }
                 return try await send(self.host(), sending)
             }
-            // The screen can go on before the answer, so its time is taken where the send ends.
-            var answers = answered.makeAsyncIterator()
-            let took = await answers.next()
-            mostStops += try Int(XCTUnwrap(took) / answerLimit)
-        }
+            await fulfillment(of: [answered], timeout: 30)
+            let (start, end) = try XCTUnwrap(times.withLock { $0 })
+            // Long enough that asking which went on after the answer is seen twice.
+            try await Task.sleep(for: .milliseconds(2500))
 
-        try await Task.sleep(for: .milliseconds(1500))
-        wallet.firstTryStops.continuation.finish()
-        var stops = 0
-        for await _ in wallet.firstTryStops.stream {
-            stops += 1
+            // An ask follows each whole limit without an answer: none where it comes at once, as here unless the machine is slow.
+            let stops = wallet.firstTryStopTimes.withLock { $0 }
+            for (number, stop) in stops.enumerated() {
+                XCTAssertGreaterThanOrEqual(stop - start, answerLimit * (number + 1), "Asked too early")
+            }
+            XCTAssertLessThanOrEqual(stops.count, Int((end - start) / answerLimit), "Asked after the answer")
         }
-        XCTAssertLessThanOrEqual(stops, mostStops)
     }
 
     func testNoTryIsAskedForWhereThePayerHasTheRequestAlready() async throws {
