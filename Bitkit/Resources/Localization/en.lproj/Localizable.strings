@@ -120,6 +120,10 @@
 "hardware__send_confirm_address" = "To address (confirm on device)";
 "hardware__send_onchain_only_title" = "Bitcoin address required";
 "hardware__send_onchain_only_text" = "This hardware wallet can only send to a Bitcoin address.";
+"hardware__send_already_paid_title" = "Already Paid";
+"hardware__send_already_paid_text" = "This invoice has already been paid via Lightning.";
+"hardware__send_payment_pending_title" = "Payment Pending";
+"hardware__send_payment_pending_text" = "A Lightning payment for this invoice is still pending. Paying again could result in a double payment.";
 "hardware__send_open_connect" = "Open Trezor Connect";
 "hardware__send_open_connect_jade" = "Sign With Jade";
 "hardware__send_sign_title" = "Sign With Device";
