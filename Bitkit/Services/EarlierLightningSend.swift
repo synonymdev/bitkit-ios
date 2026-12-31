@@ -29,10 +29,12 @@ extension LightningService {
     }
 
     /// The Lightning payment of `bolt11` that went through or still can: by its activity, and by what a send of it asks first.
-    /// Nil where neither knows of one, but one of them can't tell.
+    /// The node and Spark are asked at once, so what one of them knows counts also while the other can't tell or takes long. A
+    /// node that isn't running isn't waited for. Nil where none knows of a payment, but one of them can't tell.
     func earlierPayment(
         bolt11: String,
         paymentHash: String,
+        asksNode: Bool? = nil,
         activity: (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
     ) async -> EarlierLightningPayment? {
         var isActivityRead = true
@@ -44,17 +46,43 @@ extension LightningService {
             Logger.info("The activity of an invoice wasn't read: \(error)", context: "LightningService")
             isActivityRead = false
         }
+        let asksNode = asksNode ?? isRunning
+        let rails: [LightningPaymentRail] = [.ldk, .channelFree]
+        let (answers, continuation) = AsyncStream<EarlierLightningPayment?>.makeStream()
+        let looks = rails.map { rail in
+            Task {
+                await continuation.yield(earlierPayment(bolt11: bolt11, paymentHash: paymentHash, over: rail, asksNode: asksNode))
+            }
+        }
+        defer {
+            for look in looks {
+                look.cancel()
+            }
+        }
+        var unsent = 0
+        for await answer in answers.prefix(rails.count) {
+            switch answer {
+            case .paid, .pending: return answer
+            case .unsent: unsent += 1
+            case nil: break
+            }
+        }
+        return isActivityRead && unsent == rails.count ? .unsent : nil
+    }
+
+    private func earlierPayment(
+        bolt11: String, paymentHash: String, over rail: LightningPaymentRail, asksNode: Bool
+    ) async -> EarlierLightningPayment? {
         do {
-            if try await earlierSend(bolt11: bolt11) != nil {
-                return .paid
-            }
+            return try await earlierSend(bolt11: bolt11, over: rail, asksNode: asksNode) == nil ? .unsent : .paid
+        } catch let refusal as ChannelFreeRailSendRefused where refusal.restoredSendStatus != nil {
+            return refusal.restoredSendStatus == .succeeded ? .paid : .pending
+        } catch where PaykitLivePaymentRails.isDuplicatePayment(error) {
+            // A list can still show an attempt as open whose success was already reported
+            return wasReportedPaid(paymentHash: paymentHash) ? .paid : .pending
         } catch {
-            if PaykitLivePaymentRails.isDuplicatePayment(error) {
-                return .pending
-            }
-            Logger.info("It can't be told whether an invoice was sent: \(error)", context: "LightningService")
+            Logger.info("It can't be told whether an invoice was sent over '\(rail)': \(error)", context: "LightningService")
             return nil
         }
-        return isActivityRead ? .unsent : nil
     }
 }

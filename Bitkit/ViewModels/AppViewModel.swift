@@ -1833,8 +1833,8 @@ extension AppViewModel {
         return true
     }
 
-    /// Asks about the invoice of a code once more right before the device signs. Ends the signing where the code isn't paid, or its
-    /// Send was closed meanwhile.
+    /// Asks about the invoice of a code again before the device signs. Ends the signing where the code isn't paid, or its Send was
+    /// closed meanwhile.
     func checkHardwareCode(_ invoice: LightningInvoice?, in presentationID: UUID?, isShown: () -> Bool) async throws {
         guard let invoice else { return }
         let earlier = await askForEarlierPayment(of: invoice)
