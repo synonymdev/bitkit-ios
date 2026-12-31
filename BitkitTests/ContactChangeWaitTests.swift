@@ -303,11 +303,12 @@ final class ContactChangeWaitTests: XCTestCase {
             try await manager.loadContacts(for: owner)
             await wallet.fail(.keep, with: error)
 
-            let told = await toldInTime {
+            // No call of this wallet goes unanswered here, so the limit only ends a test that hangs: a slow machine passes a short one.
+            let told = await toldInTime(within: .seconds(30)) {
                 try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
             }
 
-            XCTAssertThrowsError(try XCTUnwrap(told).get()) {
+            XCTAssertThrowsError(try XCTUnwrap(told, "\(error): still not told after 30 seconds").get()) {
                 XCTAssertEqual($0 as? PaykitContactsError == .unconfirmed, mayArrive, "\(error): \($0)")
             }
             XCTAssertTrue(manager.contacts.isEmpty, "\(error)")
@@ -523,8 +524,10 @@ final class ContactChangeWaitTests: XCTestCase {
     }
 
     /// Nil when `change` still waits long after the limit.
-    private func toldInTime(_ change: @escaping () async throws -> Void) async -> Result<Void, Error>? {
-        await withDeadline(.seconds(2)) {
+    private func toldInTime(
+        within limit: Duration = .seconds(2), _ change: @escaping () async throws -> Void
+    ) async -> Result<Void, Error>? {
+        await withDeadline(limit) {
             do {
                 return try await .success(change())
             } catch {
