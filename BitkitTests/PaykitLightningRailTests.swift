@@ -1100,6 +1100,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var hasKeyedSends = false
     /// What the operators show of a send of any invoice.
     var sendStatus: LDKNode.PaymentStatus?
+    /// Runs as the operators are asked for it.
+    var whileAskingOperators: (() async -> Void)?
     nonisolated var readySendableSats: UInt64? {
         MainActor.assumeIsolated { isReady && listsPayments ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
     }
@@ -1158,7 +1160,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningSendStatus(bolt11 _: String) async throws -> LDKNode.PaymentStatus? {
-        sendStatus
+        await whileAskingOperators?()
+        return sendStatus
     }
 
     func mayPayBySparkTransfer(bolt11 _: String, sats _: UInt64?) async throws -> Bool {
