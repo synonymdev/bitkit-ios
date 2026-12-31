@@ -304,6 +304,12 @@ struct SendPendingScreen: View {
                 scanHold = onchain.requests.holdScan(.cancel)
             }
         }
+        .onChange(of: coinsSpentElsewhere && onchain.current.isViewComplete && !showingAbandonConfirmation) { _, canTell in
+            // What was read before, or while the dialog was open, changed nothing
+            if canTell {
+                Task { await refreshCancelOffer() }
+            }
+        }
         .keepsScreenAwake(abandonableAttempt != nil && onchain.current.cancelRefusal != nil)
         .onDisappear {
             releaseScanHold()
@@ -737,6 +743,13 @@ struct SendPendingScreen: View {
         isOffered && readiness.cancelRefusal == nil
     }
 
+    /// Whether the removal of a payment that can never confirm stays offered: a look that failed (`isSpent` is nil), or one
+    /// at an incomplete view, does not tell that the coins are back.
+    static func keepsRemoval(isOffered: Bool, isSpent: Bool?, readiness: OnchainReadiness) -> Bool {
+        guard isOffered, isSpent != true else { return false }
+        return isSpent == nil || !readiness.isViewComplete
+    }
+
     /// Returns whether to check again later. Transfers do not come back once unavailable, so one check decides a
     /// Blocktank funding.
     @MainActor
@@ -753,7 +766,10 @@ struct SendPendingScreen: View {
         }
         let sending = OnchainWallets.sending
         // One search of the wallet per refresh
-        let spentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: sending)) == true
+        let isSpent = try? await OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: sending)
+        let isRemovalOffered = coinsSpentElsewhere && abandonableAttempt?.id == attempt.id
+        guard !Self.keepsRemoval(isOffered: isRemovalOffered, isSpent: isSpent, readiness: onchain.current) else { return true }
+        let spentElsewhere = isSpent == true
         // The cancel this phone sent is in a block: nothing is left to ask
         if spentElsewhere, attempt.releaseWaitsForBlock == true {
             guard await proofService.endConfirmedCancel(wallet: sending) else { return true }
@@ -873,11 +889,9 @@ struct SendPendingScreen: View {
                 return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)
             }
             app.toast(error)
-            // After a reorg the coins can be back: the wallet is asked again, and then the retry is back too
+            // After a reorg the coins can be back, which the next look tells
             if coinsSpentElsewhere {
-                coinsSpentElsewhere = false
-                abandonableAttempt = nil
-                offerRound += 1
+                Task { await refreshCancelOffer() }
             }
         }
     }

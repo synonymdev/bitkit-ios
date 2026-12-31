@@ -465,6 +465,23 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertFalse(SendPendingScreen.readsOfferAgain(isOffered: true, readiness: OnchainReadiness(state: .ready, scanRunning: true)))
     }
 
+    func testAnOfferedRemovalGoesOnlyWhenACompleteViewTellsThatTheCoinsAreBack() {
+        var readiness = OnchainReadiness.ready
+        readiness.lastSyncAt = Date()
+        XCTAssertFalse(SendPendingScreen.keepsRemoval(isOffered: true, isSpent: false, readiness: readiness))
+        XCTAssertTrue(SendPendingScreen.keepsRemoval(isOffered: true, isSpent: nil, readiness: readiness), "The look failed")
+        XCTAssertFalse(SendPendingScreen.keepsRemoval(isOffered: true, isSpent: true, readiness: readiness), "The look offers it anew")
+
+        var scanning = readiness
+        scanning.scanRunning = true
+        var failed = readiness
+        failed.lastSyncFailed = true
+        for incomplete in [scanning, failed, .ready] {
+            XCTAssertTrue(SendPendingScreen.keepsRemoval(isOffered: true, isSpent: false, readiness: incomplete))
+            XCTAssertFalse(SendPendingScreen.keepsRemoval(isOffered: false, isSpent: false, readiness: incomplete))
+        }
+    }
+
     func testACancelWithRemainingCoinsKeepsTheOpenRequestsPaymentAndProofUntilItIsInABlock() async throws {
         let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: .accepted)
         let before = await proofs.snapshot()
