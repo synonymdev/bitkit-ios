@@ -13,7 +13,7 @@ struct SavingsNotReadyNote: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("SavingsNotReady")
-                if onchain.current.unavailableText != nil {
+                if onchain.current.unavailableText != nil || onchain.current.hasFailedToCatchUp {
                     CustomButton(title: t("common__retry"), size: .small) {
                         await onchain.requests.retry()
                     }
