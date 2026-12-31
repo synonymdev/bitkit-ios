@@ -1286,12 +1286,13 @@ private actor ApprovalCompanionGate {
         }
     }
 
-    func waitUntilFirstApprovalStarts(timeout: Duration = .seconds(2)) async throws {
+    /// The limit only ends a test that hangs, as a slow test machine can take seconds to get here.
+    func waitUntilFirstApprovalStarts(timeout: Duration = .seconds(30)) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while !hasStartedFirstApproval {
             guard clock.now < deadline else { throw ApprovalFakeError.timedOut }
-            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 
