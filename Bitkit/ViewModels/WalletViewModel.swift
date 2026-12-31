@@ -1904,9 +1904,15 @@ class WalletViewModel: ObservableObject {
         return SparkSpending(sats: sats, toSpendingSats: max(last.toSpendingSats, pendingSparkDepositSats()))
     }
 
-    /// Whether a sync can still bring what savings lack for `sats`: none of this run has ended.
+    /// No sync of this run has ended, or the wallet still catches up: after an update the first sync can end before it
+    /// counts as complete, and the one behind it completes it.
+    var awaitsSavingsSync: Bool {
+        !hasSyncedOnchainSinceStart || onchainReadiness.current.state == .catchingUp
+    }
+
+    /// Whether a sync can still bring what savings lack for `sats`.
     func savingsMayGrow(to sats: UInt64) -> Bool {
-        UInt64(max(0, spendableOnchainBalanceSats)) < max(sats, 1) && !hasSyncedOnchainSinceStart
+        UInt64(max(0, spendableOnchainBalanceSats)) < max(sats, 1) && awaitsSavingsSync
             && onchainReadiness.current.unavailableText == nil
     }
 
@@ -1923,11 +1929,17 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    /// The spendable Savings, for an amount that is about to be refused as too high: when they do not cover `sats` and no
-    /// sync of this run has ended, it waits for the one that runs, `savingsWaitLimit` at most.
+    /// The spendable Savings, for an amount that is about to be refused as too high: when they do not cover `sats` and a
+    /// sync can still raise them, it waits for the one that runs, and for the one behind it when the wallet still catches up
+    /// then. `savingsWaitLimit` at most for both.
     func savings(atLeast sats: UInt64) async -> UInt64 {
         guard savingsMayGrow(to: sats) else { return UInt64(max(0, spendableOnchainBalanceSats)) }
-        let sync = Task { await syncOnchainWallet() }
+        let sync = Task {
+            await syncOnchainWallet()
+            if onchainReadiness.current.state == .catchingUp, !onchainReadiness.current.lastSyncFailed {
+                await syncOnchainWallet()
+            }
+        }
         guard await sync.value(within: savingsWaitLimit) != nil else {
             return UInt64(max(0, spendableOnchainBalanceSats))
         }

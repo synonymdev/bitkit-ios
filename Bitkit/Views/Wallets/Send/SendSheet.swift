@@ -525,7 +525,8 @@ struct SendSheet: View {
         if Self.holdsConfirmForSavingsFallback(
             route: route,
             fallbackAwaitsSavings: flow.fallbackAwaitsSavings,
-            hasSynced: wallet.hasSyncedOnchainSinceStart,
+            // The wait goes on after a first sync that did not complete savings
+            hasSynced: !wallet.awaitsSavingsSync || (wallet.hasSyncedOnchainSinceStart && flow.hasEndedSavingsWait),
             sparkCanPay: sparkCanPayScannedInvoice,
             channelsCanPay: channelsCanPayScannedInvoice,
             hardwareCovers: Self.hardwareCovers(
