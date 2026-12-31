@@ -425,6 +425,9 @@ final class OnchainWalletStarter: ObservableObject {
         self.isOnline = isOnline
         readiness.isOffline = !isOnline
         if isOnline {
+            // What failed without a network says nothing of the try that follows
+            readiness.lastSyncFailed = false
+            readiness.lastScanFailed = false
             resetScanDelay()
             openAndSync()
         }
