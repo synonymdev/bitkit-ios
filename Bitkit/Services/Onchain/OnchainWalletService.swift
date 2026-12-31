@@ -270,6 +270,7 @@ actor OnchainWalletService: OnchainBackend {
         let open = try requireOpen()
         guard try await !followServerSetting(open) else { return }
         guard !open.work.isScanning else { throw OnchainScanRunning() }
+        let isJoining = open.work.syncs > 0
         // From here on, so also while it waits for the import, no scan starts that the sync would end up behind
         open.work.syncs += 1
         defer { open.work.syncs -= 1 }
@@ -287,7 +288,7 @@ actor OnchainWalletService: OnchainBackend {
         }
         await drainEventsLogged()
         // For a store whose scan was recorded and whose steps after it failed or never ran
-        await settleRestoredIndexes(open)
+        await settleRestoredIndexes(open, isAnotherSync: !isJoining)
         await hideUnlistedOnce(open)
     }
 
@@ -403,7 +404,7 @@ actor OnchainWalletService: OnchainBackend {
         open.work.isScanning = true
         try await Task {
             try await scan(open, stopGap: stopGap)
-            await settleRestoredIndexes(open)
+            await settleRestoredIndexes(open, isAnotherSync: false)
             await hideUnlistedOnce(open)
         }.value
         return true
@@ -1181,20 +1182,34 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// Decides on the indexes a backup named that were too far above the import, once the account had its scan: one that is
-    /// at most as far above a paid address as the scan looked becomes the floor, and any other is dropped for good.
-    private func settleRestoredIndexes(_ open: OpenedWallet) async {
+    /// at most as far above a paid address or the floor as the scan looked becomes the floor, and any other is dropped for
+    /// good. While the details of a payment are missing it may be the one near an index, so the next syncs try again, for a
+    /// few times.
+    private func settleRestoredIndexes(_ open: OpenedWallet, isAnotherSync: Bool) async {
         do {
-            guard try await !accountsToSettle(open).isEmpty, try await !hasUnappliedEvents() else { return }
+            guard try await !accountsToSettle(open).isEmpty else { return }
             let paid = try await paidAddresses(open)
-            guard try await open.wallet.listTransactions().allSatisfy({ opened?.readForLookAhead.contains($0.txid) ?? false }) else {
-                // One whose details are not stored may be the payment near an index
-                Logger.warn("The backup's address indexes are left to the next sync: a payment cannot be read", context: Self.context)
-                return
+            let isRead = try await open.wallet.listTransactions().allSatisfy { opened?.readForLookAhead.contains($0.txid) ?? false }
+            guard try await !hasUnappliedEvents(), isRead else {
+                Logger.warn("The backup's address indexes are not decided: a payment cannot be read", context: Self.context)
+                guard isAnotherSync else { return }
+                return try await storeTurn.withTurn {
+                    for account in try await accountsToSettle(open) {
+                        if try updateFloors(open, { $0.leftUndecided(account) }).restoredIndexes[account.floorKey] == nil {
+                            Logger.warn("Dropped the backup's address index of \(account.floorKey): undecided too long", context: Self.context)
+                        }
+                    }
+                }
             }
             try await storeTurn.withTurn {
                 for account in try await accountsToSettle(open) {
-                    guard let index = try floors(open).restoredIndexes[account.floorKey] else { continue }
-                    if try await isNearPaidAddress(index, of: account, in: open.wallet, paid: paid) {
+                    let floors = try floors(open)
+                    guard let index = floors.restoredIndexes[account.floorKey] else { continue }
+                    var isTaken = floors.plausibleRestoredIndex(account, above: nil) != nil && index <= Self.maxRevealIndex
+                    if !isTaken {
+                        isTaken = try await isNearPaidAddress(index, of: account, in: open.wallet, paid: paid)
+                    }
+                    if isTaken {
                         try await raiseFloor(open, account, to: index, isLoaded: true) { $0.withoutRestoredIndex(account) }
                     } else {
                         Logger.warn("Dropped the backup's address index of \(account.floorKey): no payment near it", context: Self.context)
@@ -1217,7 +1232,6 @@ actor OnchainWalletService: OnchainBackend {
         _ index: UInt32, of account: OnchainAccount, in wallet: any OnchainWalletHandle, paid: Set<String>
     ) async throws -> Bool {
         let gap = OnchainWalletFloors.recoveryGap
-        guard index > gap else { return true }
         guard index <= Self.maxRevealIndex else { return false }
         return try await wallet.addressInfosForAccount(
             addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: index - gap, count: gap + 1

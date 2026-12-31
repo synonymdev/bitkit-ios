@@ -80,6 +80,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The highest receive indexes a backup named at a restore, by `OnchainAccount.floorKey`, until each became a floor or
     /// was dropped. The account hands out nothing until then.
     var restoredIndexes: [String: UInt32] = [:]
+    /// The syncs after the owed scan that could not decide on a number in `restoredIndexes`.
+    var undecidedSyncs: [String: Int] = [:]
+    static let maxUndecidedSyncs = 3
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -249,6 +252,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.handedOutEarly = [:]
         copy.syncedOnce = false
         copy.completeOnce = false
+        copy.undecidedSyncs = [:]
         return copy
     }
 
@@ -316,6 +320,17 @@ struct OnchainWalletFloors: Codable, Equatable {
     func withoutRestoredIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
         var copy = self
         copy.restoredIndexes[account.floorKey] = nil
+        copy.undecidedSyncs[account.floorKey] = nil
+        return copy
+    }
+
+    /// Another sync could not decide on the restored index of `account`. The last one drops it: an account that hands out
+    /// nothing for good is worse than an address that is handed out twice.
+    func leftUndecided(_ account: OnchainAccount) -> OnchainWalletFloors {
+        let syncs = (undecidedSyncs[account.floorKey] ?? 0) + 1
+        guard syncs < Self.maxUndecidedSyncs else { return withoutRestoredIndex(account) }
+        var copy = self
+        copy.undecidedSyncs[account.floorKey] = syncs
         return copy
     }
 
@@ -490,5 +505,6 @@ extension OnchainWalletFloors {
         unused = try container.decodeIfPresent(Set<String>.self, forKey: .unused) ?? []
         offTypesLooked = try container.decodeIfPresent(Bool.self, forKey: .offTypesLooked) ?? false
         restoredIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .restoredIndexes) ?? [:]
+        undecidedSyncs = try container.decodeIfPresent([String: Int].self, forKey: .undecidedSyncs) ?? [:]
     }
 }

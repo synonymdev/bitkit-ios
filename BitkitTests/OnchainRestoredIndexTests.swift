@@ -161,6 +161,30 @@ final class OnchainRestoredIndexTests: XCTestCase {
         }
     }
 
+    func testATypeGivesAnAddressAfterThreeSyncsWhenAPaymentCanNeverBeRead() async throws {
+        let wallet = try await restore([.nativeSegwit: 2650])
+        wallet.scanReveals = 2000
+        wallet.listedTxids = ["unread"]
+        try await service.syncAndScan()
+        for sync in 1 ... 2 {
+            try await service.sync()
+            let next = try await nextIndex()
+            XCTAssertNil(next, "sync \(sync)")
+        }
+        // A restart does not count from the start again
+        try await service.stop()
+        restartApp()
+        core.storeExists = true
+        let reopened = try await open()
+        reopened.syncReveals = 2000
+        reopened.listedTxids = ["unread"]
+        try await service.sync()
+        XCTAssertEqual(try record().restoredIndexes, [:])
+        XCTAssertEqual(try record().undecidedSyncs, [:])
+        let next = try await nextIndex()
+        XCTAssertEqual(next, 2001)
+    }
+
     /// The import can stay pending while the scan ends.
     func testAnIndexIsDecidedAfterTheScanWithoutTheNodesIndexes() async throws {
         try setUpWithError()
