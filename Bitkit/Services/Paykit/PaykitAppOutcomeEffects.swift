@@ -1,4 +1,6 @@
+import BitkitCore
 import Foundation
+import LDKNode
 import os
 import Paykit
 
@@ -8,6 +10,8 @@ import Paykit
 struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
+        /// A payment without a request went through.
+        case contactPaid
         case paidAutomatically(counterparty: String, sats: UInt64)
         case failed
         /// A payment without a request failed. It names no reason, which would read as if it were about the payment on the screen.
@@ -45,6 +49,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     /// Saves that the user was told that an automatic payment was paid.
     var noteToldPaid: @Sendable (_ attemptId: String) throws -> Void = { try PaykitMethodJournal.live.noteToldPaid($0) }
+    /// Adds a payment to the wallet's activity, unless it has one with its ID.
+    var addMissing: @Sendable (LightningActivity) async throws -> Void = { _ in }
     let toldPayments = PaykitToldPayments()
 
     /// Whether the app itself knows an attempt it follows as paid. Only looks.
@@ -84,7 +90,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 ),
                 walletId: signed.walletId, address: attempt.payload, amount: sats, contactPublicKey: publicKey, tags: attempt.tags ?? []
             )
-        }
+        },
+        addMissing: { try await CoreService.shared.activity.insertMissing([.lightning($0)]) }
     )
 
     /// Puts the payee on a wallet activity. The contact is remembered first, so a row written while it is set still takes
@@ -194,9 +201,41 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         ))
     }
 
+    func showOpen(_ attempt: PaykitMethodAttempt) async throws {
+        guard let paymentHash = attempt.paymentHash, let bolt11 = attempt.bolt11,
+              let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
+        else { return }
+        let timestamp = attempt.createdAtMs / 1000
+        try await addMissing(LightningActivity(
+            walletId: WalletScope.default,
+            // What the node calls the payment, so its own record of it lands on the same row.
+            id: paymentHash,
+            txType: .sent,
+            status: .pending,
+            value: sats,
+            fee: 0,
+            invoice: bolt11,
+            message: Self.description(ofInvoice: bolt11),
+            timestamp: timestamp,
+            preimage: nil,
+            contact: attempt.payee.flatMap { try? PaykitWalletContacts.publicKey($0) },
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            seenAt: nil
+        ))
+    }
+
+    /// Only a hash of the description stands in some invoices.
+    private static func description(ofInvoice bolt11: String) -> String {
+        guard case let .direct(description)? = try? Bolt11Invoice.fromStr(invoiceStr: bolt11).invoiceDescription() else { return "" }
+        return description
+    }
+
     /// By what Paykit has of the payment where the journal can't give the attempt.
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment else { return .paid }
+        let isForNoRequest = attempt.map { $0.paysFor == nil } ?? payment.map { $0.requestHash == nil } ?? false
+        let paid = isForNoRequest ? Notice.contactPaid : .paid
+        guard let payment else { return paid }
         let notice: Notice? = if let attempt {
             automaticNotice(payee: payment.payee, attempt: attempt)
         } else if payment.allowance != nil {
@@ -204,7 +243,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         } else {
             nil
         }
-        return notice ?? .paid
+        return notice ?? paid
     }
 
     private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
@@ -267,11 +306,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     static func show(_ notice: Notice, delivery: PaykitNoticeDelivery? = nil) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
         switch notice {
-        case .paid:
+        case .paid, .contactPaid:
             Haptics.notify(.success)
             ToastWindowManager.shared.showToast(Toast(
                 type: .success,
-                title: t("wallet__payment_request"),
+                title: t(notice == .paid ? "wallet__payment_request" : "wallet__toast_payment_success_title"),
                 description: t("wallet__payment_request_paid"),
                 accessibilityIdentifier: "PaymentRequestPaidToast",
                 interruptible: false

@@ -1841,6 +1841,10 @@
 "wallet__payment_request_needs_check" = "Ta płatność mogła już zostać zrealizowana.";
 "wallet__payment_request_paid" = "Twoja płatność doszła.";
 "wallet__payment_request_failed" = "Twoja płatność nie doszła. Nic nie zostało wysłane.";
+"wallet__contact_pay_again_check" = "Sprawdź Aktywność";
+"wallet__contact_pay_again_continue" = "Kontynuuj mimo to";
+"wallet__contact_pay_again_text" = "Twoja poprzednia płatność do tego kontaktu może jeszcze zostać zrealizowana. Wysłanie kolejnej płatności może oznaczać podwójną zapłatę.";
+"wallet__contact_pay_again_title" = "Poprzednia płatność oczekuje";
 "wallet__contact_pay_clock_behind" = "Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.";
 "wallet__contact_pay_refused" = "Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.";
 "subscriptions__active" = "Aktywne";

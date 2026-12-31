@@ -1829,6 +1829,10 @@
 "wallet__payment_request_needs_check" = "Diese Zahlung wurde möglicherweise bereits bezahlt.";
 "wallet__payment_request_paid" = "Deine Zahlung ist durchgegangen.";
 "wallet__payment_request_failed" = "Deine Zahlung ist nicht durchgegangen. Es wurde nichts gesendet.";
+"wallet__contact_pay_again_check" = "Aktivität prüfen";
+"wallet__contact_pay_again_continue" = "Trotzdem fortfahren";
+"wallet__contact_pay_again_text" = "Deine vorherige Zahlung an diesen Kontakt kann noch durchgehen. Wenn du eine weitere Zahlung sendest, zahlst du möglicherweise doppelt.";
+"wallet__contact_pay_again_title" = "Vorherige Zahlung ausstehend";
 "wallet__contact_pay_clock_behind" = "Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.";
 "wallet__contact_pay_refused" = "Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.";
 "subscriptions__active" = "Aktiv";

@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 import Paykit
@@ -643,9 +644,14 @@ protocol PaykitRequestsHost: Sendable {
     func hasSentList(_ publicKey: String) -> Bool
     /// Yields each time a private list of the contact arrives, from this call until `wait` is over.
     func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void>
-    /// Whether a payment of the contact without a request has no answer yet.
-    func isPaying(contact publicKey: String) -> Bool
-    /// Pays a contact without a request exactly as the user approved it, one payment at a time.
+    /// Why `payContact` pays the contact nothing now, nil when it can, also once the user was `asked`.
+    func contactHold(_ publicKey: String, asked: PaykitPayAgain?) -> PaykitContactHold?
+    /// How the payments that `again` names did so far; none while that can't be read.
+    func earlierPayments(_ again: PaykitPayAgain) -> [PaykitMethodAttempt.State]
+    /// Sends once a payment has another end than before.
+    var paymentEnds: AnyPublisher<Void, Never> { get }
+    /// Pays a contact without a request exactly as the user approved it, one payment at a time. Throws `PaykitEarlierPaymentOpen` while
+    /// earlier ones are open that its `payAgain` doesn't allow, and once one it names went through.
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
 
@@ -797,8 +803,20 @@ extension PaykitRequestsHost {
         AsyncStream { $0.finish() }
     }
 
-    func isPaying(contact _: String) -> Bool {
-        false
+    func contactHold(_ publicKey: String) -> PaykitContactHold? {
+        contactHold(publicKey, asked: nil)
+    }
+
+    func contactHold(_: String, asked _: PaykitPayAgain?) -> PaykitContactHold? {
+        nil
+    }
+
+    func earlierPayments(_: PaykitPayAgain) -> [PaykitMethodAttempt.State] {
+        []
+    }
+
+    var paymentEnds: AnyPublisher<Void, Never> {
+        Empty().eraseToAnyPublisher()
     }
 
     func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {

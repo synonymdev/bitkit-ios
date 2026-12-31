@@ -352,7 +352,7 @@ struct ContactDetailView: View {
             settings: settings,
             alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
             isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
-            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled, agreed: $0) }
         ) { route, _ in
             sheets.showSheet(.send, data: SendConfig(view: route))
         }

@@ -2166,7 +2166,10 @@ final class PaykitWalletService: Sendable {
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
                 beside.addTask { await followReads(reads, of: wallet) }
                 beside.addTask { await noteFirstRead(after: notable.stream, by: wallet, in: attempt) }
-                beside.addTask { await openMethod.withLock { $0 }?.followOpenAttempts() }
+                beside.addTask {
+                    await PaykitWalletRequests.shared.showOpenPayments()
+                    await openMethod.withLock { $0 }?.followOpenAttempts()
+                }
                 beside.addTask {
                     for await _ in firstRead.stream {}
                     guard !Task.isCancelled else { return }

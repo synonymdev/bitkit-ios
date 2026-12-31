@@ -1835,6 +1835,10 @@
 "wallet__payment_request_needs_check" = "This payment may already have been paid.";
 "wallet__payment_request_paid" = "Your payment went through.";
 "wallet__payment_request_failed" = "Your payment didn't go through. Nothing was sent.";
+"wallet__contact_pay_again_check" = "Check Activity";
+"wallet__contact_pay_again_continue" = "Continue anyway";
+"wallet__contact_pay_again_text" = "Your previous payment to this contact may still go through. Sending another payment could result in paying twice.";
+"wallet__contact_pay_again_title" = "Previous payment pending";
 "wallet__contact_pay_clock_behind" = "Your device clock is behind. Correct it, then try again.";
 "wallet__contact_pay_refused" = "This payment can't be made right now. Nothing was sent.";
 "subscriptions__active" = "Active";

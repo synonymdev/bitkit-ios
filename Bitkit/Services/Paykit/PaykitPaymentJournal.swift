@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Paykit
 
@@ -25,6 +26,10 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var state: State = .submitting
     /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
     var paysFor: String?
+    /// Who is paid; nil in one an older version began.
+    var payee: Data?
+    /// The identity that pays; nil in one an older version began.
+    var payer: Data?
     /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
     var allowance: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
@@ -142,6 +147,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
     private let lock = NSLock()
     /// Told of each attempt that began or ended.
     private let changed: @Sendable (PaykitMethodAttempt) -> Void
+    /// Sends once an attempt has another end than before.
+    let ended = PassthroughSubject<Void, Never>()
     /// Whoever waits for an attempt to go through, by its ID.
     private(set) var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
     /// The method's `pay` calls of each attempt in this process, while one runs or somebody waits for how the attempt ends.
@@ -188,6 +195,21 @@ final class PaykitMethodJournal: @unchecked Sendable {
         let senders = (try? attempts())?.filter { Self.isSameHash($0.paymentHash, paymentHash) } ?? []
         let attempt = senders.last { $0.state != .failed } ?? senders.last
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The open payments that left on the node, without those still being sent: the node can refuse one, and then tells how it ended.
+    func openNodePayments() throws -> [PaykitMethodAttempt] {
+        try attempts().filter { $0.state == .submitting && $0.lightningSentOn == .ldk && !pays(of: $0.attemptId).isRunning }
+    }
+
+    /// The earlier failures the node still has on record of invoices that open payments pay again: when it recorded each, in
+    /// milliseconds, by lowercase payment hash. It replaces a record only after sending the invoice.
+    func failuresPaidAgain() -> [String: UInt64] {
+        let failures = ((try? openNodePayments()) ?? []).compactMap { attempt -> (String, UInt64)? in
+            guard let paymentHash = attempt.paymentHash?.lowercased(), let recordedMs = attempt.nodeRecordMsBefore, recordedMs > 0 else { return nil }
+            return (paymentHash, recordedMs)
+        }
+        return Dictionary(failures, uniquingKeysWith: { $1 })
     }
 
     /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what
@@ -284,10 +306,14 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Whether a payment paid the invoice of `paymentHash` for another request or period than `paysFor`, or without one.
+    /// Whether a payment paid the invoice of `paymentHash` for another request or period than `paysFor`, or without one. A payment for
+    /// none can't have an invoice either that still may be paid.
     func hasPaidInvoice(_ paymentHash: String, notFor paysFor: String?) throws -> Bool {
         try attempts().contains {
-            $0.state == .paid && ($0.paysFor == nil || $0.paysFor != paysFor) && Self.isSameHash($0.paymentHash, paymentHash)
+            ($0.state == .paid || paysFor == nil && $0.state == .submitting) && ($0.paysFor == nil || $0.paysFor != paysFor) && Self.isSameHash(
+                $0.paymentHash,
+                paymentHash
+            )
         }
     }
 
@@ -333,6 +359,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
         if let updated, hasEnded {
             changed(updated)
+            ended.send()
             if updated.state == .paid {
                 lock.withLock { waiting.removeValue(forKey: attemptId) }?(updated)
             }
@@ -344,6 +371,11 @@ final class PaykitMethodJournal: @unchecked Sendable {
     func noteToldPaid(_ attemptId: String) throws {
         guard try attempt(attemptId)?.isToldPaid != true else { return }
         try update(attemptId) { $0.isToldPaid = true }
+    }
+
+    /// The payments to `payee`, for no request, without a known end.
+    func open(to payee: Data) throws -> [PaykitMethodAttempt] {
+        try attempts().filter { $0.state == .submitting && $0.payee == payee && $0.paysFor == nil }
     }
 
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
