@@ -54,7 +54,8 @@ extension AppViewModel {
             let error = await PaykitContactPayment.checked(error, host: host)
             // Nor is anything told of a payment the send no longer shows, or to another identity than the one that asked.
             try checkCurrent()
-            guard let error = error as? WalletError else { throw error }
+            // A paused wallet has a text of its own, which the refusal's message would replace
+            guard let error = error as? WalletError, !PaykitWalletPause.isRefusal(error) else { throw error }
             throw PaykitSendRefused(
                 reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))
             )

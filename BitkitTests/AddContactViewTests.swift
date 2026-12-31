@@ -8,6 +8,7 @@ final class AddContactViewTests: XCTestCase {
     override func setUp() {
         super.setUp()
         snapshotAppDefaultsDomain()
+        PaykitFeatureFlags.uiSwitch.isOn = true
     }
 
     func testContactPreviewShowsAtOnceAndOffersPayOnlyOnceTheContactCanBePaid() async throws {

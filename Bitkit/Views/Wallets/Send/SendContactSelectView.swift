@@ -75,7 +75,8 @@ struct SendContactSelectView: View {
         }
 
         do {
-            let includesUsdt = settings.isUsdtEnabled
+            // A hardware wallet's own Send only offers what it can pay
+            let includesUsdt = settings.isUsdtEnabled && !hwSend.isActive
             let lookup = Task { try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: includesUsdt) }
             self.lookup = lookup
             let payment = try await lookup.value
