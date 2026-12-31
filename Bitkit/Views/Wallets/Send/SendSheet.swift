@@ -1930,7 +1930,9 @@ struct SendSheet: View {
                 } else {
                     flow.navigationPath.removeLast()
                 }
-            }, onClose: { sheets.hideSheet() })
+            }, onClose: { sheets.hideSheet() }, showOnchainPending: { txid, requestId in
+                await flow.navigationPath.append(SendConfirmationView.onchainPendingRoute(txid: txid, requestId: requestId))
+            })
         case let .usdtAddress(recipient, amount):
             UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id

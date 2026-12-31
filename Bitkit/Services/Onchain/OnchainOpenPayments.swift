@@ -72,6 +72,15 @@ struct OnchainNewPayment: Equatable, Sendable {
     /// The public key of the contact it goes to.
     var contact: String?
     var requestId: PaykitPaymentRequest.ID?
+    /// The name of the contact on the review.
+    var recipientName: String?
+    /// An on-chain payment from Savings, for which bitkit-core has its own rules.
+    var isFromSavings = false
+
+    /// Whether an answer about `other` counts for this one. A name can load or change meanwhile.
+    func isSame(as other: OnchainNewPayment) -> Bool {
+        address == other.address && contact == other.contact && requestId == other.requestId && isFromSavings == other.isFromSavings
+    }
 }
 
 /// Whether a new payment may pay what an open one still can.
@@ -373,6 +382,22 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     func recipient(of open: OnchainOpenPayment) async -> OnchainOpenPaymentRecipient {
         await (try? recipient(of: open, attempt: try? environment.attempt(), isUnattended: false)) ?? OnchainOpenPaymentRecipient()
+    }
+
+    /// The activity of the last of the transactions that has one.
+    func activity(ofAny txids: [String]) async -> OnchainActivity? {
+        for txid in txids.reversed() {
+            if let activity = try? await environment.activity(txid) {
+                return activity
+            }
+        }
+        return nil
+    }
+
+    /// The journal's attempt when it is this payment.
+    func attempt(of open: OnchainOpenPayment) async -> OnchainSendAttempt? {
+        guard let attempt = try? await environment.attempt(), Self.isAttempt(attempt, open) else { return nil }
+        return attempt
     }
 
     private func recipient(

@@ -1,0 +1,307 @@
+@testable import Bitkit
+import BitkitCore
+import XCTest
+
+/// The question before a payment to a person whom an earlier payment from Savings may still reach.
+@MainActor
+final class EarlierPaymentFlowTests: XCTestCase {
+    private let one = String(repeating: "a1", count: 32)
+    private let two = String(repeating: "b2", count: 32)
+    private let coin = OnchainOutpoint(txid: String(repeating: "c3", count: 32), vout: 0)
+    private let alice = String(repeating: "y", count: 52)
+    private let bob = String(repeating: "o", count: 52)
+
+    private let source = OpenPaymentsSource()
+    private let backend = ObservingBackend()
+    private let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+    private lazy var payments = OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+    private lazy var flow = EarlierPaymentFlow(earlierPayments: earlierPayments)
+
+    /// What happened, in order.
+    private var steps: [String] = []
+    private var refusesManual: Error?
+    private var paidBy: (id: PaykitPaymentRequest.ID, payer: String)?
+    private var authorizeError: Error?
+    private var isCurrent = true
+
+    private var earlierPayments: OnchainEarlierPayments {
+        OnchainEarlierPayments(
+            openPayments: payments, wallet: backend, attempts: attempts,
+            requestOfPayment: { [unowned self] _ in paidBy },
+            markManualOnly: { [unowned self] _ in
+                steps.append("manual")
+                if let refusesManual {
+                    throw refusesManual
+                }
+            }
+        )
+    }
+
+    private var review: EarlierPaymentFlow.Review {
+        EarlierPaymentFlow.Review(
+            authorize: { [unowned self] payment, isApproved in
+                steps.append("authorize \(payment.attempt.address) \(payment.attempt.amountSats) \(isApproved)")
+                if let authorizeError {
+                    throw authorizeError
+                }
+                return nil
+            },
+            toast: { [unowned self] _, text in steps.append(text) },
+            contactName: { [alice] in $0.contains(alice) ? "Alice" : nil },
+            amountText: { "\($0) sats" },
+            isPaid: { _ in true },
+            authenticate: { [unowned self] in steps.append("pin") },
+            ensureIsCurrent: { [unowned self] in
+                guard isCurrent else { throw CancellationError() }
+            },
+            showPending: { [unowned self] txid, _ in steps.append("pending \(txid)") },
+            showActivity: { [unowned self] in steps.append("activity \($0.txId)") },
+            close: { [unowned self] in steps.append("close") }
+        )
+    }
+
+    /// Runs the check of a swipe, with an answer for each question, and returns whether the payment goes on.
+    private func swipe(
+        _ payment: OnchainNewPayment, request: PaykitPaymentRequest? = nil, answers: [EarlierPaymentAlert.Answer]
+    ) async throws -> (goesOn: Bool, prompts: [EarlierPaymentAlert.Prompt]) {
+        var prompts: [EarlierPaymentAlert.Prompt] = []
+        var answers = answers
+        let asked = flow.alert.$prompt.compactMap { $0 }.sink { [flow] prompt in
+            prompts.append(prompt)
+            let answer = answers.isEmpty ? .cancel : answers.removeFirst()
+            Task { @MainActor in flow.alert.answer(answer) }
+        }
+        defer { asked.cancel() }
+        do {
+            try await flow.check(payment, request: request, review: review)
+            XCTAssertTrue(answers.isEmpty, "not asked: \(answers)")
+            return (true, prompts)
+        } catch is CancellationError {
+            XCTAssertTrue(answers.isEmpty, "not asked: \(answers)")
+            return (false, prompts)
+        }
+    }
+
+    private func toAlice(address: String = "bcrt1qnew", isFromSavings: Bool = true) -> OnchainNewPayment {
+        OnchainNewPayment(address: address, contact: alice, isFromSavings: isFromSavings)
+    }
+
+    // MARK: - When it asks
+
+    func testAPaymentToSomebodyElseIsNotAskedAbout() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        for payment in [OnchainNewPayment(address: "bcrt1qnew", contact: bob), OnchainNewPayment(address: "bcrt1qnew")] {
+            let (goesOn, prompts) = try await swipe(payment, answers: [])
+            XCTAssertTrue(goesOn)
+            XCTAssertEqual(prompts, [])
+        }
+    }
+
+    func testTheQuestionSaysWhatIsKnownOfTheEarlierPayment() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        var prompts = try await swipe(toAlice(), answers: [.cancel]).prompts
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("wallet__send_dropped_prompt_text", variables: ["amount": "50000 sats", "recipient": "Alice"]), answers: [.sendAgain, .payAnyway]
+        )])
+
+        source.entries = []
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice, state: .unknown)
+        await payments.refresh()
+        prompts = try await swipe(toAlice(), answers: [.cancel]).prompts
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("wallet__send_unknown_prompt_text", variables: ["amount": "50000 sats", "recipient": "Alice"]), answers: [.view, .payAnyway]
+        )])
+
+        // Without an activity neither the amount nor a way to it is known; the request tells that it is the same person
+        source.activities = [:]
+        source.requests = [one: [PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: alice)]]
+        await payments.refresh()
+        prompts = try await swipe(toAlice(), answers: [.cancel]).prompts
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("wallet__send_unknown_prompt_text_no_amount", variables: ["recipient": "Alice"]), answers: [.payAnyway]
+        )])
+    }
+
+    /// bitkit-core refuses a second payment from Savings to the address of an open one.
+    func testPayAnywayIsNotOfferedForTheSameAddressFromSavings() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst")
+        for isFromSavings in [true, false] {
+            let payment = OnchainNewPayment(address: "BCRT1QFIRST", isFromSavings: isFromSavings)
+            let prompts = try await swipe(payment, answers: [.cancel]).prompts
+            XCTAssertEqual(prompts.first?.answers, isFromSavings ? [.sendAgain] : [.sendAgain, .payAnyway])
+            XCTAssertEqual(prompts.first?.text.contains("bcrt1qfirst"), true, "the recipient when no name is known")
+        }
+    }
+
+    /// The journal stops a payment from Savings while a send is open; one from elsewhere is asked about.
+    func testAnOpenSendIsAskedAboutOnlyForAPaymentFromElsewhere() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        var attempt = OnchainSendAttempt(
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qfirst",
+            amountSats: 50000, isMaxAmount: false, status: .unknown, txid: one
+        )
+        attempt.recoveryContext = OnchainSendRecoveryContext(inputs: [coin], satsPerVbyte: 2, paymentIdentity: nil, candidateTxids: [one])
+        source.attempt = attempt
+        await payments.refresh()
+
+        let fromSavings = try await swipe(toAlice(), answers: [])
+        XCTAssertTrue(fromSavings.goesOn)
+        let fromSpending = try await swipe(toAlice(isFromSavings: false), answers: [.view])
+        XCTAssertEqual(fromSpending.prompts.first?.answers, [.view, .payAnyway])
+        XCTAssertFalse(fromSpending.goesOn)
+        XCTAssertEqual(steps, ["pending \(one)"])
+    }
+
+    // MARK: - Pay anyway
+
+    func testPayAnywayIsAskedOnceForTheSamePaymentAndNotedAtTheHandOver() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let first = try await swipe(toAlice(), answers: [.payAnyway])
+        XCTAssertTrue(first.goesOn)
+        XCTAssertEqual(payments.list.first?.isAnotherMade, false, "not before the payment is approved")
+
+        // The name of the contact loads between two swipes
+        var payment = toAlice()
+        payment.recipientName = "Alice"
+        let again = try await swipe(payment, answers: [])
+        XCTAssertTrue(again.goesOn)
+        await flow.notePaidAnyway(payment, request: nil)
+        XCTAssertEqual(payments.list.first?.isAnotherMade, true)
+
+        // Another earlier payment, and another payment, are new questions
+        let other = try await swipe(toAlice(address: "bcrt1qother"), answers: [.payAnyway])
+        XCTAssertEqual(other.prompts.count, 1)
+        source.drop(two, coins: [coin], to: "bcrt1qsecond", contact: alice, at: 2)
+        await payments.refresh()
+        let newer = try await swipe(toAlice(address: "bcrt1qother"), answers: [.cancel])
+        XCTAssertEqual(newer.prompts.count, 1)
+        XCTAssertFalse(newer.goesOn)
+        XCTAssertNil(payments.list.first { $0.txid == two }.flatMap { $0.isAnotherMade ? $0 : nil })
+    }
+
+    func testCancelAsksAgainAtTheNextSwipe() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        for _ in 0 ..< 2 {
+            let (goesOn, prompts) = try await swipe(toAlice(), answers: [.cancel])
+            XCTAssertFalse(goesOn)
+            XCTAssertEqual(prompts.count, 1)
+        }
+        await flow.notePaidAnyway(toAlice(), request: nil)
+        XCTAssertEqual(payments.list.first?.isAnotherMade, false)
+        XCTAssertEqual(steps, [])
+    }
+
+    func testAnAnswerForAReviewThatChangedDoesNothing() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        for answer in [EarlierPaymentAlert.Answer.payAnyway, .sendAgain] {
+            isCurrent = true
+            let left = flow.alert.$prompt.compactMap { $0 }.sink { [unowned self] _ in isCurrent = false }
+            let goesOn = try await swipe(toAlice(), answers: [answer]).goesOn
+            left.cancel()
+            XCTAssertFalse(goesOn)
+        }
+        XCTAssertEqual(steps, [])
+    }
+
+    // MARK: - Send again
+
+    func testSendAgainIsCheckedBeforeThePinAndRightBeforeTheBroadcast() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        backend.onSendAgain = { [unowned self] txid, _ in
+            steps.append("sent \(txid)")
+            return .accepted(txid: txid)
+        }
+        let goesOn = try await swipe(toAlice(), answers: [.sendAgain]).goesOn
+        XCTAssertFalse(goesOn, "the payment under review is not made")
+        XCTAssertEqual(steps, [
+            "authorize bcrt1qfirst 50000 false", "pin", "authorize bcrt1qfirst 50000 true", "sent \(one)", t("wallet__send_again_sent"),
+            "activity \(one)",
+        ])
+        XCTAssertEqual(payments.list.first?.isAnotherMade, false)
+    }
+
+    func testAPaymentThatMayNotBeSentAgainAsksForNoPin() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        authorizeError = PaykitPaymentRequestError.requestUnavailable
+        backend.onSendAgain = { _, _ in throw CancellationError() }
+        _ = try await swipe(toAlice(), answers: [.sendAgain])
+        XCTAssertEqual(steps, ["authorize bcrt1qfirst 50000 false", t("other__try_again")])
+    }
+
+    /// The person would be paid twice: once through the request under review, by an allowance, and once by the earlier payment.
+    func testTheRequestUnderReviewIsLeftToTheUserBeforeTheEarlierPaymentGoesOut() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let request = try PaykitAllowanceFixtures.paymentRequest()
+        backend.onSendAgain = { [unowned self] txid, _ in
+            steps.append("sent")
+            return .unknown(txid: txid)
+        }
+        _ = try await swipe(toAlice(), request: request, answers: [.sendAgain])
+        XCTAssertEqual(steps, [
+            "authorize bcrt1qfirst 50000 false", "pin", "manual", "authorize bcrt1qfirst 50000 true", "sent", t("wallet__send_again_unknown"),
+            "activity \(one)",
+        ])
+
+        steps = []
+        refusesManual = PaykitAllowanceError.paymentAlreadyRecorded
+        _ = try await swipe(toAlice(), request: request, answers: [.sendAgain])
+        XCTAssertEqual(steps, [
+            "authorize bcrt1qfirst 50000 false", "pin", "manual", t("subscriptions__allowance_request_already_paid"), "close",
+        ])
+
+        steps = []
+        refusesManual = PaykitAllowanceError.unavailable
+        _ = try await swipe(toAlice(), request: request, answers: [.sendAgain])
+        XCTAssertEqual(steps, ["authorize bcrt1qfirst 50000 false", "pin", "manual", t("other__try_again")])
+
+        // Paid anyway, the request is left to the user too, and a failure of that does not stop the payment
+        steps = []
+        _ = try await swipe(toAlice(), request: request, answers: [.payAnyway])
+        await flow.notePaidAnyway(toAlice(), request: request)
+        XCTAssertEqual(steps, ["manual"])
+        XCTAssertEqual(payments.list.first?.isAnotherMade, true)
+    }
+
+    func testEachRefusalOfSendAgainHasItsText() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let refusals: [(Error, String)] = [
+            (PreparedOnchainSendNotSubmitted(underlying: OnchainSendAttemptError.retryUnavailable), "wallet__send_again_not_dropped"),
+            (PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.InputsAlreadySpent), "wallet__send_again_coins_spent"),
+            (OnchainSendAttemptError.retryRefused(reason: "missingInputs"), "wallet__send_again_refused"),
+            (OnchainWalletError.Connection(reason: "refused"), "wallet__send_again_failed"),
+        ]
+        for (error, key) in refusals {
+            steps = []
+            backend.onSendAgain = { _, _ in throw error }
+            _ = try await swipe(toAlice(), answers: [.sendAgain])
+            XCTAssertEqual(steps.last, t(key), key)
+        }
+
+        // Another payment has to go first, so the way to it is offered
+        source.drop(two, coins: [coin], to: "bcrt1qparent", at: 0)
+        steps = []
+        backend.onSendAgain = { [two] _, _ in
+            throw PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.ParentTransactionDropped(parentTxid: two))
+        }
+        let prompts = try await swipe(toAlice(), answers: [.sendAgain, .view]).prompts
+        XCTAssertEqual(prompts.last, EarlierPaymentAlert.Prompt(text: t("wallet__send_error_parent_dropped"), answers: [.view]))
+        XCTAssertEqual(steps.last, "activity \(two)")
+    }
+
+    func testThePaymentSentAgainBringsItsRequestAndEveryVersion() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        source.drop(two, coins: [coin], to: "bcrt1qfirst", contact: alice, replaces: one, at: 2)
+        paidBy = (PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: alice), bob)
+        let found = await earlierPayments.question(before: toAlice(), contactName: { _ in nil })
+        let question = try XCTUnwrap(found)
+        XCTAssertEqual(question.txid, two)
+        var asked: OnchainSendAttempt?
+        try await earlierPayments.checkSendAgain(question) { payment, _ in
+            asked = payment.attempt
+            return nil
+        }
+        XCTAssertEqual(asked?.requestId, paidBy?.id)
+        XCTAssertEqual(asked?.recoveryContext?.paymentIdentity, bob)
+        XCTAssertEqual(asked?.candidateTxids, [one, two])
+    }
+}

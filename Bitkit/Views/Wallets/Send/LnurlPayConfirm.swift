@@ -8,6 +8,9 @@ struct LnurlPayConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var settings: SettingsViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var navigation: NavigationViewModel
+    @Environment(PaykitAllowanceManager.self) private var allowances: PaykitAllowanceManager?
 
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
@@ -27,6 +30,11 @@ struct LnurlPayConfirm: View {
     @State private var comment = ""
     @State private var hasStartedAutomaticPayment = false
     @State private var swipeLock = ConfirmSwipeLock()
+    /// The first payment of a subscription waits for a swipe.
+    @State private var requiresPaymentConfirmation = false
+    @StateObject private var earlierPayments = EarlierPaymentFlow()
+    /// Why an allowance left the request under review to the user.
+    @State private var heldRequestNote: String?
     @FocusState private var isCommentFocused: Bool
 
     static func sendLightningPayment<Result>(
@@ -62,7 +70,7 @@ struct LnurlPayConfirm: View {
     }
 
     private var shouldAutomaticallyPay: Bool {
-        app.contactPaymentContext?.isInitialSubscriptionPayment == true &&
+        !requiresPaymentConfirmation && app.contactPaymentContext?.isInitialSubscriptionPayment == true &&
             app.contactPaymentContext?.incomingPaymentRequest?.pricing.conversion == nil
     }
 
@@ -96,6 +104,12 @@ struct LnurlPayConfirm: View {
             }
         } message: {
             Text(biometricErrorMessage)
+        }
+        .earlierPaymentAlert(earlierPayments.alert)
+        .task(id: app.contactPaymentContext?.incomingPaymentRequest?.id) {
+            heldRequestNote = nil
+            guard let requestId = app.contactPaymentContext?.incomingPaymentRequest?.id else { return }
+            heldRequestNote = await earlierPayments.noteOnRequest(requestId) { currency.bitcoinAmountText(sats: $0) }
         }
         .task {
             guard !Task.isCancelled else { return }
@@ -184,6 +198,13 @@ struct LnurlPayConfirm: View {
 
             Spacer()
 
+            if let heldRequestNote {
+                BodySText(heldRequestNote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("HeldRequestNote")
+                    .padding(.bottom, 16)
+            }
+
             SwipeButton(
                 title: app.contactPaymentContext?.isInitialSubscriptionPayment == true
                     ? t("subscriptions__swipe_to_subscribe_and_pay")
@@ -214,6 +235,12 @@ struct LnurlPayConfirm: View {
               !hasStartedAutomaticPayment
         else { return }
         hasStartedAutomaticPayment = true
+        if await earlierPayments.hasQuestion(before: app.newOnchainPayment) {
+            Logger.info("Opening manual confirmation for first subscription payment: an earlier payment can still go through")
+            hasStartedAutomaticPayment = false
+            requiresPaymentConfirmation = true
+            return
+        }
         do {
             swipeLock.begin()
             defer { swipeLock.end() }
@@ -255,6 +282,9 @@ struct LnurlPayConfirm: View {
 
     private func authorizeAndPerformPayment() async throws {
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
+        try await earlierPayments.check(
+            app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
+        )
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
@@ -278,31 +308,54 @@ struct LnurlPayConfirm: View {
         // A link opened meanwhile is authorized on its own review.
         try app.ensurePaysReviewed(of: reviewedGeneration)
 
-        // Check if authentication is required for payments
-        if settings.requirePinForPayments && settings.pinEnabled {
-            if settings.useBiometrics && BiometricAuth.isAvailable {
-                let result = await BiometricAuth.authenticate()
-                try app.ensurePaysReviewed(of: reviewedGeneration)
-                switch result {
-                case .success:
-                    break
-                case .cancelled:
-                    throw CancellationError()
-                case let .failed(message):
-                    biometricErrorMessage = message
-                    showingBiometricError = true
-                    throw CancellationError()
-                }
-            } else {
-                let shouldProceed = await requestPinCheck()
-                guard shouldProceed else {
-                    throw CancellationError()
-                }
-            }
-        }
-
+        try await authenticatePayment(of: reviewedGeneration)
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest)
         try app.ensurePaysReviewed(of: reviewedGeneration)
         try await performPayment()
+    }
+
+    /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
+    private func authenticatePayment(of reviewedGeneration: UUID) async throws {
+        guard settings.requirePinForPayments && settings.pinEnabled else { return }
+        guard settings.useBiometrics && BiometricAuth.isAvailable else {
+            guard await requestPinCheck() else { throw CancellationError() }
+            return
+        }
+        let result = await BiometricAuth.authenticate()
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        switch result {
+        case .success:
+            break
+        case .cancelled:
+            throw CancellationError()
+        case let .failed(message):
+            biometricErrorMessage = message
+            showingBiometricError = true
+            throw CancellationError()
+        }
+    }
+
+    private func earlierPaymentReview(of reviewedGeneration: UUID) -> EarlierPaymentFlow.Review {
+        EarlierPaymentFlow.Review(
+            authorize: { try await $0.authorize(isApproved: $1, requests: paykitPaymentRequestManager, proofs: .shared) },
+            toast: {
+                app.toast(type: $0, title: t("wallet__send_again_title"), description: $1, accessibilityIdentifier: "SendAgainToast")
+            },
+            contactName: { contactsManager.name(ofAny: $0) },
+            amountText: { currency.bitcoinAmountText(sats: $0) },
+            isPaid: { allowances?.hasSentPayment($0) == true && allowances?.isPayingAutomatically($0) != true },
+            authenticate: { try await authenticatePayment(of: reviewedGeneration) },
+            ensureIsCurrent: { try app.ensurePaysReviewed(of: reviewedGeneration) },
+            showPending: { txid, requestId in
+                await navigationPath.append(SendConfirmationView.onchainPendingRoute(txid: txid, requestId: requestId))
+            },
+            showActivity: { activity in
+                navigation.navigate(.activityDetail(.onchain(activity)))
+                sheets.hideSheet()
+            },
+            close: { sheets.hideSheet() }
+        )
     }
 
     private func waitForAlertDismissal() async throws -> Bool {

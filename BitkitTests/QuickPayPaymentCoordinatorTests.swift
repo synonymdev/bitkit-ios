@@ -193,6 +193,29 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
+    func testAnEarlierPaymentToThePersonOpensReviewWithoutSending() async throws {
+        let invoiceHash = try Self.invoiceHash
+        var sendCount = 0
+        var asked: [String?] = []
+        let app = appWithInvoice
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact")
+        app.noteQuickPayChosen()
+        let coordinator = QuickPayPaymentCoordinator(store: store, sendBolt11: { _ in
+            sendCount += 1
+            return invoiceHash
+        }, listRows: { [] }, hasEarlierPayment: {
+            asked.append($0.contact)
+            return true
+        })
+        let outcome = await firstOutcome(from: coordinator, app: app)
+        guard case .confirm = outcome else {
+            return XCTFail("Expected the review, got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(asked, ["contact"])
+        XCTAssertEqual(sendCount, 0)
+        XCTAssertNil(store.record(matching: invoiceHash))
+    }
+
     func testLockWhileTheRailWaitsToSubmitOpensReviewWithoutSending() async throws {
         let invoiceHash = try Self.invoiceHash
         var sendCount = 0

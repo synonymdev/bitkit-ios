@@ -50,6 +50,8 @@ final class QuickPayPaymentCoordinator {
     /// Submits a BOLT11 payment, running the check it is given right before the payment leaves.
     private let submit: (String, @escaping () throws -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
+    /// Whether an earlier payment from Savings can still reach the person, so that the user has to be asked.
+    private let hasEarlierPayment: (OnchainNewPayment) async -> Bool
 
     private var operations: [String: InFlightOp] = [:]
     private var generation = UUID()
@@ -67,9 +69,11 @@ final class QuickPayPaymentCoordinator {
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
         submit: ((String, @escaping () throws -> Void) async throws -> String)? = nil,
-        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil
+        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
+        hasEarlierPayment: @escaping (OnchainNewPayment) async -> Bool = { await EarlierPaymentFlow().hasQuestion(before: $0) }
     ) {
         self.store = store
+        self.hasEarlierPayment = hasEarlierPayment
         if let submit {
             self.submit = submit
         } else if let sendBolt11 {
@@ -343,7 +347,15 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        guard generation == self.generation else { return }
+        // Right before paying: the invoice of an LNURL is fetched above, and a payment can be dropped meanwhile
+        let needsQuestion = await hasEarlierPayment(app.newOnchainPayment)
+        guard generation == self.generation, app.sendStateGeneration == sendStateGeneration else { return }
+        if needsQuestion {
+            Logger.info("Opening the review: an earlier payment can still go through", context: "QuickPay")
+            app.resetQuickPay()
+            presentation.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
+            return
+        }
 
         let amountSats = wallet.sendAmountSats ?? 0
         let op = InFlightOp(invoiceHash: invoiceHash, bolt11: bolt11, presentation: presentation)

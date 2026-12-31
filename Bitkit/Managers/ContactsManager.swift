@@ -247,6 +247,11 @@ class ContactsManager: ObservableObject {
         savedContactsChangedSubject.eraseToAnyPublisher()
     }
 
+    /// The name of the saved contact with one of these public keys.
+    func name(ofAny publicKeys: [String]) -> String? {
+        contacts.first { contact in publicKeys.contains { PubkyPublicKeyFormat.matches($0, contact.publicKey) } }?.displayName
+    }
+
     func savedContactsSnapshot() -> (publicKeys: [String], isCurrent: @MainActor () -> Bool) {
         let keys = announcedSavedContactKeys
         let generation = resolvedProfilesGeneration

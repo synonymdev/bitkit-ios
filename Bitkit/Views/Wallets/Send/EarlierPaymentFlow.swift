@@ -1,0 +1,242 @@
+import BitkitCore
+import SwiftUI
+
+/// A question of several answers over a review, and the way to its answer.
+@MainActor
+final class EarlierPaymentAlert: ObservableObject {
+    enum Answer: String {
+        case sendAgain, view, payAnyway, cancel
+
+        var title: String {
+            switch self {
+            case .sendAgain: t("wallet__send_dropped_prompt_again")
+            case .view: t("wallet__send_dropped_prompt_view")
+            case .payAnyway: t("wallet__send_dropped_prompt_continue")
+            case .cancel: t("common__dialog_cancel")
+            }
+        }
+    }
+
+    struct Prompt: Equatable {
+        var text: String
+        /// Without `cancel`, which every question has.
+        var answers: [Answer]
+    }
+
+    @Published private(set) var prompt: Prompt?
+    private var continuation: CheckedContinuation<Answer, Never>?
+
+    /// Waits for the answer. A review that asks already, or is left meanwhile, gets `cancel`.
+    func ask(_ prompt: Prompt) async -> Answer {
+        guard continuation == nil, !Task.isCancelled else { return .cancel }
+        return await withCheckedContinuation {
+            continuation = $0
+            self.prompt = prompt
+        }
+    }
+
+    func answer(_ answer: Answer) {
+        prompt = nil
+        continuation?.resume(returning: answer)
+        continuation = nil
+    }
+}
+
+extension View {
+    func earlierPaymentAlert(_ alert: EarlierPaymentAlert) -> some View {
+        modifier(EarlierPaymentAlertModifier(alert: alert))
+    }
+}
+
+private struct EarlierPaymentAlertModifier: ViewModifier {
+    @ObservedObject var alert: EarlierPaymentAlert
+
+    func body(content: Content) -> some View {
+        content
+            .alert(t("wallet__send_dropped_prompt_title"), isPresented: .constant(alert.prompt != nil), presenting: alert.prompt) { prompt in
+                ForEach(prompt.answers, id: \.self) { answer in
+                    Button(answer.title) { alert.answer(answer) }
+                        .accessibilityIdentifier("EarlierPayment-\(answer.rawValue)")
+                }
+                Button(EarlierPaymentAlert.Answer.cancel.title, role: .cancel) { alert.answer(.cancel) }
+                    .accessibilityIdentifier("EarlierPayment-cancel")
+            } message: { prompt in
+                Text(prompt.text)
+            }
+            // A review that is left waits for no answer
+            .onDisappear { alert.answer(.cancel) }
+    }
+}
+
+extension EarlierPaymentQuestion {
+    var textKey: String {
+        let key = isDropped ? "wallet__send_dropped_prompt_text" : "wallet__send_unknown_prompt_text"
+        return amountSats == nil ? key + "_no_amount" : key
+    }
+
+    func prompt(amountText: (UInt64) -> String) -> EarlierPaymentAlert.Prompt {
+        var answers: [EarlierPaymentAlert.Answer] = switch wayOut {
+        case .sendAgain: [.sendAgain]
+        case .viewPending, .viewActivity: [.view]
+        case .none: []
+        }
+        if canPayAnyway {
+            answers.append(.payAnyway)
+        }
+        let text = t(textKey, variables: ["amount": amountSats.map(amountText) ?? "", "recipient": recipient])
+        return EarlierPaymentAlert.Prompt(text: text, answers: answers)
+    }
+}
+
+/// Asks before a payment to a person whom an earlier payment from Savings may still reach, and does what the user
+/// answers. One for each review: an answer counts for the payment it was given for.
+@MainActor
+final class EarlierPaymentFlow: ObservableObject {
+    /// What a review brings for the answers.
+    struct Review {
+        /// Whether a payment may be sent again, see `OnchainSendAgain.authorize`.
+        var authorize: (_ payment: OnchainSendAgain, _ isApproved: Bool) async throws -> PaykitPreciseInstant?
+        /// Tells what became of the earlier payment.
+        var toast: (Toast.ToastType, _ text: String) -> Void
+        var contactName: ([String]) -> String?
+        var amountText: (UInt64) -> String
+        /// Whether a payment of the request is done, and not only on its way.
+        var isPaid: (PaykitPaymentRequest) -> Bool
+        /// The PIN or biometrics that a payment of the review needs. Throws when they were not given.
+        var authenticate: () async throws -> Void
+        /// Throws once the review shows another payment, or was left.
+        var ensureIsCurrent: () throws -> Void
+        /// Opens Payment Pending for an open send.
+        var showPending: (_ txid: String, _ requestId: PaykitPaymentRequest.ID?) async -> Void
+        /// Closes the review and opens the activity.
+        var showActivity: (OnchainActivity) -> Void
+        var close: () -> Void
+    }
+
+    let alert = EarlierPaymentAlert()
+    private let earlierPayments: OnchainEarlierPayments
+    /// The payment the user goes on with although an earlier one can still go through.
+    private var paidAnyway: (payment: OnchainNewPayment, question: EarlierPaymentQuestion)?
+
+    init(earlierPayments: OnchainEarlierPayments = OnchainEarlierPayments()) {
+        self.earlierPayments = earlierPayments
+    }
+
+    /// Whether `payment` would be asked about. A payment that starts by itself then waits for a swipe.
+    func hasQuestion(before payment: OnchainNewPayment) async -> Bool {
+        await earlierPayments.question(before: payment, contactName: { _ in nil }) != nil
+    }
+
+    /// What the review of a request says when an allowance left it to the user because of an earlier payment.
+    func noteOnRequest(_ requestId: PaykitPaymentRequest.ID, amountText: (UInt64) -> String) async -> String? {
+        guard let earlier = await earlierPayments.paymentHolding(requestId) else { return nil }
+        return t("wallet__send_held_request_note", variables: [
+            "amount": amountText(earlier.value),
+            "date": DateFormatterHelpers.formatMonthDay(earlier.timestamp),
+        ])
+    }
+
+    /// Returns when `payment` may go on. Throws `CancellationError` when it does not, so that its swipe resets.
+    func check(_ payment: OnchainNewPayment, request: PaykitPaymentRequest?, review: Review) async throws {
+        let question = await earlierPayments.question(before: payment, contactName: review.contactName)
+        try review.ensureIsCurrent()
+        guard let question else {
+            paidAnyway = nil
+            return
+        }
+        if let paidAnyway, paidAnyway.payment.isSame(as: payment), paidAnyway.question.txid == question.txid {
+            return
+        }
+        Logger.info("Asking about an earlier payment to the same recipient", context: "EarlierPaymentFlow")
+        try await ask(question, before: payment, request: request, review: review)
+    }
+
+    /// Asks and does what the user answers. Returns only when the payment under review goes on.
+    private func ask(
+        _ question: EarlierPaymentQuestion, before payment: OnchainNewPayment, request: PaykitPaymentRequest?, review: Review
+    ) async throws {
+        paidAnyway = nil
+        let answer = await alert.ask(question.prompt(amountText: review.amountText))
+        try review.ensureIsCurrent()
+        switch answer {
+        case .payAnyway where question.canPayAnyway:
+            paidAnyway = (payment, question)
+            return
+        case .sendAgain:
+            try await sendAgain(question, insteadOf: request, review: review)
+        case .view:
+            if case let .viewPending(txid, requestId) = question.wayOut {
+                await review.showPending(txid, requestId)
+            } else if case let .viewActivity(activity) = question.wayOut {
+                review.showActivity(activity)
+            }
+        default:
+            break
+        }
+        throw CancellationError()
+    }
+
+    /// To be called once the payment is approved, right before it is handed over.
+    func notePaidAnyway(_ payment: OnchainNewPayment, request: PaykitPaymentRequest?) async {
+        guard let paidAnyway, paidAnyway.payment.isSame(as: payment) else { return }
+        await earlierPayments.payAnyway(paidAnyway.question, request: request)
+    }
+
+    private func sendAgain(_ question: EarlierPaymentQuestion, insteadOf request: PaykitPaymentRequest?, review: Review) async throws {
+        do {
+            // Before the PIN, so that nobody enters it for a payment that is refused
+            try await earlierPayments.checkSendAgain(question, authorize: review.authorize)
+            try review.ensureIsCurrent()
+            try await review.authenticate()
+            try review.ensureIsCurrent()
+            let outcome = try await earlierPayments.sendAgain(question, insteadOf: request, authorize: review.authorize)
+            let isAccepted = if case .accepted = outcome {
+                true
+            } else {
+                false
+            }
+            review.toast(isAccepted ? .success : .info, t(isAccepted ? "wallet__send_again_sent" : "wallet__send_again_unknown"))
+            // The toast is for the earlier payment, whatever is on the screen by now
+            try review.ensureIsCurrent()
+            if let activity = question.activity {
+                review.showActivity(activity)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try await showFailure(error, request: request, review: review)
+        }
+    }
+
+    private func showFailure(_ error: Error, request: PaykitPaymentRequest?, review: Review) async throws {
+        Logger.warn("Did not send an earlier payment again: \(OnchainWalletService.redacted(error))", context: "EarlierPaymentFlow")
+        if case PaykitAllowanceError.paymentAlreadyRecorded = error, let request {
+            // The person is being paid through the request, so both ways to pay are closed
+            let isPaid = review.isPaid(request)
+            review.toast(
+                .warning, t(isPaid ? "subscriptions__allowance_request_already_paid" : "subscriptions__allowance_payment_in_progress")
+            )
+            try review.ensureIsCurrent()
+            review.close()
+            return
+        }
+        let refusal = OnchainEarlierPayments.refusal(of: error)
+        if let refusal, let txid = refusal.earlierTxid {
+            try review.ensureIsCurrent()
+            try await show(refusal, of: txid, review: review)
+            return
+        }
+        let isOfRequest = error is PaykitPaymentRequestError || error is PaykitAllowanceError
+        review.toast(.error, refusal?.text ?? t(isOfRequest ? "other__try_again" : "wallet__send_again_failed"))
+    }
+
+    /// A refusal that ends only once the payment `txid` is dealt with, with the way to that one.
+    private func show(_ refusal: OnchainRefusal, of txid: String, review: Review) async throws {
+        let activity = await earlierPayments.activity(of: txid)
+        let answer = await alert.ask(EarlierPaymentAlert.Prompt(text: refusal.text, answers: activity == nil ? [] : [.view]))
+        try review.ensureIsCurrent()
+        if answer == .view, let activity {
+            review.showActivity(activity)
+        }
+    }
+}

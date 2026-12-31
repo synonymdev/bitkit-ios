@@ -1877,6 +1877,7 @@ struct AppScene: View {
             refreshPriority: refreshPriority, canRefresh: canRefresh
         )
         guard refreshed else { return false }
+        OnchainOpenPayments.shared.keepHeldRequests(Set(paykitPaymentRequestManager.pendingRequests.map(\.id)))
         if mode == .full {
             await PaykitReceiptService.shared.reconcile()
         }

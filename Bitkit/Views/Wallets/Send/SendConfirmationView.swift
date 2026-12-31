@@ -16,6 +16,8 @@ struct SendConfirmationView: View {
     @EnvironmentObject var wallet: WalletViewModel
     @EnvironmentObject var tagManager: TagManager
     @Environment(HwWalletManager.self) private var hwWalletManager
+    @Environment(PaykitAllowanceManager.self) private var allowances: PaykitAllowanceManager?
+    @EnvironmentObject private var navigation: NavigationViewModel
 
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
@@ -100,6 +102,9 @@ struct SendConfirmationView: View {
 
     @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
+    @StateObject private var earlierPayments = EarlierPaymentFlow()
+    /// Why an allowance left the request under review to the user.
+    @State private var heldRequestNote: String?
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -496,6 +501,13 @@ struct SendConfirmationView: View {
 
             Spacer(minLength: 16)
 
+            if let heldRequestNote, preparingRequest == nil {
+                BodySText(heldRequestNote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("HeldRequestNote")
+                    .padding(.bottom, 16)
+            }
+
             if !UIScreen.main.isSmall || !showDetails {
                 CustomButton(
                     title: showDetails ? t("common__hide_details") : t("common__show_details"),
@@ -700,6 +712,12 @@ struct SendConfirmationView: View {
                 if let warning = currentWarning {
                     Text(warning.message)
                 }
+            }
+            .earlierPaymentAlert(earlierPayments.alert)
+            .task(id: app.contactPaymentContext?.incomingPaymentRequest?.id) {
+                heldRequestNote = nil
+                guard let requestId = app.contactPaymentContext?.incomingPaymentRequest?.id else { return }
+                heldRequestNote = await earlierPayments.noteOnRequest(requestId) { currency.bitcoinAmountText(sats: $0) }
             }
     }
 
@@ -1210,6 +1228,14 @@ struct SendConfirmationView: View {
             return
         }
 
+        if isAutomatic, await earlierPayments.hasQuestion(before: newOnchainPayment) {
+            showManualConfirmation(reason: "an earlier payment can still go through")
+            return
+        }
+        try await earlierPayments.check(
+            newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
+        )
+
         // The fee the warnings and this approval are for; an estimate finishing later must not stand in for it.
         let reviewedFeeSats = UInt64(max(0, transactionFee))
 
@@ -1242,35 +1268,16 @@ struct SendConfirmationView: View {
             }
         }
 
-        // Check if authentication is required for payments
-        if settings.requirePinForPayments && settings.pinEnabled {
-            if settings.useBiometrics && BiometricAuth.isAvailable {
-                let result = await BiometricAuth.authenticate()
-                try app.ensurePaysReviewed(of: reviewedGeneration)
-                switch result {
-                case .success:
-                    break
-                case .cancelled:
-                    throw CancellationError()
-                case let .failed(message):
-                    biometricErrorMessage = message
-                    showingBiometricError = true
-                    throw CancellationError()
-                }
-            } else {
-                let shouldProceed = await requestPinCheck()
-                guard shouldProceed else {
-                    throw CancellationError()
-                }
-            }
-        }
-
+        try await authenticatePayment(of: reviewedGeneration)
         try app.ensurePaysReviewed(of: reviewedGeneration)
 
         if requiresManualConfirmation(isAutomatic: isAutomatic) {
             showManualConfirmation(reason: "hardware wallet")
             return
         }
+
+        await earlierPayments.notePaidAnyway(newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest)
+        try app.ensurePaysReviewed(of: reviewedGeneration)
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1303,6 +1310,60 @@ struct SendConfirmationView: View {
         } else {
             try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
         }
+    }
+
+    /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
+    private func authenticatePayment(of reviewedGeneration: UUID) async throws {
+        guard settings.requirePinForPayments && settings.pinEnabled else { return }
+        guard settings.useBiometrics && BiometricAuth.isAvailable else {
+            guard await requestPinCheck() else { throw CancellationError() }
+            return
+        }
+        let result = await BiometricAuth.authenticate()
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        switch result {
+        case .success:
+            break
+        case .cancelled:
+            throw CancellationError()
+        case let .failed(message):
+            biometricErrorMessage = message
+            showingBiometricError = true
+            throw CancellationError()
+        }
+    }
+
+    /// The payment under review, to compare it with the payments from Savings that can still go through.
+    private var newOnchainPayment: OnchainNewPayment {
+        var payment = app.newOnchainPayment
+        payment.recipientName = contactPaymentContact?.displayName
+        payment.isFromSavings = Self.spendsSavings(
+            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+        )
+        return payment
+    }
+
+    private func earlierPaymentReview(of reviewedGeneration: UUID) -> EarlierPaymentFlow.Review {
+        EarlierPaymentFlow.Review(
+            authorize: { try await $0.authorize(isApproved: $1, requests: paykitPaymentRequestManager, proofs: .shared) },
+            toast: {
+                app.toast(type: $0, title: t("wallet__send_again_title"), description: $1, accessibilityIdentifier: "SendAgainToast")
+            },
+            contactName: { contactsManager.name(ofAny: $0) },
+            amountText: { currency.bitcoinAmountText(sats: $0) },
+            isPaid: { allowances?.hasSentPayment($0) == true && allowances?.isPayingAutomatically($0) != true },
+            authenticate: { try await authenticatePayment(of: reviewedGeneration) },
+            ensureIsCurrent: { try app.ensurePaysReviewed(of: reviewedGeneration) },
+            showPending: { txid, requestId in
+                await navigationPath.append(Self.onchainPendingRoute(txid: txid, requestId: requestId))
+            },
+            showActivity: { activity in
+                navigation.navigate(.activityDetail(.onchain(activity)))
+                sheets.hideSheet()
+            },
+            close: { sheets.hideSheet() }
+        )
     }
 
     /// Whether the app's on-chain wallet pays. A swap or a Spark leg pays an on-chain invoice from spending.
