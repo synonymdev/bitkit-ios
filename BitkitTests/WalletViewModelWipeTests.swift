@@ -282,7 +282,8 @@ final class WalletViewModelWipeTests: XCTestCase {
             stopOnchainWallet: { try await service.stop(within: $0) },
             replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, within: $1) },
             markCreated: { try settings.createdMark.write(walletIndex: $0, mnemonic: $1, passphrase: $2) },
-            openOnchainWallet: { _ = try? await service.open(walletIndex: $0) }
+            openOnchainWallet: { _ = try? await service.open(walletIndex: $0) },
+            markRestore: {}, forgetRestore: {}
         )
         let wallet = makeWallet(wipeOnchainWallet: { try await service.wipe(walletIndex: $0) })
         let markUrl = FakeSettings.markUrl(directory)
@@ -292,7 +293,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             markCreated: { index, _, passphrase in
                 try settings.createdMark.write(walletIndex: index, mnemonic: FakeSettings.mnemonic, passphrase: passphrase)
             },
-            openOnchainWallet: writer.openOnchainWallet
+            openOnchainWallet: writer.openOnchainWallet, markRestore: {}, forgetRestore: {}
         )
 
         // What the wallet before left, as on a phone set up from a device backup

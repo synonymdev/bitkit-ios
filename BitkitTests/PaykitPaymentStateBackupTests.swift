@@ -1512,6 +1512,41 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         XCTAssertNoThrow(try gate.requireReplacementBackupAllowed())
     }
 
+    /// Marked before the seed was saved, on a server without a backup, after a try that failed.
+    func testARestoreMarkedAheadEndsWhenTheServerHasNoBackup() async throws {
+        var stored: Data? = Data("of an earlier wallet".utf8)
+        let gate = WalletBackupRestoreGate(load: { stored }, store: { stored = $0 }, clear: { stored = nil })
+        try gate.markPending()
+        XCTAssertTrue(try gate.hasPendingRestore())
+        do {
+            _ = try await gate.performRestore { _ in throw PaykitPaymentStateBackupTestError.restoreFailed }
+            XCTFail("no error")
+        } catch PaykitPaymentStateBackupTestError.restoreFailed {}
+        XCTAssertTrue(try gate.hasPendingRestore())
+
+        let didRestore = try await gate.performRestore { retained in
+            XCTAssertNil(retained, "the backup of an earlier wallet")
+            return false
+        }
+        XCTAssertFalse(didRestore)
+        XCTAssertFalse(try gate.hasPendingRestore())
+    }
+
+    func testAMarkThatIsNotKeptIsReported() {
+        let gate = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {})
+        XCTAssertThrowsError(try gate.markPending())
+    }
+
+    func testTheKeychainKeepsTheMarkUntilItIsForgotten() throws {
+        let gate = WalletBackupRestoreGate.keychain
+        try gate.forget()
+        addTeardownBlock { try? gate.forget() }
+        try gate.markPending()
+        XCTAssertTrue(BackupService.shared.hasPendingWalletRestore())
+        try gate.forget()
+        XCTAssertFalse(try gate.hasPendingRestore())
+    }
+
     func testWalletBackupRestoreGateClearsPlaceholderWhenNoWalletPayloadExists() async throws {
         var storedPayload: Data?
         let gate = WalletBackupRestoreGate(

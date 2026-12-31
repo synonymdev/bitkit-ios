@@ -131,6 +131,18 @@ struct WalletBackupRestoreGate {
         try load() != nil
     }
 
+    /// Written before the seed the user restores, so that an app that dies before the restore began still owes it. What an
+    /// earlier wallet left is replaced. Throws when the mark is not there afterwards.
+    func markPending() throws {
+        try store(Data())
+        guard try load() == Data() else { throw incompleteRestoreError() }
+    }
+
+    /// For a wallet that has no backup to restore. A mark can be left of a restore that saved no seed.
+    func forget() throws {
+        try clear()
+    }
+
     func performRestore(_ restore: (Data?) async throws -> Bool) async throws -> Bool {
         let retainedPayload = try beginRestore()
         let didRestorePayload = try await restore(retainedPayload)

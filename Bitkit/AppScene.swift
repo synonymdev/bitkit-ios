@@ -1397,10 +1397,11 @@ struct AppScene: View {
         var operationError: Error?
         do {
             let didRestore = try await ProfileOperationAdmission.shared.withWalletRestore {
-                let restored: Bool = if BackupService.shared.hasPendingWalletRestore() {
-                    await restoreVssBackup()
-                } else {
+                // Every restore is pending by now, also the first try after the user entered the words
+                let restored: Bool = if wallet.isRestoringWallet || !BackupService.shared.hasPendingWalletRestore() {
                     await restoreFromMostRecentBackup()
+                } else {
+                    await restoreVssBackup()
                 }
                 do {
                     try connectionRecovery.checkCurrentOperation()
