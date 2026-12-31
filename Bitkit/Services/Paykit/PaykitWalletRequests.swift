@@ -1703,22 +1703,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The journal knows of an earlier payment also after its call was answered and after a restart, until it learns how that ended.
     func contactHold(_ publicKey: String) -> PaykitContactHold? {
         guard let payee = try? Self.peer(publicKey) else { return nil }
-        return lock.withLock { contactsBeingPaid[payee] != nil } ? .open : holdOfOpenPayments(to: payee)
-    }
-
-    private func holdOfOpenPayments(to payee: Data) -> PaykitContactHold? {
+        guard !lock.withLock({ contactsBeingPaid[payee] != nil }) else { return .open }
         do {
-            let open = try journal.open(to: payee)
-            guard !open.isEmpty else { return nil }
-            return open.contains(where: canStillEnd) ? .open : .unclear
+            return try holdOfOpenPayments(to: payee)
         } catch {
-            // Then no payment begins either.
+            // Paying asks again, and refuses while the journal can't be read.
             Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
             return nil
         }
     }
 
-    /// The phone's clock can be set back meanwhile, so an attempt can also seem to begin only later.
+    private func holdOfOpenPayments(to payee: Data) throws -> PaykitContactHold? {
+        let open = try journal.open(to: payee)
+        guard !open.isEmpty else { return nil }
+        return open.contains(where: canStillEnd) ? .open : .unclear
+    }
+
+    /// The phone's clock can be set back meanwhile, so an attempt can also seem to begin in the future.
     private func canStillEnd(_ attempt: PaykitMethodAttempt) -> Bool {
         let now = UInt64(now().timeIntervalSince1970 * 1000)
         return max(now, attempt.createdAtMs) - min(now, attempt.createdAtMs) < PaykitWalletPaymentMethod.longestCompletionMs
@@ -1766,7 +1767,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
-            guard holdOfOpenPayments(to: payee) == nil else { throw refused }
+            let hold: PaykitContactHold?
+            do {
+                hold = try holdOfOpenPayments(to: payee)
+            } catch {
+                // Refused like a payment whose attempt can't be saved.
+                Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
+                throw AppError(paymentFailureReason: nil, underlyingError: error)
+            }
+            guard hold == nil else { throw refused }
             try await requireProfileStays()
             let answer = try await orderWork {
                 try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })

@@ -4211,6 +4211,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(host(canPayWithoutRequest: true).contactHold(contact.publicKey), .unclear, "The clock is more than a day off")
     }
 
+    func testAContactIsntPaidWhileTheJournalCantTellOfAnEarlierPayment() async throws {
+        let contact = try key(1)
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        journalStore = PaykitMemoryJournalStore([openAttempt("a1", to: contact)])
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        journalStore.breakStore()
+        XCTAssertNil(host.contactHold(contact.publicKey))
+
+        let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: destination("btc-regtest-p2wpkh"))
+        do {
+            _ = try await host.payContact(contact.publicKey, plan: plan)
+            XCTFail("The contact was paid again")
+        } catch {
+            XCTAssertEqual(sendFailureMessage(for: error), t("wallet__payment_failed_description"))
+        }
+        let paid = await destinations.paid.count
+        XCTAssertEqual(paid, 0)
+
+        journalStore.repairStore()
+        XCTAssertEqual(host.contactHold(contact.publicKey), .open, "Nothing is noted as told")
+    }
+
     func testAnOpenPaymentOfARequestOrToNobodyNamedHoldsBackNoPaymentToTheContact() throws {
         let contact = try key(1)
         var request = openAttempt("a1", to: contact)
