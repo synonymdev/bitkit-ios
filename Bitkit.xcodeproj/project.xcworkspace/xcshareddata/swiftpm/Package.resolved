@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pubky/paykit-rs",
       "state" : {
-        "revision" : "b156b7c659892274c37405d2416ba5fa2808d412",
-        "version" : "0.2.0-rc21"
+        "revision" : "df5ef0f0dbe2cd33e8e81ef403976fa5050a2740",
+        "version" : "0.2.0-rc22"
       }
     },
     {
