@@ -51,9 +51,12 @@ final class SparkManager: ChannelFreeLightningRail {
     private(set) var isReady = false
     /// The last start failed; the next start clears it when it begins.
     private(set) var hasStartFailed = false
-    /// The last start failed at Spark itself or after it, and not at a step on this phone before it.
+    /// The last start failed online, from building the SDK up to the first refresh. A step on this phone before that, or
+    /// a wipe that refuses the start, does not count.
     private(set) var hasConnectFailed = false
     private var didReachConnect = false
+    /// Whether the phone has a network. The app sets it.
+    var isOnline: @MainActor () -> Bool = { true }
     private(set) var walletIndex = 0
     /// What Spark read, which sends and withdrawals use.
     private(set) var balanceSats: UInt64 = 0
@@ -482,9 +485,13 @@ final class SparkManager: ChannelFreeLightningRail {
             await settleCrossChainSend()
         } catch {
             hasStartFailed = true
-            hasConnectFailed = didReachConnect
+            hasConnectFailed = Self.isConnectFailure(error, reachedConnect: didReachConnect, isOnline: isOnline())
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
         }
+    }
+
+    static func isConnectFailure(_ error: Error, reachedConnect: Bool, isOnline: Bool) -> Bool {
+        reachedConnect && isOnline && !(error is CancellationError)
     }
 
     /// A start reads the balance every time, but rewrites every Spark activity only until that has succeeded once, so

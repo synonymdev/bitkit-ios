@@ -1291,6 +1291,7 @@ struct AppScene: View {
 
     private func continueLaunch() async {
         wallet.isNetworkConnected = { [network] in network.isConnected }
+        SparkManager.shared.isOnline = { [network] in network.isConnected }
         do {
             await checkAndPerformRNMigration()
             try wallet.setWalletExistsState()

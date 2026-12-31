@@ -194,6 +194,39 @@ final class CoreOnchainReaderTests: XCTestCase {
         }
     }
 
+    func testARefusalOnThisPhoneIsNoFailedAnswerOfSpark() async {
+        startAfterTheUpdate()
+        let isFailed = SparkManager.isConnectFailure(CustomServiceError.mnemonicNotFound, reachedConnect: false, isOnline: true)
+        XCTAssertFalse(isFailed)
+        XCTAssertFalse(SparkManager.isConnectFailure(CancellationError(), reachedConnect: true, isOnline: true), "A wipe began")
+
+        let wallet = launch(savingsReader(5000))
+        wallet.hasSparkFailed = { isFailed }
+        await wallet.publishSavings()
+        XCTAssertEqual(wallet.totalLightningSats, 3700)
+    }
+
+    func testAFailedFirstRefreshDropsTheNumberOnlyOnline() async {
+        for isOnline in [true, false] {
+            startAfterTheUpdate()
+            var isFailed = false
+            do {
+                _ = try await SparkManager.startConnected(
+                    activitiesSynced: false, refresh: { throw URLError(.timedOut) }, syncActivities: {}
+                )
+                XCTFail("Refreshed")
+            } catch {
+                isFailed = SparkManager.isConnectFailure(error, reachedConnect: true, isOnline: isOnline)
+            }
+
+            // The network can be back before the next try
+            let wallet = launch(savingsReader(5000))
+            wallet.hasSparkFailed = { isFailed }
+            await wallet.publishSavings()
+            XCTAssertEqual(wallet.totalLightningSats, isOnline ? 0 : 3700)
+        }
+    }
+
     func testTheNumberOfTheEarlierVersionDropsWithoutSpark() async {
         startAfterTheUpdate()
         let wallet = launch(savingsReader(5000))
