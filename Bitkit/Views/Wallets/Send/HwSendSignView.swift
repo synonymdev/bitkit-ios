@@ -162,6 +162,12 @@ struct HwSendSignView: View {
                 }
                 // A transaction an earlier Paykit payment holds is that payment, sent once more, and settles it.
                 let paykit = Self.isHeldByPaykit(retainedSignedTx) ? nil : contact
+                // Asked before the device signs for nothing.
+                if let paykit, paykit.incomingPaymentRequest == nil,
+                   case let .open(again) = PaykitWalletRequests.shared.contactHold(paykit.publicKey, asked: paykit.askedPayAgain)
+                {
+                    throw PaykitEarlierPaymentOpen(again: again)
+                }
                 let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
                     try await hwSend.signAndBroadcast(
                         manager: hwWalletManager,

@@ -1830,7 +1830,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         listSenders.contains(publicKey)
     }
 
-    func contactHold(_ publicKey: String) -> PaykitContactHold? {
+    func contactHold(_ publicKey: String, asked _: PaykitPayAgain?) -> PaykitContactHold? {
         contactsBeingPaid.contains(publicKey) ? .underWay : nil
     }
 

@@ -280,26 +280,34 @@ protocol PaykitOutcomeEffects: Sendable {
 enum PaykitContactHold: Equatable {
     /// Another one is being made right now.
     case underWay
-    /// Nothing tells how earlier ones ended, so another goes out only once the user agreed to pay beside them.
+    /// Nothing tells how earlier ones ended, so another goes out only once the user agreed to pay beside them. It names none once one
+    /// the user was asked about went through, or another identity would pay now: what was opened beside it is over then.
     case open(PaykitPayAgain)
     /// Whether there is an earlier one can't be read.
     case unknown
 }
 
-/// That the user pays a contact although earlier payments to it can still go through: the ones of `attemptIds`, from `payer` to
-/// `payee`. It holds for no other one, and is never saved.
+/// What the user is asked before paying a contact while earlier payments to it can still go through: the ones of `attemptIds`, from
+/// `payer` to `payee`. It says nothing of any other one, and is never saved. Those stay known once `isAgreed` ended, as one that went
+/// through since ends the payment opened beside it.
 struct PaykitPayAgain: Equatable {
     let payer: Data
     let payee: Data
-    let attemptIds: Set<String>
+    var attemptIds: Set<String>
+    var isAgreed = false
 
-    /// Whether it holds for every payment `now` names.
-    func covers(_ now: PaykitPayAgain) -> Bool {
-        payer == now.payer && payee == now.payee && attemptIds.isSuperset(of: now.attemptIds)
+    func isBetweenSame(_ other: PaykitPayAgain) -> Bool {
+        payer == other.payer && payee == other.payee
+    }
+
+    /// Whether the user agreed to pay beside every payment `now` names.
+    func allows(_ now: PaykitPayAgain) -> Bool {
+        isAgreed && isBetweenSame(now) && attemptIds.isSuperset(of: now.attemptIds)
     }
 }
 
-/// Nothing was paid, as earlier payments to the contact are open that the user didn't agree to pay beside.
+/// Nothing was paid, as earlier payments to the contact are open that the user didn't agree to pay beside, or as `PaykitContactHold.open`
+/// says that the payment is over.
 struct PaykitEarlierPaymentOpen: Error, Equatable {
     let again: PaykitPayAgain
 }
@@ -1497,11 +1505,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Why a payment nobody waits for doesn't start when its turn comes.
+    /// Why a payment doesn't start when its turn comes.
     private enum NotStarted: Error {
         case behind, notDue
         /// The read of the feed it goes by is too old, or from before the app came back, or another one began since.
         case outdated
+        /// An earlier payment to the contact keeps this one back by now, for the reason given.
+        case heldBack(Error)
     }
 
     /// Paykit gave no answer, as without a connection, before the payment method got anything.
@@ -1721,13 +1731,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The journal knows of an earlier payment also after its call was answered and after a restart, until it learns how that ended.
-    func contactHold(_ publicKey: String) -> PaykitContactHold? {
+    func contactHold(_ publicKey: String, asked: PaykitPayAgain?) -> PaykitContactHold? {
         guard let payee = try? Self.peer(publicKey) else { return nil }
         guard !lock.withLock({ contactsBeingPaid[payee] != nil }) else { return .underWay }
         // Nobody can pay then, which asking for the contact's details says.
         guard let payer = identity else { return nil }
         do {
-            return try hold(of: payee, from: payer)
+            return try hold(of: payee, from: payer, asked: asked)
         } catch {
             Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
             return .unknown
@@ -1735,13 +1745,35 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Read from the journal anew each time, as an earlier payment ends by itself. One that names no payer can be the user's own.
-    private func hold(of payee: Data, from payer: Data, agreed: PaykitPayAgain? = nil) throws -> PaykitContactHold? {
+    private func hold(of payee: Data, from payer: Data, asked: PaykitPayAgain?) throws -> PaykitContactHold? {
         let open = try Set(journal.open(to: payee).filter { $0.payer == nil || $0.payer == payer }.map(\.attemptId))
+        var again = PaykitPayAgain(payer: payer, payee: payee, attemptIds: open)
+        if let asked, try !asked.isBetweenSame(again) || states(of: asked).contains(.paid) {
+            again.attemptIds = []
+            return .open(again)
+        }
         guard !open.contains(where: { journal.pays(of: $0).isRunning }) else { return .underWay }
-        let again = PaykitPayAgain(payer: payer, payee: payee, attemptIds: open)
-        // One that went through since is no longer the open payment the user agreed to pay beside.
-        let isAgreed = try agreed.map { try $0.covers(again) && !states(of: $0).contains(.paid) } ?? open.isEmpty
-        return isAgreed ? nil : .open(again)
+        return open.isEmpty || asked?.allows(again) == true ? nil : .open(again)
+    }
+
+    private static var earlierUnended: PaykitSendRefused {
+        PaykitSendRefused(reason: "earlier payment to this contact didn't end yet", message: t("usdt__error_pending"))
+    }
+
+    /// Throws while an earlier payment keeps the contact from being paid.
+    private func requireAlone(_ payee: Data, from payer: Data, asked: PaykitPayAgain?) throws {
+        let hold: PaykitContactHold?
+        do {
+            hold = try self.hold(of: payee, from: payer, asked: asked)
+        } catch {
+            // Refused like a payment whose attempt can't be saved.
+            Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
+            throw AppError(paymentFailureReason: nil, underlyingError: error)
+        }
+        if case let .open(again) = hold {
+            throw PaykitEarlierPaymentOpen(again: again)
+        }
+        guard hold == nil else { throw Self.earlierUnended }
     }
 
     private func states(of again: PaykitPayAgain) throws -> [PaykitMethodAttempt.State] {
@@ -1777,25 +1809,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             contactsBeingPaid[payee] = payment
             return true
         }
-        let refused = PaykitSendRefused(reason: "earlier payment to this contact didn't end yet", message: t("usdt__error_pending"))
-        guard isFree else { throw refused }
+        guard isFree else { throw Self.earlierUnended }
         return try await untilPaid { [self] hasBegun in
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
             guard let payer = identity else { throw PaykitRequestsError.walletUnavailable }
-            let hold: PaykitContactHold?
-            do {
-                hold = try self.hold(of: payee, from: payer, agreed: plan.payAgain)
-            } catch {
-                // Refused like a payment whose attempt can't be saved.
-                Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
-                throw AppError(paymentFailureReason: nil, underlyingError: error)
-            }
-            if case let .open(again) = hold {
-                throw PaykitEarlierPaymentOpen(again: again)
-            }
-            guard hold == nil else { throw refused }
+            try requireAlone(payee, from: payer, asked: plan.payAgain)
             try await requireProfileStays()
             let answer = try await orderWork {
                 try await payNow(payee, from: payer, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
@@ -1848,8 +1868,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard !isSilent, await isUnlisted(destination, ofContact: publicKey) else { throw error }
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
-        return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun, isUnanswered: isUnanswered) {
-            try await contactPay.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
+        let asked = plan.payAgain
+        do {
+            return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun, isUnanswered: isUnanswered) {
+                // Again as the last thing, as the earlier payment can go through while this one waits for its turn.
+                do {
+                    try requireAlone(payee, from: payer, asked: asked)
+                } catch {
+                    throw NotStarted.heldBack(error)
+                }
+                return try await contactPay.payWithoutRequest(
+                    payee: payee, amount: destination.amount, options: Self.options(paying: destination)
+                )
+            }
+        } catch let NotStarted.heldBack(error) {
+            throw error
         }
     }
 

@@ -312,7 +312,7 @@ struct PaykitSignedTransaction: Codable, Equatable {
 struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
     let amountSats: UInt64
-    /// What the user agreed to before a payment to a contact with earlier ones still open.
+    /// What the user was asked before a payment to a contact with earlier ones still open.
     var payAgain: PaykitPayAgain?
     /// Where the review sent the payment, so Paykit pays that endpoint or nothing; nil when Paykit chooses it.
     var destination: PaykitDestination?
