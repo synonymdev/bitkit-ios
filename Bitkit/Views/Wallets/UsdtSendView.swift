@@ -461,7 +461,7 @@ struct UsdtSendView: View {
         } message: { warning in
             Text(t(warning))
         }
-        .earlierPaymentAlert(earlierPayments.alert)
+        .earlierPaymentAlert(earlierPayments.alert, of: app.sendStateGeneration)
     }
 
     private var networkSelector: some View {
@@ -1395,22 +1395,27 @@ struct UsdtSendView: View {
             self.quote = nil
             return
         }
+        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: paymentContext?.incomingPaymentRequest)
         do {
             if let sendPayment {
-                await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: paymentContext?.incomingPaymentRequest)
                 try await sendPayment(quote)
             } else {
                 try await usdt.send(quote, sendID: session.id)
             }
             submitted = true
             Task { await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt) }
-        } catch is CancellationError {} catch {
+        } catch is CancellationError {
+            if !usdt.transfers.contains(where: { $0.id == quote.id }) {
+                earlierPayments.takeBackNote()
+            }
+        } catch {
             if let transfer = usdt.transfers.first(where: { $0.id == quote.id }) {
                 submitted = true
                 // A durable pending row prevents another send, but does not prove broadcast succeeded.
                 submissionError = Self.submissionFailure(for: error, transferStatus: transfer.status)
                 busy = false
             } else {
+                earlierPayments.takeBackNote()
                 self.error = Self.submissionFailure(for: error).message
                 self.quote = nil
             }
@@ -1593,6 +1598,13 @@ struct UsdtSendView: View {
         } catch {
             self.error = UsdtWalletManager.message(for: error)
             return
+        }
+        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: paymentContext?.incomingPaymentRequest)
+        // A send that may have gone out stays in the journal
+        defer {
+            if !submitted, SparkManager.pendingCrossChainSend == nil {
+                earlierPayments.takeBackNote()
+            }
         }
         do {
             spendingPayment = try await SparkManager.shared.sendCrossChain(spendingQuote, sendID: session.id)

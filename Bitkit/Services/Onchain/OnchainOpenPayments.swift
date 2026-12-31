@@ -342,9 +342,23 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     // MARK: - Notes
 
-    /// Notes at the open payment with `txids` that the user made another payment instead.
-    func markAnotherMade(txids: [String]) {
-        mark(txids) { $0.isAnotherMade = true }
+    /// Notes at the open payment with `txids` that the user made another payment instead. Returns the transactions of what had
+    /// no such note yet, for `unmarkAnotherMade`.
+    @discardableResult
+    func markAnotherMade(txids: [String]) -> [String] {
+        var added: [String] = []
+        mark(txids) {
+            if !$0.isAnotherMade {
+                added += $0.txids
+            }
+            $0.isAnotherMade = true
+        }
+        return added
+    }
+
+    /// Takes the note of `markAnotherMade` back, as the other payment was not made.
+    func unmarkAnotherMade(txids: [String]) {
+        mark(txids) { $0.isAnotherMade = false }
     }
 
     /// Notes at the open payment with `txids` that `txid`, which is about to be sent, spends its coins.
@@ -532,7 +546,8 @@ final class OnchainOpenPayments: @unchecked Sendable {
             let payments = found.map { payment in
                 var payment = payment
                 let noted = current.filter { !Set($0.txids).isDisjoint(with: payment.txids) }
-                payment.isAnotherMade = payment.isAnotherMade || noted.contains(where: \.isAnotherMade)
+                // Not from the list as this read began: the note may have been taken back since
+                payment.isAnotherMade = noted.contains(where: \.isAnotherMade)
                 payment.replacedBy = noted.map(\.replacedBy).first { !$0.isEmpty } ?? payment.replacedBy
                 guard listed.contains(where: { $0.replacedBy == payment.replacedBy && !Set($0.txids).isDisjoint(with: payment.txids) }) else {
                     // Noted while this read ran, so the journal may have been read before it had the newer payment

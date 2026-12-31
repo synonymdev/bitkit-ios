@@ -45,13 +45,15 @@ final class EarlierPaymentAlert: ObservableObject {
 }
 
 extension View {
-    func earlierPaymentAlert(_ alert: EarlierPaymentAlert) -> some View {
-        modifier(EarlierPaymentAlertModifier(alert: alert))
+    /// - Parameter generation: The payment under review. A question about one that another replaced ends with `cancel`.
+    func earlierPaymentAlert(_ alert: EarlierPaymentAlert, of generation: UUID? = nil) -> some View {
+        modifier(EarlierPaymentAlertModifier(alert: alert, generation: generation))
     }
 }
 
 private struct EarlierPaymentAlertModifier: ViewModifier {
     @ObservedObject var alert: EarlierPaymentAlert
+    let generation: UUID?
 
     func body(content: Content) -> some View {
         content
@@ -65,6 +67,7 @@ private struct EarlierPaymentAlertModifier: ViewModifier {
             } message: { prompt in
                 Text(prompt.text)
             }
+            .onChange(of: generation) { alert.answer(.cancel) }
             // A review that is left waits for no answer
             .onDisappear { alert.answer(.cancel) }
     }
@@ -135,6 +138,8 @@ final class EarlierPaymentFlow: ObservableObject {
     private var paidAnyway: (payment: OnchainNewPayment, question: EarlierPaymentQuestion)?
     /// The earlier payment that the payment under review did not replace although the user agreed to it.
     private var notReplacedTxid: String?
+    /// The transactions that got their note from the payment that is being handed over.
+    private var notedTxids: [String] = []
 
     init(earlierPayments: OnchainEarlierPayments = OnchainEarlierPayments()) {
         self.earlierPayments = earlierPayments
@@ -237,8 +242,45 @@ final class EarlierPaymentFlow: ObservableObject {
 
     /// To be called once the payment is approved, right before it is handed over.
     func notePaidAnyway(_ payment: OnchainNewPayment, request: PaykitPaymentRequest?) async {
+        notedTxids = []
         guard let paidAnyway, paidAnyway.payment.isSame(as: payment) else { return }
-        await earlierPayments.payAnyway(paidAnyway.question, request: request)
+        notedTxids = await earlierPayments.payAnyway(paidAnyway.question, request: request)
+    }
+
+    /// As `notePaidAnyway`, for a review that may show another payment by then: that one is neither noted nor made.
+    func notePaidAnyway(
+        _ payment: OnchainNewPayment, request: PaykitPaymentRequest?, ensureIsCurrent: () throws -> Void
+    ) async throws {
+        await notePaidAnyway(payment, request: request)
+        do {
+            try ensureIsCurrent()
+        } catch {
+            takeBackNote()
+            throw error
+        }
+    }
+
+    /// To be called when the payment noted by `notePaidAnyway` was not made. A note of an earlier payment stays.
+    func takeBackNote() {
+        guard !notedTxids.isEmpty else { return }
+        earlierPayments.takeBackNote(of: notedTxids)
+        notedTxids = []
+    }
+
+    /// Whether `error` says that a payment was not made: it ended before it was handed over, or came back as failed for good.
+    ///
+    /// - Parameters:
+    ///   - isHandedOver: A Lightning payment was given to the node, or an on-chain one has an outcome.
+    ///   - isSubmitted: The node took the Lightning payment, so an error is its failure.
+    static func wasNotMade(_ error: Error, isHandedOver: Bool, isSubmitted: Bool = false) -> Bool {
+        guard isHandedOver else {
+            switch error as? OnchainSendAttemptError {
+            case nil, .preDispatch, .blocked: return true
+            default: return false
+            }
+        }
+        guard !(error is CancellationError) else { return false }
+        return isSubmitted || PaykitPaymentProofService.submissionSentNothing(error)
     }
 
     /// To be called with the prepared transaction of `payment`, right before it is handed over. Throws when it does not

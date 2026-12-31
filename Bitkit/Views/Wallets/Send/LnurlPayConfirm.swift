@@ -105,7 +105,7 @@ struct LnurlPayConfirm: View {
         } message: {
             Text(biometricErrorMessage)
         }
-        .earlierPaymentAlert(earlierPayments.alert)
+        .earlierPaymentAlert(earlierPayments.alert, of: app.sendStateGeneration)
         .task(id: app.contactPaymentContext?.incomingPaymentRequest?.id) {
             heldRequestNote = nil
             guard let requestId = app.contactPaymentContext?.incomingPaymentRequest?.id else { return }
@@ -310,8 +310,9 @@ struct LnurlPayConfirm: View {
 
         try await authenticatePayment(of: reviewedGeneration)
         try app.ensurePaysReviewed(of: reviewedGeneration)
-        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest)
-        try app.ensurePaysReviewed(of: reviewedGeneration)
+        try await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest) {
+            try app.ensurePaysReviewed(of: reviewedGeneration)
+        }
         try await performPayment()
     }
 
@@ -386,6 +387,7 @@ struct LnurlPayConfirm: View {
         var lightningPaymentHash: String?
         var shouldCancelPaymentProof = false
         var lightningPaymentSubmitted = false
+        var isHandedOver = false
         var privatePaymentListOutcome = PrivatePaymentListSendOutcome.definitePreBroadcastFailure
 
         do {
@@ -444,7 +446,10 @@ struct LnurlPayConfirm: View {
                     bolt11: bolt11,
                     sats: nil,
                     paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: paymentTerms?.quoteId),
-                    recheckBeforeSubmission: recheckBeforeSubmission,
+                    recheckBeforeSubmission: {
+                        try await recheckBeforeSubmission()
+                        isHandedOver = true
+                    },
                     afterListening: { _ in lightningPaymentSubmitted = true },
                     onTimeout: { timedOutHash in
                         app.addPendingPaymentHash(timedOutHash, contactPaymentContext: contactPaymentContext)
@@ -464,6 +469,9 @@ struct LnurlPayConfirm: View {
             await contactPaymentContext?.resolvePrivatePaymentListConsumption(.uncertain)
             return
         } catch is CancellationError {
+            if !isHandedOver {
+                earlierPayments.takeBackNote()
+            }
             if shouldCancelPaymentProof, let incomingPaymentRequest {
                 await PaykitPaymentProofService.shared.cancelPreparation(incomingPaymentRequest)
             }
@@ -471,6 +479,9 @@ struct LnurlPayConfirm: View {
             // Resets the swipe of a review that a link replaced.
             guard app.sendStateGeneration == generation else { throw CancellationError() }
         } catch {
+            if EarlierPaymentFlow.wasNotMade(error, isHandedOver: isHandedOver, isSubmitted: lightningPaymentSubmitted) {
+                earlierPayments.takeBackNote()
+            }
             if let lightningPaymentHash {
                 if incomingPaymentRequest != nil, !lightningPaymentSubmitted {
                     let failed = await PaykitPaymentProofService.shared.failLightningPayment(

@@ -24,6 +24,7 @@ final class EarlierPaymentFlowTests: XCTestCase {
     private var authorizeError: Error?
     private var isCurrent = true
     private var raisedFee: OnchainRefusal?
+    private var canChooseRate = true
 
     private var earlierPayments: OnchainEarlierPayments {
         OnchainEarlierPayments(
@@ -60,7 +61,7 @@ final class EarlierPaymentFlowTests: XCTestCase {
             close: { [unowned self] in steps.append("close") },
             raiseFee: { [unowned self] in
                 raisedFee = $0
-                return true
+                return canChooseRate
             }
         )
     }
@@ -183,6 +184,57 @@ final class EarlierPaymentFlowTests: XCTestCase {
         XCTAssertEqual(newer.prompts.count, 1)
         XCTAssertFalse(newer.goesOn)
         XCTAssertNil(payments.list.first { $0.txid == two }.flatMap { $0.isAnotherMade ? $0 : nil })
+    }
+
+    /// The user has taken the request over, so that mark stays.
+    func testTheNoteOfAPaymentThatWasNotMadeIsTakenBackAndThatOfAnEarlierOneStays() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let request = try PaykitAllowanceFixtures.paymentRequest()
+        _ = try await swipe(toAlice(), request: request, answers: [.payAnyway])
+        await flow.notePaidAnyway(toAlice(), request: request)
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [true])
+        flow.takeBackNote()
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [false])
+        XCTAssertEqual(steps, ["manual"])
+
+        do {
+            try await flow.notePaidAnyway(toAlice(), request: nil) { throw CancellationError() }
+            XCTFail("the review shows another payment")
+        } catch is CancellationError {}
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [false])
+
+        await flow.notePaidAnyway(toAlice(), request: nil)
+        // The next one is not made
+        await flow.notePaidAnyway(toAlice(), request: nil)
+        flow.takeBackNote()
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [true])
+        // Nor one that no question was asked about
+        await flow.notePaidAnyway(toAlice(address: "bcrt1qother"), request: nil)
+        flow.takeBackNote()
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [true])
+    }
+
+    func testWhichErrorsSayThatAPaymentWasNotMade() {
+        let refused = CancellationError()
+        let cases: [(Error, isHandedOver: Bool, isSubmitted: Bool, wasNotMade: Bool)] = [
+            (Bitkit.OnchainSendAttemptError.preDispatch(refused), false, false, true),
+            (Bitkit.OnchainSendAttemptError.blocked(nil), false, false, true),
+            (Bitkit.OnchainSendAttemptError.unresolved, false, false, false),
+            (Bitkit.OnchainSendAttemptError.preDispatchCleanupFailed, false, false, false),
+            (Bitkit.OnchainSendAttemptError.outcomeNotSaved, false, false, false),
+            (refused, false, false, true),
+            // Lightning: refused by the node, unclear, and failed after it was sent
+            (Bitkit.PaykitPaymentRequestError.requestExpired, true, false, true),
+            (URLError(.timedOut), true, false, false),
+            (URLError(.timedOut), true, true, true),
+            (refused, true, true, false),
+        ]
+        for (error, isHandedOver, isSubmitted, wasNotMade) in cases {
+            XCTAssertEqual(
+                EarlierPaymentFlow.wasNotMade(error, isHandedOver: isHandedOver, isSubmitted: isSubmitted), wasNotMade,
+                "\(error) \(isHandedOver) \(isSubmitted)"
+            )
+        }
     }
 
     func testCancelAsksAgainAtTheNextSwipe() async throws {
@@ -359,6 +411,17 @@ final class EarlierPaymentFlowTests: XCTestCase {
         let shown = try XCTUnwrap(refused)
         try await flow.show(shown, of: toAlice(), request: nil, review: review)
         XCTAssertEqual(raisedFee?.minFeeRate, 4)
+
+        // Asked again only when that rate cannot be chosen, as the earlier payment is then the way on
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        for (canChoose, questions) in [(true, 0), (false, 1)] {
+            flow.forgetAnswer()
+            _ = try await swipe(toAlice(), answers: [.payAnyway])
+            canChooseRate = canChoose
+            try await flow.show(shown, of: toAlice(), request: nil, review: review)
+            let prompts = try await swipe(toAlice(), answers: questions == 0 ? [] : [.cancel]).prompts
+            XCTAssertEqual(prompts.count, questions)
+        }
         for kind in [Bitkit.OnchainError.Kind.insufficientFunds, .coinsNotWorthFee, .tooManyUnconfirmed] {
             let other = await refusal(kind)
             XCTAssertNil(other, "\(kind)")
@@ -468,5 +531,17 @@ final class EarlierPaymentFlowTests: XCTestCase {
         goesOn = await confirm()
         XCTAssertTrue(goesOn)
         XCTAssertEqual(prompts.count, 2, "the second swipe after new fees does not ask again")
+    }
+
+    func testATransferBlockedByAnOpenSendOpensItsPaymentPending() async {
+        let app = AppViewModel()
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        for (error, opened) in [
+            (Bitkit.OnchainSendAttemptError.blocked(nil), 1), (Bitkit.OnchainSendAttemptError.unresolved, 0), (CancellationError(), 0),
+        ] as [(Error, Int)] {
+            var pending = 0
+            await SpendingConfirm.showFailure(error, app: app) { pending += 1 }
+            XCTAssertEqual(pending, opened, "\(error)")
+        }
     }
 }

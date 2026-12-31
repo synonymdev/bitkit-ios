@@ -696,6 +696,19 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         XCTAssertEqual(payments.list.count, 1)
     }
 
+    func testANoteThatIsTakenBackStaysAwayAlsoFromAReadThatRuns() async {
+        source.entries = [entry(one, .dropped)]
+        await payments.refresh()
+        XCTAssertEqual(payments.markAnotherMade(txids: [one]), [one])
+        XCTAssertEqual(payments.markAnotherMade(txids: [one]), [], "it had the note")
+        // The list as it was before is what counts while the wallet is closed
+        source.entries = nil
+        source.onEntries = { [payments, one] in payments?.unmarkAnotherMade(txids: [one]) }
+        await payments.refresh()
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [false])
+        XCTAssertEqual(make().list.map(\.isAnotherMade), [false])
+    }
+
     func testTheNoteOfAHeldRequestIsTheLatestAndEndsWithTheRequestOrTheWallet() {
         payments.noteHeldRequest(requestId("r1"), for: OnchainOpenPayment(txids: [one], txid: one, state: .dropped, source: .entry))
         payments.noteHeldRequest(requestId("r1"), for: OnchainOpenPayment(txids: [two], txid: two, state: .dropped, source: .entry))

@@ -1399,6 +1399,183 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.reviewedFees, [10], "The send stops at a higher fee and asks for a swipe")
     }
 
+    /// Sending the earlier payment again needs no higher fee, so it must not wait for one.
+    func testTheQuestionAboutAnEarlierPaymentComesBeforeAFeeThatIsTooLow() async throws {
+        for rate in [UInt64(13), 1200] {
+            let review = savingsReview(afterEarlierPayment: true)
+            defer { close(review.window) }
+            review.wallet.feeError = Bitkit.OnchainError(.replacementFeeTooLow(minSatsPerVByte: rate, minSatPerKwu: rate * 250))
+            await eventually("the wallet names the rate") { review.wallet.namedFeeRate == rate && review.fullSwipe != nil }
+
+            let first = try await review.swipe(answer: .payAnyway)
+            XCTAssertFalse(first.goesOn)
+            XCTAssertEqual(first.prompts.first?.answers, [.sendAgain, .payAnyway])
+            XCTAssertEqual(review.path, rate == 13 ? [.feeCustom] : [], "\(rate) cannot be typed")
+            XCTAssertEqual(review.setup.pinChecks, [])
+            XCTAssertEqual(review.wallet.payments, [])
+            XCTAssertEqual(review.openPayments.list.map(\.isAnotherMade), [false], "nothing is noted before the fee works")
+
+            // A rate that can be chosen is told once with the answer, then the question is back; the other one asks each time
+            review.path = []
+            let second = try await review.swipe(answer: .cancel)
+            XCTAssertEqual(second.prompts.count, rate == 13 ? 0 : 1)
+            review.path = []
+            let third = try await review.swipe(answer: .cancel)
+            XCTAssertEqual(third.prompts.count, 1)
+            XCTAssertEqual(review.path, [])
+        }
+    }
+
+    /// Without the check of the swipe the old amount goes out from fewer coins, or fails without saying why.
+    func testASwipeWithAMaximumThatShrankShowsTheNewAmountAndPaysNothing() async throws {
+        let review = savingsReview()
+        defer { close(review.window) }
+        await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+        try await Task.sleep(for: .milliseconds(300))
+
+        review.wallet.maximumNow = 4000
+        let first = try await review.swipe()
+        XCTAssertFalse(first.goesOn)
+        XCTAssertEqual(review.wallet.sendAmountSats, 4000)
+        XCTAssertEqual(review.setup.pinChecks, [])
+        XCTAssertEqual(review.wallet.payments, [])
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "SendAmountChangedToast")
+
+        review.wallet.maximumNow = nil
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await review.swipe()
+        XCTAssertEqual(review.setup.pinChecks.count, 1)
+        XCTAssertEqual(review.wallet.payments, ["bcrt1qexample 4000"])
+    }
+
+    /// A request is for its amount and nothing less.
+    func testASwipeForARequestWithAMaximumThatShrankGoesBackToTheAmount() async throws {
+        let request = try onchainRequest(isQuoted: false)
+        let review = savingsReview(request: request)
+        defer { close(review.window) }
+        await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let amount = review.wallet.sendAmountSats
+
+        review.wallet.maximumNow = 4000
+        _ = try await review.swipe()
+        XCTAssertEqual(review.path, [.amount])
+        XCTAssertEqual(review.wallet.sendAmountSats, amount)
+        XCTAssertEqual(review.setup.pinChecks, [])
+        XCTAssertEqual(review.wallet.payments, [])
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "InsufficientSavingsToast")
+    }
+
+    /// The note says that another payment was made. One that may be out keeps it.
+    func testASendThatEndsBeforeTheHandOverTakesBackTheNoteOfAnotherPayment() async throws {
+        let ends: [(Error, Bool)] = [
+            (Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.feeRateTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001))), false),
+            (CancellationError(), false),
+            (Bitkit.OnchainSendAttemptError.unresolved, true),
+        ]
+        for (end, staysNoted) in ends {
+            let review = savingsReview(afterEarlierPayment: true)
+            defer { close(review.window) }
+            await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+            try await Task.sleep(for: .milliseconds(300))
+            review.wallet.onchainEnd = end
+            var notedAtTheSend: [Bool] = []
+            review.wallet.whileSending = { notedAtTheSend = review.openPayments.list.map(\.isAnotherMade) }
+
+            _ = try await review.swipe(answer: .payAnyway)
+            XCTAssertEqual(notedAtTheSend, [true])
+            XCTAssertEqual(review.openPayments.list.map(\.isAnotherMade), [staysNoted], "\(end)")
+        }
+    }
+
+    /// The question that stays open would hold the swipe of the payment that took its place.
+    func testAQuestionEndsWhenALinkTakesTheReviewOver() async throws {
+        let review = savingsReview(afterEarlierPayment: true)
+        defer { close(review.window) }
+        await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let fullSwipe = try XCTUnwrap(review.fullSwipe)
+        let run = Task { try? await fullSwipe() }
+        await eventually("the question is open") { review.flow.alert.prompt != nil }
+        review.app.resetSendState()
+        await eventually("the question is closed") { review.flow.alert.prompt == nil }
+        await run.value
+        XCTAssertEqual(review.wallet.payments, [])
+    }
+
+    /// The review of a payment from Savings with a PIN, and what a test drives it with.
+    private final class SavingsReview {
+        let (app, wallet, sheets) = (AppViewModel(), ControlledSendWallet(operation: .fee), SheetViewModel())
+        let setup = SendConfirmationTestSetup()
+        let source = OpenPaymentsSource()
+        lazy var openPayments = OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+        lazy var flow = EarlierPaymentFlow(earlierPayments: OnchainEarlierPayments(openPayments: openPayments))
+        var path: [SendRoute] = []
+        var fullSwipe: (() async throws -> Void)?
+        var window: UIWindow!
+
+        /// Runs a full swipe and gives `answer` to each question.
+        func swipe(answer: EarlierPaymentAlert.Answer = .cancel) async throws -> (goesOn: Bool, prompts: [EarlierPaymentAlert.Prompt]) {
+            var prompts: [EarlierPaymentAlert.Prompt] = []
+            let asked = flow.alert.$prompt.compactMap { $0 }.sink { [flow] prompt in
+                prompts.append(prompt)
+                Task { @MainActor in flow.alert.answer(answer) }
+            }
+            defer { asked.cancel() }
+            do {
+                try await XCTUnwrap(fullSwipe)()
+                return (true, prompts)
+            } catch is CancellationError {
+                return (false, prompts)
+            }
+        }
+    }
+
+    private func savingsReview(request: PaykitPaymentRequest? = nil, afterEarlierPayment: Bool = false) -> SavingsReview {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in
+            settings.pinEnabled = pinEnabled
+            SwipeButton.onAppearForTests = nil
+            ToastWindowManager.shared.hideToast()
+        }
+        (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics) = (true, true, false)
+        settings.coinSelectionMethod = .autopilot
+
+        let review = SavingsReview()
+        SwipeButton.onAppearForTests = { [weak review] in review?.fullSwipe = $0 }
+        let (app, wallet) = (review.app, review.wallet)
+        review.sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+        (wallet.totalOnchainSats, wallet.spendableOnchainBalanceSats) = (1_000_000, 1_000_000)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)
+        (wallet.coins, wallet.selectedUtxos) = ([coin], [coin])
+        (review.setup.isPending, review.setup.pays, review.setup.answerPin) = (false, true, { true })
+        if let request {
+            app.contactPaymentContext = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request)
+            app.paykitPaymentTerms = try? request.payment(using: app.paykitPaymentMethod)
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.amount
+            wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+        }
+        if afterEarlierPayment {
+            let alice = String(repeating: "y", count: 52)
+            app.contactPaymentContext = ContactPaymentContext(publicKey: alice, incomingPaymentRequest: nil)
+            review.source.drop(
+                String(repeating: "a1", count: 32), coins: [OnchainOutpoint(txid: String(repeating: "c3", count: 32), vout: 0)],
+                to: "bcrt1qearlier", contact: alice
+            )
+        }
+        review.window = host(
+            app: app, wallet: wallet, sheets: review.sheets, path: Binding(get: { review.path }, set: { review.path = $0 }),
+            setup: review.setup, earlierPayments: review.flow
+        )
+        return review
+    }
+
     func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1861,6 +2038,11 @@ private final class ControlledSendWallet: WalletViewModel {
     var whileCalculatingFee: () -> Void = {}
     /// How a Lightning payment that went out ends.
     var lightningEnd: Error = CancellationError()
+    /// How a payment from Savings ends.
+    var onchainEnd: Error = CancellationError()
+    var whileSending: () -> Void = {}
+    /// What Savings can send now, when that is less than the maximum under review.
+    var maximumNow: UInt64?
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -1974,7 +2156,12 @@ private final class ControlledSendWallet: WalletViewModel {
     ) async throws -> OnchainSendOutcome {
         payments.append("\(address) \(sats)")
         reviewedFees.append(reviewedMiningFeeSats)
-        throw CancellationError()
+        whileSending()
+        throw onchainEnd
+    }
+
+    override func shrunkMaximum(address _: String) async throws -> UInt64? {
+        maximumNow
     }
 
     func resume() {

@@ -185,18 +185,27 @@ struct OnchainEarlierPayments {
 
     /// To be called once the user approved the payment under review instead, right before it is handed over: an app that
     /// ends in between keeps a note too many and never a payment without its note. Nothing here stops the payment.
-    func payAnyway(_ question: EarlierPaymentQuestion, request: PaykitPaymentRequest?) async {
+    /// Returns the transactions that got the note now, for `takeBackNote`.
+    func payAnyway(_ question: EarlierPaymentQuestion, request: PaykitPaymentRequest?) async -> [String] {
+        var noted: [String] = []
         // A payment that replaces the earlier one is noted once it is prepared, see `onPrepared`
         if !question.isReplaced {
             Logger.info("Paying although an earlier payment can still go through", context: Self.context)
-            openPayments.markAnotherMade(txids: question.txids)
+            noted = openPayments.markAnotherMade(txids: question.txids)
         }
-        guard let request else { return }
+        guard let request else { return noted }
         do {
             try await markManualOnly(request)
         } catch {
             Logger.warn("Failed to leave a request to the user: \(OnchainWalletService.redacted(error))", context: Self.context)
         }
+        return noted
+    }
+
+    /// The payment noted by `payAnyway` was not made. The request stays with the user, who has taken it over.
+    func takeBackNote(of txids: [String]) {
+        Logger.info("The payment beside an earlier one was not made", context: Self.context)
+        openPayments.unmarkAnotherMade(txids: txids)
     }
 
     /// To be called with the prepared transaction of `payment`, right before it is handed over. Notes it at each payment it

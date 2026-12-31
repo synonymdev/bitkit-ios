@@ -722,7 +722,7 @@ struct SendConfirmationView: View {
                     Text(warning.message)
                 }
             }
-            .earlierPaymentAlert(earlierPayments.alert)
+            .earlierPaymentAlert(earlierPayments.alert, of: app.sendStateGeneration)
             .task(id: app.contactPaymentContext?.incomingPaymentRequest?.id) {
                 heldRequestNote = nil
                 guard let requestId = app.contactPaymentContext?.incomingPaymentRequest?.id else { return }
@@ -1305,8 +1305,10 @@ struct SendConfirmationView: View {
             return
         }
 
-        await earlierPayments.notePaidAnyway(newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest)
-        try app.ensurePaysReviewed(of: reviewedGeneration)
+        let (payment, request) = (newOnchainPayment, app.contactPaymentContext?.incomingPaymentRequest)
+        if !hwSend.isActive {
+            try await earlierPayments.notePaidAnyway(payment, request: request) { try app.ensurePaysReviewed(of: reviewedGeneration) }
+        }
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1331,13 +1333,16 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the next one signs the fee now on screen. The consent is still held, so it does not warn again.
                 throw CancellationError()
             }
+            hwSend.paidAnywayNote = (
+                add: { [earlierPayments] in await earlierPayments.notePaidAnyway(payment, request: request) },
+                takeBack: { [earlierPayments] in earlierPayments.takeBackNote() }
+            )
             navigationPath.append(.hardwareSign)
         } else if let quote = app.paykitSwapRoute?.quote {
             await performSwapRoutedPayment(quote)
         } else if !app.paykitUsesUsdt, let leg = app.paykitRoute?.serviceLeg {
             await performServiceRoutedPayment(leg)
         } else {
-            let payment = newOnchainPayment
             do {
                 try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
             } catch let refused as RefusedOnReview {
@@ -1347,7 +1352,7 @@ struct SendConfirmationView: View {
                     return
                 }
                 try await earlierPayments.show(
-                    refused.refusal, of: payment, request: app.contactPaymentContext?.incomingPaymentRequest,
+                    refused.refusal, of: payment, request: request,
                     review: earlierPaymentReview(of: reviewedGeneration)
                 )
                 throw CancellationError()
@@ -1980,6 +1985,7 @@ struct SendConfirmationView: View {
             )
         }
         var createdMetadataPaymentId: String?
+        var isHandedOver = false
         do {
             // The quote must deliver the amount the user confirmed.
             guard quote.deliveredSat == wallet.sendAmountSats else { throw PaykitPaymentRequestError.amountMismatch }
@@ -1992,6 +1998,7 @@ struct SendConfirmationView: View {
             createdMetadataPaymentId = paymentHash
             await createPreActivityMetadata(paymentId: paymentHash, paymentHash: paymentHash)
             // The hold invoice settles only after the claim reveals the preimage, so its payment stays pending until then.
+            isHandedOver = true
             _ = try await LightningService.shared.send(bolt11: payment.invoice)
             // The hold payment's tags stay with it from here.
             createdMetadataPaymentId = nil
@@ -2004,6 +2011,9 @@ struct SendConfirmationView: View {
             driveSwapClaim(payment, paymentHash: paymentHash, contactPaymentContext: contactPaymentContext, isSendCurrent: isSendCurrent)
         } catch {
             Logger.error("Pubky Swaps route payment failed: \(error)", context: "SendConfirmation")
+            if EarlierPaymentFlow.wasNotMade(error, isHandedOver: isHandedOver) {
+                earlierPayments.takeBackNote()
+            }
             if let paymentId = createdMetadataPaymentId {
                 try? await CoreService.shared.activity.deletePreActivityMetadata(paymentId: paymentId)
             }
@@ -2271,6 +2281,9 @@ struct SendConfirmationView: View {
             } catch {
                 // Refused before Spark's send: nothing left, so this call's started proof goes. After it, the journal settles it.
                 let refusedBeforeSend = error is SparkWithdrawalNotSent
+                if refusedBeforeSend {
+                    earlierPayments.takeBackNote()
+                }
                 if let proofRequest, PaykitRouteService.legFailureReleasesProof(
                     error,
                     openJournalRequest: SparkManager.pendingContactWithdrawal?.request,
@@ -2295,8 +2308,11 @@ struct SendConfirmationView: View {
             Logger.info("Paid Paykit contact through \(leg.service)", context: "SendConfirmation")
             navigationPath.append(.success(paymentId: txid))
         } catch is CancellationError where app.sendStateGeneration != generation {
+            earlierPayments.takeBackNote()
             return
         } catch {
+            // Nothing of the leg was sent yet
+            earlierPayments.takeBackNote()
             Logger.error("Service route payment failed: \(error)", context: "SendConfirmation")
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
@@ -2334,6 +2350,7 @@ struct SendConfirmationView: View {
         var preparedPaymentProof: (endpointIdentifier: String, kind: PaykitPaymentProofKind, appId: String)?
         var onchainPaymentStarted = false
         var lightningPaymentSubmitted = false
+        var isHandedOver = false
         var originalPaymentIdentity: String?
         var privatePaymentListOutcome = PrivatePaymentListSendOutcome.definitePreBroadcastFailure
         var manualAllowanceAttemptId: String?
@@ -2433,6 +2450,7 @@ struct SendConfirmationView: View {
                                 if let contactPublicKey {
                                     ActivityService.sentPaymentContacts.remember(contactPublicKey, forPaymentHash: paymentHash)
                                 }
+                                isHandedOver = true
                             },
                             afterListening: { _ in lightningPaymentSubmitted = true },
                             onTimeout: { timedOutHash in
@@ -2556,6 +2574,7 @@ struct SendConfirmationView: View {
                         )
                     }
                 )
+                isHandedOver = true
                 shouldCancelPaymentProof = false
                 let txid: String
                 switch result {
@@ -2641,6 +2660,9 @@ struct SendConfirmationView: View {
                 )
             }
         } catch is CancellationError {
+            if !isHandedOver {
+                earlierPayments.takeBackNote()
+            }
             if let manualAllowanceAttemptId, !lightningPaymentSubmitted, !onchainPaymentStarted {
                 await PaykitAllowanceExecutor.shared.finishManualPayment(attemptId: manualAllowanceAttemptId, outcome: .failed)
             }
@@ -2651,6 +2673,9 @@ struct SendConfirmationView: View {
             // Resets the swipe of a review that a link replaced.
             guard app.sendStateGeneration == generation else { throw CancellationError() }
         } catch {
+            if EarlierPaymentFlow.wasNotMade(error, isHandedOver: isHandedOver, isSubmitted: lightningPaymentSubmitted) {
+                earlierPayments.takeBackNote()
+            }
             if let incomingPaymentRequest {
                 privatePaymentListOutcome = Self.privatePaymentListOutcomeAfterFailure(
                     currentOutcome: privatePaymentListOutcome, walletType: walletType,
@@ -2714,7 +2739,8 @@ struct SendConfirmationView: View {
             if let paymentId = createdMetadataPaymentId {
                 try? await CoreService.shared.activity.deletePreActivityMetadata(paymentId: paymentId)
             }
-            Logger.error("Payment failed: \(error)")
+            Logger.error("Payment failed: \(OnchainWalletService.redacted(error))")
+            Logger.debug("Payment failed: \(error)")
             if onchainSend != nil {
                 // A payment that was to replace an earlier one is noted there before it is handed over
                 await OnchainOpenPayments.shared.refresh()
@@ -3470,7 +3496,8 @@ struct SendConfirmationView: View {
             apply(normalFee)
         } catch {
             guard isCurrentSend(), !(error is CancellationError) else { return }
-            Logger.error("Failed to calculate actual fee: \(error)")
+            Logger.error("Failed to calculate actual fee: \(OnchainWalletService.redacted(error))")
+            Logger.debug("Failed to calculate actual fee: \(error)")
             transactionFee = 0
             feeRefusal = nil
             if !hwSend.isActive, let refusal = OnchainError.of(error)?.refusalOnSend, let minFeeRate = refusal.minFeeRate {

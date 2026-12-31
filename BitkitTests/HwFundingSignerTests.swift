@@ -512,6 +512,36 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    /// The note says that a payment was made beside an earlier one, so signing alone does not write it.
+    func testAPaymentBesideAnEarlierOneIsNotedRightBeforeItsBroadcast() async {
+        let ends: [(prepare: (MockHwFunding) -> Void, isAllowed: Bool, steps: [String])] = [
+            ({ $0.signError = MockHwFunding.TestError() }, true, []),
+            ({ _ in }, false, ["signed", "authorize"]),
+            ({ $0.broadcastNow = { .distantFuture } }, true, ["signed", "authorize", "note", "take back"]),
+            ({ $0.broadcastError = HwTransferError.broadcastUncertain }, true, ["signed", "authorize", "note"]),
+            ({ _ in }, true, ["signed", "authorize", "note"]),
+        ]
+        for (index, end) in ends.enumerated() {
+            let funding = MockHwFunding()
+            end.prepare(funding)
+            let coordinator = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+            var steps: [String] = []
+            coordinator.paidAnywayNote = (add: { steps.append("note") }, takeBack: { steps.append("take back") })
+            _ = try? await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                paymentDeadline: PaykitPreciseInstant(date: Date().addingTimeInterval(3600)),
+                beforeFirstBroadcast: { _ in steps.append("signed") },
+                beforeBroadcastAttempt: {
+                    steps.append("authorize")
+                    if !end.isAllowed {
+                        throw MockHwFunding.TestError()
+                    }
+                }
+            )
+            XCTAssertEqual(steps, end.steps, "\(index)")
+        }
+    }
+
     func testConfirmedBroadcastCompletesProofBeforeReturningToCancelledCaller() async throws {
         let funding = MockHwFunding()
         let manager = HwWalletManager()
