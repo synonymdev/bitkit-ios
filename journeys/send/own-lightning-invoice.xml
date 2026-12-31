@@ -1,0 +1,17 @@
+<journey name="paying the wallet's own Lightning invoice is refused">
+  <description>
+    Verifies that pasting a Lightning invoice this wallet made itself shows why it cannot be paid and opens no payment
+    screen, also after a restart of the app. Nothing is paid.
+
+    Precondition: an onboarded E2E build on regtest whose App Status reads "Connected" for "Lightning Provider (Spark)".
+    No balance is needed. Start on the wallet home screen.
+  </description>
+  <actions>
+    <action>Tap Receive (id "Receive"), tap the Spending tab (id "Tab-spending") and tap the QR code (id "QRCode") to copy the invoice; read it back with `xcrun simctl pbpaste &lt;udid&gt;` and verify it is a Lightning invoice (starts with "lnbcrt", with or without "lightning:")</action>
+    <action>Close the Receive sheet and tap the Send button (id "Send"); dismiss a camera permission dialog with "Don't Allow"</action>
+    <action>Tap "Paste Invoice" (id "RecipientInvoice") and allow the paste when iOS asks</action>
+    <action>Straight after that, because the toast fades after about 2.5 seconds, verify a toast titled "Cannot Pay Own Invoice" appears (id "SelfPaymentToast") and no amount or review screen (id "SendConfirm") opens</action>
+    <action>Terminate the app with `xcrun simctl terminate &lt;udid&gt; to.bitkit`, launch it again, wait for the wallet home screen, and paste the same invoice again through Send</action>
+    <action>Verify the same toast appears and no review screen opens</action>
+  </actions>
+</journey>
