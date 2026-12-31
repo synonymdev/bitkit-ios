@@ -73,7 +73,7 @@ struct WalletSeedWriter: Sendable {
         await OnchainWalletStarter.shared.ensureOpen(walletIndex: $0)
     }
 
-    /// See `WalletBackupRestoreGate.markPending`.
+    /// See `WalletBackupRestoreGate.markPending` and `forget`.
     var markRestore: @Sendable () throws -> Void = { try WalletBackupRestoreGate.keychain.markPending() }
     var forgetRestore: @Sendable () throws -> Void = { try WalletBackupRestoreGate.keychain.forget() }
 
@@ -100,7 +100,7 @@ struct WalletSeedWriter: Sendable {
             try await stopOnchainWallet(waitLimit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
-            forgetRestoreIfPossible()
+            try forgetRestore()
             prepare()
             do {
                 try markCreated(walletIndex, mnemonic, passphrase)
@@ -138,15 +138,6 @@ struct WalletSeedWriter: Sendable {
             prepare()
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
-        }
-    }
-
-    /// With the mark left, the wallet looks for a backup, finds none and starts.
-    private func forgetRestoreIfPossible() {
-        do {
-            try forgetRestore()
-        } catch {
-            Logger.warn("Failed to forget the pending restore of an earlier wallet: \(error)", context: "WalletSeedWriter")
         }
     }
 

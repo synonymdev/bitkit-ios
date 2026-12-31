@@ -145,19 +145,24 @@ final class WalletSeedWriterTests: XCTestCase {
         }
     }
 
-    func testAWalletIsCreatedWhenAnOldRestoreCannotBeForgotten() async throws {
-        let phone = RecordingPhone()
-        phone.diesBefore = "forget restore"
-        try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
-        XCTAssertEqual(phone.seed, "words")
-    }
-
     func testAWalletWhoseMarkCannotBeWrittenIsCreatedAnyway() async throws {
         let phone = RecordingPhone()
         phone.diesBefore = "mark"
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
         XCTAssertEqual(phone.seed, "words")
         XCTAssertEqual(phone.steps, ["stop", "forget restore", "forget the record", "delete passphrase", "save seed", "open"])
+    }
+
+    func testNoWordsAreSavedForANewWalletWhileTheMarkOfARestoreIsLeft() async {
+        let phone = RecordingPhone()
+        phone.owesRestore = true
+        phone.diesBefore = "forget restore"
+        do {
+            try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
+            XCTFail("Created a wallet that waits for a backup")
+        } catch {}
+        XCTAssertNil(phone.seed)
+        XCTAssertEqual(phone.steps, ["stop"])
     }
 
     /// The first open can take long, and a wipe that is asked for meanwhile must not wait for it.

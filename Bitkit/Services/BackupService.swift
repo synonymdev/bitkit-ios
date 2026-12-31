@@ -138,9 +138,14 @@ struct WalletBackupRestoreGate {
         guard try load() == Data() else { throw incompleteRestoreError() }
     }
 
-    /// For a wallet that is created. A mark can be left of a restore that saved no seed.
+    /// For a wallet that is created. A mark can be left of a restore that saved no seed. Throws when it is still there or
+    /// cannot be read: the new wallet would wait for a backup it does not have.
     func forget() throws {
-        try clear()
+        do {
+            try clear()
+        } catch {
+            guard try load() == nil else { throw error }
+        }
     }
 
     func performRestore(_ restore: (Data?) async throws -> Bool) async throws -> Bool {
@@ -1650,6 +1655,8 @@ class BackupService {
     }
 
     private func checkForFailedBackups() {
+        // An upload refused while a restore is owed did not fail
+        guard !hasPendingWalletRestore() else { return }
         let currentTime = UInt64(Date().timeIntervalSince1970)
         if hasFailedBackups(at: currentTime) {
             showBackupFailureNotification()

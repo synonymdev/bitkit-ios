@@ -357,6 +357,16 @@ final class BackupServiceTests: XCTestCase {
         }
     }
 
+    func testAMarkIsForgottenUnlessItIsStillThere() throws {
+        struct KeychainFails: Error {}
+        let left = WalletBackupRestoreGate(load: { Data() }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertThrowsError(try left.forget())
+        let unreadable = WalletBackupRestoreGate(load: { throw KeychainFails() }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertThrowsError(try unreadable.forget())
+        let absent = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertNoThrow(try absent.forget())
+    }
+
     /// Not even by hand, as after a change on the screen of the failed restore: the server has what the restore needs.
     func testNoCategoryIsUploadedWhileARestoreIsOwed() async throws {
         let suite = "BackupServiceTests.\(UUID().uuidString)"
