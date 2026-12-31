@@ -1539,7 +1539,31 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
             // A read cut off by a client reset or a cancellation stops the restore, so it runs again.
             XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: Bitkit.VssSetupSupersededError()))
             XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: CancellationError()))
+            XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: RestoreReadTimeout()))
         }
+    }
+
+    func testEachRetryAfterAReadThatTookTooLongWaitsTwiceAsLong() async throws {
+        let limit = RestoreReadLimit(first: .milliseconds(60), longest: .milliseconds(240))
+        XCTAssertEqual(RestoreReadLimit().current, .seconds(60))
+        for expected in [60, 120, 240, 240] {
+            limit.beginRestore()
+            XCTAssertEqual(limit.current, .milliseconds(expected))
+            do {
+                try await limit.read { try? await Task.sleep(for: .seconds(5)) }
+                XCTFail("Waited for a read that does not answer")
+            } catch is RestoreReadTimeout {}
+        }
+        // Another failure does not make the next try wait longer
+        limit.beginRestore()
+        do {
+            try await limit.read { throw URLError(.notConnectedToInternet) }
+        } catch is URLError {}
+        limit.beginRestore()
+        XCTAssertEqual(limit.current, .milliseconds(240))
+        limit.restored()
+        limit.beginRestore()
+        XCTAssertEqual(limit.current, .milliseconds(60))
     }
 
     func testAndroidPaymentStatePreservesPreciseAcceptanceBillingBoundaries() throws {

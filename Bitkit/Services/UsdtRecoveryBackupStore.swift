@@ -23,6 +23,15 @@ struct UsdtRecoveryBackupStore {
     var keys: () async throws -> [String] = { try await VssBackupClient.shared.listKeys() }
     var get: (String) async throws -> Data? = { try await VssBackupClient.shared.getObject(key: $0)?.value }
 
+    /// Each read ends within the limit of a restore.
+    func limited(by limit: RestoreReadLimit) -> Self {
+        var store = self
+        let (keys, get) = (keys, get)
+        store.keys = { try await limit.read(keys) }
+        store.get = { key in try await limit.read { try await get(key) } }
+        return store
+    }
+
     func persist(snapshot: String, paymentState: PaykitUsdtStateBackup) async throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
