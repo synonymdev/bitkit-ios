@@ -188,6 +188,10 @@ final class PaidAddresses: @unchecked Sendable {
         lock.withLock { addresses[txid] = address }
     }
 
+    func forget(_ txid: String) {
+        lock.withLock { addresses[txid] = nil }
+    }
+
     func details(_ txid: String) -> BitkitCore.TransactionDetails? {
         lock.withLock {
             readTxids.append(txid)

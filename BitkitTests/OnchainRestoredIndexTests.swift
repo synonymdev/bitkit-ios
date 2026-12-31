@@ -140,6 +140,27 @@ final class OnchainRestoredIndexTests: XCTestCase {
         }
     }
 
+    func testAnIndexIsNotDecidedWhileAPaymentCannotBeRead() async throws {
+        for (named, expected) in [(2650, 2651), (3001, 2001)] as [(UInt32, UInt32)] {
+            let wallet = try await restore([.nativeSegwit: named])
+            wallet.scanReveals = 2000
+            wallet.listedTxids = ["unread"]
+            try await service.syncAndScan()
+            try await service.sync()
+            XCTAssertEqual(try record().restoredIndexes, [nativeSegwit.floorKey: named])
+            var next = try await nextIndex()
+            XCTAssertNil(next)
+
+            paid.pay("unread", "nativeSegwit/0/2000")
+            try await service.sync()
+            try await service.sync()
+            XCTAssertEqual(try record().restoredIndexes, [:])
+            next = try await nextIndex()
+            XCTAssertEqual(next, expected)
+            paid.forget("unread")
+        }
+    }
+
     /// The import can stay pending while the scan ends.
     func testAnIndexIsDecidedAfterTheScanWithoutTheNodesIndexes() async throws {
         try setUpWithError()

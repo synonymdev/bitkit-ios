@@ -1186,6 +1186,11 @@ actor OnchainWalletService: OnchainBackend {
         do {
             guard try await !accountsToSettle(open).isEmpty, try await !hasUnappliedEvents() else { return }
             let paid = try await paidAddresses(open)
+            guard try await open.wallet.listTransactions().allSatisfy({ opened?.readForLookAhead.contains($0.txid) ?? false }) else {
+                // One whose details are not stored may be the payment near an index
+                Logger.warn("The backup's address indexes are left to the next sync: a payment cannot be read", context: Self.context)
+                return
+            }
             try await storeTurn.withTurn {
                 for account in try await accountsToSettle(open) {
                     guard let index = try floors(open).restoredIndexes[account.floorKey] else { continue }
