@@ -1749,7 +1749,6 @@
 "wallet__onchain_hardware_pending" = "Aquesta transacció de la cartera de maquinari està pendent del seguiment verificat del pagament. No tornis a enviar aquest pagament.";
 "wallet__onchain_rejected_pending" = "El servidor ha rebutjat aquesta transacció. És possible que hagi arribat igualment a la xarxa. No iniciïs un pagament separat. {reason}";
 "wallet__onchain_unknown_pending" = "És possible que aquesta transacció s'hagi enviat. El resultat és desconegut. No iniciïs un pagament separat.";
-"wallet__onchain_earlier_restored" = "S'han restaurat els detalls locals del pagament anterior. No s'ha enviat cap pagament nou.";
 "wallet__onchain_pending_followup_failed" = "Aquest pagament s'ha enviat, però no s'han pogut restaurar els seus detalls locals. No tornis a enviar aquest pagament.";
 "wallet__onchain_pending_followup" = "Aquest pagament s'ha enviat. El seguiment local encara està pendent. No tornis a enviar aquest pagament.";
 "wallet__onchain_broadcast_rejected" = "Difusió rebutjada";

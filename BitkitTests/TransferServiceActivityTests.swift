@@ -444,7 +444,11 @@ final class TransferServiceActivityTests: XCTestCase {
         for _ in 0 ..< 30 where path.isEmpty {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(path, [.recoveredSuccess(paymentId: txid, walletId: walletId)], "Consumed publisher must not strand durable verified Pending")
+        XCTAssertEqual(
+            path,
+            [.recoveredSuccess(paymentId: txid, walletId: walletId, requestId: requestId)],
+            "Consumed publisher must not strand durable verified Pending"
+        )
         XCTAssertEqual(wallet.sendAmountSats, 9999)
     }
 
@@ -569,7 +573,7 @@ final class TransferServiceActivityTests: XCTestCase {
                 XCTAssertTrue(completed)
             }
             await fulfillment(of: [navigation], timeout: 2)
-            XCTAssertEqual(path, isOriginalContext ? [.recoveredSuccess(paymentId: txid, walletId: walletId)] : [])
+            XCTAssertEqual(path, isOriginalContext ? [.recoveredSuccess(paymentId: txid, walletId: walletId, requestId: requestId)] : [])
             XCTAssertTrue(navigatedOnMainThread)
             window.isHidden = true
             window.rootViewController = nil
@@ -782,7 +786,7 @@ final class TransferServiceActivityTests: XCTestCase {
         for _ in 0 ..< 20 where path.isEmpty {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(path, [.recoveredSuccess(paymentId: txid, walletId: walletId)])
+        XCTAssertEqual(path, [.recoveredSuccess(paymentId: txid, walletId: walletId, requestId: requestId)])
         XCTAssertEqual(wallet.sendAmountSats, 9999)
         XCTAssertEqual(savingsStore.loadCount, 0)
     }
@@ -860,6 +864,92 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertEqual(savedTags, ["original"])
         XCTAssertEqual(store.snapshot().first?.followupContext?.feeSats, 281)
         XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
+    }
+
+    /// Payment Pending opens Sent once an earlier payment is known to be out, whoever broadcast it, and not before. Nothing
+    /// of the payment that it held back goes into it.
+    @MainActor
+    func testPendingOpensSentForAnEarlierPaymentThatIsOutAndForNoOther() async throws {
+        enum Known { case accepted, foundLater, unknown, rejected, acceptedTransfer }
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let heldBack = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(
+            endpoints: [PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue], paymentRequestId: UUID().uuidString
+        ), now: Date()))
+        let heldBackContext = ContactPaymentContext(
+            publicKey: "pubky" + String(repeating: "x", count: 52), incomingPaymentRequest: heldBack, isInitialSubscriptionPayment: true
+        )
+        for (index, known) in [Known.accepted, .foundLater, .unknown, .rejected, .acceptedTransfer].enumerated() {
+            transferDefaults.removeObject(forKey: "transfers")
+            let txid = String(repeating: "7\(index)", count: 32)
+            let store = MemoryAttemptStore()
+            let attempts = OnchainSendAttemptService(store: store)
+            let result: OnchainSendOutcome = switch known {
+            case .accepted, .acceptedTransfer: .accepted(txid: txid)
+            case .foundLater, .unknown: .unknown(txid: txid)
+            case .rejected: .rejected(txid: txid, reason: "fixture refusal")
+            }
+            let isTransfer = known == .acceptedTransfer
+            let opensSent = known == .accepted || known == .foundLater
+            _ = try await attempts.send(
+                using: AttemptNodeMock(result: result), address: "bcrt1qoriginal", amountSats: 4321, satsPerVbyte: 2, utxosToSpend: nil,
+                isMaxAmount: false, orderId: isTransfer ? "original-order" : nil,
+                followupContext: .init(feeSats: 123, feeRate: 2, tags: [], contact: contact, createdAt: 100),
+                transferContext: isTransfer ? .init(clientBalanceSats: 3333, txTotalSats: 4444, preTransferOnchainSats: 10000) : nil
+            )
+            let original = try XCTUnwrap(store.snapshot().first)
+
+            // The second time the sheet was closed and is opened again
+            for opening in 1 ... 2 {
+                let wallet = makeWallet(attempts: attempts)
+                let app = AppViewModel()
+                app.contactPaymentContext = heldBackContext
+                var path: [SendRoute] = []
+                let view = SendPendingScreen(
+                    paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
+                    routingCacheResetAttempted: false, attemptService: attempts,
+                    ordinaryPendingContext: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid),
+                    navigationPath: Binding(get: { path }, set: { path = $0 })
+                )
+                .environment(PaykitPaymentRequestManager())
+                .environmentObject(CurrencyViewModel()).environmentObject(SettingsViewModel.shared)
+                .environmentObject(ActivityListViewModel()).environmentObject(app)
+                .environmentObject(NavigationViewModel()).environmentObject(PubkyProfileManager())
+                .environmentObject(SheetViewModel()).environmentObject(wallet)
+                let window = UIWindow(frame: UIScreen.main.bounds)
+                window.rootViewController = UIHostingController(rootView: view)
+                window.isHidden = false
+                defer { window.isHidden = true; window.rootViewController = nil }
+                if known == .foundLater, opening == 1 {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                    XCTAssertEqual(path, [], "nothing is known yet")
+                    let isFound = try await attempts.observeTransaction(txid: txid, walletId: original.walletId)
+                    XCTAssertTrue(isFound)
+                }
+                for _ in 0 ..< 80 where opensSent && path.isEmpty {
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                // Longer than the screen waits before it looks again
+                try await Task.sleep(nanoseconds: 2_500_000_000)
+                XCTAssertEqual(
+                    path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: Bitkit.WalletScope.default, requestId: nil)] : [],
+                    "\(known), opening \(opening)"
+                )
+                XCTAssertNil(app.contactPaymentContext(forPendingPaymentHash: txid), "\(known)")
+                XCTAssertEqual(app.contactPaymentContext, heldBackContext, "\(known)")
+            }
+            if opensSent {
+                let saved = try await activity.getOnchainActivityByTxId(txid: txid)
+                XCTAssertEqual(saved?.value, 4321)
+                XCTAssertEqual(saved?.contact, PubkyPublicKeyFormat.normalized(contact), "\(known)")
+            }
+        }
+
+        // Only the payment the sheet was opened for can take its subscription
+        XCTAssertTrue(SendSheet.isPayment(of: heldBack.id, for: heldBackContext))
+        let other = PaykitPaymentRequest.ID(paymentRequestId: UUID().uuidString, counterparty: contact, billingPeriodStartsAt: nil)
+        XCTAssertFalse(SendSheet.isPayment(of: other, for: heldBackContext))
+        XCTAssertFalse(SendSheet.isPayment(of: nil, for: heldBackContext))
+        XCTAssertFalse(SendSheet.isPayment(of: nil, for: ContactPaymentContext(publicKey: contact)))
     }
 
     @MainActor

@@ -1872,7 +1872,6 @@
 "wallet__onchain_hardware_pending" = "Diese Hardware-Wallet-Transaktion wartet auf die verifizierte Nachverfolgung der Zahlung. Sende diese Zahlung nicht erneut.";
 "wallet__onchain_rejected_pending" = "Das Backend hat diese Transaktion abgelehnt. Sie hat das Netzwerk möglicherweise trotzdem erreicht. Starte keine separate Zahlung. {reason}";
 "wallet__onchain_unknown_pending" = "Diese Transaktion wurde möglicherweise gesendet. Ihr Ergebnis ist unbekannt. Starte keine separate Zahlung.";
-"wallet__onchain_earlier_restored" = "Die lokalen Details der früheren Zahlung wurden wiederhergestellt. Es wurde keine neue Zahlung gesendet.";
 "wallet__onchain_pending_followup_failed" = "Diese Zahlung wurde gesendet, aber ihre lokalen Details konnten nicht wiederhergestellt werden. Sende diese Zahlung nicht erneut.";
 "wallet__onchain_pending_followup" = "Diese Zahlung wurde gesendet. Die lokale Nachverfolgung steht noch aus. Sende diese Zahlung nicht erneut.";
 "wallet__onchain_broadcast_rejected" = "Übertragung abgelehnt";

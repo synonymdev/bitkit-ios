@@ -12,17 +12,21 @@ struct SendSuccess: View {
     let walletId: String
     let isInitialSubscriptionPayment: Bool
     let isRecoveredPayment: Bool
+    /// Says so, because the user may have wanted to make another payment.
+    let isEarlierPayment: Bool
 
     init(
         paymentId: String,
         walletId: String = WalletScope.default,
         isInitialSubscriptionPayment: Bool = false,
-        isRecoveredPayment: Bool = false
+        isRecoveredPayment: Bool = false,
+        isEarlierPayment: Bool = false
     ) {
         self.paymentId = paymentId
         self.walletId = walletId
         self.isInitialSubscriptionPayment = isInitialSubscriptionPayment
         self.isRecoveredPayment = isRecoveredPayment
+        self.isEarlierPayment = isEarlierPayment
     }
 
     @State private var foundActivity: Activity?
@@ -78,11 +82,16 @@ struct SendSuccess: View {
     private var standardSuccess: some View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
-                PaymentCelebration(isOnchain: app.selectedWalletToPayFrom == .onchain, isReceived: false)
+                PaymentCelebration(isOnchain: isRecoveredPayment || app.selectedWalletToPayFrom == .onchain, isReceived: false)
 
                 VStack(alignment: .leading, spacing: 0) {
                     SheetHeader(title: t("wallet__send_sent"), showBackButton: false)
                         .accessibilityIdentifier("SendSuccess")
+
+                    if isEarlierPayment {
+                        BodySSBText(t("wallet__onchain_earlier_payment"))
+                            .accessibilityIdentifier("EarlierOnchainPayment")
+                    }
 
                     if let sats = successDisplaySats {
                         MoneyStack(sats: sats, showSymbol: true)

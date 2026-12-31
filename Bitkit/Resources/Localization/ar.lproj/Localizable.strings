@@ -1337,7 +1337,6 @@
 "wallet__onchain_hardware_pending" = "معاملة محفظة الأجهزة هذه في انتظار متابعة دفع موثقة. لا ترسل هذه الدفعة مرة أخرى.";
 "wallet__onchain_rejected_pending" = "رفض الخادم هذه المعاملة. ربما وصلت إلى الشبكة رغم ذلك. لا تبدأ دفعة منفصلة. {reason}";
 "wallet__onchain_unknown_pending" = "ربما تم إرسال هذه المعاملة. نتيجتها غير معروفة. لا تبدأ دفعة منفصلة.";
-"wallet__onchain_earlier_restored" = "تمت استعادة التفاصيل المحلية للدفعة السابقة. لم يتم إرسال دفعة جديدة.";
 "wallet__onchain_pending_followup_failed" = "تم إرسال هذه الدفعة، لكن تعذرت استعادة تفاصيلها المحلية. لا ترسل هذه الدفعة مرة أخرى.";
 "wallet__onchain_pending_followup" = "تم إرسال هذه الدفعة. المتابعة المحلية لا تزال معلقة. لا ترسل هذه الدفعة مرة أخرى.";
 "wallet__onchain_broadcast_rejected" = "تم رفض البث";

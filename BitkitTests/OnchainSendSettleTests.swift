@@ -263,59 +263,6 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [original])
     }
 
-    /// Only then the screen may say that the payment was sent now.
-    func testARetrySaysWhetherItReachedTheNetwork() async throws {
-        let refused = OnchainSendAttemptError.retryRefused(reason: "refused")
-        let cases: [(name: String, set: (PreparedAttemptNodeMock) -> Void, isHandedOver: Bool)] = [
-            ("accepted", { $0.result = .accepted(txid: self.second) }, true),
-            ("unknown", { $0.result = .unknown(txid: self.second) }, true),
-            ("no answer", { $0.onBroadcast = { throw OnchainWalletError.Timeout } }, true),
-            ("rejected", { $0.result = .rejected(txid: self.second, reason: "refused") }, false),
-            ("refused", { $0.onBroadcast = { throw refused } }, false),
-            ("not handed over", { $0.onBroadcast = { throw PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.Timeout) } }, false),
-            ("an earlier try confirmed", { $0.status = .accepted(txid: self.original, feeSats: 500) }, false),
-        ]
-        for (name, set, isHandedOver) in cases {
-            let before = attempt()
-            let (service, _) = try journal([before])
-            let wallet = PreparedAttemptNodeMock()
-            wallet.txid = second
-            wallet.inputs = [OnchainOutpoint(txid: parent, vout: 0)]
-            set(wallet)
-            var calls = 0
-            _ = try? await service.retrySamePayment(
-                using: wallet, context: .init(attemptId: before.id, walletId: walletId, txid: original), satsPerVbyte: 3,
-                onHandedOver: { calls += 1 }, authorize: { _, _ in }
-            )
-            XCTAssertEqual(calls, isHandedOver ? 1 : 0, name)
-        }
-    }
-
-    /// "No new payment was sent" would lead to a second payment by another way.
-    func testAPaymentThatWasSentAgainShowsAsSentAndOneThatWasOnlyFoundAsRestored() {
-        let activity = OnchainActivity(
-            walletId: WalletScope.default, id: second, txType: .sent, txId: second, value: 700, fee: 500, feeRate: 3, address: address,
-            confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: nil,
-            channelId: nil, transferTxId: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
-        )
-        var outcome = SendPendingScreen.OrdinaryOutcome()
-        XCTAssertNil(outcome.sentRoute)
-        XCTAssertFalse(outcome.isOnlyRestored)
-
-        outcome.sent = activity
-        XCTAssertNil(outcome.sentRoute)
-        XCTAssertTrue(outcome.isOnlyRestored)
-
-        // The retry can return after its payment is already known
-        outcome.wasSentAgain = true
-        XCTAssertEqual(outcome.sentRoute, .recoveredSuccess(paymentId: second, walletId: WalletScope.default, isRequest: false))
-        XCTAssertFalse(outcome.isOnlyRestored)
-
-        outcome.sent = nil
-        XCTAssertNil(outcome.sentRoute, "its outcome is not known yet")
-        XCTAssertFalse(outcome.isOnlyRestored)
-    }
-
     func testARetryIsNotHeldBackByAWalletThatCannotBeRead() async throws {
         let before = attempt()
         let (service, store) = try journal([before])

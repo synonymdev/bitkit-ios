@@ -1885,7 +1885,6 @@
 "wallet__onchain_hardware_pending" = "Ta transakcja z portfela sprzętowego oczekuje na zweryfikowane dokończenie płatności. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_rejected_pending" = "Serwer odrzucił tę transakcję. Mogła ona jednak dotrzeć do sieci. Nie rozpoczynaj osobnej płatności. {reason}";
 "wallet__onchain_unknown_pending" = "Ta transakcja mogła zostać wysłana. Jej wynik jest nieznany. Nie rozpoczynaj osobnej płatności.";
-"wallet__onchain_earlier_restored" = "Przywrócono lokalne dane wcześniejszej płatności. Nie wysłano nowej płatności.";
 "wallet__onchain_pending_followup_failed" = "Ta płatność została wysłana, ale nie udało się przywrócić jej lokalnych danych. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_pending_followup" = "Ta płatność została wysłana. Lokalne dokończenie wciąż trwa. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_broadcast_rejected" = "Rozgłoszenie odrzucone";
