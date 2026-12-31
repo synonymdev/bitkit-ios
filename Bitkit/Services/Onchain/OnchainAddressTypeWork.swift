@@ -1,5 +1,6 @@
 import Foundation
 import LDKNode
+import UIKit
 
 // This file must stay out of the notification extension target, see `OnchainWalletService`.
 
@@ -31,9 +32,13 @@ struct OnchainAddressTypeWork {
         return try await OnchainSpentTypes.read(attempt: live.attempt, entries: wallet.pendingBroadcasts, details: live.details)
     }
 
+    /// Somebody sees a toast now. A sync can end in the background.
+    var showsToasts: @MainActor () -> Bool = {
+        UIApplication.shared.applicationState == .active && !ToastWindowManager.areToastsDisabled()
+    }
+
     /// Tells the user that a type is looked at again.
     var tellTypeReturned: @MainActor (AddressType) -> Void = { type in
-        guard !ToastWindowManager.areToastsDisabled() else { return }
         ToastWindowManager.shared.showToast(Toast(
             type: .info, title: t("settings__adv__addr_type_monitored_updated_title"),
             description: t("settings__adv__addr_type_returned_desc", variables: ["type": type.localizedTitle]),

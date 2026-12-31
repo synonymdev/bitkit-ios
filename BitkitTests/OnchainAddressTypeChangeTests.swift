@@ -37,6 +37,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
                 guard let spent = self?.spent else { throw Refused() }
                 return spent
             },
+            showsToasts: { true },
             tellTypeReturned: { [weak self] in self?.told.append($0) },
             accountAdded: { [weak self] in self?.steps.append("look") }
         )
@@ -621,6 +622,33 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         await settings.monitorReturnedTypes()
         XCTAssertEqual(told, [.taproot])
         XCTAssertEqual(steps.count, 3)
+    }
+
+    func testATypeThatIsOnAgainIsToldOnceAToastCanBeSeen() async {
+        spent = OnchainSpentTypes(inUse: [.taproot], returned: [.taproot])
+        settings.addressTypeWork.showsToasts = { false }
+        await settings.monitorReturnedTypes()
+        await settings.monitorReturnedTypes()
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+        XCTAssertEqual(told, [])
+
+        settings.addressTypeWork.showsToasts = { true }
+        // Also when nothing can be read then
+        spent = nil
+        await settings.monitorReturnedTypes()
+        await settings.monitorReturnedTypes()
+        XCTAssertEqual(told, [.taproot])
+    }
+
+    func testATypeOfTheWalletBeforeIsNotToldForTheNextOne() async {
+        spent = OnchainSpentTypes(inUse: [.taproot], returned: [.taproot])
+        settings.addressTypeWork.showsToasts = { false }
+        await settings.monitorReturnedTypes()
+        settings.resetToDefaults()
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        settings.addressTypeWork.showsToasts = { true }
+        await settings.monitorReturnedTypes()
+        XCTAssertEqual(told, [])
     }
 
     func testATypeIsTurnedOnAgainAfterALaterSyncWhenAChangeRunsOrTheFirstTryFails() async {

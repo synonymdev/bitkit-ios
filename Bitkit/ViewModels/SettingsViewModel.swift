@@ -61,6 +61,8 @@ class SettingsViewModel: NSObject, ObservableObject {
     private var isSelectingAddressType = false
     /// `monitorReturnedTypes` runs.
     private var isReturningAddressTypes = false
+    /// The types that are on again while nobody was told.
+    private var untoldAddressTypes: [AddressScriptType] = []
     /// The selected type changed, and the receive address is not one of it yet.
     private var owesAddressOfSelectedType = false
     /// The address type calls collapse failures into `false`; this keeps the cause available for diagnostics.
@@ -255,6 +257,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         pinEnabled = false
         isChangingAddressType = false
         isSelectingAddressType = false
+        untoldAddressTypes = []
         owesAddressOfSelectedType = false
         lastAddressTypeError = nil
         restoredMonitoredTypesFromBackup = false
@@ -669,6 +672,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// change runs or this one fails, the next sync asks again. A change syncs at its end, so this is not to be awaited by
     /// what follows a sync.
     func monitorReturnedTypes() async {
+        tellReturnedTypes()
         guard !isReturningAddressTypes else { return }
         isReturningAddressTypes = true
         defer { isReturningAddressTypes = false }
@@ -688,8 +692,20 @@ class SettingsViewModel: NSObject, ObservableObject {
             guard isSameWallet() else { return }
             // A change that failed can leave the type on, when the wallet had loaded it by then
             if change == .done || addressTypesToMonitor.contains(type) {
-                addressTypeWork.tellTypeReturned(type)
+                untoldAddressTypes.append(type)
+                tellReturnedTypes()
             }
+        }
+    }
+
+    /// Asked after each sync until a toast can be seen.
+    private func tellReturnedTypes() {
+        guard !untoldAddressTypes.isEmpty, addressTypeWork.showsToasts() else { return }
+        let types = untoldAddressTypes
+        untoldAddressTypes = []
+        // The user can have turned one off meanwhile
+        for type in types where addressTypesToMonitor.contains(type) {
+            addressTypeWork.tellTypeReturned(type)
         }
     }
 
