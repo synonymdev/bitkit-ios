@@ -1286,6 +1286,63 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    /// The wallet named the lowest rate before the swipe, so the swipe only leads to it.
+    func testASwipeWithAFeeThatIsTooLowOpensTheCustomFeeAndTouchesNothing() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in
+            settings.pinEnabled = pinEnabled
+            SwipeButton.onAppearForTests = nil
+            ToastWindowManager.shared.hideToast()
+        }
+        (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics) = (true, true, false)
+        settings.coinSelectionMethod = .autopilot
+        var swipe: (() async throws -> Void)?
+        SwipeButton.onAppearForTests = { swipe = $0 }
+        var journalWrites = 0
+        let journal = Bitkit.OnchainSendAttemptStore.walletBackupDataChangedPublisher.sink { journalWrites += 1 }
+        defer { journal.cancel() }
+
+        let (app, wallet, sheets) = (AppViewModel(), ControlledSendWallet(operation: .fee), SheetViewModel())
+        let setup = SendConfirmationTestSetup()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+        (wallet.totalOnchainSats, wallet.spendableOnchainBalanceSats) = (1_000_000, 1_000_000)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)
+        (wallet.coins, wallet.selectedUtxos) = ([coin], [coin])
+        wallet.feeError = Bitkit.OnchainError(.replacementFeeTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001))
+        setup.isPending = false
+        var path: [SendRoute] = []
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup)
+        defer { close(window) }
+        await eventually("the wallet names the rate") { wallet.namedFeeRate == 13 && swipe != nil }
+
+        do {
+            try await XCTUnwrap(swipe)()
+            XCTFail("The knob must go back")
+        } catch is CancellationError {}
+        XCTAssertEqual(path, [.feeCustom])
+        XCTAssertEqual(setup.pinChecks, [], "Nothing is approved")
+        XCTAssertEqual(wallet.payments, [], "Nothing is handed to the send, which alone prepares and holds a transaction")
+        XCTAssertEqual(journalWrites, 0)
+
+        // The same swipe goes on once the rate works
+        path = []
+        (wallet.feeError, wallet.feeUtxos) = (nil, nil)
+        wallet.selectedFeeRateSatsPerVByte = 13
+        await eventually("the new rate is priced") { wallet.feeUtxos != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        (setup.pays, setup.answerPin) = (true, { true })
+        try? await XCTUnwrap(swipe)()
+        XCTAssertEqual(path, [])
+        XCTAssertEqual(setup.pinChecks.count, 1)
+        XCTAssertEqual(wallet.payments, ["bcrt1qexample 6007"])
+    }
+
     func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1724,6 +1781,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private let operation: Operation
     private let fails: Bool
     var failsFeeCalculation: Bool
+    var feeError: Error?
     var coins: [OnchainUtxo] = []
     /// The coins a payment needs at a rate, picked as the app picks them.
     var coinsAtRate: ((UInt32) throws -> [OnchainUtxo])?
@@ -1808,6 +1866,9 @@ private final class ControlledSendWallet: WalletViewModel {
     {
         feeUtxos = utxosToSpend
         whileCalculatingFee()
+        if let feeError {
+            throw feeError
+        }
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }
