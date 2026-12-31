@@ -607,7 +607,8 @@ final class SendSheetLifecycleTests: XCTestCase {
             app.selectedWalletToPayFrom = .lightning
         }
         let wallet = WalletViewModel()
-        wallet.nodeLifecycleState = .running
+        Bitkit.SparkManager.shared.isAwaitedForTests = false
+        addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         if isEmbedded {
             sheets.showSheet(.subscription)
         }

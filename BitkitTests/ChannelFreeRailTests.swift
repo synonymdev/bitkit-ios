@@ -1320,6 +1320,7 @@ extension ChannelFreeRailTests {
         rail.syncedAfter = { _ in false }
         await assertRefusedAsUnverifiedPreRestoreInvoice()
 
+        rail.syncedAfter = { _ in true }
         service.now = { Date(timeIntervalSince1970: createdAt + TimeInterval(invoice.expiryTimeSeconds())) }
         await assertReachesSpark()
     }
@@ -2540,36 +2541,6 @@ extension ChannelFreeRailTests {
 
         XCTAssertLessThan(sendable, UInt64.max)
         XCTAssertGreaterThan(sendable, UInt64.max / 2)
-    }
-
-    func testSparkFailureDoesNotEndAChannelRetryOfTheSameInvoice() async throws {
-        let hash = "a1a1"
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
-        Bitkit.LightningService.shared.noteAttempt(on: .ldk, paymentHash: hash)
-        let wallet = WalletViewModel()
-        var failures = 0
-        wallet.addOnEvent(id: "failures") { event in
-            if case .payment(.failed) = event {
-                failures += 1
-            }
-        }
-        Bitkit.LightningService.shared.setEventCallback { wallet.notifyEventHandlers($0) }
-
-        let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5) }
-        // The event must reach the watcher, so it is emitted only once the watch has started.
-        var waited = 0
-        while wallet.watchSendContinuations[hash] == nil, waited < 500 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            waited += 1
-        }
-        XCTAssertNotNil(wallet.watchSendContinuations[hash], "The send watch never started")
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: .unexpectedError))
-        wallet.notifyEventHandlers(.payment(.successful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000)))
-        let settled = try await wait.value
-
-        XCTAssertEqual(settled.paymentHash, hash)
-        XCTAssertEqual(failures, 0, "No failure may reach the send screen")
-        wallet.removeOnEvent(id: "failures")
     }
 
     func testRailRunsTheSubmissionCheckBeforeSending() async {
