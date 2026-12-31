@@ -442,6 +442,16 @@ struct SendPendingScreen: View {
             isEarlierOpen = Self.isEarlierOpen(refusal, openPayments)
         }
 
+        /// The list is read again first: the refusal can name a payment that is open only since then.
+        static func after(
+            _ refusal: OnchainRefusal, of attemptId: UUID, earlier: Activity?, openPayments: OnchainOpenPayments = .shared
+        ) async -> RefusedRetry {
+            if refusal.earlierTxid != nil {
+                await openPayments.refresh()
+            }
+            return RefusedRetry(attemptId: attemptId, refusal: refusal, earlier: earlier, openPayments: openPayments.list)
+        }
+
         /// False once the payment that stood in the way has ended, so the retry can be tried again.
         func stands(with openPayments: [OnchainOpenPayment]) -> Bool {
             !isEarlierOpen || Self.isEarlierOpen(refusal, openPayments)
@@ -555,11 +565,8 @@ struct SendPendingScreen: View {
                 var earlier: OnchainActivity?
                 if let txid = refusal.earlierTxid {
                     earlier = try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid)
-                    await OnchainOpenPayments.shared.refresh()
                 }
-                refusedRetry = RefusedRetry(
-                    attemptId: original.id, refusal: refusal, earlier: earlier.map(Activity.onchain), openPayments: OnchainOpenPayments.shared.list
-                )
+                refusedRetry = await .after(refusal, of: original.id, earlier: earlier.map(Activity.onchain))
             }
             try? await refreshOriginalOutcome(context: context)
             app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))

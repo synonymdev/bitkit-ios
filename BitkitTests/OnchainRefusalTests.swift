@@ -90,6 +90,25 @@ final class OnchainRefusalTests: XCTestCase {
         XCTAssertTrue(unlisted.stands(with: []))
     }
 
+    /// The payment in the way can be one that is open only since the list was read.
+    func testARefusalOfARetryReadsTheListBeforeItSaysWhatStandsInTheWay() async throws {
+        let refusal = try XCTUnwrap(Bitkit.OnchainError(.unsettledPayment(txid: txid)).refusalOnRetry)
+        let source = OpenPaymentsSource()
+        let payments = OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+        await payments.refresh()
+        source.drop(txid, coins: [], to: "bcrt1qearlier")
+        let refused = await SendPendingScreen.RefusedRetry.after(refusal, of: UUID(), earlier: nil, openPayments: payments)
+        XCTAssertTrue(refused.isEarlierOpen)
+
+        source.entries = []
+        await payments.refresh()
+        XCTAssertFalse(refused.stands(with: payments.list), "Retry is back")
+
+        // Ended by the time of the read, so it does not take Retry away
+        let ended = await SendPendingScreen.RefusedRetry.after(refusal, of: UUID(), earlier: nil, openPayments: payments)
+        XCTAssertFalse(ended.isEarlierOpen)
+    }
+
     private var retryable: OnchainSendAttempt {
         var attempt = context
         attempt.recoveryContext = OnchainSendRecoveryContext(
