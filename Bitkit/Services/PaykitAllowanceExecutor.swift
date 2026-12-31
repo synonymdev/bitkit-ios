@@ -1257,6 +1257,9 @@ actor PaykitAllowanceExecutor {
             Logger.info("Kept an incoming request manual: it is left to the user", context: "PaykitAllowance")
             return .manual
         }
+        if openPayments.isPaidByHand(request.id) {
+            return await holdMarked(request, ledger: ledger)
+        }
         let earlier: OnchainOpenPayment
         do {
             let payment = OnchainNewPayment(contact: request.counterparty, requestId: request.id)
@@ -1270,6 +1273,13 @@ actor PaykitAllowanceExecutor {
             )
             return .deferred
         }
+        return await holdMarked(request, ledger: ledger, for: earlier)
+    }
+
+    /// Marks the request at Paykit instead of paying it, because `earlier` is open or the user took it over.
+    private func holdMarked(
+        _ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState, for earlier: OnchainOpenPayment? = nil
+    ) async -> PaykitAllowanceAutoPayResult {
         do {
             try await markManualOnly(request, ledger: ledger)
         } catch PaykitAllowanceError.paymentAlreadyRecorded {
@@ -1281,24 +1291,42 @@ actor PaykitAllowanceExecutor {
             )
             return .deferred
         }
-        openPayments.noteHeldRequest(request.id, for: earlier)
-        Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context: "PaykitAllowance")
+        if let earlier {
+            openPayments.noteHeldRequest(request.id, for: earlier)
+            Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context: "PaykitAllowance")
+        } else {
+            Logger.info("Kept an incoming request manual: the user took it over while it could not be marked", context: "PaykitAllowance")
+        }
         return .manual
     }
 
-    /// Leaves the request to the user for good, on every device: no allowance pays it afterwards. Throws
-    /// `paymentAlreadyRecorded` when a payment of it runs or is done.
+    /// Leaves the request to the user for good, on every device: no allowance pays it afterwards. Paykit has no ledger to
+    /// mark it in before the first use of allowances; the request is then noted on this phone, and `autoPay` marks it.
+    /// Throws `paymentAlreadyRecorded` when a payment of it runs or is done.
     func markManualOnly(_ request: PaykitPaymentRequest) async throws {
         if let activeIdentity, localState(identity: activeIdentity).hasSentPayment(request.id) {
             throw PaykitAllowanceError.paymentAlreadyRecorded
         }
-        try await markManualOnly(request, ledger: sdk.allowanceAccountingState())
+        do {
+            guard let ledger = try await sdk.allowanceAccountingState() else {
+                Logger.info("Noted a request as paid by hand: there is no ledger to mark it in", context: "PaykitAllowance")
+                openPayments.notePaidByHand(request.id)
+                return
+            }
+            try await markManualOnly(request, ledger: ledger)
+        } catch PaykitAllowanceError.paymentAlreadyRecorded {
+            throw PaykitAllowanceError.paymentAlreadyRecorded
+        } catch {
+            // The user took it over all the same
+            openPayments.notePaidByHand(request.id)
+            throw error
+        }
     }
 
-    private func markManualOnly(_ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState?) async throws {
-        let known = ledger.flatMap { Self.occurrence(of: request, in: $0) }
+    private func markManualOnly(_ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState) async throws {
+        let known = Self.occurrence(of: request, in: ledger)
         guard known?.attempts.contains(where: { $0.status != .failed }) != true else { throw PaykitAllowanceError.paymentAlreadyRecorded }
-        guard ledger.map({ Self.isLeftToUser(request, in: $0) }) != true else { return }
+        guard !Self.isLeftToUser(request, in: ledger) else { return }
         let scope = Paykit.PaymentRequestScope(counterparty: request.counterparty, paymentRequestId: request.paymentRequestId)
         _ = try await sdk.markPaymentManualOnly(
             occurrence: Paykit.PaymentOccurrence(request: scope, billingPeriod: request.billingPeriod?.sdkValue)

@@ -161,6 +161,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// Whether the list was read with the wallet's records since the wallet was set up.
     static let wasReadKey = "onchainOpenPaymentsRead"
     static let heldRequestsKey = "onchainHeldRequests"
+    static let requestsPaidByHandKey = "onchainRequestsPaidByHand"
     static let replacedRequestsKey = "onchainReplacedRequests"
     private static let context = "OnchainOpenPayments"
 
@@ -248,7 +249,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     func clear() {
         lock.withLock {
             clears += 1
-            for key in [Self.storedKey, Self.wasReadKey, Self.heldRequestsKey, Self.replacedRequestsKey] {
+            for key in [Self.storedKey, Self.wasReadKey, Self.heldRequestsKey, Self.requestsPaidByHandKey, Self.replacedRequestsKey] {
                 defaults.removeObject(forKey: key)
             }
             current = []
@@ -398,6 +399,26 @@ final class OnchainOpenPayments: @unchecked Sendable {
     func keepHeldRequests(_ pending: Set<PaykitPaymentRequest.ID>) {
         changeNotes(Self.heldRequestsKey) { (notes: inout [OnchainHeldRequest]) in
             notes.removeAll { !pending.contains($0.requestId) }
+        }
+    }
+
+    /// Notes that only the user pays the request, for one that cannot be marked so at Paykit now.
+    func notePaidByHand(_ requestId: PaykitPaymentRequest.ID) {
+        changeNotes(Self.requestsPaidByHandKey) { (notes: inout [PaykitPaymentRequest.ID]) in
+            if !notes.contains(requestId) {
+                notes.append(requestId)
+            }
+        }
+    }
+
+    func isPaidByHand(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        lock.withLock { (notes(Self.requestsPaidByHandKey) as [PaykitPaymentRequest.ID]).contains(requestId) }
+    }
+
+    /// Forgets the notes of requests that have `ended`. One that is only being paid can come back, so its note stays.
+    func forgetPaidByHand(_ ended: Set<PaykitPaymentRequest.ID>) {
+        changeNotes(Self.requestsPaidByHandKey) { (notes: inout [PaykitPaymentRequest.ID]) in
+            notes.removeAll(where: ended.contains)
         }
     }
 

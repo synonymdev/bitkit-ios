@@ -725,6 +725,22 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: OnchainOpenPayments.replacedRequestsKey))
     }
 
+    func testTheNoteOfARequestPaidByHandIsForItsPeriodAndEndsWithTheRequestOrTheWallet() {
+        let january = PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: "p", billingPeriodStartsAt: Date(timeIntervalSince1970: 1000.5))
+        let february = PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: "p", billingPeriodStartsAt: Date(timeIntervalSince1970: 2000))
+        payments.notePaidByHand(january)
+        payments.notePaidByHand(requestId("r2"))
+        XCTAssertTrue(make().isPaidByHand(january))
+        XCTAssertFalse(payments.isPaidByHand(february))
+        payments.keepHeldRequests([])
+        XCTAssertTrue(payments.isPaidByHand(january), "it is only being paid, and can come back")
+        payments.forgetPaidByHand([january, february])
+        XCTAssertFalse(payments.isPaidByHand(january))
+        XCTAssertTrue(payments.isPaidByHand(requestId("r2")))
+        payments.clear()
+        XCTAssertFalse(make().isPaidByHand(requestId("r2")))
+    }
+
     func testTheOpenTransferIsOneToSpendingAndNoExitFunding() async {
         source.exitAddresses = ["bcrt1qexit"]
         source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2)]

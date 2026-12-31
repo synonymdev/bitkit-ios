@@ -1879,6 +1879,9 @@ struct AppScene: View {
         )
         guard refreshed else { return false }
         OnchainOpenPayments.shared.keepHeldRequests(Set(paykitPaymentRequestManager.pendingRequests.map(\.id)))
+        OnchainOpenPayments.shared.forgetPaidByHand(
+            Set(paykitPaymentRequestManager.historyRequests.filter { $0.lifecycleState != .proposed }.map(\.id))
+        )
         if mode == .full {
             await PaykitReceiptService.shared.reconcile()
         }

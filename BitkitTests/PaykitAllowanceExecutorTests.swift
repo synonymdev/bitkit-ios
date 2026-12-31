@@ -902,6 +902,39 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(markedNow.map(\.request.paymentRequestId), [request.paymentRequestId])
     }
 
+    /// Paykit has nothing to mark the request in before allowances are on, and the person must not be paid twice.
+    func testARequestTakenOverWhileAllowancesAreOffIsNotPaidOnceTheyAreOn() async throws {
+        let request = try Fixtures.paymentRequest()
+        for marks in [true, false] {
+            let harness = AllowanceHarness()
+            await harness.sdk.setAccountingState(nil)
+            harness.dropPayment(Self.earlierTxid, to: Fixtures.counterpartyKey)
+            let backend = ObservingBackend()
+            backend.onSendAgain = { txid, _ in .accepted(txid: txid) }
+            let earlierPayments = OnchainEarlierPayments(
+                openPayments: harness.notes, wallet: backend, attempts: OnchainSendAttemptService(store: MemoryAttemptStore()),
+                requestOfPayment: { _ in nil }, markManualOnly: { try await harness.executor.markManualOnly($0) }
+            )
+            let asked = await earlierPayments.question(
+                before: OnchainNewPayment(address: "bcrt1qnew", contact: request.counterparty), contactName: { _ in nil }
+            )
+            _ = try await earlierPayments.sendAgain(XCTUnwrap(asked), insteadOf: request) { _, _ in nil }
+            let markedWhileOff = await harness.sdk.manualOnlyOccurrences
+            XCTAssertEqual(markedWhileOff, [])
+
+            // It went through, so nothing is open any more, and allowances are turned on
+            harness.openPayments.entries = []
+            await harness.notes.refresh()
+            await harness.executor.activate(identity: Fixtures.identityKey)
+            await harness.sdk.setMarkError(marks ? nil : AllowanceMockError.unsupported)
+            let result = await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+            XCTAssertEqual(result, marks ? .manual : .deferred)
+            let marked = await harness.sdk.manualOnlyOccurrences
+            XCTAssertEqual(marked.map(\.request.paymentRequestId), marks ? [request.paymentRequestId] : [])
+            XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls), "\(harness.log.entries)")
+        }
+    }
+
     /// Paykit reads a mark without a period as one for every period, and writes a timestamp in its own way.
     func testAMarkCountsForItsPeriodHoweverItIsWritten() async throws {
         let start = "2027-01-01T08:00:00Z"
