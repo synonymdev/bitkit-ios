@@ -1416,32 +1416,49 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
     }
 
-    /// Amount keeps its number field while the overlay covers it, with what was typed for Spending.
+    /// Amount keeps its number field while the overlay covers it, with what was typed for Spending. The wallet holds that only
+    /// once Continue took it on. Fee and Speed left the instant speed selected and the rate of the speed picked before it.
     func testACodeThatFallsBackToSavingsPaysAndShowsWhatItsAddressAsksFor() async throws {
-        var operations = NodeStub().operations()
-        operations.wasSent = { _, _ in false }
-        let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
-        defer { close(sheets, window) }
-        wallet.nodeLifecycleState = .starting
-        app.scannedLightningInvoice = Self.lightningInvoice(sats: 0)
-        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 2000, label: nil, message: nil, params: nil)
-        app.selectedWalletToPayFrom = .lightning
-        sheets.showSheet(.send, data: SendConfig(view: .amount))
-        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        try await waitUntil { flow.setupTask != nil }
-        let input = flow.amountInput(for: app.sendStateGeneration)
-        input.isSeeded = true
-        input.updateFromSats(8000, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
-        wallet.sendAmountSats = 8000
+        for walletSats in [8000, 2000] as [UInt64] {
+            let name = "the wallet holds \(walletSats)"
+            var operations = NodeStub().operations()
+            operations.wasSent = { _, _ in false }
+            let rates = Gate()
+            rates.open()
+            let (app, sheets, _, window, wallet) = try makeHost(
+                scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000), feeRatesAfter: rates
+            )
+            defer { close(sheets, window) }
+            FeeEstimatesManager().devOverrideFeeEstimates = false
+            SettingsViewModel.shared.defaultTransactionSpeed = .normal
+            wallet.nodeLifecycleState = .starting
+            app.scannedLightningInvoice = Self.lightningInvoice(sats: 0)
+            app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 2000, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .lightning
+            sheets.showSheet(.send, data: SendConfig(view: .amount))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+            await flow.setupFeeRateTask?.value
+            let input = flow.amountInput(for: app.sendStateGeneration)
+            input.isSeeded = true
+            input.updateFromSats(8000, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            wallet.sendAmountSats = walletSats
+            wallet.selectedSpeed = .instant
+            wallet.selectedFeeRateSatsPerVByte = 3
 
-        wallet.nodeLifecycleState = .running
-        try await waitUntil { app.selectedWalletToPayFrom == .onchain && input.amountSats != 8000 }
+            wallet.nodeLifecycleState = .running
+            try await waitUntil {
+                app.selectedWalletToPayFrom == .onchain && input.amountSats != 8000 && wallet.selectedFeeRateSatsPerVByte == 2
+            }
 
-        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
-        XCTAssertNil(app.scannedLightningInvoice)
-        XCTAssertEqual(wallet.sendAmountSats, 2000)
-        XCTAssertTrue(flow.draftAmountInput === input)
-        XCTAssertEqual(input.amountSats, 2000)
+            XCTAssertEqual(app.selectedWalletToPayFrom, .onchain, name)
+            XCTAssertNil(app.scannedLightningInvoice, name)
+            XCTAssertEqual(wallet.sendAmountSats, 2000, name)
+            XCTAssertTrue(flow.draftAmountInput === input, name)
+            XCTAssertEqual(input.amountSats, 2000, name)
+            XCTAssertEqual(wallet.selectedSpeed, .normal, name)
+            XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2, name)
+        }
     }
 
     /// The fallback then still waits for the first Savings sync, which nothing else ends.

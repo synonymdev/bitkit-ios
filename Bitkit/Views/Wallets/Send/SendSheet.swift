@@ -1989,7 +1989,11 @@ struct SendSheet: View {
                     }
 
                     // Switch to onchain wallet type, for the amount the address of a code asks for
+                    let paidInstantly = wallet.selectedSpeed == .instant
                     app.payOnchain(from: wallet)
+                    if paidInstantly {
+                        loadMissingFeeRate()
+                    }
                     app.scannedOnchainInvoice = onchainInvoice
                     app.scannedLightningInvoice = nil
 
@@ -2167,6 +2171,7 @@ struct SendSheet: View {
         guard app.selectedWalletToPayFrom == .onchain else { return true }
         // A payment that was to be paid from Spending didn't wait for the rate
         await flow.setupFeeRateTask?.value
+        await flow.feeRateReloadTask?.value
         guard isCurrentIncomingRequest(requestId) else { return false }
         guard app.selectedWalletToPayFrom == .onchain,
               let invoice = app.scannedOnchainInvoice,

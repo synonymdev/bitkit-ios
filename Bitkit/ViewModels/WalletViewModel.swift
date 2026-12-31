@@ -2560,6 +2560,14 @@ class WalletViewModel: ObservableObject {
         selectedSpeed = speedBeforeChoice
     }
 
+    /// Only Spending pays at the instant speed, which Fee and Speed selects for it. A rate still here is that of the speed
+    /// picked before Lightning, so the one of `speed` is loaded next.
+    func leaveInstantSpeed(for speed: TransactionSpeed) {
+        guard selectedSpeed == .instant else { return }
+        selectedSpeed = speed
+        selectedFeeRateSatsPerVByte = nil
+    }
+
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
         sendAmountSats = nil

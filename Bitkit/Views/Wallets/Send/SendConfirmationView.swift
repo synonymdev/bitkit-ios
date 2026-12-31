@@ -755,9 +755,6 @@ struct SendConfirmationView: View {
             .onChange(of: hwSend.walletId) {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
-                if app.selectedWalletToPayFrom == .onchain {
-                    leaveInstantSpeed()
-                }
                 awaitsFeeAfterSwitch = true
                 Task { await calculateTransactionFee() }
                 // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
@@ -2553,14 +2550,6 @@ struct SendConfirmationView: View {
         walletSwitchRun = WalletSwitchRun(id: runID, context: context, task: task)
     }
 
-    /// Only Spending pays at the instant speed, which Fee and Speed selects for it.
-    private func leaveInstantSpeed() {
-        guard wallet.selectedSpeed == .instant else { return }
-        wallet.selectedSpeed = settings.defaultTransactionSpeed
-        // A rate still here is that of the speed picked before Lightning, so the default's is loaded next
-        wallet.selectedFeeRateSatsPerVByte = nil
-    }
-
     @MainActor
     private func onSwitchToOnchainWallet(context: ConfirmationContext) async {
         func isCurrentSend() -> Bool {
@@ -2581,7 +2570,7 @@ struct SendConfirmationView: View {
             }
         }
 
-        leaveInstantSpeed()
+        wallet.leaveInstantSpeed(for: settings.defaultTransactionSpeed)
 
         if wallet.selectedFeeRateSatsPerVByte == nil {
             do {

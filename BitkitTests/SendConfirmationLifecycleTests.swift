@@ -772,7 +772,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     }
 
     /// A code whose invoice names no amount and whose address asks for 6,007 sats. 3,000 are entered, Savings is picked on
-    /// Amount, and Confirm goes back to Spending before Back.
+    /// Amount, and Confirm goes back to Spending before Back. Then Send moves it to Savings itself while another amount is typed.
     func testBackFromConfirmAmountShowsWhatTheSourcePickedTherePays() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -820,6 +820,14 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
         XCTAssertEqual(keypad.amountSats, 3000)
         XCTAssertEqual(wallet.sendAmountSats, 3000)
+
+        wallet.sendAmountSats = 6007
+        keypad.updateFromSats(8000, currency: currency)
+        app.payOnchain(from: wallet)
+
+        await waitUntil { keypad.amountSats == 6007 }
+        XCTAssertEqual(keypad.amountSats, 6007)
+        XCTAssertEqual(wallet.sendAmountSats, 6007)
     }
 
     func testSwitchingFromLightningBackToSavingsLoadsTheRateOfTheSpeedItNames() async throws {

@@ -1857,9 +1857,12 @@ extension AppViewModel {
 
     /// What Savings or a hardware wallet pays: the address of a code can ask for another amount than its invoice.
     func onchainAmountSats(_ reviewedSats: UInt64?) -> UInt64? {
-        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else {
-            return reviewedSats
-        }
+        codeAddressSats ?? reviewedSats
+    }
+
+    /// What the address of a code asks for, while Spending pays it.
+    private var codeAddressSats: UInt64? {
+        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else { return nil }
         return amountSats
     }
 
@@ -1886,14 +1889,19 @@ extension AppViewModel {
             && spendingSats <= UInt64(clamping: wallet.maxSendLightningSats)
     }
 
-    /// Moves the payment to Savings or a hardware wallet, for the amount they pay. A code loses an invoice that has expired
-    /// then, as nothing can pay that anymore.
+    /// Moves the payment to Savings or a hardware wallet, for the amount they pay and at a speed they have, whose rate the caller
+    /// loads where it is missing then. A code loses an invoice that has expired then, as nothing can pay that anymore.
     func payOnchain(from wallet: WalletViewModel) {
         let hasExpiredInvoice = unifiedInvoiceOnLightning?.hasExpiredByNow == true
         if unifiedInvoiceOnLightning != nil {
             enteredSpendingSats = wallet.sendAmountSats
         }
         switchAmount(to: onchainAmountSats(wallet.sendAmountSats), in: wallet)
+        if let codeAddressSats {
+            // The wallet can hold it already while Amount shows another one, typed since its last Continue
+            switchedAmountSats = codeAddressSats
+        }
+        wallet.leaveInstantSpeed(for: SettingsViewModel.shared.defaultTransactionSpeed)
         selectedWalletToPayFrom = .onchain
         if hasExpiredInvoice {
             scannedLightningInvoice = nil
