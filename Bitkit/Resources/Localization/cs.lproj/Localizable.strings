@@ -119,6 +119,10 @@
 "hardware__send_confirm_address" = "Na adresu (potvrďte na zařízení)";
 "hardware__send_onchain_only_title" = "Je vyžadována bitcoinová adresa";
 "hardware__send_onchain_only_text" = "Tato hardwarová peněženka může odesílat pouze na bitcoinovou adresu.";
+"hardware__send_already_paid_title" = "Již zaplaceno";
+"hardware__send_already_paid_text" = "Tato faktura již byla zaplacena přes Lightning.";
+"hardware__send_payment_pending_title" = "Platba čeká na vyřízení";
+"hardware__send_payment_pending_text" = "Lightning platba této faktury stále čeká na vyřízení. Opětovné zaplacení by mohlo vést ke dvojí platbě.";
 "hardware__send_open_connect" = "Otevřít Trezor Connect";
 "hardware__send_open_connect_jade" = "Podepsat pomocí Jade";
 "hardware__send_sign_title" = "Podepsat zařízením";

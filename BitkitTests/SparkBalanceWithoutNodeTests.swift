@@ -1,5 +1,6 @@
 @testable import Bitkit
 import struct BitkitCore.LightningInvoice
+import struct BitkitCore.OnChainInvoice
 import BreezSdkSpark
 import LDKNode
 import os
@@ -67,12 +68,28 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// As the app reads a node that is set up, which also answers when its start failed or it stopped itself.
-    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = []) async {
+    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = [], syncedAt: UInt64? = nil) async {
         let read = SetUpNode(isRunning: isRunning, savings: savings)
-        read.claims = claims
+        (read.claims, read.syncedAt) = (claims, syncedAt)
         node.setNodeForTesting(read)
         await node.refreshCache()
         node.setNodeForTesting(nil)
+    }
+
+    /// The first sync to end after a transfer can have begun before it, so the total stays until the next one has ended.
+    private func assertCountsFromTheSecondSync(
+        _ wallet: WalletViewModel, savings: UInt64, last: Int, first: UInt64, _ message: String = "", line: UInt = #line
+    ) async {
+        // Read as the transfer ends and once more before the node has synced again; an address type just chosen has no time yet.
+        for syncedAt in [first, first, nil, first + 10, first + 10] {
+            await readNode(isRunning: true, savings: 0, syncedAt: syncedAt)
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, last, "\(String(describing: syncedAt)) \(message)", line: line)
+        }
+        XCTAssertEqual(node.balances?.spendableOnchainBalanceSats, 0, "What can be sent waits for nothing \(message)", line: line)
+        // Another clock on the phone changes nothing.
+        await readNode(isRunning: true, savings: savings, syncedAt: first - 5)
+        await wallet.updateBalanceState()
     }
 
     private func openWallet() throws -> WalletViewModel {
@@ -684,8 +701,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 40000, "a node that doesn't run answers with what it knew before")
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
 
-        await readNode(isRunning: true, savings: 38530)
-        await wallet.updateBalanceState()
+        await assertCountsFromTheSecondSync(wallet, savings: 38530, last: 40000, first: 100)
         XCTAssertEqual(wallet.totalBalanceSats, 38530)
         XCTAssertEqual(wallet.totalLightningSats, 0)
         XCTAssertEqual(defaults.array(forKey: WalletViewModel.satsWithoutSparkKey) as? [Int], [0, 38530, 0])
@@ -698,8 +714,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await readNode(isRunning: false, savings: 0)
         await reopened.updateBalanceState()
         XCTAssertEqual(reopened.totalBalanceSats, 40000)
-        await readNode(isRunning: true, savings: 38530)
-        await reopened.updateBalanceState()
+        await assertCountsFromTheSecondSync(reopened, savings: 38530, last: 40000, first: 200, "reopened")
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
     }
 
@@ -805,8 +820,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
             WalletViewModel.sparkMoveBegins()
             WalletViewModel.sparkMoveEnds()
-            await readNode(isRunning: true, savings: 30000)
-            await wallet.updateBalanceState()
+            await assertCountsFromTheSecondSync(wallet, savings: 30000, last: 38530, first: 100)
             XCTAssertEqual(wallet.totalBalanceSats, 30000, "What the node reports after the next transfer counts")
         }
 
@@ -895,8 +909,10 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             await readNode(isRunning: false, savings: 50000)
             await assertStays(wallet, spending: shown)
 
-            await readNode(isRunning: true, savings: 50000)
-            await assertStays(wallet, spending: Int(sats))
+            for syncedAt: UInt64 in 1 ... 3 {
+                await readNode(isRunning: true, savings: 50000, syncedAt: syncedAt)
+                await assertStays(wallet, spending: syncedAt == 3 ? Int(sats) : shown)
+            }
             XCTAssertEqual(defaults.string(forKey: "sparkMoveBeforeBalances"), move, "The next launch would wait for the node again")
         }
     }
@@ -964,13 +980,14 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
     // MARK: Question for more than half
 
-    private func asks(_ wallet: WalletViewModel, sats: UInt64) -> Bool {
+    private func asks(_ wallet: WalletViewModel, sats: UInt64, fromSavings: Bool = false) -> Bool {
         let app = AppViewModel()
         app.scannedLightningInvoice = LightningInvoice(
             bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: sats, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
             description: nil, networkType: .regtest, payeeNodeId: nil
         )
-        app.selectedWalletToPayFrom = .lightning
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1q-shop", amountSatoshis: sats, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = fromSavings ? .onchain : .lightning
         return SendConfirmationView.amountWarnings(
             app: app, wallet: wallet, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), hardwareBalanceSats: nil,
             transactionFee: 0, warnsOver100: false
@@ -1017,6 +1034,34 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         sparkPaysAlone()
         wallet.nodeLifecycleState = .running
         XCTAssertFalse(asks(wallet, sats: 9000), "The node runs")
+    }
+
+    /// The shown total waits for the node after a transfer. The question doesn't, whichever side the money left.
+    func testAPaymentAfterATransferIsComparedWithWhatItsSideHoldsNow() async throws {
+        sparkPaysAlone(channelCount: 1)
+        let wallet = try openWallet()
+        nodeReports(savings: 50000, channels: 10000)
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        await wallet.updateBalanceState()
+        await assertShows(wallet, spending: 50000)
+
+        WalletViewModel.forgetSatsWithoutSpark()
+        sdk.balanceSats = 2000
+        await spark.refreshState()
+        await assertStays(wallet, spending: 50000)
+        XCTAssertFalse(asks(wallet, sats: 6000), "Half of Spending")
+        XCTAssertTrue(asks(wallet, sats: 6001), "More than half of Spending")
+
+        nodeReports(savings: 50000, channels: 10000)
+        await wallet.updateBalanceState()
+        await assertShows(wallet, spending: 12000)
+        WalletViewModel.forgetSatsWithoutSpark()
+        await readNode(isRunning: true, savings: 10000, syncedAt: 1)
+        wallet.syncState()
+        await assertStays(wallet, spending: 12000)
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
     }
 }
 
@@ -1077,6 +1122,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
     var savings: UInt64
     var claims: [LightningBalance] = []
+    var syncedAt: UInt64?
     /// Whether the next refresh waits for `release` with what it read.
     var holds = false
     let isHeld = XCTestExpectation(description: "read")
@@ -1100,7 +1146,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     override func status() -> NodeStatus {
         NodeStatus(
             isRunning: running, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
-            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: syncedAt, latestFeeRateCacheUpdateTimestamp: nil,
             latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
             latestChannelMonitorArchivalHeight: nil
         )

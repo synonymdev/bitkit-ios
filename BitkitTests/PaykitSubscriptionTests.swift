@@ -420,6 +420,12 @@ final class PaykitSubscriptionTests: XCTestCase {
         }
     }
 
+    func testAnUnrecordedCancelReadsPendingAlsoForAnUnsupportedFrequency() throws {
+        let canceled = try paid(.cancelled, recurrence: recurrence(unit: .hour), paid: [period(january, february)], canceledBy: nil)
+
+        XCTAssertEqual(try canceled.rowSubtitle(at: date("2027-01-15T08:00:00Z")), t("subscriptions__pending"))
+    }
+
     func testCanceledSubscriptionMovesFromActiveToExpiredSectionAtThePaidThroughDate() throws {
         let canceled = try paid(.cancelled, paid: [period(january, february)])
         let now = try date("2027-01-15T08:00:00Z")

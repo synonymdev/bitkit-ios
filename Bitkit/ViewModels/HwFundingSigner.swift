@@ -83,12 +83,14 @@ struct HwFundingSigner {
     /// Reconnects, composes and signs a normal on-chain payment without broadcasting it.
     /// `onConnectingDevice` brackets every reconnect (true before it, false once it returns or throws),
     /// including the one before a sign retry: the phases a caller may abandon because nothing is on the
-    /// device to sign yet.
+    /// device to sign yet. `beforeSigning` runs right before each request for a signature, so also after such a
+    /// reconnect, and an error of it ends the payment there.
     func prepareSignedPayment(
         walletId: String,
         address: String,
         sats: UInt64,
         satsPerVByte: UInt64,
+        beforeSigning: () async throws -> Void = {},
         onComposed: (HwFundingTransaction) -> Void = { _ in },
         onConnectingDevice: (Bool) -> Void = { _ in }
     ) async throws -> HwFundingSignedTx {
@@ -99,7 +101,7 @@ struct HwFundingSigner {
         }
         let tx = try await compose(walletId: walletId, address: address, sats: sats, satsPerVByte: satsPerVByte)
         onComposed(tx)
-        return try await signStep(walletId: walletId, funding: tx, onConnectingDevice: onConnectingDevice)
+        return try await signStep(walletId: walletId, funding: tx, beforeSigning: beforeSigning, onConnectingDevice: onConnectingDevice)
     }
 
     /// Broadcasts a signed funding transaction without requiring the hardware device.
@@ -204,8 +206,10 @@ struct HwFundingSigner {
     private func signStep(
         walletId: String,
         funding tx: HwFundingTransaction,
-        onConnectingDevice: (Bool) -> Void = { _ in }
+        beforeSigning: () async throws -> Void,
+        onConnectingDevice: (Bool) -> Void
     ) async throws -> HwFundingSignedTx {
+        try await beforeSigning()
         do {
             return try await signOnce(walletId: walletId, funding: tx)
         } catch is CancellationError {
@@ -223,6 +227,7 @@ struct HwFundingSigner {
                 try await ensureConnected(walletId: walletId)
             }
 
+            try await beforeSigning()
             do {
                 return try await signOnce(walletId: walletId, funding: tx)
             } catch is Timeout {
@@ -576,13 +581,16 @@ final class HwSendCoordinator {
         }
     }
 
-    /// `broadcast` sends the signed transaction in the signer's place, told whether a server may have had it before, and throws
-    /// `PreparedOnchainSendNotSubmitted` when it never went out.
+    /// `beforeSigning` runs before the device is contacted for a new signature and again right before each request for one, as the
+    /// device can take minutes to connect. It doesn't run for a transaction that only goes out again, and an error of it ends the
+    /// send there. `broadcast` sends the signed transaction in the signer's place, told whether a server may have had it before,
+    /// and throws `PreparedOnchainSendNotSubmitted` when it never went out.
     func signAndBroadcast(
         manager: HwWalletManager,
         address: String,
         sats: UInt64,
         satsPerVByte: UInt64,
+        beforeSigning: @escaping () async throws -> Void = {},
         beforeFirstBroadcast: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
         beforeBroadcastAttempt: @escaping () async throws -> Void = {},
         broadcast: ((HwFundingSignedTx, _ wasHandedOver: Bool) async throws -> HwFundingBroadcastResult)? = nil,
@@ -659,11 +667,14 @@ final class HwSendCoordinator {
             {
                 signed = pendingPayment.signedTx
             } else {
+                try await beforeSigning()
+                try Task.checkCancellation()
                 signed = try await signer.prepareSignedPayment(
                     walletId: walletId,
                     address: address,
                     sats: sats,
                     satsPerVByte: satsPerVByte,
+                    beforeSigning: beforeSigning,
                     onComposed: { [weak self] composed in
                         guard let self, signingAttempt == attempt else { return }
                         previewFeeSats = composed.miningFeeSats
