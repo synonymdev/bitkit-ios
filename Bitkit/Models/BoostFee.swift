@@ -33,9 +33,9 @@ struct BoostFee {
         rate > minRate && (!isReceived || totalSats > activity.fee)
     }
 
-    /// The fee of a received payment's boost comes out of the payment: it is not raised above half of it, or 100 sat/vB.
+    /// The fee of a received payment's boost comes out of the payment. bitkit-core refuses one that leaves too little.
     var canRaise: Bool {
-        isReceived ? rate < 100 && totalSats < activity.value / 2 : rate < 500
+        rate < (isReceived ? 1000 : 500)
     }
 
     mutating func recommend(_ rate: UInt32) {
