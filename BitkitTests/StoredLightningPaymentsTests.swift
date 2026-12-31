@@ -129,27 +129,27 @@ final class StoredLightningPaymentsTests: XCTestCase {
     // MARK: - Outcome of a send
 
     private func spark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
-        [.init(paymentHash: hash.uppercased(), direction: .outbound, status: status, preimage: "spark")]
+        [.init(paymentHash: invoiceHash.uppercased(), direction: .outbound, status: status, preimage: "spark")]
     }
 
     private func outcome(
         _ row: LightningActivity?, spark: [Bitkit.ChannelFreeRailPayment]?
     ) async -> Bitkit.StoredLightningPayments.Outcome {
-        await payments(row).outcome(paymentHash: hash.uppercased(), sparkPayments: spark)
+        await payments(row).outcome(paymentHash: invoiceHash.uppercased(), sparkPayments: spark)
     }
 
     func testAPaidRowOrAPaymentOfSparkSettlesASend() async {
         keepNodeSend()
-        let byRow = await outcome(Self.row(id: hash, status: .succeeded, preimage: "row"), spark: nil)
-        let bySpark = await outcome(Self.row(id: hash, status: .failed), spark: spark(.succeeded))
-        let unread = await unreadableRows.outcome(paymentHash: hash, sparkPayments: spark(.succeeded))
+        let byRow = await outcome(Self.row(id: invoiceHash, status: .succeeded, preimage: "row"), spark: nil)
+        let bySpark = await outcome(Self.row(id: invoiceHash, status: .failed), spark: spark(.succeeded))
+        let unread = await unreadableRows.outcome(paymentHash: invoiceHash, sparkPayments: spark(.succeeded))
         XCTAssertEqual([byRow, bySpark, unread], [.paid(preimage: "row"), .paid(preimage: "spark"), .paid(preimage: "spark")])
     }
 
     func testSparksListDecidesBeforeTheRowUnlessTheNodeSentThePayment() async {
-        let pendingRow = Self.row(id: hash, status: .pending)
+        let pendingRow = Self.row(id: invoiceHash, status: .pending)
         let failed = await outcome(pendingRow, spark: spark(.failed))
-        let pending = await outcome(Self.row(id: hash, status: .failed), spark: spark(.pending))
+        let pending = await outcome(Self.row(id: invoiceHash, status: .failed), spark: spark(.pending))
         let row = await outcome(pendingRow, spark: [])
         let none = await outcome(nil, spark: [])
         let unavailable = await outcome(nil, spark: nil)
@@ -157,12 +157,12 @@ final class StoredLightningPaymentsTests: XCTestCase {
 
         keepNodeSend()
         let sentByNode = await outcome(nil, spark: spark(.failed))
-        let unread = await unreadableRows.outcome(paymentHash: hash, sparkPayments: [])
+        let unread = await unreadableRows.outcome(paymentHash: invoiceHash, sparkPayments: [])
         XCTAssertEqual([sentByNode, unread], [.pending, .pending])
     }
 
     func testAFailedRowDecidesOnlyWhereALaterTryWouldBeOnRecord() async {
-        let row = Self.row(id: hash, status: .failed, timestamp: 500)
+        let row = Self.row(id: invoiceHash, status: .failed, timestamp: 500)
         let neverListed = await outcome(row, spark: [])
         XCTAssertEqual(neverListed, .notKnown)
 
@@ -195,10 +195,10 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     func testOnlyAPaidReceivedRowIsAPaidInvoice() async {
-        let paid = await payments(Self.row(id: hash, status: .succeeded, txType: .received)).isReceived(paymentHash: hash.uppercased())
-        let pending = await payments(Self.row(id: hash, status: .pending, txType: .received)).isReceived(paymentHash: hash)
-        let sent = await payments(Self.row(id: hash, status: .succeeded)).isReceived(paymentHash: hash)
-        let unread = await unreadableRows.isReceived(paymentHash: hash)
+        let paid = await payments(Self.row(id: invoiceHash, status: .succeeded, txType: .received)).isReceived(paymentHash: invoiceHash.uppercased())
+        let pending = await payments(Self.row(id: invoiceHash, status: .pending, txType: .received)).isReceived(paymentHash: invoiceHash)
+        let sent = await payments(Self.row(id: invoiceHash, status: .succeeded)).isReceived(paymentHash: invoiceHash)
+        let unread = await unreadableRows.isReceived(paymentHash: invoiceHash)
         XCTAssertEqual([paid, pending, sent, unread], [true, false, false, false])
     }
 
