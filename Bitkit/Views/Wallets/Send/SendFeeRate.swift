@@ -135,7 +135,7 @@ struct SendFeeRate: View {
                         address: address,
                         amountSats: amountSats,
                         satsPerVByte: feeRate,
-                        utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm)
+                        utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment)
                     )
                 }
                 newFees[speed] = fee

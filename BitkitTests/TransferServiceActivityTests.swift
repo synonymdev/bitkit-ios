@@ -1693,17 +1693,23 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         removedTypes.append(type)
     }
 
+    var outputs: [OnchainUtxo] = []
+
     func spendableOutputs() async throws -> [OnchainUtxo] {
-        []
+        outputs
     }
+
+    /// The coins each choice was made among, nil for all of them.
+    var pickedFrom: [[OnchainOutpoint]?] = []
 
     /// The coins a payment needs at a rate.
     var coinsAtRate: (UInt64) throws -> [OnchainUtxo] = { _ in [] }
 
     func selectUtxos(
-        targetSats _: UInt64, satsPerVByte: UInt64, algorithm _: OnchainCoinSelection, from _: [OnchainOutpoint]?
+        targetSats _: UInt64, satsPerVByte: UInt64, algorithm _: OnchainCoinSelection, from: [OnchainOutpoint]?
     ) async throws -> [OnchainUtxo] {
-        try coinsAtRate(satsPerVByte)
+        pickedFrom.append(from)
+        return try coinsAtRate(satsPerVByte)
     }
 
     /// The price of a payment by its amount. Without it no payment can be priced.

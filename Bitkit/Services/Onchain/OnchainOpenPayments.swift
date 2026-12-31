@@ -169,6 +169,25 @@ final class OnchainOpenPayments: @unchecked Sendable {
         subject.eraseToAnyPublisher()
     }
 
+    /// The newest transactions of the dropped payments in the list.
+    var droppedTxids: Set<String> {
+        Set(list.filter { $0.state == .dropped }.map(\.txid))
+    }
+
+    /// The list, read first when that was never done.
+    func known() async -> [OnchainOpenPayment] {
+        if !lock.withLock({ hasRead }) {
+            await refresh()
+        }
+        return list
+    }
+
+    /// The coins `txid` spends, nil when its inputs are not stored.
+    func coins(of txid: String) async -> Set<OnchainOutpoint>? {
+        guard let inputs = await environment.details(txid)?.inputs, !inputs.isEmpty else { return nil }
+        return Set(inputs.map { OnchainOutpoint(txid: $0.txid.lowercased(), vout: $0.vout) })
+    }
+
     /// Reads the list again and returns when that is done. Calls made while a read runs share the one that follows it.
     ///
     /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy.
@@ -220,9 +239,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// contact's key tell; an amount, a note and a Lightning invoice do not. Transfers are left out, and a payment that
     /// a newer one replaces.
     func conflict(with payment: OnchainNewPayment) async -> OnchainPaymentConflict {
-        if !lock.withLock({ hasRead }) {
-            await refresh()
-        }
+        _ = await known()
         return await (try? conflict(with: payment, isUnattended: false)) ?? .none
     }
 
@@ -260,11 +277,9 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     /// The newest open transfer to Spending. The funding of a Spark exit is none.
     func openTransfer() async -> OnchainOpenPayment? {
-        if !lock.withLock({ hasRead }) {
-            await refresh()
-        }
+        let payments = await known()
         let attempt = try? await environment.attempt()
-        for open in list where open.isTransfer {
+        for open in payments where open.isTransfer {
             if let attempt, Self.isAttempt(attempt, open), attempt.orderId != nil || attempt.isSparkFunding {
                 return open
             }

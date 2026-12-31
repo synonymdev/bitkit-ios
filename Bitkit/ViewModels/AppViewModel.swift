@@ -911,6 +911,14 @@ extension AppViewModel {
 }
 
 extension AppViewModel {
+    /// Whom the payment under review pays, to compare it with the payments that can still go through.
+    var newOnchainPayment: OnchainNewPayment {
+        OnchainNewPayment(
+            address: scannedOnchainInvoice?.address, contact: contactPaymentContext?.publicKey,
+            requestId: contactPaymentContext?.incomingPaymentRequest?.id
+        )
+    }
+
     var paykitPaymentMethod: PublicPaykitService.MethodId {
         if paykitUsesUsdt {
             return .usdtArbitrum

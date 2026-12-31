@@ -3010,7 +3010,9 @@ struct SendConfirmationView: View {
             }
         } else {
             do {
-                try await wallet.setUtxoSelection(coinSelectionAlgorythm: settings.coinSelectionAlgorithm, isCurrentSend: isCurrentSend)
+                try await wallet.setUtxoSelection(
+                    coinSelectionAlgorythm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment, isCurrentSend: isCurrentSend
+                )
             } catch {
                 guard isCurrentSend(), !(error is CancellationError) else { return }
                 Logger.error("Failed to set UTXO selection when switching to on-chain: \(error)")
@@ -3075,7 +3077,9 @@ struct SendConfirmationView: View {
         do {
             // Stored coins can miss a deposit until this run's sync
             try await wallet.retryingAfterSavingsSync {
-                try await wallet.setUtxoSelection(coinSelectionAlgorythm: settings.coinSelectionAlgorithm, isCurrentSend: isCurrentSend)
+                try await wallet.setUtxoSelection(
+                    coinSelectionAlgorythm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment, isCurrentSend: isCurrentSend
+                )
             }
         } catch {
             guard isCurrentSend(), !(error is CancellationError) else { return }
@@ -3216,7 +3220,9 @@ struct SendConfirmationView: View {
                 }
             }
             if !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last) {
-                try await wallet.pickAutomaticCoinsForNewRate(algorithm: settings.coinSelectionAlgorithm, isCurrentSend: isCurrentSend)
+                try await wallet.pickAutomaticCoinsForNewRate(
+                    algorithm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment, isCurrentSend: isCurrentSend
+                )
             }
             let useMaxAmount = await shouldUseMaxOnchainSend(
                 address: address, amountSats: amountSats, feeRate: feeRate, isCurrentSend: isCurrentSend

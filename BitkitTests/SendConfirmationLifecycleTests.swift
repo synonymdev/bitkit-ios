@@ -1776,6 +1776,7 @@ private final class ControlledSendWallet: WalletViewModel {
 
     override func setUtxoSelection(
         coinSelectionAlgorythm: OnchainCoinSelection,
+        payment: OnchainNewPayment = OnchainNewPayment(),
         isCurrentSend: () -> Bool = { true },
         listSpendable: (() async throws -> [OnchainUtxo])? = nil,
         selectForAmount: ((UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo])? = nil
@@ -1783,7 +1784,8 @@ private final class ControlledSendWallet: WalletViewModel {
         selectedAlgorithm = coinSelectionAlgorythm
         if let coinsAtRate {
             return try await super.setUtxoSelection(
-                coinSelectionAlgorythm: coinSelectionAlgorythm, isCurrentSend: isCurrentSend, selectForAmount: { _, rate, _ in try coinsAtRate(rate) }
+                coinSelectionAlgorythm: coinSelectionAlgorythm, payment: payment, isCurrentSend: isCurrentSend,
+                selectForAmount: { _, rate, _ in try coinsAtRate(rate) }
             )
         }
         if operation == .selection {
