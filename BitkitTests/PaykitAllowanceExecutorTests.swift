@@ -2719,6 +2719,40 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(payerCalls, 0, "Never paid again by itself")
     }
 
+    /// The ledger of a backup can be older than the send. An on-chain payment has no hash, so the journal alone tells.
+    func testReconcilingAnOlderLedgerDoesNotFailAPaymentTheJournalSawGoOut() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let stages: [(id: String, stage: PaykitAllowanceLocalState.Stage?)] = [
+            ("no-entry", nil), ("prepared", .prepared), ("sending", .sending), ("sent", .sent), ("unknown", .unknown),
+            ("broadcast", .sent), ("succeeded", .succeeded),
+        ]
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(
+            revision: 7, requiresReconciliation: true, occurrences: stages.map {
+                try Fixtures.occurrence(requestId: "req-\($0.id)", attempts: [Fixtures.attemptRecord(id: $0.id, status: .prepared)])
+            }
+        ))
+        harness.store.seed(
+            PaykitAllowanceLocalState(journal: stages.compactMap { id, stage in
+                guard let stage else { return nil }
+                var entry = Self.journalEntry(attemptId: id, request: request, stage: stage)
+                entry.transactionId = id == "broadcast" ? "txid" : nil
+                return entry
+            }),
+            identity: Fixtures.identityKey
+        )
+
+        try await harness.executor.ensureReconciled(identity: Fixtures.identityKey)
+
+        let reconciliation = await harness.sdk.reconciliations.first
+        XCTAssertEqual(reconciliation?.outcomes, [
+            Paykit.PaymentOutcomeReport(attemptId: "no-entry", outcome: .failed),
+            Paykit.PaymentOutcomeReport(attemptId: "prepared", outcome: .failed),
+            Paykit.PaymentOutcomeReport(attemptId: "broadcast", outcome: .succeeded),
+            Paykit.PaymentOutcomeReport(attemptId: "succeeded", outcome: .succeeded),
+        ])
+    }
+
     /// The ledger asks for no reconciliation here, as on a wallet that was updated and not restored.
     func testRecoveryLooksUpAPreparedAttemptThatMayHaveBeenSent() async throws {
         let harness = AllowanceHarness()

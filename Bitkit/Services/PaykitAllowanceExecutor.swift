@@ -875,18 +875,15 @@ actor PaykitAllowanceExecutor {
     private func verifiedOutcome(for attempt: Paykit.PaymentAttemptRecord, identity: String) async throws -> Paykit.PaymentOutcome? {
         guard await !sendHistory.isRestoring() else { throw PaymentHistoryUnavailable() }
         let mayBeUnrecorded = mayHaveBeenSentUnrecorded(attemptId: attempt.attemptId, identity: identity)
-        switch attempt.status {
-        case .prepared where !mayBeUnrecorded:
-            return .failed
-        case .succeeded, .failed:
-            return nil
-        case .prepared, .submitted, .unknown:
-            break
-        }
+        guard attempt.status != .succeeded, attempt.status != .failed else { return nil }
 
-        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attempt.attemptId }) else {
-            return nil
+        let journalEntry = localState(identity: identity).journal.first { $0.attemptId == attempt.attemptId }
+        // A ledger from a backup can be older than the send, which the journal then tells. Only one that neither of them
+        // saw go out was not paid
+        if attempt.status == .prepared, journalEntry.map({ $0.stage == .prepared && $0.paymentHash == nil }) ?? true {
+            return .failed
         }
+        guard let entry = journalEntry else { return nil }
         switch entry.stage {
         case .prepared, .submitted:
             // The live journal is written before the send, but a restored snapshot may predate it, so a payment that
