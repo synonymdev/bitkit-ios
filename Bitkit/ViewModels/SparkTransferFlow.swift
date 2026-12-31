@@ -147,6 +147,10 @@ struct SparkSentDeposits {
     static let lifetime: TimeInterval = 14 * 24 * 60 * 60
     static let key = "sparkSentDeposits"
 
+    /// The transactions handed on in this run and not known to have failed, in lower case. bitkit-core lists one only from
+    /// its broadcast on. After a relaunch, one it does not list never went out.
+    @MainActor private(set) static var goingOut: Set<String> = []
+
     var defaults: UserDefaults = .standard
 
     func load() -> [String: SparkSentDeposit] {
@@ -184,14 +188,19 @@ struct SparkSentDeposits {
     /// before until the wallet or Spark knows the new one. Nil when the payment is no sent deposit; throws when that cannot
     /// be read or saved. On the main actor like every other change of the stored deposits. It waits for nothing.
     @MainActor
-    static func handOn(_ replacement: OnchainReplacement) throws -> OnchainHandedOn? {
-        guard try SparkSentDeposits().addVersion(replacement.txid, to: replacement.earlierTxids) else { return nil }
-        return OnchainHandedOn(onNotSent: { await SparkSentDeposits.takeBack(replacement.txid) })
-    }
-
-    @MainActor
-    private static func takeBack(_ version: String) {
-        SparkSentDeposits().removeVersion(version)
+    static func handOn(_ replacement: OnchainReplacement, deposits: SparkSentDeposits = SparkSentDeposits()) throws -> OnchainHandedOn? {
+        guard try deposits.addVersion(replacement.txid, to: replacement.earlierTxids) else { return nil }
+        let txid = replacement.txid.lowercased()
+        goingOut.insert(txid)
+        return OnchainHandedOn(
+            onNotSent: {
+                await MainActor.run {
+                    _ = goingOut.remove(txid)
+                    deposits.removeVersion(txid)
+                }
+            },
+            onRefused: { await MainActor.run { _ = goingOut.remove(txid) } }
+        )
     }
 
     /// False when none of `earlier` is a sent deposit's.
@@ -283,6 +292,8 @@ struct SparkClaimOperations {
     /// Whether Spark still lists the deposit as unclaimed, without asking the provider for a quote.
     var isUnclaimed: (String) async throws -> Bool
     var refresh: () async -> Void
+    /// Reads Spark and the wallet again and answers from that read whether a deposit no longer unclaimed was claimed.
+    var isClaimed: (String) async -> Bool
     var sleep: (Duration) async -> Void
     /// Clears the early-claim fee cap `claimEarly` left on the deposit, so only the claim at maturity is made. False when
     /// the cap may still be there, as while another claim of the deposit is running.
@@ -294,6 +305,7 @@ struct SparkClaimOperations {
             claimEarly: { try await SparkManager.shared.claimEarly($0, ceilingSats: $1) },
             isUnclaimed: { try await SparkManager.shared.isDepositUnclaimed(txid: $0) },
             refresh: { await SparkManager.shared.refreshState() },
+            isClaimed: { await SparkManager.shared.isDepositClaimed(txid: $0) },
             sleep: { try? await Task.sleep(for: $0) },
             releaseEarlyClaim: { await SparkManager.shared.releaseEarlyClaim($0) }
         )
@@ -839,24 +851,25 @@ final class SparkTransferFlow {
                 if isClaimLeftToSpark {
                     let isUnclaimed = try await operations.isUnclaimed(txid)
                     guard !Task.isCancelled else { return }
-                    if !isUnclaimed {
-                        // The refresh ends this watch when another transaction took the deposit's place
+                    if isUnclaimed {
                         await operations.refresh()
+                    } else if await operations.isClaimed(txid) {
                         setClaimState(.added, for: txid)
                         return
                     }
-                    await operations.refresh()
                     await operations.sleep(Self.pollInterval)
                     continue
                 }
                 let found = try await operations.offer(txid)
                 guard !Task.isCancelled else { return }
                 if found == nil, offers[txid] != nil {
-                    // Listed before and no longer unclaimed: the early claim went through, unless the refresh finds that
-                    // the deposit was replaced or dropped and ends this watch.
-                    await operations.refresh()
-                    setClaimState(.added, for: txid)
-                    return
+                    // Listed before and no longer unclaimed: claimed, or replaced or dropped
+                    if await operations.isClaimed(txid) {
+                        setClaimState(.added, for: txid)
+                        return
+                    }
+                    await operations.sleep(Self.pollInterval)
+                    continue
                 }
                 if let found {
                     offers[txid] = found

@@ -84,6 +84,7 @@ final class SparkTransferFlowTests: XCTestCase {
             claimEarly: { _, _ in .repriced(requiredFeeSats: 1500) },
             isUnclaimed: { _ in true },
             refresh: {},
+            isClaimed: { _ in true },
             sleep: { _ in },
             releaseEarlyClaim: { released.append($0.txid)
                 return true
@@ -113,6 +114,7 @@ final class SparkTransferFlowTests: XCTestCase {
             claimEarly: { _, _ in .repriced(requiredFeeSats: 1500) },
             isUnclaimed: { _ in true },
             refresh: {},
+            isClaimed: { _ in true },
             sleep: { _ in },
             releaseEarlyClaim: { _ in
                 releaseCalls += 1
@@ -143,6 +145,7 @@ final class SparkTransferFlowTests: XCTestCase {
             claimEarly: { _, _ in .claimed },
             isUnclaimed: { _ in true },
             refresh: {},
+            isClaimed: { _ in true },
             sleep: { _ in },
             releaseEarlyClaim: { released.append($0.txid)
                 return true
@@ -288,9 +291,9 @@ final class SparkTransferFlowTests: XCTestCase {
     }
 
     private func changes(
-        _ fundings: SparkDepositFundings, listed: [SparkDeposit] = [], dropped: Set<String> = []
+        _ fundings: SparkDepositFundings, listed: [SparkDeposit] = [], dropped: Set<String> = [], goingOut: Set<String> = []
     ) -> SparkSentDepositChanges {
-        SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: dropped, now: Date())
+        SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: dropped, goingOut: goingOut, now: Date())
     }
 
     /// A retry or a boost keeps every transaction, and the deposit is followed as the one Spark lists, else the newest one
@@ -350,6 +353,68 @@ final class SparkTransferFlowTests: XCTestCase {
 
         let unread = await SparkDepositFundings.read(store.load(), listed: []) { throw URLError(.timedOut) } doesExist: { _, _ in nil }
         XCTAssertFalse(unread.isComplete)
+    }
+
+    /// The earlier transaction can read as gone before the wallet lists the one that takes its place.
+    @MainActor
+    func testADepositStaysWhileItsNewTransactionIsOnItsWayOut() async throws {
+        let replacement = { OnchainReplacement(txid: $0, earlierTxids: ["first"], address: "", walletIndex: 0, mayFundSpending: true) }
+        let replaced = SparkDepositFundings(byTxid: ["first": .gone])
+        store.record(txid: "first", amountSats: 70000)
+        let refused = try XCTUnwrap(SparkSentDeposits.handOn(replacement("refused"), deposits: store))
+        XCTAssertFalse(changes(replaced, goingOut: SparkSentDeposits.goingOut).isAny)
+        await refused.onRefused()
+        XCTAssertEqual(store.load()["first"]?.versions, ["first", "refused"])
+        XCTAssertEqual(changes(replaced, goingOut: SparkSentDeposits.goingOut).gone, ["first"], "nothing is on its way")
+
+        let sent = try XCTUnwrap(SparkSentDeposits.handOn(replacement("second"), deposits: store))
+        XCTAssertFalse(changes(replaced, goingOut: SparkSentDeposits.goingOut).isAny)
+        let known = SparkDepositFundings(byTxid: ["first": .gone, "second": .live])
+        XCTAssertEqual(changes(known, goingOut: SparkSentDeposits.goingOut).moved, ["first": "second"])
+        let cancelled = SparkDepositFundings(byTxid: ["first": .gone, "second": .gone])
+        XCTAssertEqual(changes(cancelled, goingOut: SparkSentDeposits.goingOut).gone, ["first"])
+        await sent.onNotSent()
+        XCTAssertFalse(SparkSentDeposits.goingOut.contains("second"))
+        XCTAssertEqual(store.load()["first"]?.versions, ["first", "refused"])
+    }
+
+    /// The refresh that finds a deposit replaced or dropped reaches the flow later through a view, or fails.
+    @MainActor
+    func testADepositNoLongerUnclaimedIsAddedOnlyWhenTheRefreshSaysSo() async {
+        for (offers, claims, unclaimed) in [
+            ([choice(earlyFee: 900)], [SparkEarlyClaim.waiting], [false, false]),
+            ([choice(earlyFee: 900), nil], [], []),
+        ] {
+            var answers = [false, true]
+            var keptAtTheFirst: Bool?
+            let flow = pollingFlow(offers: offers, claims: claims, unclaimed: unclaimed, isClaimed: { [store] _ in
+                if answers.count == 1 {
+                    keptAtTheFirst = store.load()["txid"] != nil
+                }
+                return answers.removeFirst()
+            }, pollAttempts: 4)
+            flow.onBroadcast(txid: "txid")
+            await flow.waitForClaim()
+
+            XCTAssertEqual(keptAtTheFirst, true, "no longer kept, though it was not claimed")
+            XCTAssertEqual(flow.claimState, .added)
+            XCTAssertTrue(store.load().isEmpty)
+        }
+    }
+
+    func testADepositIsClaimedByTheStateOfTheSameRefresh() {
+        store.record(txid: "txid", amountSats: 70000)
+        let isClaimed = { [store] (funding: SparkDepositFundings.Funding?, listed: [SparkDeposit]) in
+            SparkDepositFundings(byTxid: funding.map { ["txid": $0] } ?? [:]).isClaimed("txid", listed: listed, kept: store.load())
+        }
+        XCTAssertTrue(isClaimed(.live, []), "Spark is claiming it")
+        XCTAssertTrue(isClaimed(nil, [deposit("TXID", isClaimed: true)]))
+        XCTAssertFalse(isClaimed(.dropped, []))
+        XCTAssertFalse(isClaimed(.gone, []))
+        XCTAssertFalse(isClaimed(nil, []), "the wallet could not be read")
+        XCTAssertFalse(isClaimed(nil, [deposit("txid")]), "Spark lists it as unclaimed again")
+        store.remove(txids: ["txid"])
+        XCTAssertFalse(isClaimed(.live, []), "followed as another transaction")
     }
 
     func testAReplacementIsNotSentOverUnreadableDeposits() throws {
@@ -494,6 +559,7 @@ final class SparkTransferFlowTests: XCTestCase {
             },
             isUnclaimed: { _ in true },
             refresh: {},
+            isClaimed: { _ in true },
             sleep: { _ in }
         )
         let flow = SparkTransferFlow(amountSats: 100_000, quote: quote, operations: operations, pollAttempts: 2, sentDeposits: store)
@@ -777,6 +843,7 @@ final class SparkTransferFlowTests: XCTestCase {
         offers: [SparkClaimOffer.Kind?],
         claims: [SparkEarlyClaim] = [],
         unclaimed: [Bool] = [],
+        isClaimed: @escaping (String) async -> Bool = { _ in true },
         pollAttempts: Int? = nil,
         calls: PollCalls = PollCalls()
     ) -> SparkTransferFlow {
@@ -799,6 +866,7 @@ final class SparkTransferFlowTests: XCTestCase {
                 return unclaimed.isEmpty ? true : unclaimed.removeFirst()
             },
             refresh: {},
+            isClaimed: isClaimed,
             sleep: { _ in },
             releaseEarlyClaim: { offer in
                 calls.released.append(offer.txid)

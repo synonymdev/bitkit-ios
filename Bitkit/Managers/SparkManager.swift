@@ -92,6 +92,8 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var broadcastDeposits: [String: UInt64] = [:]
     /// The sent deposits the network dropped: not pending and not followed until they are seen again.
     @ObservationIgnored private var droppedDeposits: Set<String> = []
+    /// What the last refresh found of the sent deposits Spark does not list.
+    @ObservationIgnored private var depositFundings = SparkDepositFundings()
     /// Sends what a refresh changed in the sent deposits, for the claims that follow them.
     @ObservationIgnored let sentDepositChanges = PassthroughSubject<SparkSentDepositChanges, Never>()
     /// Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync.
@@ -650,6 +652,7 @@ final class SparkManager: ChannelFreeLightningRail {
         deposits = []
         broadcastDeposits = [:]
         droppedDeposits = []
+        depositFundings = SparkDepositFundings()
         SparkSentDeposits().clear()
     }
 
@@ -1036,6 +1039,17 @@ final class SparkManager: ChannelFreeLightningRail {
     func isDepositUnclaimed(txid: String) async throws -> Bool {
         let unclaimed = try await requireSdk().listUnclaimedDeposits(request: ListUnclaimedDepositsRequest()).deposits
         return unclaimed.contains { $0.txid.caseInsensitiveCompare(txid) == .orderedSame }
+    }
+
+    /// Whether Spark claimed the deposit in `txid`, or is at it, by a refresh made now. False when that refresh failed.
+    func isDepositClaimed(txid: String) async -> Bool {
+        do {
+            try await refresh()
+        } catch {
+            Logger.warn("Failed to refresh Spark state: \(error)", context: "SparkManager")
+            return false
+        }
+        return depositFundings.isClaimed(txid, listed: deposits, kept: SparkSentDeposits().load())
     }
 
     /// Clears the fee cap an early claim of `offer` left on its deposit, back to the configured one, which never claims
@@ -2191,7 +2205,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Takes over what a refresh found of the sent deposits. `deposits` is Spark's own list, read just before.
     private func followSentDeposits(listed: [SparkDeposit], fundings: SparkDepositFundings) {
         let store = SparkSentDeposits()
-        let changes = SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: droppedDeposits, now: Date())
+        let changes = SparkSentDepositChanges(
+            store.load(), listed: listed, fundings: fundings, dropped: droppedDeposits, goingOut: SparkSentDeposits.goingOut, now: Date()
+        )
+        depositFundings = fundings
         for (from, to) in changes.moved {
             broadcastDeposits[to] = broadcastDeposits.removeValue(forKey: from)
         }
