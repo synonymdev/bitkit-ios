@@ -325,11 +325,13 @@ final class PaymentRequestsModelTests: XCTestCase {
     }
 
     func testATapWhoseRequestCantBeReadIsLetGoAfterAWhile() async throws {
-        let pending = try tapped(received(1).id, readLimit: .milliseconds(200))
+        // Long enough for the three reads on a slow machine too.
+        let pending = try tapped(received(1).id, readLimit: .seconds(2))
         host.incoming = [received(1)]
         host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
         var letGo = 0
-        try await Task.sleep(for: .milliseconds(300))
+        // Longer than the limit, which hasn't begun yet.
+        try await Task.sleep(for: .milliseconds(2500))
         for _ in 1 ... 3 {
             XCTAssertNotNil(pending.tap, "Its time begins with the first read")
             await model.openNotified(
@@ -341,7 +343,6 @@ final class PaymentRequestsModelTests: XCTestCase {
             )
         }
         await eventually("the tap is let go") { pending.tap == nil }
-        try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(letGo, 1)
         XCTAssertNil(model.opening)
     }

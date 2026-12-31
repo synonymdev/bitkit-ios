@@ -384,8 +384,6 @@ final class ProfileDestinationViewTests: XCTestCase {
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
         let window = hostCreateProfile(manager)
-        // In a scene, so the name field takes what is typed.
-        window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
         await eventually("the name field is there") { textField(in: window) != nil }
@@ -400,13 +398,72 @@ final class ProfileDestinationViewTests: XCTestCase {
         await eventually("its name field is empty") { textField(in: window).map { ($0.text ?? "").isEmpty } == true }
     }
 
-    private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
-        let view = CreateProfileView()
+    /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
+    func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        // A second look would miss the record.
+        var looks = 0
+        let window = hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await eventually("the page said that the profile can't be read") {
+            ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
+        }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+
+        try await requireAccessibilityTree(in: window)
+        // Save reads the profile again instead of creating one.
+        for reads in 2 ... 3 {
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+        }
+        XCTAssertEqual(looks, 1)
+    }
+
+    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
+        defer { close(window) }
+
+        await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    /// By default every pubky has a record here, so the page reads its profile.
+    private func hostCreateProfile(
+        _ manager: PubkyProfileManager,
+        look: @escaping (String) async throws -> Bool = { _ in false }
+    ) -> UIWindow {
+        let view = CreateProfileView(newPubkyLook: { NewPubkyLook(setUp: {}, look: look, discard: {}) })
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
@@ -454,6 +511,35 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
+    /// element of one the test is skipped; with a tree and no Save in it, it fails.
+    private func requireAccessibilityTree(in window: UIWindow) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !hasAccessibilityElement(window), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard hasAccessibilityElement(window) else {
+            throw XCTSkip("The hosted page gives no accessibility elements here, so Save can't be pressed")
+        }
+    }
+
+    /// Whether anything but views is in the tree, as SwiftUI's accessibility elements are.
+    private func hasAccessibilityElement(_ node: NSObject) -> Bool {
+        guard let view = node as? UIView else { return true }
+        let children = view.accessibilityElements as? [NSObject] ?? view.subviews
+        return children.contains { hasAccessibilityElement($0) }
+    }
+
+    private func element(_ identifier: String, in node: NSObject) -> NSObject? {
+        if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+           node.value(forKey: "accessibilityIdentifier") as? String == identifier
+        {
+            return node
+        }
+        let children = node.accessibilityElements as? [NSObject] ?? (node as? UIView)?.subviews ?? []
+        return children.lazy.compactMap { self.element(identifier, in: $0) }.first
     }
 
     private func textField(in view: UIView) -> UITextField? {
