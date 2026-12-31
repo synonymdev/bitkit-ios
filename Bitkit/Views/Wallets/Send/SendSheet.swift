@@ -525,8 +525,9 @@ struct SendSheet: View {
         if Self.holdsConfirmForSavingsFallback(
             route: route,
             fallbackAwaitsSavings: flow.fallbackAwaitsSavings,
-            // The wait goes on after a first sync that did not complete savings
-            hasSynced: !wallet.awaitsSavingsSync || (wallet.hasSyncedOnchainSinceStart && flow.hasEndedSavingsWait),
+            hasSynced: Self.hasSyncedForFallback(
+                awaitsSync: wallet.awaitsSavingsSync, hasSynced: wallet.hasSyncedOnchainSinceStart, hasEndedWait: flow.hasEndedSavingsWait
+            ),
             sparkCanPay: sparkCanPayScannedInvoice,
             channelsCanPay: channelsCanPayScannedInvoice,
             hardwareCovers: Self.hardwareCovers(
@@ -831,6 +832,11 @@ struct SendSheet: View {
         route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, channelsCanPay: Bool, hardwareCovers: Bool
     ) -> Bool {
         route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !channelsCanPay && !hardwareCovers
+    }
+
+    /// Whether the fallback to Savings is decided. The wait for them goes on after a first sync that did not complete them.
+    static func hasSyncedForFallback(awaitsSync: Bool, hasSynced: Bool, hasEndedWait: Bool) -> Bool {
+        !awaitsSync || (hasSynced && hasEndedWait)
     }
 
     /// The routes after a payment was submitted, which a late validation must not navigate away from. QuickPay waits
