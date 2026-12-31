@@ -477,12 +477,8 @@ final class SparkManager: ChannelFreeLightningRail {
                 try await task?.value
             }
             // Registered before the first refresh marks Spark ready, so Lightning calls never see it ready while they
-            // still go to LDK, even when that refresh or the activity sync fails. An emergency exit keeps it out.
-            LightningService.shared.channelFreePaymentHistory = self
-            LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
-            if !isExiting {
-                LightningService.shared.channelFreeRail = self
-            }
+            // still go to LDK, even when that refresh or the activity sync fails.
+            try registerRail(isConnected: sdk != nil)
             activitiesSynced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,
                 refresh: { try await refresh() },
@@ -498,6 +494,17 @@ final class SparkManager: ChannelFreeLightningRail {
             hasStartFailed = true
             hasConnectFailed = Self.isConnectFailure(error, reachedConnect: didReachConnect, isOnline: isOnline())
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
+        }
+    }
+
+    /// Refused once the recovery screen or a wipe disconnects Spark, which waits for the same connect as the start does.
+    /// An emergency exit keeps Spark from paying.
+    func registerRail(isConnected: Bool) throws {
+        guard isConnected, !isWiping, mayStart() else { throw CancellationError() }
+        LightningService.shared.channelFreePaymentHistory = self
+        LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
+        if !isExiting {
+            LightningService.shared.channelFreeRail = self
         }
     }
 

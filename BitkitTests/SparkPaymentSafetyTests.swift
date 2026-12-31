@@ -293,6 +293,27 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertFalse(spark.isReady)
     }
 
+    /// Recovery disconnects once the connect ended that the start waits for too, so the start can go on after it.
+    func testAStartThatGoesOnAfterADisconnectDoesNotRegisterTheRail() {
+        let spark = SparkManager.shared
+        let lightning = Bitkit.LightningService.shared
+        let (mayStart, rail, history) = (spark.mayStart, lightning.channelFreeRail, lightning.channelFreePaymentHistory)
+        defer {
+            spark.mayStart = mayStart
+            lightning.channelFreeRail = rail
+            lightning.channelFreePaymentHistory = history
+        }
+        lightning.channelFreeRail = nil
+        lightning.channelFreePaymentHistory = nil
+
+        for (isConnected, isAllowed) in [(false, true), (true, false)] {
+            spark.mayStart = { isAllowed }
+            XCTAssertThrowsError(try spark.registerRail(isConnected: isConnected))
+            XCTAssertNil(lightning.channelFreeRail)
+            XCTAssertNil(lightning.channelFreePaymentHistory)
+        }
+    }
+
     func testASendSparkFailedWhileTheAppWasClosedIsReleasedAtTheNextSync() {
         let payments = [
             lightningPayment(type: .send, status: .failed, hash: "failed"),
