@@ -627,7 +627,9 @@ final class PaykitSendTests: XCTestCase {
     func testAPaymentWhoseMethodPaidIsShownAsSentBeforePaykitHasWrittenIt() async throws {
         for isShown in [true, false] {
             notices.withLock { $0 = [] }
-            let unwritten = PaykitPayment(result: .outcome(.paidOutcomeUnwritten(attemptId: "a1")), attempt: attempt(.lightning))
+            var attempt = attempt(.lightning)
+            attempt.paysFor = "request"
+            let unwritten = PaykitPayment(result: .outcome(.paidOutcomeUnwritten(attemptId: "a1")), attempt: attempt)
             host.answer = .success(unwritten)
             let send = send(request)
 

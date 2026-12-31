@@ -1069,7 +1069,11 @@ extension AppViewModel {
                 followedPayments[attemptId]?.isPaid = isPaid
                 guard followed.context.isPayerSignedIn else { continue }
                 let isContact = followed.context.incomingPaymentRequest == nil
-                PaykitAppOutcomeEffects.show(isPaid ? .paid : isContact ? .contactPaymentFailed : .failed)
+                if isPaid {
+                    PaykitAppOutcomeEffects.show(isContact ? .contactPaid : .paid)
+                } else {
+                    PaykitAppOutcomeEffects.show(isContact ? .contactPaymentFailed : .failed)
+                }
             }
         }
     }

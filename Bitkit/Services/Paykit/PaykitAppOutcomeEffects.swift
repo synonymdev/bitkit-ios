@@ -10,6 +10,8 @@ import Paykit
 struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
+        /// A payment without a request went through.
+        case contactPaid
         case paidAutomatically(counterparty: String, sats: UInt64)
         case failed
         /// A payment without a request failed. It names no reason, which would read as if it were about the payment on the screen.
@@ -231,7 +233,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     /// By what Paykit has of the payment where the journal can't give the attempt.
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment else { return .paid }
+        let isForNoRequest = attempt.map { $0.paysFor == nil } ?? payment.map { $0.requestHash == nil } ?? false
+        let paid = isForNoRequest ? Notice.contactPaid : .paid
+        guard let payment else { return paid }
         let notice: Notice? = if let attempt {
             automaticNotice(payee: payment.payee, attempt: attempt)
         } else if payment.allowance != nil {
@@ -239,7 +243,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         } else {
             nil
         }
-        return notice ?? .paid
+        return notice ?? paid
     }
 
     private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
@@ -302,11 +306,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     static func show(_ notice: Notice, delivery: PaykitNoticeDelivery? = nil) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
         switch notice {
-        case .paid:
+        case .paid, .contactPaid:
             Haptics.notify(.success)
             ToastWindowManager.shared.showToast(Toast(
                 type: .success,
-                title: t("wallet__payment_request"),
+                title: t(notice == .paid ? "wallet__payment_request" : "wallet__toast_payment_success_title"),
                 description: t("wallet__payment_request_paid"),
                 accessibilityIdentifier: "PaymentRequestPaidToast",
                 interruptible: false
