@@ -1159,7 +1159,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         // Routing still opens QuickPay for the saved hash while it is disabled.
         XCTAssertTrue(coordinator.hasOpen(invoiceHash))
 
-        coordinator.reconcileAgainstLdk()
+        coordinator.reconcileOpenPayments()
         for _ in 0 ..< 200 where store.record(matching: invoiceHash) != nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

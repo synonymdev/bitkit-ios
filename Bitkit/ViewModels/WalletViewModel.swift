@@ -576,7 +576,7 @@ class WalletViewModel: ObservableObject {
         guard !isWipeUnderWay else { return }
 
         publishBalance()
-        QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
+        QuickPayPaymentCoordinator.shared.reconcileOpenPayments()
         schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)
     }
 
