@@ -1511,9 +1511,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Its end failed, and the user knows. It pays again, but only for what is asked for from then on.
-    func noteEndFailed(of record: Data) {
+    func noteEndFailed(of record: Data, wasEnding: Bool) {
         changeEnds("taken back") { state in
-            guard state.endingAllowances?.remove(record.hex) != nil else { return }
+            // Keep a possible earlier end. Start anew even if the phone couldn't save this end before the call.
+            if !wasEnding {
+                state.endingAllowances?.remove(record.hex)
+            }
             state.stoppedAllowances.insert(record.hex)
         }
         Self.notifyHandedBack()

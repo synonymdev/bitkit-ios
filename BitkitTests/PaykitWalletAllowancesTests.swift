@@ -3342,6 +3342,28 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    func testAFailedEndLeavesEarlierRequestsToTheUserEvenWhenTheEndCouldNotBeSaved() async throws {
+        let file = try automaticFile()
+        let allowance = try view(1, consented: true)
+        let first = try await app([allowance], file: file)
+        let kept = try Data(contentsOf: file.url)
+        try Data("not a state".utf8).write(to: file.url)
+        await wallet.setWhileEnding { [url = file.url] in try? kept.write(to: url) }
+        await wallet.failChanges(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
+
+        do {
+            try await first.host.end(XCTUnwrap(PaykitAllowance(allowance)))
+            XCTFail("The user is told")
+        } catch WalletError.RetryLater {}
+
+        XCTAssertEqual(try file.load().stoppedAllowances, [allowance.record.hex])
+        let restarted = try await app([allowance], file: file) { _, _, _, _ in
+            XCTFail("The open request predates the failed end")
+            return .refused(code: "payment_refused")
+        }
+        await restarted.automatic.afterReceive(restarted.wallet, isReconciled: true).value
+    }
+
     func testTheFirstEndIsKeptWhereASecondOneFailsWhileWhichOnesTheUserEndedCantBeRead() async throws {
         let file = try automaticFile()
         var view = try view(1)

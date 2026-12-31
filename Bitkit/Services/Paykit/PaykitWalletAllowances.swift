@@ -681,8 +681,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 return listed.endNotRecorded
             }
             // The one before may have gone out.
-            if !wasEnding, !Self.mayGoOut(error) {
-                automaticPayments.noteEndFailed(of: allowance.record)
+            if !Self.mayGoOut(error) {
+                automaticPayments.noteEndFailed(of: allowance.record, wasEnding: wasEnding)
             }
             // `endAgain` goes on with one that stays noted. Another app can still pay under it until then, which the user is told.
             guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
