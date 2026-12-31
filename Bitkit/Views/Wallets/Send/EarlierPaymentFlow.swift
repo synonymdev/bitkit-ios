@@ -117,8 +117,9 @@ final class EarlierPaymentFlow: ObservableObject {
         /// Closes the review and opens the activity.
         var showActivity: (OnchainActivity) -> Void
         var close: () -> Void
-        /// Tells that the fee is too low and opens the custom fee. Only a payment from Savings needs it.
-        var raiseFee: (OnchainRefusal) -> Void = { _ in }
+        /// Tells that the fee is too low and opens the custom fee. Returns false when the rate that works cannot be chosen
+        /// there. Only a payment from Savings needs it.
+        var raiseFee: (OnchainRefusal) -> Bool = { _ in false }
     }
 
     /// Why bitkit-core refused the payment under review, where the user can act on it. Nothing was sent.
@@ -173,29 +174,40 @@ final class EarlierPaymentFlow: ObservableObject {
         switch refusal {
         case let .earlierPayment(question): try await ask(question, before: payment, request: request, review: review)
         case let .parentDropped(refusal, txid): try await show(refusal, of: txid, review: review)
-        case let .fee(refusal): review.raiseFee(refusal)
+        case let .fee(refusal):
+            if !review.raiseFee(refusal) {
+                forgetAnswer()
+            }
         }
     }
 
-    /// Returns when `payment` may go on. Throws `CancellationError` when it does not, so that its swipe resets.
+    /// The next swipe asks again.
+    func forgetAnswer() {
+        paidAnyway = nil
+    }
+
+    /// Returns when `payment` may go on, and whether the user was asked. Throws `CancellationError` when it does not, so that
+    /// its swipe resets.
     ///
     /// - Parameter coins: Those the payment is about to spend.
+    @discardableResult
     func check(
         _ payment: OnchainNewPayment, spending coins: [OnchainOutpoint] = [], request: PaykitPaymentRequest?, review: Review
-    ) async throws {
+    ) async throws -> Bool {
         let question = await earlierPayments.question(before: payment, spending: coins, contactName: review.contactName)
         try review.ensureIsCurrent()
         guard let question else {
             paidAnyway = nil
-            return
+            return false
         }
         if let paidAnyway, paidAnyway.payment.isSame(as: payment), paidAnyway.question.txid == question.txid,
            paidAnyway.question.isReplaced == question.isReplaced
         {
-            return
+            return false
         }
         Logger.info("Asking about an earlier payment to the same recipient", context: "EarlierPaymentFlow")
         try await ask(question, before: payment, request: request, review: review)
+        return true
     }
 
     /// Asks and does what the user answers. Returns only when the payment under review goes on.

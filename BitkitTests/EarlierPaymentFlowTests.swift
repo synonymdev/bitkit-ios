@@ -58,7 +58,10 @@ final class EarlierPaymentFlowTests: XCTestCase {
             showPending: { [unowned self] txid, _ in steps.append("pending \(txid)") },
             showActivity: { [unowned self] in steps.append("activity \($0.txId)") },
             close: { [unowned self] in steps.append("close") },
-            raiseFee: { [unowned self] in raisedFee = $0 }
+            raiseFee: { [unowned self] in
+                raisedFee = $0
+                return true
+            }
         )
     }
 

@@ -1250,19 +1250,23 @@ struct SendConfirmationView: View {
             return
         }
 
-        if let feeRefusal, newOnchainPayment.isFromSavings {
-            raiseFee(feeRefusal)
-            throw CancellationError()
-        }
-
         // The fee this swipe approves; an estimate that finishes while a question or a warning is open must not stand in for it.
         let reviewedFeeSats = UInt64(max(0, transactionFee))
+        let refusalAtSwipe = feeRefusal
 
         if isAutomatic, await earlierPayments.hasQuestion(before: newOnchainPayment) {
             showManualConfirmation(reason: "an earlier payment can still go through")
             return
         }
-        try await checkEarlierPayment(of: reviewedGeneration)
+        // Before the fee, as sending the earlier payment again needs no higher one
+        let wasAsked = try await checkEarlierPayment(of: reviewedGeneration)
+        if let refusal = feeRefusal ?? refusalAtSwipe, newOnchainPayment.isFromSavings {
+            if !raiseFee(refusal) || !wasAsked {
+                // The rate cannot be chosen, or was not, so the next swipe offers the other ways again
+                earlierPayments.forgetAnswer()
+            }
+            throw CancellationError()
+        }
 
         // Validate payment and show warnings if needed
         let warnings = await validatePayment()
@@ -1386,7 +1390,8 @@ struct SendConfirmationView: View {
         return true
     }
 
-    private func checkEarlierPayment(of reviewedGeneration: UUID) async throws {
+    @discardableResult
+    private func checkEarlierPayment(of reviewedGeneration: UUID) async throws -> Bool {
         try await earlierPayments.check(
             newOnchainPayment, spending: wallet.selectedUtxos?.map(\.outpoint) ?? [],
             request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
@@ -1431,15 +1436,15 @@ struct SendConfirmationView: View {
         let refusal: EarlierPaymentFlow.Refusal
     }
 
-    /// Opens the custom fee over the review, filled in with the rate that works when it can be typed there.
-    private func raiseFee(_ refusal: OnchainRefusal) {
+    /// Opens the custom fee over the review, filled in with the rate that works when it can be typed there. Returns whether it can.
+    private func raiseFee(_ refusal: OnchainRefusal) -> Bool {
         wallet.namedFeeRate = refusal.minFeeRate
         app.toast(
             type: .error, title: t("wallet__error_sending_title"), description: refusal.text, accessibilityIdentifier: "SendFeeRefusedToast"
         )
-        if let minFeeRate = refusal.minFeeRate, minFeeRate <= SendFeeCustom.highestTypedRate {
-            navigationPath.append(.feeCustom)
-        }
+        guard let minFeeRate = refusal.minFeeRate, minFeeRate <= SendFeeCustom.highestTypedRate else { return false }
+        navigationPath.append(.feeCustom)
+        return true
     }
 
     /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
