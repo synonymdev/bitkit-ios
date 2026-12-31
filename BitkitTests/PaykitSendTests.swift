@@ -1790,6 +1790,8 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var duringContactAsk: () async -> Void = {}
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
+    /// How the earlier payments to a contact did so far.
+    var earlier: [PaykitMethodAttempt.State] = []
     var listSenders: Set<String> = []
     var isReadable = true
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
@@ -1832,6 +1834,10 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func contactHold(_ publicKey: String, asked _: PaykitPayAgain?) -> PaykitContactHold? {
         contactsBeingPaid.contains(publicKey) ? .underWay : nil
+    }
+
+    func earlierPayments(_: PaykitPayAgain) -> [PaykitMethodAttempt.State] {
+        earlier
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
