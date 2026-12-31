@@ -1238,6 +1238,14 @@ struct SendConfirmationView: View {
             return
         }
 
+        if try await showShrunkMaximum(of: reviewedGeneration) {
+            if isAutomatic {
+                showManualConfirmation(reason: "the maximum changed")
+                return
+            }
+            throw CancellationError()
+        }
+
         if try await showEarlierSendIfRepeat(of: reviewedGeneration) {
             return
         }
@@ -1346,6 +1354,36 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             }
         }
+    }
+
+    /// Savings can send less now than the maximum under review, so nothing is sent and the new amount gets its own swipe.
+    /// Returns whether that is so. A request is for its amount and nothing less, so it goes back to its amount.
+    private func showShrunkMaximum(of reviewedGeneration: UUID) async throws -> Bool {
+        // A prepared transaction under review pays what it says
+        guard newOnchainPayment.isFromSavings, feeReapproval == nil, let address = app.scannedOnchainInvoice?.address,
+              let maximum = try await wallet.shrunkMaximum(address: address) else { return false }
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        Logger.info("Asking to approve the changed amount of a send of everything", context: "SendConfirmation")
+        if app.contactPaymentContext?.incomingPaymentRequest != nil {
+            returnToAmountReview()
+            app.toast(
+                type: .error, title: t("other__pay_insufficient_savings"), description: t("other__pay_insufficient_savings_description"),
+                accessibilityIdentifier: "InsufficientSavingsToast"
+            )
+            return true
+        }
+        wallet.sendAmountSats = maximum
+        app.toast(
+            type: .warning, title: t("wallet__send_amount_changed_title"),
+            description: t("wallet__send_amount_changed", variables: ["amount": currency.bitcoinAmountText(sats: maximum)]),
+            accessibilityIdentifier: "SendAmountChangedToast"
+        )
+        if wallet.isEveryCoinSelected {
+            try await pickCoinsAgain(of: reviewedGeneration)
+        } else {
+            await calculateTransactionFee()
+        }
+        return true
     }
 
     private func checkEarlierPayment(of reviewedGeneration: UUID) async throws {

@@ -1186,6 +1186,21 @@ class WalletViewModel: ObservableObject {
         }
     }
 
+    /// What savings can send now when that is less than the maximum under review, nil when it is not less, cannot be read,
+    /// or is nothing at all: the send itself then says why.
+    func shrunkMaximum(address: String) async throws -> UInt64? {
+        guard isMaxAmountSend, let sendAmountSats, let selectedFeeRateSatsPerVByte else { return nil }
+        do {
+            let maximum = try await quoteSendAll(address: address, satsPerVByte: selectedFeeRateSatsPerVByte, coins: coinsForSendingAll)
+                .recipientAmountSats
+            return maximum > 0 && maximum < sendAmountSats ? maximum : nil
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
+            Logger.warn("Failed to read the maximum again: \(OnchainWalletService.redacted(error))", context: "WalletViewModel")
+            return nil
+        }
+    }
+
     /// The most a payment of a fixed amount can be, beside its own price from `calculateTotalFee`. bitkit-core prices an
     /// amount that only lacks its fee as a send of everything; the quote tells that case apart. Where no send of everything
     /// can be made, as with too many coins for one transaction, a price is the payment's own, and there is no limit.

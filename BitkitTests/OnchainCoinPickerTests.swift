@@ -195,6 +195,32 @@ final class OnchainCoinPickerTests: XCTestCase {
         XCTAssertEqual(picked, outpoints(0, 2))
     }
 
+    /// Otherwise the amount on the review goes out from fewer coins, or fails without saying why.
+    @MainActor
+    func testAMaximumThatShrankIsToldAndNothingElse() async throws {
+        let wallet = WalletViewModel(
+            onchainBackend: backend, transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore()),
+            openPayments: payments
+        )
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (5000, 3)
+        func shrunk(to sats: UInt64) async throws -> UInt64? {
+            backend.sendAllQuote = { _ in .init(feeSats: 300, recipientAmountSats: sats, leftOutInputs: 0, leftOutSats: 0) }
+            return try await wallet.shrunkMaximum(address: "bcrt1qother")
+        }
+        var maximum = try await shrunk(to: 4000)
+        XCTAssertNil(maximum, "no send of everything")
+
+        wallet.isMaxAmountSend = true
+        for (sats, expected) in [(4000, 4000), (5000, nil), (6000, nil), (0, nil)] as [(UInt64, UInt64?)] {
+            maximum = try await shrunk(to: sats)
+            XCTAssertEqual(maximum, expected, "\(sats)")
+        }
+        backend.sendAllQuote = nil
+        maximum = try await wallet.shrunkMaximum(address: "bcrt1qother")
+        XCTAssertNil(maximum, "cannot be read")
+    }
+
     /// Without this every swipe would prepare the same coins and be refused again.
     @MainActor
     func testAPaymentThatIsDroppedMeanwhileMakesTheAppPickAgain() async throws {
