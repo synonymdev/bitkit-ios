@@ -310,6 +310,16 @@ final class SendConfirmationViewTests: XCTestCase {
     func testOnchainFailureReleasesOnlyDefinitePreBroadcastAttempts() {
         let uncertainError = NSError(domain: "payment", code: 1)
 
+        // Only the typed pre-dispatch result proves that a started payment was not broadcast
+        let expired = Bitkit.AppError(error: PaykitPaymentRequestError.requestExpired)
+        XCTAssertTrue(PaykitPaymentProofService.isDefiniteOnchainPreBroadcastFailure(expired))
+        XCTAssertEqual(
+            SendConfirmationView.privatePaymentListOutcomeAfterFailure(
+                currentOutcome: .uncertain, walletType: .onchain, onchainPaymentStarted: true, error: expired
+            ),
+            .uncertain
+        )
+
         XCTAssertEqual(
             SendConfirmationView.privatePaymentListOutcomeAfterFailure(
                 currentOutcome: .uncertain,
