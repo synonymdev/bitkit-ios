@@ -161,12 +161,27 @@ struct VssMergeConflict: LocalizedError {
     }
 }
 
+/// The key is not one of `VssBackupClient.deletableAppKeys`, so nothing was deleted.
+struct VssKeyNotDeletableError: LocalizedError {
+    let key: String
+
+    var errorDescription: String? {
+        "VSS '\(key)' is not a backup the app may delete"
+    }
+}
+
 class VssBackupClient {
     struct SetupTimeout: Error {}
 
     private static let mergeQueue = DispatchQueue(label: "vss-merge", qos: .userInitiated, attributes: .concurrent)
 
     static let shared = VssBackupClient()
+
+    /// The only keys the app deletes from its store. ldk-node's data has the same store id, and `USDT_RECOVERY_…` and
+    /// `SPARK_EXIT_REJECTED_…` can be needed to get money back, so no other key is deleted. `BLOCKTANK` is an old backup.
+    static let deletableAppKeys = [
+        "ACTIVITY", "WALLET", "USDT_RECOVERY", "SETTINGS", "WIDGETS", "METADATA", "SPARK_EXIT", "BLOCKTANK",
+    ]
 
     private let coordinator = VssClientCoordinator()
 
@@ -416,9 +431,10 @@ class VssBackupClient {
         }
     }
 
-    /// Deletes a single app-level key.
+    /// Deletes one of `deletableAppKeys`. Any other key is refused before the client is asked.
     func deleteKey(_ key: String) async throws -> Bool {
-        try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
+        guard Self.deletableAppKeys.contains(key) else { throw VssKeyNotDeletableError(key: key) }
+        return try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
             Logger.debug("VSS 'deleteKey' call for '\(key)'", context: "VssBackupClient")
             do {
                 let wasDeleted = try await vssDelete(key: key)
@@ -431,13 +447,16 @@ class VssBackupClient {
         }
     }
 
-    /// Deletes all app-level keys (lists then deletes each).
+    /// Deletes `deletableAppKeys` by name. It never lists: a list could hold ldk-node's keys.
     func deleteAllKeys() async throws {
         try await coordinator.withClient(domain: .app, setup: { [self] in try await setup() }) {
-            let versions = try await vssListKeys(prefix: nil)
-            for version in versions {
-                _ = try await vssDelete(key: version.key)
-            }
+            try await Self.deleteAllAppKeys { try await vssDelete(key: $0) }
+        }
+    }
+
+    static func deleteAllAppKeys(delete: (String) async throws -> Bool) async throws {
+        for key in deletableAppKeys {
+            _ = try await delete(key)
         }
     }
 

@@ -82,7 +82,7 @@ struct VssDebugScreen: View {
                 }
             },
             message: {
-                Text("This will remove all app-level VSS keys. LDK keys are not affected.")
+                Text("This will remove the app's backups from VSS. LDK keys, USDT recovery records and set-aside Spark exits stay.")
             }
         )
         .task(id: selectedTab) {
@@ -160,15 +160,17 @@ struct VssDebugScreen: View {
                 FootnoteText("v\(keyVersion.version)")
             }
             Spacer(minLength: 8)
-            Button {
-                Task { await deleteAppKey(keyVersion.key) }
-            } label: {
-                Image("trash")
-                    .foregroundColor(.redAccent)
+            if VssBackupClient.deletableAppKeys.contains(keyVersion.key) {
+                Button {
+                    Task { await deleteAppKey(keyVersion.key) }
+                } label: {
+                    Image("trash")
+                        .foregroundColor(.redAccent)
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(isLoading)
+                .accessibilityLabel("Delete key \(keyVersion.key)")
             }
-            .buttonStyle(PlainButtonStyle())
-            .disabled(isLoading)
-            .accessibilityLabel("Delete key \(keyVersion.key)")
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 16)
@@ -280,8 +282,8 @@ struct VssDebugScreen: View {
         defer { isLoading = false }
         do {
             try await VssBackupClient.shared.deleteAllKeys()
-            appKeys = []
-            app.toast(type: .success, title: "All app keys deleted", description: "All app-level keys were removed from VSS.")
+            appKeys.removeAll { VssBackupClient.deletableAppKeys.contains($0.key) }
+            app.toast(type: .success, title: "App backups deleted", description: "The app's backups were removed from VSS.")
         } catch {
             Logger.error("VSS delete all app keys failed: \(error)", context: "VssDebugScreen")
             app.toast(type: .error, title: "Failed to delete all keys", description: error.localizedDescription)
