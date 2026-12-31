@@ -1060,7 +1060,10 @@ actor PaykitAllowanceExecutor {
             return .manual
         } catch {
             // What cannot be read now is asked again in a later pass
-            Logger.warn("Deferred an incoming request: the ledger is not usable now: \(error)", context: "PaykitAllowance")
+            Logger.warn(
+                "Deferred an incoming request: the ledger is not usable now: \(OnchainWalletService.redacted(error))",
+                context: "PaykitAllowance"
+            )
             return .deferred
         }
         do {
@@ -1264,7 +1267,9 @@ actor PaykitAllowanceExecutor {
             // A payment of it that runs or is done stops an automatic one too
             return .manual
         } catch {
-            Logger.warn("Deferred an incoming request: it could not be left to the user: \(error)", context: "PaykitAllowance")
+            Logger.warn(
+                "Deferred an incoming request: it could not be left to the user: \(OnchainWalletService.redacted(error))", context: "PaykitAllowance"
+            )
             return .deferred
         }
         openPayments.noteHeldRequest(request.id, for: earlier)
