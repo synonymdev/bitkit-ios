@@ -806,6 +806,106 @@ final class CoreOnchainReaderTests: XCTestCase {
         hold.release()
     }
 
+    /// After an update in place the first sync can end before the import of ldk-node's indexes counts.
+    func testSavingsThatSyncedAndStillCatchUpAreWaitedForUntilTheyAreComplete() async {
+        snapshotAppDefaultsDomain()
+        let source = OnchainReadinessSource()
+        source.current.state = .catchingUp
+        let reader = FakeOnchainReader()
+        var syncs = 0
+        let wallet = WalletViewModel.reading(from: reader, readiness: source) {
+            syncs += 1
+            guard syncs == 1 else { return }
+            // The starter runs the later ones itself
+            Task {
+                source.current.lastSyncAt = Date()
+                try? await Task.sleep(for: .milliseconds(50))
+                source.current.syncedOnce = true
+                try? await Task.sleep(for: .milliseconds(50))
+                reader.set(total: 9000, spendable: 8000)
+                source.current.state = .ready
+            }
+        }
+        wallet.hasSyncedOnchainSinceStart = true
+        wallet.spendableOnchainBalanceSats = 0
+        let sats = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(sats, 8000)
+        XCTAssertEqual(syncs, 1)
+        XCTAssertFalse(wallet.savingsMayGrow(to: 9000), "Nothing is owed any more")
+        XCTAssertFalse(wallet.awaitsSavingsSync)
+    }
+
+    func testSavingsThatNeverCatchUpAreWaitedForUpToTheLimitAndNothingStaysBehind() async throws {
+        snapshotAppDefaultsDomain()
+        let source = OnchainReadinessSource()
+        source.current.state = .catchingUp
+        var wallet: WalletViewModel? = .reading(from: FakeOnchainReader(), readiness: source)
+        wallet?.hasSyncedOnchainSinceStart = true
+        wallet?.spendableOnchainBalanceSats = 1000
+        wallet?.savingsWaitLimit = .milliseconds(200)
+        let start = ContinuousClock.now
+        let sats = await wallet?.savings(atLeast: 5000)
+        XCTAssertEqual(sats, 1000)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(200))
+
+        // A wait that goes on would hold the wallet
+        let isHeld = { [weak wallet] in wallet != nil }
+        wallet = nil
+        for _ in 0 ..< 100 where isHeld() {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(isHeld())
+    }
+
+    func testSavingsWhoseSyncFailsOrThatAreScannedAreToldAtOnce() async {
+        snapshotAppDefaultsDomain()
+        for fails in [true, false] {
+            let source = OnchainReadinessSource()
+            source.current.state = .catchingUp
+            var syncs = 0
+            let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) {
+                syncs += 1
+                source.current.lastSyncFailed = fails
+                source.current.scanRunning = !fails
+            }
+            wallet.hasSyncedOnchainSinceStart = true
+            wallet.spendableOnchainBalanceSats = 1000
+            let start = ContinuousClock.now
+            let sats = await wallet.savings(atLeast: 5000)
+            XCTAssertEqual(sats, 1000)
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), fails ? "The sync failed" : "A scan runs")
+            XCTAssertEqual(syncs, 1)
+        }
+    }
+
+    func testASendWaitsForSavingsOnceUntilTheirStateChanges() async {
+        snapshotAppDefaultsDomain()
+        struct Short: Error {}
+        let source = OnchainReadinessSource()
+        source.current.state = .catchingUp
+        var syncs = 0
+        let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) { syncs += 1 }
+        wallet.hasSyncedOnchainSinceStart = true
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.savingsWaitLimit = .milliseconds(50)
+        var send = UUID()
+        wallet.sendGeneration = { send }
+        for _ in 1 ... 2 {
+            await assertThrowsAsync {
+                try await wallet.retryingAfterSavingsSync { throw Short() }
+            }
+        }
+        XCTAssertEqual(syncs, 1, "The second step fails at once")
+
+        send = UUID()
+        _ = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(syncs, 2, "Another send")
+
+        wallet.hasSyncedOnchainSinceStart = false
+        _ = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(syncs, 3, "Another state")
+    }
+
     func testWorkIsTriedAgainOnlyWhenASyncCanBringCoins() async throws {
         snapshotAppDefaultsDomain()
         struct Short: Error {}
