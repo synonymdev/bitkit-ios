@@ -1800,23 +1800,23 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
-              canKeepInvoice(publicPaykitBolt11),
+              await canKeepInvoice(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
-            (lightningInvoice.description ?? "").isEmpty &&
-            PublicPaykitService.hasLightningRouteHints(bolt11: publicPaykitBolt11)
+            (lightningInvoice.description ?? "").isEmpty
     }
 
     private func refreshPublicPaykitBolt11(canCommitInvoice: () async throws -> Bool) async throws -> Bool {
         let invoice = try await createInvoice(amountSats: nil, note: "")
         let decodedInvoice = try await decode(invoice: invoice)
+        let hasRouteHints = await hasLightningRouteHints(invoice)
         guard try await canCommitInvoice() else { return false }
         guard case let .lightning(lightningInvoice) = decodedInvoice else {
             clearPublicPaykitBolt11()
             throw PublicPaykitError.invalidPayload
         }
-        guard PublicPaykitService.hasLightningRouteHints(bolt11: invoice) else {
+        guard hasRouteHints else {
             clearPublicPaykitBolt11()
             throw PublicPaykitError.routeHintsUnavailable
         }
@@ -2102,13 +2102,18 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard canKeepInvoice(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard await canKeepInvoice(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
     }
 
     /// Only Spark's invoices can be paid, so one the node made before an update is replaced.
-    func canKeepInvoice(_ invoice: String) -> Bool {
-        lightningService.isRailInvoice(invoice)
+    func canKeepInvoice(_ invoice: String) async -> Bool {
+        await lightningService.isRailInvoice(invoice)
+    }
+
+    /// Whether a contact can pay an invoice this wallet just made. Without a channel hint a payer finds no route.
+    func hasLightningRouteHints(_ invoice: String) async -> Bool {
+        await lightningService.hasRouteHints(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {

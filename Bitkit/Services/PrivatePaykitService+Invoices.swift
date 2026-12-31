@@ -19,7 +19,7 @@ extension PrivatePaykitService {
             guard case let .lightning(decodedInvoice) = try await decode(invoice: bolt11) else {
                 throw PublicPaykitError.invalidPayload
             }
-            guard PublicPaykitService.hasLightningRouteHints(bolt11: bolt11) else {
+            guard await wallet.hasLightningRouteHints(bolt11) else {
                 throw PrivatePaykitError.routeHintsUnavailable
             }
 
@@ -63,8 +63,7 @@ extension PrivatePaykitService {
               await !isReceivedInvoiceSettled(paymentHash: invoice.paymentHash),
               case let .lightning(decodedInvoice) = try? await decode(invoice: invoice.bolt11),
               !decodedInvoice.isExpired,
-              decodedInvoice.amountSatoshis == 0,
-              PublicPaykitService.hasLightningRouteHints(bolt11: invoice.bolt11)
+              decodedInvoice.amountSatoshis == 0
         else {
             return nil
         }

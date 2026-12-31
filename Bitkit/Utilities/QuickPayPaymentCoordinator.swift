@@ -312,16 +312,24 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
+        var readHash: Result<String, Error>?
+        if let bolt11 {
+            do {
+                readHash = try await .success(Bolt11.parse(bolt11).paymentHash)
+            } catch {
+                readHash = .failure(error)
+            }
+        }
         guard generation == self.generation, app.sendStateGeneration == sendStateGeneration,
               let presentation = activePresentation else { return }
-        guard let bolt11 else {
+        guard let bolt11, let readHash else {
             fail(presentation, error: AppError(message: t("common__error_body"), debugMessage: "No Lightning invoice found"), bolt11: nil)
             return
         }
 
         let invoiceHash: String
         do {
-            invoiceHash = try Bolt11.parse(bolt11).paymentHash
+            invoiceHash = try readHash.get()
         } catch {
             fail(presentation, error: error, bolt11: bolt11)
             return

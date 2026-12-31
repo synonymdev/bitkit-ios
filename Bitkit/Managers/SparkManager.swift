@@ -1056,6 +1056,15 @@ final class SparkManager: ChannelFreeLightningRail {
         return Self.namesSparkIdentity(invoice, identityPubkey: identityPubkey)
     }
 
+    nonisolated func hasRouteHints(bolt11: String) async -> Bool {
+        guard let sdk = try? await requireSdk(), case let .bolt11Invoice(invoice) = try? await sdk.parse(input: bolt11) else { return false }
+        return Self.hasRouteHints(invoice)
+    }
+
+    nonisolated static func hasRouteHints(_ invoice: Bolt11InvoiceDetails) -> Bool {
+        invoice.routingHints.contains { !$0.hops.isEmpty }
+    }
+
     /// Whether the invoice carries the Spark address of the wallet with `identityPubkey`. Bitkit's own invoices carry none,
     /// so this only recognises the ones another app made on the same seed.
     nonisolated static func namesSparkIdentity(_ invoice: Bolt11InvoiceDetails, identityPubkey: String) -> Bool {

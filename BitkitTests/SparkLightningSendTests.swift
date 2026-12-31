@@ -115,6 +115,12 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertTrue(SparkManager.namesSparkIdentity(invoice(channel: spark, node: "02AB"), identityPubkey: "02ab"))
         XCTAssertFalse(SparkManager.namesSparkIdentity(invoice(channel: spark, node: "02cd"), identityPubkey: "02ab"))
         XCTAssertFalse(SparkManager.namesSparkIdentity(invoice(channel: "1x1x1", node: "02ab"), identityPubkey: "02ab"))
+        XCTAssertTrue(SparkManager.hasRouteHints(invoice(channel: "1x1x1", node: "02ab")), "any channel leads to the payee")
+        var hintless = invoice(channel: "1x1x1", node: "02ab")
+        hintless.routingHints = [Bolt11RouteHint(hops: [])]
+        XCTAssertFalse(SparkManager.hasRouteHints(hintless))
+        hintless.routingHints = []
+        XCTAssertFalse(SparkManager.hasRouteHints(hintless))
     }
 
     /// A deposit made while the app was closed is missing until the first sync, with or without a Lightning part.

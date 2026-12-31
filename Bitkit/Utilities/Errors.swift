@@ -104,6 +104,11 @@ struct AppError: LocalizedError {
             return
         }
 
+        if error is InvalidBolt11 {
+            self.init(message: "Invalid invoice", debugMessage: nil, underlyingError: error)
+            return
+        }
+
         // TODO: support all message types in switch case
         // CalculateFeeError
         // CannotConnectError

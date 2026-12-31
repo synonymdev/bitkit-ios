@@ -2,24 +2,28 @@
 import BitkitCore
 import XCTest
 
-/// Fixed invoices read by `Bolt11` and by bitkit-core, to show where a switch to core would change a value.
+/// Fixed invoices read by `Bolt11`, and by bitkit-core alone, to show what `Bolt11` adds to it.
 final class Bolt11Tests: XCTestCase {
-    func testReadsEveryField() throws {
-        try assertInvoice(Self.mainnet2500Sats, amountMsat: 2_500_000, network: .bitcoin)
-        try assertInvoice(Self.regtest12345Msat, amountMsat: 12345, network: .regtest)
-        try assertInvoice(Self.regtest1Msat, amountMsat: 1, network: .regtest)
-        try assertInvoice(Self.amountless, amountMsat: nil, network: .regtest)
-        try assertInvoice(Self.routeHints, amountMsat: 1000, network: .regtest, hasRouteHints: true)
-        try assertInvoice(Self.testnet, amountMsat: 1000, network: .testnet)
-        try assertInvoice(Self.signet, amountMsat: 1000, network: .signet)
-        try assertInvoice(Self.simnet, amountMsat: 1000, network: nil)
+    func testReadsEveryField() async throws {
+        try await assertInvoice(Self.mainnet2500Sats, amountMsat: 2_500_000, network: .bitcoin)
+        try await assertInvoice(Self.regtest12345Msat, amountMsat: 12345, network: .regtest)
+        try await assertInvoice(Self.regtest1Msat, amountMsat: 1, network: .regtest)
+        try await assertInvoice(Self.amountless, amountMsat: nil, network: .regtest)
+        try await assertInvoice(Self.routeHints, amountMsat: 1000, network: .regtest)
+        try await assertInvoice(Self.testnet, amountMsat: 1000, network: .testnet)
+        try await assertInvoice(Self.signet, amountMsat: 1000, network: .signet)
     }
 
-    func testReadsUpperCaseAndRejectsAnythingButABareInvoice() throws {
+    func testReadsUpperCaseAndRejectsAnythingButABareInvoice() async throws {
         let invoice = Self.regtest12345Msat
-        XCTAssertEqual(try Bolt11.parse(invoice.uppercased()), try Bolt11.parse(invoice))
-        for text in [Self.mixedCase, " \(invoice) ", "lightning:\(invoice)", Self.badChecksum, ""] {
-            XCTAssertThrowsError(try Bolt11.parse(text), text)
+        try await assertInvoice(invoice.uppercased(), amountMsat: 12345, network: .regtest)
+        for text in [Self.mixedCase, " \(invoice) ", "lightning:\(invoice)", Self.badChecksum, Self.simnet, ""] {
+            do {
+                _ = try await Bolt11.parse(text)
+                XCTFail("Read \(text)")
+            } catch {
+                XCTAssertTrue(error is InvalidBolt11, "\(error)")
+            }
         }
     }
 
@@ -49,11 +53,12 @@ final class Bolt11Tests: XCTestCase {
         }
     }
 
-    private func assertInvoice(
-        _ text: String, amountMsat: UInt64?, network: Bitkit.Network?, hasRouteHints: Bool = false, line: UInt = #line
-    ) throws {
-        let expected = Bolt11(paymentHash: Self.paymentHash, amountMsat: amountMsat, network: network, hasRouteHints: hasRouteHints)
-        XCTAssertEqual(try Bolt11.parse(text), expected, line: line)
+    private func assertInvoice(_ text: String, amountMsat: UInt64?, network: Network, line: UInt = #line) async throws {
+        let invoice = try await Bolt11.parse(text)
+        XCTAssertEqual(invoice.paymentHash, Self.paymentHash, line: line)
+        XCTAssertEqual(invoice.amountMsat, amountMsat, line: line)
+        XCTAssertEqual(invoice.network, network, line: line)
+        XCTAssertEqual(invoice.createdAt, 1_700_000_000, line: line)
     }
 
     private func coreInvoice(_ text: String) async throws -> LightningInvoice {

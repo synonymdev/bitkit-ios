@@ -3,7 +3,7 @@ import BitkitCore
 import LDKNode
 import XCTest
 
-/// Compares ldk-node's reader of BOLT 11 invoices with `CoreBolt11`, which takes its place. The invoices are signed with
+/// Compares ldk-node's reader of BOLT 11 invoices with `Bolt11`, which takes its place. The invoices are signed with
 /// throwaway keys. No test here connects Spark, and no text that would make bitkit-core ask the network reaches it.
 final class InvoiceReadersCompareTests: XCTestCase {
     func testBothReadersReadEveryInvoiceAsItWasMade() async throws {
@@ -69,7 +69,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
             ("lnbc9678785340p1x", 967_879, 967_878_534),
         ]
         for (invoice, sats, msat) in amounts {
-            XCTAssertEqual(try CoreBolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), msat, invoice)
+            XCTAssertEqual(try Bolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), msat, invoice)
         }
     }
 
@@ -81,7 +81,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
             ("lnbc25u1x", 2501), ("lnbc25u1x", 2499), ("lnbc25u1x", 0), ("lnbc1x", 1), ("lnbc10010p1x", 1),
         ]
         for (invoice, sats) in refused {
-            XCTAssertThrowsError(try CoreBolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), "\(invoice) \(sats)")
+            XCTAssertThrowsError(try Bolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), "\(invoice) \(sats)")
         }
     }
 
@@ -116,7 +116,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
     }
 
     private static func readWithCore(_ text: String) async throws -> Reading {
-        let invoice = try await CoreBolt11.parse(text)
+        let invoice = try await Bolt11.parse(text)
         let network = switch invoice.network {
         case .bitcoin: "bitcoin"
         case .testnet: "testnet"

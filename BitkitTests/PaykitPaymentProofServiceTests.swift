@@ -2110,6 +2110,8 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
             NodeError.NotRunning(message: "stopped"),
             NodeError.InvalidInvoice(message: "invalid"),
             NodeError.InvalidAmount(message: "invalid"),
+            Bitkit.InvalidBolt11(),
+            Bitkit.AppError(error: Bitkit.InvalidBolt11()),
             Bitkit.AppError(error: NodeError.PaymentSendingFailed(message: "no route")),
             Bitkit.ChannelFreeRailSendRefused(reason: "Spark routing fee exceeds the limit"),
             Bitkit.AppError(error: Bitkit.ChannelFreeRailSendRefused(reason: "Spark could not prepare the payment")),

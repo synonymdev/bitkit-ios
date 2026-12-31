@@ -399,6 +399,26 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertFalse(PublicPaykitService.isCleanupPending)
     }
 
+    /// A payer finds no route to an invoice without a channel hint, so a contact isn't given one.
+    func testAnInvoiceWithoutRouteHintsIsNotPublished() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
+        UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
+        let (profile, wallet) = publicationWallet(route: .lightningReady)
+        wallet.stubPublicEndpoints = false
+        wallet.invoiceCreation = { Self.invoiceWithRouteHints }
+        wallet.hasRouteHints = false
+        let session = try XCTUnwrap(profile.automaticPaykitSession)
+        var published: [String] = []
+        try await PublicPaykitService.syncPublishedEndpoints(
+            wallet: wallet, publish: true, isSessionCurrent: { profile.automaticPaykitSession == session }, syncApp: {},
+            applyEndpoints: { published = $0.map(\.value) }
+        )
+        XCTAssertFalse(published.isEmpty)
+        XCTAssertFalse(published.contains(Self.invoiceWithRouteHints))
+        XCTAssertTrue(wallet.publicPaykitBolt11.isEmpty)
+    }
+
     func testInvoiceSupersessionDoesNotRetryCreationOrDecodeFailures() async throws {
         for failsCreation in [false, true] {
             let (_, wallet) = publicationWallet(route: .lightningReady)
@@ -1734,6 +1754,12 @@ private final class StartupPublicationProfile: PubkyProfileManager {
 
 @MainActor
 private final class GatedReceiveWallet: WalletViewModel {
+    var hasRouteHints = true
+
+    override func hasLightningRouteHints(_ invoice: String) async -> Bool {
+        hasRouteHints
+    }
+
     let olderStarted = XCTestExpectation(description: "Older invoice suspended")
     private var olderInvoice: CheckedContinuation<String, Never>?
     var failNextInvoice = false

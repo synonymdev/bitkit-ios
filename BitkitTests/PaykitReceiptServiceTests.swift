@@ -20,11 +20,11 @@ final class PaykitReceiptServiceTests: XCTestCase {
 
     // MARK: - Matcher
 
-    func testLightningProofWithRecordedReceiveReceiptsWhatArrived() throws {
+    func testLightningProofWithRecordedReceiveReceiptsWhatArrived() async throws {
         let request = try payeeRequest(proofs: [proof(type: "bitcoin-bolt11-preimage", data: Self.preimage, endpoint: Self.bolt11Method)])
         let partial = PaykitRecordedReceive.bitcoin(Self.hash, rail: .lightning, sats: 1000)
 
-        let candidates = match([request], lightning: [partial])
+        let candidates = await match([request], lightning: [partial])
 
         XCTAssertEqual(candidates.count, 1)
         let candidate = try XCTUnwrap(candidates.first)
@@ -35,57 +35,62 @@ final class PaykitReceiptServiceTests: XCTestCase {
         XCTAssertEqual(candidate.metadataJson, "{\"payment_hash\":\"\(Self.hash)\"}")
     }
 
-    func testProofWithoutRecordedReceiveIssuesNothing() throws {
+    func testProofWithoutRecordedReceiveIssuesNothing() async throws {
         let request = try payeeRequest(proofs: [proof(type: "bitcoin-bolt11-preimage", data: Self.preimage, endpoint: Self.bolt11Method)])
 
-        XCTAssertTrue(match([request]).isEmpty)
+        let matches = await match([request])
+        XCTAssertTrue(matches.isEmpty)
     }
 
-    func testBareTxidProofFromAnotherPaykitAppIsMatchedToTheRecordedReceive() throws {
+    func testBareTxidProofFromAnotherPaykitAppIsMatchedToTheRecordedReceive() async throws {
         let request = try payeeRequest(proofs: [proof(json: "{\"txid\":\"\(Self.txid)\"}", endpoint: Self.onchainMethod, eventId: "event-1")])
 
-        let candidates = match([request], onchain: [Self.onchainReceive(sats: 10000, contact: Self.buyer)])
+        let candidates = await match([request], onchain: [Self.onchainReceive(sats: 10000, contact: Self.buyer)])
 
         XCTAssertEqual(candidates.map(\.metadataJson), ["{\"txid\":\"\(Self.txid)\"}"])
     }
 
-    func testRequestsTheWalletPaysAreNeverReceipted() throws {
+    func testRequestsTheWalletPaysAreNeverReceipted() async throws {
         let request = try payeeRequest(
             role: .payer,
             proofs: [proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)]
         )
 
-        XCTAssertTrue(match([request], onchain: [Self.onchainReceive(sats: 15000)]).isEmpty)
+        let matches = await match([request], onchain: [Self.onchainReceive(sats: 15000)])
+        XCTAssertTrue(matches.isEmpty)
     }
 
-    func testMarketRequestReceiptsAnOverpaymentToItsOwnAddressWithoutAProof() throws {
+    func testMarketRequestReceiptsAnOverpaymentToItsOwnAddressWithoutAProof() async throws {
         let request = try payeeRequest(endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"])
         let overpaid = Self.onchainReceive(sats: 20000, address: Self.address)
 
-        let candidate = try XCTUnwrap(match([request], onchain: [overpaid]).first)
+        let matches = await match([request], onchain: [overpaid])
+        let candidate = try XCTUnwrap(matches.first)
 
         XCTAssertEqual(candidate.paymentEndpointIdentifier, Self.onchainMethod)
         XCTAssertEqual(candidate.receive.amount.value, "0.0002")
         XCTAssertEqual(candidate.metadataJson, "{\"txid\":\"\(Self.txid)\"}")
     }
 
-    func testPaymentTwoRequestsClaimIsLeftAlone() throws {
+    func testPaymentTwoRequestsClaimIsLeftAlone() async throws {
         let claim = try proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)
         let first = try payeeRequest(proofs: [claim])
         let second = try payeeRequest(requestId: "5f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", proofs: [claim])
         let receive = Self.onchainReceive(sats: 1, contact: Self.buyer)
 
-        XCTAssertTrue(match([first, second], onchain: [receive]).isEmpty)
+        let matches = await match([first, second], onchain: [receive])
+        XCTAssertTrue(matches.isEmpty)
     }
 
-    func testOnchainProofForAReceiveNotAttributedToThePayerIsIgnored() throws {
+    func testOnchainProofForAReceiveNotAttributedToThePayerIsIgnored() async throws {
         let request = try payeeRequest(proofs: [proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)])
         let unattributed = Self.onchainReceive(sats: 50000, address: Self.address)
 
-        XCTAssertTrue(match([request], onchain: [unattributed]).isEmpty)
+        let matches = await match([request], onchain: [unattributed])
+        XCTAssertTrue(matches.isEmpty)
     }
 
-    func testReceiveRecordedWellBeforeTheRequestWasProposedIsNotReceipted() throws {
+    func testReceiveRecordedWellBeforeTheRequestWasProposedIsNotReceipted() async throws {
         let request = try payeeRequest(
             proofs: [proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)],
             proposedAt: "2026-11-14T12:00:00.123456789+00:00"
@@ -97,21 +102,25 @@ final class PaykitReceiptServiceTests: XCTestCase {
         let earlier = Self.onchainReceive(sats: 1000, receivedAt: 1_763_100_000, contact: Self.buyer)
         let later = Self.onchainReceive(sats: 1000, receivedAt: 1_794_657_600, contact: Self.buyer)
 
-        XCTAssertTrue(match([request], onchain: [earlier]).isEmpty)
-        XCTAssertEqual(match([request], onchain: [later]).count, 1)
-        XCTAssertTrue(match([unreadable], onchain: [later]).isEmpty)
+        let matches = await match([request], onchain: [earlier])
+        XCTAssertTrue(matches.isEmpty)
+        let others = await match([request], onchain: [later])
+        XCTAssertEqual(others.count, 1)
+        let rest = await match([unreadable], onchain: [later])
+        XCTAssertTrue(rest.isEmpty)
     }
 
-    func testOnchainReceiptCountsOnlyWhatWasPaidToTheRequest() throws {
+    func testOnchainReceiptCountsOnlyWhatWasPaidToTheRequest() async throws {
         let request = try payeeRequest(endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"])
         let batch = Self.onchainReceive(sats: 5000, outputs: [Self.address.lowercased(): 3000, "bcrt1qother": 2000])
 
-        let candidate = try XCTUnwrap(match([request], onchain: [batch]).first)
+        let matches = await match([request], onchain: [batch])
+        let candidate = try XCTUnwrap(matches.first)
 
         XCTAssertEqual(candidate.receive.amount.atomic, 3000)
     }
 
-    func testOnchainProofCountsOnlyWhatWasPaidToTheRequestsOwnAddress() throws {
+    func testOnchainProofCountsOnlyWhatWasPaidToTheRequestsOwnAddress() async throws {
         let request = try payeeRequest(
             proofs: [proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)],
             endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"]
@@ -121,12 +130,13 @@ final class PaykitReceiptServiceTests: XCTestCase {
             outputs: ["bcrt1qother": 30000, Self.address.lowercased(): 10000]
         )
 
-        let candidate = try XCTUnwrap(match([request], onchain: [batch]).first)
+        let matches = await match([request], onchain: [batch])
+        let candidate = try XCTUnwrap(matches.first)
 
         XCTAssertEqual(candidate.receive.amount.atomic, 10000)
     }
 
-    func testOneTransactionPayingTwoRequestsReceiptsEach() throws {
+    func testOneTransactionPayingTwoRequestsReceiptsEach() async throws {
         let claim = try proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)
         let first = try payeeRequest(proofs: [claim], endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"])
         let second = try payeeRequest(
@@ -141,44 +151,47 @@ final class PaykitReceiptServiceTests: XCTestCase {
             sats: 40000, contact: Self.buyer, outputs: [Self.address.lowercased(): 10000, "bcrt1qsecond": 30000]
         )
 
-        let amounts = match([first, second], onchain: [batch]).map(\.receive.amount.atomic).sorted()
+        let amounts = await match([first, second], onchain: [batch]).map(\.receive.amount.atomic).sorted()
 
         XCTAssertEqual(amounts, [10000, 30000])
-        XCTAssertEqual(match([first, overlapping], onchain: [batch]).count, 0)
+        let matches = await match([first, overlapping], onchain: [batch])
+        XCTAssertEqual(matches.count, 0)
     }
 
-    func testEndpointOnlyRequestPaidInABatchShownUnderAnotherAddressIsReceipted() throws {
+    func testEndpointOnlyRequestPaidInABatchShownUnderAnotherAddressIsReceipted() async throws {
         let request = try payeeRequest(endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"])
         let batch = Self.onchainReceive(
             sats: 40000, address: "bcrt1qother", outputs: ["bcrt1qother": 30000, Self.address.lowercased(): 10000]
         )
 
-        let candidate = try XCTUnwrap(match([request], onchain: [batch]).first)
+        let matches = await match([request], onchain: [batch])
+        let candidate = try XCTUnwrap(matches.first)
 
         XCTAssertEqual(candidate.receive.amount.atomic, 10000)
     }
 
-    func testOneTransactionPayingTwoOfARequestsAddressesIsReceiptedInFull() throws {
+    func testOneTransactionPayingTwoOfARequestsAddressesIsReceiptedInFull() async throws {
         let request = try payeeRequest(endpoints: [
             Self.onchainMethod: "{\"value\":\"\(Self.address)\"}",
             Self.taprootMethod: "{\"value\":\"bcrt1psecond\"}",
         ])
         let receive = Self.onchainReceive(sats: 10000, outputs: [Self.address.lowercased(): 6000, "bcrt1psecond": 4000])
 
-        let candidates = match([request], onchain: [receive])
+        let candidates = await match([request], onchain: [receive])
 
         XCTAssertEqual(candidates.map(\.receive.amount.atomic), [10000])
     }
 
-    func testOnchainReceiptIsWithheldWhenItsOutputsAreUnknown() throws {
+    func testOnchainReceiptIsWithheldWhenItsOutputsAreUnknown() async throws {
         let request = try payeeRequest(endpoints: [Self.onchainMethod: "{\"value\":\"\(Self.address)\"}"])
         var unknown = Self.onchainReceive(sats: 5000)
         unknown.outputs = nil
 
-        XCTAssertTrue(match([request], onchain: [unknown]).isEmpty)
+        let matches = await match([request], onchain: [unknown])
+        XCTAssertTrue(matches.isEmpty)
     }
 
-    func testLightningProofForAReceiveFromBeforeTheRequestIsNotReceipted() throws {
+    func testLightningProofForAReceiveFromBeforeTheRequestIsNotReceipted() async throws {
         let request = try payeeRequest(
             proofs: [proof(type: "bitcoin-bolt11-preimage", data: Self.preimage, endpoint: Self.bolt11Method)],
             proposedAt: "2026-11-14T12:00:00.123456789+00:00"
@@ -186,11 +199,13 @@ final class PaykitReceiptServiceTests: XCTestCase {
         let earlier = PaykitRecordedReceive.bitcoin(Self.hash, rail: .lightning, sats: 1, receivedAt: 1_794_657_600 - 3600)
         let later = PaykitRecordedReceive.bitcoin(Self.hash, rail: .lightning, sats: 1, receivedAt: 1_794_657_600 + 60)
 
-        XCTAssertTrue(match([request], lightning: [earlier]).isEmpty)
-        XCTAssertEqual(match([request], lightning: [later]).count, 1)
+        let matches = await match([request], lightning: [earlier])
+        XCTAssertTrue(matches.isEmpty)
+        let others = await match([request], lightning: [later])
+        XCTAssertEqual(others.count, 1)
     }
 
-    func testLightningReceiveInTheSameSecondAsTheRequestIsReceipted() throws {
+    func testLightningReceiveInTheSameSecondAsTheRequestIsReceipted() async throws {
         let request = try payeeRequest(
             proofs: [proof(type: "bitcoin-bolt11-preimage", data: Self.preimage, endpoint: Self.bolt11Method)],
             proposedAt: "2026-11-14T12:00:00.123456789+00:00"
@@ -198,17 +213,19 @@ final class PaykitReceiptServiceTests: XCTestCase {
         let sameSecond = PaykitRecordedReceive.bitcoin(Self.hash, rail: .lightning, sats: 1, receivedAt: 1_794_657_600)
         let secondBefore = PaykitRecordedReceive.bitcoin(Self.hash, rail: .lightning, sats: 1, receivedAt: 1_794_657_599)
 
-        XCTAssertEqual(match([request], lightning: [sameSecond]).count, 1)
-        XCTAssertTrue(match([request], lightning: [secondBefore]).isEmpty)
+        let matches = await match([request], lightning: [sameSecond])
+        XCTAssertEqual(matches.count, 1)
+        let others = await match([request], lightning: [secondBefore])
+        XCTAssertTrue(others.isEmpty)
     }
 
-    func testClaimOnAPaymentTheWalletAttributesToAnotherContactIsIgnored() throws {
+    func testClaimOnAPaymentTheWalletAttributesToAnotherContactIsIgnored() async throws {
         let claim = try proof(type: "bitcoin-onchain-txid", data: Self.txid, endpoint: Self.onchainMethod)
         let payer = try payeeRequest(proofs: [claim])
         let claimant = try payeeRequest(counterparty: Self.otherBuyer, requestId: "5f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", proofs: [claim])
         let receive = Self.onchainReceive(sats: 1000, contact: Self.buyer)
 
-        let candidates = match([payer, claimant], onchain: [receive])
+        let candidates = await match([payer, claimant], onchain: [receive])
 
         XCTAssertEqual(candidates.map(\.counterparty), [Self.buyer])
     }
@@ -230,10 +247,11 @@ final class PaykitReceiptServiceTests: XCTestCase {
         )
     }
 
-    func testUsdtReceiptNamesTheProofTransactionAndKeysStatusByTransfer() throws {
+    func testUsdtReceiptNamesTheProofTransactionAndKeysStatusByTransfer() async throws {
         let request = try payeeRequest(proofs: [usdtProof("usdt-event")])
 
-        let candidate = try XCTUnwrap(match([request], usdt: [usdtReceive(Self.requestId, "usdt-event", "Transfer-1")]).first)
+        let matches = await match([request], usdt: [usdtReceive(Self.requestId, "usdt-event", "Transfer-1")])
+        let candidate = try XCTUnwrap(matches.first)
 
         XCTAssertEqual(candidate.receive.paymentId, "transfer-1")
         XCTAssertEqual(candidate.receive.statusKey, "transfer-1")
@@ -241,12 +259,12 @@ final class PaykitReceiptServiceTests: XCTestCase {
         XCTAssertEqual(candidate.metadataJson, "{\"txid\":\"0xabc\"}")
     }
 
-    func testTwoUsdtTransfersInOneTransactionEachGetAReceipt() throws {
+    func testTwoUsdtTransfersInOneTransactionEachGetAReceipt() async throws {
         let second = "5f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"
         let first = try payeeRequest(proofs: [usdtProof("event-a")])
         let other = try payeeRequest(requestId: second, proofs: [usdtProof("event-b")])
 
-        let candidates = match(
+        let candidates = await match(
             [first, other],
             usdt: [usdtReceive(Self.requestId, "event-a", "transfer-a"), usdtReceive(second, "event-b", "transfer-b")]
         )
@@ -466,8 +484,8 @@ final class PaykitReceiptServiceTests: XCTestCase {
         lightning: [PaykitRecordedReceive] = [],
         onchain: [PaykitRecordedReceive] = [],
         usdt: [PaykitVerifiedUsdtReceive] = []
-    ) -> [PaykitReceiptCandidate] {
-        PaykitReceiptMatcher.candidates(
+    ) async -> [PaykitReceiptCandidate] {
+        await PaykitReceiptMatcher.candidates(
             records: records,
             lightningReceives: Dictionary(uniqueKeysWithValues: lightning.map { ($0.paymentId, $0) }),
             onchainReceives: onchain,

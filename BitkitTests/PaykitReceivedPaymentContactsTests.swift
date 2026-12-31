@@ -22,17 +22,18 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
         try await assertAttribution(contacts: contacts(address: uppercase, counterparty: alice), reservations: [:], expected: alice)
 
         for mixedCase in ["B" + receivingAddress.dropFirst(), "b" + uppercase.dropFirst()] {
-            XCTAssertTrue(try contacts(address: mixedCase, counterparty: alice).isEmpty)
+            let mixed = try await contacts(address: mixedCase, counterparty: alice)
+            XCTAssertTrue(mixed.isEmpty)
         }
 
         let legacy = "n31ZLqqyfoYu4fjd16u7ZQaSqgGfrmw8wC"
-        let legacyContacts = try PaykitReceivedPaymentContacts(
+        let legacyContacts = try await PaykitReceivedPaymentContacts(
             records: [record(address: legacy, counterparty: alice, identifier: "btc-regtest-p2pkh")], network: .regtest
         )
         XCTAssertEqual(legacyContacts.contact(onchainAddresses: [legacy]), alice)
         XCTAssertNil(legacyContacts.contact(onchainAddresses: [legacy.lowercased()]))
 
-        let ambiguous = try PaykitReceivedPaymentContacts(
+        let ambiguous = try await PaykitReceivedPaymentContacts(
             records: [record(address: uppercase, counterparty: alice), record(address: receivingAddress, counterparty: bob)],
             network: .regtest
         )
@@ -40,8 +41,8 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
     }
 
     func testConflictingRequestsAndReservationsRejectLiveAndHistoryAttribution() async throws {
-        let receivingRequest = try contacts(address: receivingAddress, counterparty: alice)
-        let otherRequest = try contacts(address: otherAddress, counterparty: bob)
+        let receivingRequest = try await contacts(address: receivingAddress, counterparty: alice)
+        let otherRequest = try await contacts(address: otherAddress, counterparty: bob)
         let cases = [
             ("Receiving reservation, request on other output", otherRequest, [receivingAddress: alice]),
             ("Reservations on both outputs", PaykitReceivedPaymentContacts(), [receivingAddress: alice, otherAddress: bob]),
@@ -64,7 +65,7 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
         ]
         try defaults.set(JSONSerialization.data(withJSONObject: ledger), forKey: PrivatePaykitAddressReservationStore.defaultsKey)
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults)
-        let requests = try contacts(address: receivingAddress, counterparty: alice)
+        let requests = try await contacts(address: receivingAddress, counterparty: alice)
         let outputs = [receivingAddress, otherAddress]
         let before = await requests.includingReservations(for: outputs) { $0 == self.otherAddress ? self.bob : nil }
         XCTAssertNil(before.contact(receivingAddress: receivingAddress, outputAddresses: outputs))
@@ -110,14 +111,14 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
     }
 
     func testReceivingAddressMustBePresentInOutputs() async throws {
-        let contacts = try contacts(address: receivingAddress, counterparty: alice)
+        let contacts = try await contacts(address: receivingAddress, counterparty: alice)
         let combined = await contacts.includingReservations(for: [otherAddress]) { _ in self.alice }
         XCTAssertNil(combined.contact(receivingAddress: receivingAddress, outputAddresses: [otherAddress]))
         XCTAssertNil(combined.attributing(payment(), outputAddresses: [otherAddress]))
     }
 
     func testAmbiguousRequestIsNotHiddenByMatchingReservation() async throws {
-        let contacts = try PaykitReceivedPaymentContacts(
+        let contacts = try await PaykitReceivedPaymentContacts(
             records: [record(address: receivingAddress, counterparty: alice), record(address: receivingAddress, counterparty: bob)],
             network: .regtest
         )
@@ -170,7 +171,7 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
         let changes = PassthroughSubject<Void, Never>()
         let cache = PaykitReceivedPaymentBackfillCache(activityChanges: changes.eraseToAnyPublisher())
         let empty = PaykitReceivedPaymentContacts()
-        let contacts = try contacts(address: receivingAddress, counterparty: alice)
+        let contacts = try await contacts(address: receivingAddress, counterparty: alice)
         var scans = 0
         let scan = {
             scans += 1
@@ -199,7 +200,7 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
         _ = try await Bitkit.ServiceQueue.background(.core) { try initDb(basePath: testDbPath) }
 
         let reservations = try PrivatePaykitAddressReservationStore(defaults: makeIsolatedDefaults())
-        let contacts = try contacts(address: receivingAddress, counterparty: alice)
+        let contacts = try await contacts(address: receivingAddress, counterparty: alice)
         let activity = payment()
         try await service.insert(activity)
         let inserted = try await service.getActivity(id: activity.activityId)
@@ -337,8 +338,8 @@ final class PaykitReceivedPaymentContactsTests: XCTestCase {
         ))
     }
 
-    private func contacts(address: String, counterparty: String) throws -> PaykitReceivedPaymentContacts {
-        try PaykitReceivedPaymentContacts(records: [record(address: address, counterparty: counterparty)], network: .regtest)
+    private func contacts(address: String, counterparty: String) async throws -> PaykitReceivedPaymentContacts {
+        try await PaykitReceivedPaymentContacts(records: [record(address: address, counterparty: counterparty)], network: .regtest)
     }
 
     private func record(address: String, counterparty: String, identifier: String = "btc-regtest-p2wpkh") throws -> PaymentRequestRecord {

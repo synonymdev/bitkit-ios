@@ -157,7 +157,7 @@ enum PaykitReceiptMatcher {
         onchainReceives: [PaykitRecordedReceive],
         usdtReceives: [PaykitVerifiedUsdtReceive],
         network: Network = Env.network
-    ) -> [PaykitReceiptCandidate] {
+    ) async -> [PaykitReceiptCandidate] {
         let onchainByTxid = Dictionary(onchainReceives.map { ($0.paymentId, $0) }, uniquingKeysWith: { first, _ in first })
         var found: [PaykitReceiptCandidate] = []
         for record in records where isReceiptable(record) {
@@ -183,7 +183,7 @@ enum PaykitReceiptMatcher {
                 found.append(candidate(proof.paymentEndpointIdentifier, proof.billingPeriod, receive))
             }
             if terms.recurrence == nil {
-                for (endpoint, receive) in embeddedEndpointReceives(terms, lightningReceives, onchainReceives, network)
+                for (endpoint, receive) in await embeddedEndpointReceives(terms, lightningReceives, onchainReceives, network)
                     where couldBePaid(record, by: receive)
                 {
                     found.append(candidate(endpoint, nil, receive))
@@ -255,7 +255,7 @@ enum PaykitReceiptMatcher {
         _ lightningReceives: [String: PaykitRecordedReceive],
         _ onchainReceives: [PaykitRecordedReceive],
         _ network: Network
-    ) -> [(String, PaykitRecordedReceive)] {
+    ) async -> [(String, PaykitRecordedReceive)] {
         var matches: [(String, PaykitRecordedReceive)] = []
         for (identifier, data) in terms.paymentEndpoints ?? [:] {
             guard terms.acceptedPaymentEndpointIdentifiers.contains(identifier),
@@ -263,7 +263,7 @@ enum PaykitReceiptMatcher {
                   let payload = PaykitIssuerInterop.parseEndpointPayload(data)
             else { continue }
             if method == .bitcoinLightningBolt11,
-               let hash = try? Bolt11.parse(payload.value).paymentHash.lowercased(),
+               let hash = try? await Bolt11.parse(payload.value).paymentHash,
                let receive = lightningReceives[hash]
             {
                 matches.append((identifier, receive))

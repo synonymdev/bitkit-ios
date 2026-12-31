@@ -1298,8 +1298,9 @@ struct SendConfirmationView: View {
             do {
                 let context = app.contactPaymentContext
                 try validateIncomingPaymentRequestContext(context)
-                try validateIncomingPaymentRequestAmounts(context)
+                try await validateIncomingPaymentRequestAmounts(context)
             } catch {
+                try app.ensurePaysReviewed(of: reviewedGeneration)
                 Logger.error("Failed to validate hardware payment: \(error)")
                 navigationPath.append(.failure(SendFailureContext(
                     error: error,
@@ -2471,7 +2472,9 @@ struct SendConfirmationView: View {
 
         do {
             try validateIncomingPaymentRequestContext(contactPaymentContext)
-            try validateIncomingPaymentRequestAmounts(contactPaymentContext)
+            try await validateIncomingPaymentRequestAmounts(contactPaymentContext)
+            // As below, a link opened while the invoice was read isn't a failure of this payment
+            try app.ensurePaysReviewed(of: generation)
             if let incomingPaymentRequest {
                 let proof = try paymentProofPreparation()
                 guard let privateContext = contactPaymentContext?.privatePaymentContext else {
@@ -3009,7 +3012,7 @@ struct SendConfirmationView: View {
         guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
     }
 
-    private func validateIncomingPaymentRequestAmounts(_ context: ContactPaymentContext?) throws {
+    private func validateIncomingPaymentRequestAmounts(_ context: ContactPaymentContext?) async throws {
         guard let request = context?.incomingPaymentRequest else { return }
 
         let paymentAmount = switch app.selectedWalletToPayFrom {
@@ -3028,8 +3031,9 @@ struct SendConfirmationView: View {
         guard let invoice = app.scannedLightningInvoice else {
             throw PaykitPaymentRequestError.amountMismatch
         }
-        let parsedInvoice = try Bolt11.parse(invoice.bolt11)
-        guard request.acceptsLightningInvoiceAmount(milliSatoshis: parsedInvoice.amountMsat, paymentTerms: app.paykitPaymentTerms)
+        let paymentTerms = app.paykitPaymentTerms
+        let parsedInvoice = try await Bolt11.parse(invoice.bolt11)
+        guard request.acceptsLightningInvoiceAmount(milliSatoshis: parsedInvoice.amountMsat, paymentTerms: paymentTerms)
         else {
             throw PaykitPaymentRequestError.amountMismatch
         }

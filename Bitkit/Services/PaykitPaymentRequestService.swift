@@ -777,7 +777,7 @@ struct PaykitPaymentRequestService {
             PaykitPaymentRequest(historyRecord: $0, now: synchronizationDate)
         }
         let subscriptions = availableRecords.compactMap { PaykitSubscription(record: $0) }
-        return PaykitPaymentRequestSnapshot(
+        return await PaykitPaymentRequestSnapshot(
             incoming: incoming,
             history: history,
             subscriptions: subscriptions,

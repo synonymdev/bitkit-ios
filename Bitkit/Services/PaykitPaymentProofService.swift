@@ -1615,6 +1615,8 @@ actor PaykitPaymentProofService {
             // The authorization recheck before submission refused it, for instance for a contact blocked meanwhile.
         } else if underlyingError is ChannelFreeRailSendRefused {
             // Spark refused it before sending: not connected, not preparable, or over the fee limit.
+        } else if underlyingError is InvalidBolt11 {
+            // The invoice could not be read, which comes before any send.
         } else if let serviceError = underlyingError as? CustomServiceError {
             guard serviceError == .nodeNotSetup || serviceError == .nodeNotStarted else { return false }
         } else if let nodeError = underlyingError as? NodeError {
