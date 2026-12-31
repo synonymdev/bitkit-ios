@@ -75,6 +75,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(look, OnchainOffTypesLook(types: [.taproot], beganAt: settings.now))
         let facts = try await service.facts()
         XCTAssertFalse(facts.scanOwed)
+        XCTAssertTrue(facts.offTypesLookOwed, "no type can be switched off yet")
         XCTAssertFalse(try record().offTypesLooked)
     }
 
@@ -85,6 +86,8 @@ final class OnchainOffTypesLookTests: XCTestCase {
         var types = try await loaded(wallet)
         XCTAssertEqual(types, [.nativeSegwit])
         XCTAssertTrue(try record().offTypesLooked)
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.offTypesLookOwed)
         let look = try await service.offTypesLook()
         XCTAssertNil(look)
 
@@ -121,6 +124,8 @@ final class OnchainOffTypesLookTests: XCTestCase {
         let wallet = try await openUpdated()
         try await service.syncAndScan()
         settings.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [])
         try await service.endOffTypesLook()
         let types = try await loaded(wallet)
         XCTAssertEqual(types, [.nativeSegwit, .taproot])
@@ -200,8 +205,47 @@ final class OnchainOffTypesLookTests: XCTestCase {
         facts = try await service.facts()
         XCTAssertFalse(facts.scanOwed)
         XCTAssertEqual(scans(wallet), 0)
-        let look = try await service.offTypesLook()
+        var look = try await service.offTypesLook()
+        XCTAssertNil(look, "no sync has asked for the type since")
+        try await service.sync()
+        look = try await service.offTypesLook()
         XCTAssertEqual(look?.types, [.taproot])
+    }
+
+    func testATypeThatDoesNotLoadIsTriedAgainAtTheNextOpenAndHoldsUpOnlyTheLook() async throws {
+        settings.ldkIndexes.append(index("legacy", 1))
+        var wallet = try await openUpdated()
+        wallet.addTypeErrors = ["legacy": OnchainWalletError.Persistence(reason: "broken")]
+        for _ in 0 ..< OnchainWalletService.maxTypeLoads {
+            let facts = try await service.facts()
+            XCTAssertTrue(facts.scanOwed)
+            let look = try await service.offTypesLook()
+            XCTAssertNil(look)
+            try await service.syncAndScan()
+        }
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed, "the view is complete for what is loaded")
+        XCTAssertTrue(facts.completeOnce)
+        XCTAssertTrue(facts.offTypesLookOwed)
+        var look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+        try await service.endOffTypesLook()
+        XCTAssertFalse(try record().offTypesLooked)
+        look = try await service.offTypesLook()
+        XCTAssertNil(look)
+        try await service.syncAndScan()
+        let types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit], "the one that was decided is not loaded again")
+        XCTAssertEqual(wallet.calls.filter { $0 == "addAddressType legacy" }.count, OnchainWalletService.maxTypeLoads)
+
+        try await service.stop()
+        wallet = try await openUpdated()
+        try await service.syncAndScan()
+        try await service.sync()
+        look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot, .legacy])
+        try await service.endOffTypesLook()
+        XCTAssertTrue(try record().offTypesLooked)
     }
 
     func testTheLookWaitsForTheEventsOfTheScan() async throws {

@@ -103,10 +103,18 @@ final class OnchainSpentTypesTests: XCTestCase {
 
     // MARK: - Payments the wallet has no record of
 
+    /// `amounts`: what each unconfirmed payment changes the balance by.
     private func readListed(
-        _ listed: [String: UInt32], entries: [OnchainBroadcastEntry] = [], areEventsApplied: Bool = true, stored: [BitkitCore.TransactionDetails]
+        _ amounts: [String: Int64], confirmed: [String] = [], entries: [OnchainBroadcastEntry] = [], areEventsApplied: Bool = true,
+        stored: [BitkitCore.TransactionDetails]
     ) async throws -> OnchainSpentTypes {
         let stored = Dictionary(uniqueKeysWithValues: stored.map { ($0.txId, $0) })
+        let listed = (amounts.map { ($0.key, $0.value, false) } + confirmed.map { ($0, Int64(-1), true) }).map { txid, amount, isConfirmed in
+            OnchainWalletTransaction(
+                txid: txid, amountSats: amount, feeSats: nil, isConfirmed: isConfirmed, confirmationHeight: isConfirmed ? 100 : nil,
+                confirmationBlockHash: nil, confirmationTime: nil, firstSeen: nil, lastSeen: nil
+            )
+        }
         return try await OnchainSpentTypes.read(
             listed: { listed }, areEventsApplied: { areEventsApplied }, attempt: { nil }, entries: { entries }, details: { stored[$0] }
         )
@@ -114,39 +122,53 @@ final class OnchainSpentTypesTests: XCTestCase {
 
     func testAnUnconfirmedPaymentOfAnEarlierVersionUsesItsTypesUntilItConfirms() async throws {
         let stored = [details(funding), details(payment, spends: [3])]
-        var spent = try await readListed([funding: 100, payment: 0], stored: stored)
+        // As much as the fee: a payment to an own address of another type
+        var spent = try await readListed([payment: -1], confirmed: [funding], stored: stored)
         XCTAssertEqual(spent, OnchainSpentTypes(inUse: [.taproot]))
         XCTAssertEqual(spent.use(of: .taproot, totalSats: 0), .openPayment)
         XCTAssertEqual(spent.use(of: .legacy, totalSats: 0), .none)
         XCTAssertEqual(spent.use(of: .legacy, totalSats: 1), .coins, "an unconfirmed payment to the type counts in its balance")
 
-        spent = try await readListed([funding: 100, payment: 101], stored: stored)
+        spent = try await readListed([:], confirmed: [funding, payment], stored: stored)
         XCTAssertEqual(spent, OnchainSpentTypes())
         // An activity whose transaction the wallet no longer lists
-        spent = try await readListed([funding: 100], stored: stored)
+        spent = try await readListed([:], confirmed: [funding], stored: stored)
         XCTAssertEqual(spent, OnchainSpentTypes())
     }
 
     func testAPaymentWithARecordIsReadOnce() async throws {
         let spent = try await readListed(
-            [funding: 100, payment: 0], entries: [entry(payment, .dropped)], stored: [details(funding), details(payment, spends: [3])]
+            [payment: -5], confirmed: [funding], entries: [entry(payment, .dropped)], stored: [details(funding), details(payment, spends: [3])]
         )
         XCTAssertEqual(spent, OnchainSpentTypes(inUse: [.taproot], returned: [.taproot]))
     }
 
     func testAPaymentOfSomebodyElseKeepsNoTypeOn() async throws {
-        let spent = try await readListed([payment: 0], stored: [details(payment, spends: [0, 1], of: other)])
+        var spent = try await readListed([payment: 7], stored: [details(payment, spends: [0, 1], of: other)])
         XCTAssertEqual(spent, OnchainSpentTypes())
+        // The second of two in a row, from the sender's change of the first, which is listed
+        spent = try await readListed([funding: 5, payment: 7], stored: [details(funding), details(payment, spends: [3])])
+        XCTAssertEqual(spent, OnchainSpentTypes())
+        XCTAssertEqual(spent.use(of: .taproot, totalSats: 0), .none)
+        spent = try await readListed([payment: 7], stored: [])
+        XCTAssertEqual(spent, OnchainSpentTypes(), "nothing of it has to be read")
+    }
+
+    /// The child pays its fee from the coin of the unconfirmed payment to this wallet.
+    func testAChildOfAnIncomingPaymentUsesTheTypeItWasPaidTo() async throws {
+        let spent = try await readListed([funding: 1000, payment: -200], stored: [details(funding), details(payment, spends: [2])])
+        XCTAssertEqual(spent, OnchainSpentTypes(inUse: [.nativeSegwit]))
     }
 
     func testAListedPaymentThatCannotBeToldMayUseAnyType() async throws {
-        let cases: [(String, [String: UInt32], [BitkitCore.TransactionDetails])] = [
-            ("no details of the payment", [payment: 0], []),
-            ("no details of a listed parent", [payment: 0, funding: 100], [details(payment, spends: [3])]),
-            ("no such output of a listed parent", [payment: 0, funding: 100], [details(funding), details(payment, spends: [9])]),
+        let cases: [(String, [String], [BitkitCore.TransactionDetails])] = [
+            ("no details of the payment", [], []),
+            ("no listed parent", [], [details(payment, spends: [3])]),
+            ("no details of a listed parent", [funding], [details(payment, spends: [3])]),
+            ("no such output of a listed parent", [funding], [details(funding), details(payment, spends: [9])]),
         ]
-        for (name, listed, stored) in cases {
-            let spent = try await readListed(listed, stored: stored)
+        for (name, confirmed, stored) in cases {
+            let spent = try await readListed([payment: -5], confirmed: confirmed, stored: stored)
             XCTAssertEqual(spent, OnchainSpentTypes(isComplete: false), name)
             XCTAssertEqual(spent.use(of: .taproot, totalSats: 0), .unknown, name)
         }

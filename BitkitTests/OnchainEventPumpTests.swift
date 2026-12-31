@@ -2342,13 +2342,19 @@ final class OnchainEventPumpServiceTests: XCTestCase {
             } else {
                 settings.ldkIndexes.append(OnchainLdkRevealIndex(storageSuffix: "taproot", receiveIndex: 2, unidentifiedIndex: nil))
             }
-            wallet.addTypeError = OnchainWalletError.Persistence(reason: "broken")
-            try await service.syncAndScan()
+            wallet.addTypeErrors = ["taproot": OnchainWalletError.Persistence(reason: "broken")]
+            for _ in 0 ... OnchainWalletService.maxTypeLoads {
+                try await service.syncAndScan()
+            }
             XCTAssertEqual(activities.activity(2)?.doesExist, true, "\(isReserved): the type did not load")
             XCTAssertEqual(try floorRecord().unlistedHidden, false)
             XCTAssertFalse(wallet.eventCalls.contains("transactions"))
 
-            wallet.addTypeError = nil
+            // Tried again at the next open
+            try await service.stop()
+            let reopened = core.willOpen()
+            reopened.listedTxids = wallet.listedTxids
+            _ = try await service.open(walletIndex: 0)
             try await service.syncAndScan()
             XCTAssertEqual(activities.activity(2)?.doesExist, false, "\(isReserved)")
             XCTAssertEqual(activities.activity(1)?.doesExist, true)

@@ -3008,7 +3008,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var revealHold: Hold?
     var setServerError: Error?
     /// What adding an address type fails with, and what removing one does.
-    var addTypeError: Error?
+    var addTypeErrors: [String: Error] = [:]
     var removeTypeError: Error?
     /// What the server's estimate for a boost answers instead of a rate.
     var cpfpRateError: OnchainWalletError?
@@ -3374,8 +3374,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func addAddressTypeToMonitor(addressType: OnchainAddressType) async throws {
         try call("addAddressType \(Self.label(addressType, 0).dropLast(2))") { state in
-            if let addTypeError {
-                throw addTypeError
+            if let error = addTypeErrors[Bitkit.AddressType(core: addressType).stringValue] {
+                throw error
             }
             guard state.primary != addressType else { throw OnchainWalletError.AddressTypeIsPrimary }
             guard !state.monitored.contains(addressType) else { throw OnchainWalletError.AddressTypeAlreadyMonitored }

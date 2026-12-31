@@ -20,10 +20,11 @@ struct OnchainAddressTypeWork {
     var isNodeStarting: @MainActor () -> Bool = { LightningService.shared.isStarting }
     /// How long the removal of a type waits for a node that began to start during it.
     var nodeStartLimit: Duration = .seconds(30)
-    /// The wallet has found every payment from before this moment. See `OnchainReadiness.isHistoryComplete`.
+    /// The wallet has found every payment from before this moment, also at the types that were off. See
+    /// `OnchainReadiness.isHistoryComplete`.
     var isHistoryComplete: () async throws -> Bool = {
         let facts = try await OnchainWalletService.shared.facts()
-        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed
+        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.offTypesLookOwed
     }
 
     /// What the wallet's own records say its unconfirmed payments spend. Throws when it cannot be read.
@@ -38,7 +39,7 @@ struct OnchainAddressTypeWork {
         let live = OnchainOpenPaymentsEnvironment.live
         let service = OnchainWalletService.shared
         return try await OnchainSpentTypes.read(
-            listed: service.listedTransactions, areEventsApplied: { try await !service.hasUnappliedEvents() },
+            listed: service.transactions, areEventsApplied: { try await !service.hasUnappliedEvents() },
             attempt: live.attempt, entries: wallet.pendingBroadcasts, details: live.details
         )
     }

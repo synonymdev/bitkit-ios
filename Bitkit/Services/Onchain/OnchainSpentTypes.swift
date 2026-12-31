@@ -40,11 +40,11 @@ struct OnchainSpentTypes: Equatable {
 
     /// The attempt is read before the records: a payment that is accepted in between has its record by then.
     ///
-    /// `listed`: the wallet's whole list, as `OnchainWalletService.listedTransactions`, nil when only the wallet's own
+    /// `listed`: the wallet's whole list, as `OnchainWalletService.transactions`, nil when only the wallet's own
     /// records count. A payment that bitkit-core did not send itself, as one of an earlier version of the app, is only
     /// there. `areEventsApplied` is asked after the list was read: the details of what it names are stored with the events.
     static func read(
-        listed: () async throws -> [String: UInt32]? = { nil }, areEventsApplied: () async throws -> Bool = { true },
+        listed: () async throws -> [OnchainWalletTransaction]? = { nil }, areEventsApplied: () async throws -> Bool = { true },
         attempt: () async throws -> OnchainSendAttempt?, entries: () async throws -> [OnchainBroadcastEntry],
         details: (_ txid: String) async -> BitkitCore.TransactionDetails?
     ) async throws -> OnchainSpentTypes {
@@ -61,16 +61,21 @@ struct OnchainSpentTypes: Equatable {
                 spent.isComplete = false
             }
             let recorded = Set(entries.map(\.txid))
-            for (txid, height) in listed where height == 0 && !recorded.contains(txid) {
+            let known = Set(listed.map { $0.txid.lowercased() })
+            // What the wallet sends makes its balance smaller, by the fee at least, also to itself. A payment from somebody
+            // else does not, also when it spends the sender's change of an earlier one, which is listed
+            for transaction in listed where !transaction.isConfirmed && transaction.amountSats < 0 {
+                let txid = transaction.txid.lowercased()
+                guard !recorded.contains(txid) else { continue }
                 guard let inputs = await details(txid)?.inputs, !inputs.isEmpty else {
                     spent.isComplete = false
                     continue
                 }
-                // A coin whose transaction the wallet does not list is somebody else's
-                let coins = inputs.filter { listed[$0.txid.lowercased()] != nil }.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }
-                if !coins.isEmpty {
-                    await spent.add(coins, isReturned: false, details: details)
+                // The wallet lists what paid each of its coins
+                if inputs.contains(where: { !known.contains($0.txid.lowercased()) }) {
+                    spent.isComplete = false
                 }
+                await spent.add(inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }, isReturned: false, details: details)
             }
         }
         if let attempt {
