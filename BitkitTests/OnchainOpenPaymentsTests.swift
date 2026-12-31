@@ -346,7 +346,9 @@ final class OnchainOpenPaymentsTests: XCTestCase {
             payments?.clear()
             isBack.fulfill()
         }
-        await fulfillment(of: [isBack], timeout: 5)
+        let result = await XCTWaiter().fulfillment(of: [isBack], timeout: 5)
+        // The lock would hold the rest of the test too
+        guard result == .completed else { return XCTFail("a call waits for the lock") }
         XCTAssertEqual(lists, [[one], []])
         XCTAssertEqual(payments.list, [])
         subscription.cancel()
