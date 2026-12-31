@@ -274,6 +274,7 @@ struct RequestOrPayView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .modifier(PayAgainAlert(presentationID: presentationID))
         .task { contactsManager.refreshPaymentRequestReach() }
         .onDisappear {
             payTask?.cancel()
@@ -319,7 +320,7 @@ struct RequestOrPayView: View {
                 guard let sheets, let dismissalProbe else { return false }
                 return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
             },
-            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled, agreed: $0) }
         ) { route, context in
             let discard = { app.discardContactPaymentPreparation(id: context.id) }
             sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
@@ -344,6 +345,11 @@ struct SheetPresentationObserver: UIViewControllerRepresentable {
 }
 
 final class SheetDismissalProbe: UIViewController {
+    /// Whether another sheet or an alert is shown over the one this is in, also while it opens or closes.
+    var isCovered: Bool {
+        presentedViewController != nil
+    }
+
     /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
     func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
         guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }

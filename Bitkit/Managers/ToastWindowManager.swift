@@ -55,13 +55,14 @@ class ToastWindowManager: ObservableObject {
     @Published var currentToast: Toast?
     /// Those that wait, in the order they came: each one that isn't interruptible, and at the end the latest of the others.
     private var queuedToasts: [Toast] = []
-    /// What to do once the screen shows a toast; never done when the toast is dropped before.
-    private var onShown: (id: UUID, action: @MainActor () -> Void)?
     private nonisolated static let removals = OSAllocatedUnfairLock(initialState: 0)
     /// How often `removePaymentToasts` ran, so that one still on its way then doesn't show after it.
     nonisolated static var paymentToastRemovals: Int {
         removals.withLock { $0 }
     }
+
+    /// Sends when `removePaymentToasts` ran.
+    static let paymentToastsRemoved = PassthroughSubject<Void, Never>()
 
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
@@ -72,18 +73,6 @@ class ToastWindowManager: ObservableObject {
         DispatchQueue.main.async {
             self.setupToastWindow()
         }
-    }
-
-    func showToast(_ toast: Toast, onShown action: @escaping @MainActor () -> Void) {
-        onShown = (toast.id, action)
-        showToast(toast)
-    }
-
-    /// The screen shows `toast` now.
-    func toastAppeared(_ toast: Toast) {
-        guard let shown = onShown, shown.id == toast.id else { return }
-        onShown = nil
-        shown.action()
     }
 
     func showToast(_ toast: Toast) {
@@ -159,6 +148,7 @@ class ToastWindowManager: ObservableObject {
     /// are for is gone, and the Allowances' notifications with them. The others stay, such as the one that says why it is.
     func removePaymentToasts() {
         Self.removals.withLock { $0 += 1 }
+        Self.paymentToastsRemoved.send()
         PaykitAllowanceNotifier.removeAll()
         let isForPayment = { (toast: Toast) in
             ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }
@@ -343,7 +333,6 @@ struct ToastWindowView: View {
                     Spacer()
                         .allowsHitTesting(false) // Spacer doesn't intercept touches
                 }
-                .onAppear { toastManager.toastAppeared(toast) }
                 .id(toast.id)
                 // Materialize in place: the toast settles down from 12pt above its resting
                 // position with a fade and a slight scale-up, reading as "arriving" without

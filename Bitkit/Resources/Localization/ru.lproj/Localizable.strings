@@ -1822,6 +1822,10 @@
 "wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен.";
 "wallet__payment_request_paid" = "Ваш платёж прошёл.";
 "wallet__payment_request_failed" = "Ваш платёж не прошёл. Ничего не отправлено.";
+"wallet__contact_pay_again_check" = "Проверить активность";
+"wallet__contact_pay_again_continue" = "Всё равно продолжить";
+"wallet__contact_pay_again_text" = "Ваш предыдущий платёж этому контакту ещё может пройти. Если отправить ещё один платёж, вы можете заплатить дважды.";
+"wallet__contact_pay_again_title" = "Предыдущий платёж в ожидании";
 "wallet__contact_pay_clock_behind" = "Часы вашего устройства отстают. Исправьте их и попробуйте снова.";
 "wallet__contact_pay_refused" = "Этот платёж сейчас невозможен. Ничего не отправлено.";
 "subscriptions__active" = "Активна";

@@ -131,15 +131,6 @@ class WalletViewModel: ObservableObject {
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
     @Published var routingFeeEstimateSats: UInt64 = 0
 
-    /// Shared eligibility check for the unified invoice switch UI.
-    /// - Parameter amountSats: The amount the user intends to send (on-chain invoice amount or current entered amount).
-    /// - Returns: True when the amount is >= dust and can be paid from both on-chain (spendable) and Lightning (max send).
-    func canSwitchWalletForUnifiedInvoice(amountSats: UInt64) -> Bool {
-        guard amountSats >= UInt64(Env.dustLimit), spendableOnchainBalanceSats >= 0, maxSendLightningSats >= 0 else { return false }
-
-        return amountSats <= UInt64(spendableOnchainBalanceSats) && amountSats <= UInt64(maxSendLightningSats)
-    }
-
     /// LNURL withdraw flow
     @Published var lnurlWithdrawAmount: UInt64?
 
@@ -229,6 +220,9 @@ class WalletViewModel: ObservableObject {
 
     /// Whether an emergency exit moves Spark's balance to savings; tests pass their own.
     var isSparkExiting: () -> Bool = { SparkManager.shared.isExiting }
+
+    /// Has the Paykit feed read at once; tests pass their own.
+    var readPaykitFeed: () -> Void = { PaykitWalletService.readFeedNow() }
     /// What a running exit still brings to Savings; tests pass their own.
     var sparkExitInTransfer: () -> (transferId: String, sats: UInt64)? = { SparkExitManager.shared.inTransfer }
 
@@ -327,7 +321,7 @@ class WalletViewModel: ObservableObject {
         }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
-            await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
+            try await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
         }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
@@ -2195,6 +2189,8 @@ class WalletViewModel: ObservableObject {
     }
 
     func refreshAfterPaymentReceived(paymentHash: String) async {
+        // A payment request's proof can have been read before its money was recorded, and the next read of the feed can be long after.
+        readPaykitFeed()
         await refreshAndSyncState()
         try? await refreshBip21(reportsError: false)
         // A paid public invoice is dropped once the channels are read again, so the next one goes to the rail their

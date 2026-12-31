@@ -1827,6 +1827,10 @@
 "wallet__payment_request_needs_check" = "Tato platba už možná byla zaplacena.";
 "wallet__payment_request_paid" = "Vaše platba proběhla.";
 "wallet__payment_request_failed" = "Vaše platba neproběhla. Nic nebylo odesláno.";
+"wallet__contact_pay_again_check" = "Zkontrolovat Aktivitu";
+"wallet__contact_pay_again_continue" = "Přesto pokračovat";
+"wallet__contact_pay_again_text" = "Vaše předchozí platba tomuto kontaktu ještě může proběhnout. Odesláním další platby byste mohli zaplatit dvakrát.";
+"wallet__contact_pay_again_title" = "Předchozí platba čeká na vyřízení";
 "wallet__contact_pay_clock_behind" = "Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.";
 "wallet__contact_pay_refused" = "Tuto platbu teď nelze provést. Nic nebylo odesláno.";
 "subscriptions__active" = "Aktivní";

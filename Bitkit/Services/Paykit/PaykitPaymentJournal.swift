@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Paykit
 
@@ -89,8 +90,6 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var failureReason: String?
     /// Whether the user was told that this one, made under an Allowance, was paid.
     var isToldPaid: Bool?
-    /// Whether the user was told that this one, to a contact, may have gone out, so it holds back no other one.
-    var isToldUnclear: Bool?
 
     /// The bitcoin amount paid; nil for USDT.
     var sats: UInt64? {
@@ -153,6 +152,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
     private let lock = NSLock()
     /// Told of each attempt that began or ended.
     private let changed: @Sendable (PaykitMethodAttempt) -> Void
+    /// Sends once an attempt has another end than before.
+    let ended = PassthroughSubject<Void, Never>()
     /// Whoever waits for an attempt to go through, by its ID.
     private(set) var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
     /// The method's `pay` calls of each attempt in this process, while one runs or somebody waits for how the attempt ends.
@@ -310,10 +311,14 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Whether a payment paid the invoice of `paymentHash` for another request or period than `paysFor`, or without one.
+    /// Whether a payment paid the invoice of `paymentHash` for another request or period than `paysFor`, or without one. A payment for
+    /// none can't have an invoice either that still may be paid.
     func hasPaidInvoice(_ paymentHash: String, notFor paysFor: String?) throws -> Bool {
         try attempts().contains {
-            $0.state == .paid && ($0.paysFor == nil || $0.paysFor != paysFor) && Self.isSameHash($0.paymentHash, paymentHash)
+            ($0.state == .paid || paysFor == nil && $0.state == .submitting) && ($0.paysFor == nil || $0.paysFor != paysFor) && Self.isSameHash(
+                $0.paymentHash,
+                paymentHash
+            )
         }
     }
 
@@ -359,6 +364,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
         if let updated, hasEnded {
             changed(updated)
+            ended.send()
             if updated.state == .paid {
                 lock.withLock { waiting.removeValue(forKey: attemptId) }?(updated)
             }
@@ -372,9 +378,9 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try update(attemptId) { $0.isToldPaid = true }
     }
 
-    /// The payments to `payee`, for no request, without a known end that the user wasn't told may have gone out.
+    /// The payments to `payee`, for no request, without a known end.
     func open(to payee: Data) throws -> [PaykitMethodAttempt] {
-        try attempts().filter { $0.state == .submitting && $0.payee == payee && $0.paysFor == nil && $0.isToldUnclear != true }
+        try attempts().filter { $0.state == .submitting && $0.payee == payee && $0.paysFor == nil }
     }
 
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.

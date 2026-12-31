@@ -162,6 +162,8 @@ class PubkyProfileManager: ObservableObject {
     /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
     /// to end, since the open refuses while one runs.
     private static var isWalletStartOwedAfterDeletion = false
+    /// Counts the profiles deleted here, so a save knows whether what it wrote went with one.
+    private var deletedProfiles = 0
     /// The last teardown (sign-out, reset or abandoned-session discard) to start: each waits for the one before it, so no
     /// two ever overlap.
     private static var lastTeardown: Task<Void, Never>?
@@ -1380,6 +1382,7 @@ class PubkyProfileManager: ObservableObject {
 
     func approveSignupAuth(
         request: PubkyAuthRequest,
+        discardPreparedSignUp: () -> Void = { PubkyService.discardPreparedSignUp() },
         registerIdentity: (String, String, String?, Int) async throws -> PubkyRegisteredIdentity = {
             try await PubkyService.registerIdentity(secretKeyHex: $0, homeserverZ32: $1, signupCode: $2, epoch: $3)
         },
@@ -1405,7 +1408,11 @@ class PubkyProfileManager: ObservableObject {
 
         try await completeSignupAuthentication(
             publicKey: publicKey,
-            registerIdentity: { try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch) },
+            registerIdentity: {
+                // An open Create Profile page's look ahead was made for its own sign-up, not for this one.
+                discardPreparedSignUp()
+                return try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch)
+            },
             approveAuth: {
                 // As before the registration, so nothing is approved for a sign-up that a sign-out or wipe ended.
                 try await PubkyService.checkSignIn(epoch)
@@ -1645,6 +1652,7 @@ class PubkyProfileManager: ObservableObject {
 
         let savedProfile: PubkyProfile?
         let tagsNotSavedAt: String?
+        let deletedBefore = deletedProfiles
         do {
             (savedProfile, tagsNotSavedAt) = try await writeProfile(
                 name: name,
@@ -1678,7 +1686,9 @@ class PubkyProfileManager: ObservableObject {
             status: profile?.status
         )
         commitProfile(updatedProfile)
-        endProfileSetup()
+        if deletedProfiles == deletedBefore {
+            endProfileSetup()
+        }
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
         if let tagsNotSavedAt {
             throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
@@ -1740,6 +1750,8 @@ class PubkyProfileManager: ObservableObject {
     ) async throws {
         try requireCurrentSession(session)
         try await requireDeletable(endsSubscriptions)
+        // Pubky Ring's profile stays, and one that an earlier try deleted stays gone.
+        let stopsEndpoints = !isRingAdoptedIdentity && !Self.isDeletionNoted
         // From here the lists wait for this deletion, so every way out of it gives them again.
         do {
             try Self.requireNotTakenOver()
@@ -1748,6 +1760,11 @@ class PubkyProfileManager: ObservableObject {
             // The send can take long enough for another phone to take over meanwhile.
             try Self.requireNotTakenOver()
             try requireCurrentSession(session)
+            if stopsEndpoints {
+                // Noted first, as the app can be closed before the sign-out. They go meanwhile, so the deletion waits for nothing.
+                Self.isDeletionNoted = true
+                Self.publishPublicEndpoints()
+            }
             let delete = profileDeleter
             try await Task.detached {
                 try await delete(session.publicKey)
@@ -1758,10 +1775,19 @@ class PubkyProfileManager: ObservableObject {
             // Also when the deletion was cancelled.
             if isCurrent(session) {
                 Self.isWalletStartOwedAfterDeletion = true
+                if stopsEndpoints, Self.isDeletionNoted {
+                    Self.isDeletionNoted = false
+                    Self.publishPublicEndpoints()
+                }
             }
             throw error
         }
 
+        // What was read or saved until now went with the profile.
+        if isCurrent(session), !isRingAdoptedIdentity {
+            invalidateProfileLoads()
+            deletedProfiles += 1
+        }
         try requireCurrentSession(session)
         await afterProfileDeleted()
         try requireCurrentSession(session)
@@ -2235,6 +2261,7 @@ class PubkyProfileManager: ObservableObject {
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
+        isDeletionNoted = false
         // The public invoice is this identity's; a wallet never opened to withdraw it must not publish it for the next.
         await PaykitPublicEndpoints.shared.forgetInvoice()
         notifyAppStateBackupChanged()
@@ -2350,7 +2377,7 @@ class PubkyProfileManager: ObservableObject {
         }
         let revision = Self.sessionRevision
         // Noted first, before anything of the profile goes. Before a restore only the saved credential names the identity.
-        if let identity = publicKey ?? retainedProfile?.publicKey {
+        if let identity = publicKey ?? retainedProfile?.publicKey ?? PaykitWalletService.heldIdentity() {
             Self.askForV01Removal(identity)
         }
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
@@ -2407,9 +2434,16 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.bool(forKey: profileSetupPendingKey)
     }
 
-    /// Whether the public endpoints wait for a profile: the pubky has none yet, or its sign-in is still looking for one.
+    /// Set from right before the profile is deleted until the pubky has one again or leaves, unless the deletion fails. Apart from the
+    /// setup, which opens Create Profile, as the app can be closed while the profile is still there.
+    private nonisolated static var isDeletionNoted: Bool {
+        get { UserDefaults.standard.bool(forKey: "pubky_profile_deletion") }
+        set { UserDefaults.standard.set(newValue, forKey: "pubky_profile_deletion") }
+    }
+
+    /// Whether the public endpoints wait for a profile: the pubky has none yet or deleted it, or its sign-in is still looking for one.
     nonisolated static var isAwaitingProfile: Bool {
-        isStoredProfileSetupPending || isLookingForRingProfile.withLock { $0 }
+        isStoredProfileSetupPending || isDeletionNoted || isLookingForRingProfile.withLock { $0 }
     }
 
     private static func setLookingForRingProfile(_ isLooking: Bool) {
@@ -2565,11 +2599,14 @@ class PubkyProfileManager: ObservableObject {
     private func setProfileSetupPending(_ pending: Bool) {
         isProfileSetupPending = pending
         UserDefaults.standard.set(pending, forKey: Self.profileSetupPendingKey)
+        if !pending {
+            Self.isDeletionNoted = false
+        }
     }
 
-    /// The pubky has a profile now, so the endpoints that waited for one are published.
+    /// The pubky has a profile now, so the endpoints that waited for one are published. Not while that is being deleted.
     private func endProfileSetup() {
-        guard isProfileSetupPending else { return }
+        guard !isDeletingProfile, isProfileSetupPending || Self.isDeletionNoted else { return }
         setProfileSetupPending(false)
         Self.publishPublicEndpoints()
     }

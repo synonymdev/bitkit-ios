@@ -1833,6 +1833,10 @@
 "wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald.";
 "wallet__payment_request_paid" = "Je betaling is gelukt.";
 "wallet__payment_request_failed" = "Je betaling is niet gelukt. Er is niets verzonden.";
+"wallet__contact_pay_again_check" = "Activiteit bekijken";
+"wallet__contact_pay_again_continue" = "Toch doorgaan";
+"wallet__contact_pay_again_text" = "Uw vorige betaling aan dit contact kan nog doorgaan. Als u nog een betaling verzendt, betaalt u mogelijk twee keer.";
+"wallet__contact_pay_again_title" = "Vorige betaling in behandeling";
 "wallet__contact_pay_clock_behind" = "De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.";
 "wallet__contact_pay_refused" = "Deze betaling kan nu niet worden gedaan. Er is niets verzonden.";
 "subscriptions__active" = "Actief";
