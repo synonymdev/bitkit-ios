@@ -311,6 +311,16 @@
    "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
   },
   {
+   "name": "bitcoin 9678785340p",
+   "invoice": "lnbc9678785340p1pj48ugqpp5s3mq5xajwupcvtlkd44vk5p0drz8jqkd0ctw9v0fvpslzlvap39qsp5hpjm84kllsfya54ejg9st0adr0y4erk2emsje9tlhfmefh89gfrsdq8w3jhxaqcqzys9qrsgqtv9p3l9ssjn9204959kjuuqmlaepp4zx834h3mfx7kxje2c34ykkyef59cx8ujpq77ecuulwa8hdfrekh39q5asmaz89g5ctzj0w0agpztar5h",
+   "paymentHash": "84760a1bb27703862ff66d6acb502f68c47902cd7e16e2b1e96061f17d9d0c4a",
+   "amountMsat": 967878534,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+  },
+  {
    "name": "testnet no amount",
    "invoice": "lntb1pj48ugqpp5yadyhl2xszrlesq30w6090750lw2zuehl3p2nyqmnxe4kuwmhadqsp5j5hp6vl5jndpc2mlvx4rp5r0fudzsm3qcnhtehze0un5qdwcrzpqdq8w3jhxaqcqzys9qrsgqn93c9zm8z4wqxatnly3d0n8ly2urncdg0kcn5tc886tnnmzx2ca3y3waeymhcyqd3sxufdu60fz8efz65gcnlhllkrpyw9nxc60vpqsqu48n5a",
    "paymentHash": "275a4bfd468087fcc0117bb4f2bfd47fdca17337fc42a9901b99b35b71dbbf5a",
@@ -615,6 +625,16 @@
    "invoice": "lntb9999999999990p1pj48ugqpp579usyp8zv4d7z9qata9q8atflhj6ht7yq9e5ylvu6jffjm6kkd7ssp5jfzt35mzjyqujvdx7lranyccmpswlmvd7juckmw4ucjy5quqxfhsdq8w3jhxaqcqzys9qrsgqjrr6ly96ep5jjhnlws2mx2sk848xeq3aq7w934cyj85edcxudsrq9pa96xgmuepa80yjwzuceenafxw3sttywgzcxlphgnl2wxlpyzqq2faftk",
    "paymentHash": "f1790204e2655be1141d5f4a03f569fde5abafc40173427d9cd492996f56b37d",
    "amountMsat": 999999999999,
+   "network": "testnet",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+  },
+  {
+   "name": "testnet 9678785340p",
+   "invoice": "lntb9678785340p1pj48ugqpp5q55m26zx942xd28puzkdrvpk9fv9y2faee4zqd90p7vsfp66adlqsp55zksd2ssfyy4ljz2mj8svgrh66uxgl9dx3rujxa4mql7y9hs35qqdq8w3jhxaqcqzys9qrsgq6t0vu5gdgark3j7k8dpa4jt3vlnzrch5a6n402jphf3kcjq5jq5spt4rjhpzne8tr4ug9dnf2rphc928p54069w53z5v63smv0efd3gq0rectm",
+   "paymentHash": "0529b568462d5466a8e1e0acd1b0362a5852293dce6a2034af0f9904875aeb7e",
+   "amountMsat": 967878534,
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
@@ -931,6 +951,16 @@
    "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
   },
   {
+   "name": "signet 9678785340p",
+   "invoice": "lntbs9678785340p1pj48ugqpp5tj5pypwxpm40k4zxjy2r04z07yce3vvv5wz2vesccea7zhugcu5ssp5qp6cgetpyhmxr3sgftynaskkdmazp8yxrp6q6cxktlu004xd7zrsdq8w3jhxaqcqzys9qrsgqjn5z6u9wlxjde68y8ud99chgp7cke6gm84qvcv6n6256e6jtqtfz5qjf5pw9lsjkw27cjgpkw9gkde49y0z6ny8cmdacv4llyvntptqpq3kcak",
+   "paymentHash": "5ca81205c60eeafb5446911437d44ff13198b18ca384a66618c67be15f88c729",
+   "amountMsat": 967878534,
+   "network": "signet",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+  },
+  {
    "name": "regtest no amount",
    "invoice": "lnbcrt1pj48ugqpp5p8ldpakcpjcc44322cw3423yd87x8hqdn3fjx99azcmltus2lv4qsp5w5mqy8krkt2j8yx33rqftep0g3qpm63qu4xu6et64z93ldyt8scsdq8w3jhxaqcqzys9qrsgq8xfw3rp3tg6rxkk47lwv69f7m2jl8xrl0z57varlu5wx28ltnm8sssr80tgeam0y4kv4dtfaklr4mzp2eezq96v8j4k3amqc4ygq4nsqu3tju2",
    "paymentHash": "09fed0f6d80cb18ad62a561d1aaa2469fc63dc0d9c532314bd1637f5f20afb2a",
@@ -1235,6 +1265,16 @@
    "invoice": "lnbcrt9999999999990p1pj48ugqpp55g03dk98plp6jqx9pgzqj7rrylff9f3pat3rvpj60lrggreyghgssp54h3684hdl7dlwnlfc68l40cqzhsvanf2q3w8ylzss60l7z6y8vzqdq8w3jhxaqcqzys9qrsgqwrnpc6yvtwpc27nezvkxymupr0v7xm3kk7ds4kgww0904jz09zc52h487fuwufs5n25yaff24ddyjnvh90yp9tdkg7v5x2klr0g77ycp75x9mz",
    "paymentHash": "a21f16d8a70fc3a900c50a0409786327d292a621eae236065a7fc6840f2445d1",
    "amountMsat": 999999999999,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+  },
+  {
+   "name": "regtest 9678785340p",
+   "invoice": "lnbcrt9678785340p1pj48ugqpp5lhe2gsmyfgy8374xgvqmpzcr8fvteudks26mywdp4kw7vzhkdx3qsp50l8qrym2rv8zdv5z7qgqy09sz0sey7a47stqpc6vmwkr6ayxyraqdq8w3jhxaqcqzys9qrsgqrt64mqherh3pm66ljvrphr56px5dvnc0pdn25hq6vr0an5c70g9rsesr4l9cs0nglldjs77l4fjhdddwezgcnm2ws66r9fjt24e7gfqqnpdcgg",
+   "paymentHash": "fdf2a443644a0878faa64301b08b033a58bcf1b682b5b239a1ad9de60af669a2",
+   "amountMsat": 967878534,
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
@@ -2011,6 +2051,18 @@
   {
    "name": "no data",
    "text": "lnbc25u1gq3jfx"
+  },
+  {
+   "name": "Lightning address",
+   "text": "lnbc@example.com"
+  },
+  {
+   "name": "LNURL",
+   "text": "lnurl1dp68gurn8ghj7etcv9khqmr99e3k7mf0d3h82unvq257ls"
+  },
+  {
+   "name": "LNURL with scheme",
+   "text": "lightning:lnurl1dp68gurn8ghj7etcv9khqmr99e3k7mf0d3h82unvq257ls"
   },
   {
    "name": "full-width letters",
