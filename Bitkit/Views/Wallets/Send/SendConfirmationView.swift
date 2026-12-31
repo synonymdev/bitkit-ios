@@ -539,6 +539,7 @@ struct SendConfirmationView: View {
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns,
                 confirms: swipeConfirms,
+                onSwipe: beginSwipe,
                 onComplete: paySwiped
             )
         }
@@ -576,7 +577,10 @@ struct SendConfirmationView: View {
                 guard isSettled, navigationPath.last != .lnurlPayConfirm, let firstPayment else { return }
                 // The PIN screen cancels this view's own tasks.
                 Task {
-                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
+                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview) {
+                        beginSwipe()
+                        try await paySwiped()
+                    }
                 }
             }
             // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
@@ -1038,9 +1042,9 @@ struct SendConfirmationView: View {
 
             HStack(alignment: .top, spacing: 16) {
                 Button(action: {
-                    if canSwitchWallet {
-                        navigationPath.append(.feeRate)
-                    }
+                    guard canSwitchWallet else { return }
+                    // A speed picked there pays from Savings.
+                    leaveLightning { navigationPath.append(.feeRate) }
                 }) {
                     SendSectionView(t("wallet__send_fee_and_speed")) {
                         HStack(spacing: 0) {
@@ -1129,9 +1133,22 @@ struct SendConfirmationView: View {
 
     private func selectNextFundingSource() {
         guard canSwitchFundingSource else { return }
-        let currentIndex = fundingSources.firstIndex(of: selectedFundingSource)
-        let nextIndex = currentIndex.map { ($0 + 1) % fundingSources.count } ?? 0
-        selectFundingSource(fundingSources[nextIndex])
+        leaveLightning {
+            guard canSwitchFundingSource else { return }
+            let currentIndex = fundingSources.firstIndex(of: selectedFundingSource)
+            let nextIndex = currentIndex.map { ($0 + 1) % fundingSources.count } ?? 0
+            selectFundingSource(fundingSources[nextIndex])
+        }
+    }
+
+    /// `AppViewModel.leaveLightning`, unless Confirm was left or swiped meanwhile.
+    private func leaveLightning(_ leave: @escaping () -> Void) {
+        let visit = screenVisit
+        app.leaveLightning {
+            if !visit.isLeft, isTopScreen, !swipeLock.isRunning {
+                leave()
+            }
+        }
     }
 
     private func selectFundingSource(_ source: SendFundingSource) {
@@ -1180,8 +1197,13 @@ struct SendConfirmationView: View {
         return AnyHashable(terms)
     }
 
-    private func paySwiped() async throws {
+    /// As the finger lifts, so that nothing changes what the swipe pays before `paySwiped` starts.
+    private func beginSwipe() {
         swipeLock.begin()
+        app.stopLeavingLightning()
+    }
+
+    private func paySwiped() async throws {
         defer { swipeLock.end() }
         try await submitPayment()
     }

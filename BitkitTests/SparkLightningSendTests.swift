@@ -172,7 +172,7 @@ final class SparkLightningSendTests: XCTestCase {
 
     func testAUnifiedRescanOfATrackedQuickpayNeverOffersSavings() async throws {
         // Spending no longer covers the amount its own payment holds, and Savings does
-        let app = makeTrackedQuickpayApp(isExpired: false)
+        let app = makeRescanApp(isExpired: false, hasOpenQuickPay: { true })
 
         try await app.handleScannedData(Self.unifiedUri)
 
@@ -184,7 +184,7 @@ final class SparkLightningSendTests: XCTestCase {
 
     func testARescanOfATrackedQuickpayReplaysItAfterItsInvoiceExpires() async throws {
         for uri in [Self.unifiedUri, "lnbcrt1sparkonly"] {
-            let app = makeTrackedQuickpayApp(isExpired: true)
+            let app = makeRescanApp(isExpired: true, hasOpenQuickPay: { true })
 
             try await app.handleScannedData(uri)
 
@@ -195,7 +195,7 @@ final class SparkLightningSendTests: XCTestCase {
 
     func testAnExpiredTrackedQuickpayThatCannotReplayIsRefusedNotSentFromSavings() async throws {
         for uri in [Self.unifiedUri, "lnbcrt1sparkonly"] {
-            let app = makeTrackedQuickpayApp(isExpired: true)
+            let app = makeRescanApp(isExpired: true, hasOpenQuickPay: { true })
             app.suppressQuickPay(UUID())
 
             try await app.handleScannedData(uri)
@@ -203,6 +203,135 @@ final class SparkLightningSendTests: XCTestCase {
             XCTAssertNil(app.scannedLightningInvoice, "\(uri) opened an expired invoice for review")
             XCTAssertNil(app.scannedOnchainInvoice, "\(uri) fell back to Savings")
         }
+    }
+
+    /// Its swipe shows the earlier payment. While it can't be told, Savings is still offered, which asks again.
+    func testACodeWhoseInvoiceMayHaveBeenSentIsReviewedOverLightning() async throws {
+        let cases: [(String, (Bool?) -> AppViewModel)] = [
+            ("expired", { wasSent in self.makeRescanApp(isExpired: true, wasSent: { wasSent }) }),
+            ("too little to send", { wasSent in self.makeRescanApp(isExpired: false, wasSent: { wasSent }) }),
+            ("the node is off", { wasSent in self.makeRescanApp(isExpired: false, isNodeRunning: false, wasSent: { wasSent }) }),
+        ]
+        for (name, makeApp) in cases {
+            let sent = makeApp(true)
+            try await sent.handleScannedData(Self.unifiedUri)
+
+            XCTAssertNotNil(sent.scannedLightningInvoice, name)
+            XCTAssertNil(sent.scannedOnchainInvoice, name)
+            XCTAssertEqual(sent.selectedWalletToPayFrom, .lightning, name)
+            XCTAssertEqual(sent.wasSentBefore, true, name)
+            XCTAssertFalse(sent.didRejectScannedPayment, name)
+
+            let unknown = makeApp(nil)
+            try await unknown.handleScannedData(Self.unifiedUri)
+
+            XCTAssertNotNil(unknown.scannedLightningInvoice, name)
+            XCTAssertNotNil(unknown.scannedOnchainInvoice, name)
+            XCTAssertEqual(unknown.selectedWalletToPayFrom, .lightning, name)
+            XCTAssertNil(unknown.wasSentBefore, name)
+
+            let unsent = makeApp(false)
+            try await unsent.handleScannedData(Self.unifiedUri)
+
+            XCTAssertNil(unsent.scannedLightningInvoice, name)
+            XCTAssertNotNil(unsent.scannedOnchainInvoice, name)
+            XCTAssertEqual(unsent.wasSentBefore, false, name)
+        }
+    }
+
+    /// What the review asks before it switches to Savings or a hardware wallet, or lists the speeds, which pay from Savings.
+    func testACodeLeavesLightningOnlyWhereItsInvoiceWasNeverSent() async throws {
+        var (wasSent, isQuickPayOpen): (Bool?, Bool) = (false, false)
+        var whileAsking: () -> Void = {}
+        func scannedApp() async throws -> AppViewModel {
+            (wasSent, isQuickPayOpen, whileAsking) = (false, false, {})
+            let app = makeRescanApp(isExpired: false, canSendLightning: true, hasOpenQuickPay: { isQuickPayOpen }, wasSent: {
+                whileAsking()
+                return wasSent
+            })
+            try await app.handleScannedData(Self.unifiedUri)
+            XCTAssertNotNil(app.scannedLightningInvoice)
+            XCTAssertNotNil(app.scannedOnchainInvoice)
+            return app
+        }
+        var left = 0
+
+        let unsent = try await scannedApp()
+        unsent.leaveLightning { left += 1 }
+        await eventually { left == 1 }
+        XCTAssertNotNil(unsent.scannedOnchainInvoice)
+        unsent.selectedWalletToPayFrom = .onchain
+        unsent.leaveLightning { left += 1 }
+        XCTAssertEqual(left, 2, "Savings has nothing to ask")
+
+        for sentByQuickPay in [false, true] {
+            let sent = try await scannedApp()
+            (wasSent, isQuickPayOpen) = (!sentByQuickPay, sentByQuickPay)
+            sent.leaveLightning { left += 1 }
+            await eventually { sent.wasSentBefore == true }
+            XCTAssertNil(sent.scannedOnchainInvoice)
+            XCTAssertEqual(sent.selectedWalletToPayFrom, .lightning)
+            sent.resetSendState()
+            XCTAssertEqual(sent.wasSentBefore, false, "The next payment's own")
+        }
+
+        let unknown = try await scannedApp()
+        wasSent = nil
+        unknown.leaveLightning { left += 1 }
+        await eventually { unknown.wasSentBefore == nil }
+        XCTAssertNotNil(unknown.scannedOnchainInvoice, "Savings stays on offer")
+        XCTAssertEqual(left, 2)
+        wasSent = false
+        unknown.leaveLightning { left += 1 }
+        await eventually { left == 3 }
+
+        let replaced = try await scannedApp()
+        whileAsking = { replaced.resetSendState() }
+        let stays = await replaced.staysOnLightning()
+        XCTAssertTrue(stays, "Another payment took over")
+        XCTAssertEqual(replaced.wasSentBefore, false)
+        XCTAssertEqual(left, 3)
+    }
+
+    /// The swipe pays what it showed, so the answer a tap waits for comes too late for it, also once the swipe has ended.
+    func testASwipeAndALaterTapGoBeforeATapThatWaits() async throws {
+        var asked = 0
+        var isAnswered = false
+        var taps: [String] = []
+        let app = makeRescanApp(isExpired: false, canSendLightning: true, wasSentLimit: .seconds(60), wasSent: {
+            asked += 1
+            await self.eventually { isAnswered }
+            return false
+        })
+        try await app.handleScannedData(Self.unifiedUri)
+
+        app.leaveLightning { taps.append("before the swipe") }
+        await eventually { asked == 1 }
+        app.stopLeavingLightning()
+        app.leaveLightning { taps.append("source") }
+        app.leaveLightning { taps.append("fee") }
+        await eventually { asked == 3 }
+        XCTAssertEqual(taps, [])
+        isAnswered = true
+        await eventually { !taps.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(taps, ["fee"])
+    }
+
+    func testACodeStaysOnLightningWhenTheAnswerTakesTooLong() async throws {
+        let app = makeRescanApp(isExpired: false, wasSentLimit: .milliseconds(50), wasSent: {
+            try? await Task.sleep(for: .seconds(4))
+            return false
+        })
+
+        try await app.handleScannedData(Self.unifiedUri)
+
+        XCTAssertNotNil(app.scannedLightningInvoice)
+        XCTAssertNil(app.wasSentBefore, "It can't be told")
+        let stays = await app.staysOnLightning()
+        XCTAssertTrue(stays)
+        XCTAssertNotNil(app.scannedOnchainInvoice)
     }
 
     func testChannelsAreUnknownUntilTheNodeFirstPublishesThem() {
@@ -243,8 +372,11 @@ final class SparkLightningSendTests: XCTestCase {
         )
     }
 
-    /// A running node with Savings and no Lightning capacity left, rescanning a code QuickPay is still paying.
-    private func makeTrackedQuickpayApp(isExpired: Bool) -> AppViewModel {
+    /// A node with Savings and no Lightning capacity left, or while it is off Spark with none, rescanning a code.
+    private func makeRescanApp(
+        isExpired: Bool, isNodeRunning: Bool = true, canSendLightning: Bool = false, hasOpenQuickPay: @escaping () -> Bool = { false },
+        wasSentLimit: Duration = .seconds(3), wasSent: @escaping @MainActor () async -> Bool? = { false }
+    ) -> AppViewModel {
         let invoice = LightningInvoice(
             bolt11: "lnbcrt1sparkonly",
             paymentHash: Data(),
@@ -262,14 +394,16 @@ final class SparkLightningSendTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
+                        isNodeRunning: isNodeRunning,
                         spendableOnchainBalanceSats: 50000,
                         totalLightningBalanceSats: 0,
-                        hasChannels: true,
-                        hasUsableChannels: true
+                        hasChannels: isNodeRunning,
+                        hasUsableChannels: isNodeRunning,
+                        hasChannelFreeRail: !isNodeRunning,
+                        hasKnownChannels: isNodeRunning
                     )
                 },
-                canSendLightning: { _ in false },
+                canSendLightning: { _ in canSendLightning },
                 decodeInvoice: { uri in
                     uri.hasPrefix("bitcoin:")
                         ? .onChain(invoice: OnChainInvoice(
@@ -278,7 +412,9 @@ final class SparkLightningSendTests: XCTestCase {
                         ))
                         : .lightning(invoice: invoice)
                 },
-                hasOpenQuickPay: { _ in true }
+                hasOpenQuickPay: { _ in hasOpenQuickPay() },
+                wasSent: { _, _ in await wasSent() },
+                wasSentLimit: wasSentLimit
             )
         )
     }
