@@ -1,13 +1,5 @@
-import BitkitCore
 import Foundation
 import LDKNode
-
-extension ClosedChannelDetails {
-    /// What the closed channel returned to us: outbound_capacity + our_reserve
-    var balanceOnCloseSats: UInt64 {
-        outboundCapacityMsat / 1000 + unspendablePunishmentReserve
-    }
-}
 
 // MARK: - Mock Data
 

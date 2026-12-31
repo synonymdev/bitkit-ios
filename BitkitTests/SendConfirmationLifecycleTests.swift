@@ -2172,7 +2172,7 @@ private final class ControlledSendWallet: WalletViewModel {
         self.failsFeeCalculation = failsFeeCalculation
         self.suspendsResumedPreparation = suspendsResumedPreparation
         super.init(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )

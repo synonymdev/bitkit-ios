@@ -39,7 +39,7 @@ final class OnchainActivitySyncTests: XCTestCase {
         ))
         for state in [NodeLifecycleState.starting, .stopped, .running] {
             let wallet = WalletViewModel(
-                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                transferService: TransferService(), sheetViewModel: SheetViewModel(),
                 feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
                 openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
             )
@@ -65,7 +65,7 @@ final class OnchainActivitySyncTests: XCTestCase {
             resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
         ))
         let wallet = WalletViewModel(
-            transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
             openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
         )
@@ -92,7 +92,7 @@ final class OnchainActivitySyncTests: XCTestCase {
             resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
         ))
         let wallet = WalletViewModel(
-            transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
             openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
         )
@@ -118,7 +118,7 @@ final class OnchainActivitySyncTests: XCTestCase {
         _ = try? await refresh.value
         // No other could be made before the app ended
         let next = WalletViewModel(
-            transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
             openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
         )
@@ -148,7 +148,7 @@ final class OnchainActivitySyncTests: XCTestCase {
             let source = OnchainReadinessSource()
             source.requests.isTold = { _ in isTold }
             let wallet = WalletViewModel(
-                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                transferService: TransferService(), sheetViewModel: SheetViewModel(),
                 feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: source,
                 openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
             )

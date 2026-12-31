@@ -226,6 +226,7 @@ class WalletViewModel: ObservableObject {
     /// Numbers the readings of `publishSavings` in the order they began, and the last one that was published.
     private var savingsReadings = 0
     private var publishedSavingsReading = 0
+    private var publishedSpendingReading = 0
     private var nodeRefreshTask: Task<Void, Never>?
     private var needsNodeRefresh = false
     /// How long a payment waits for a sync before it is refused for want of Savings.
@@ -1841,9 +1842,12 @@ class WalletViewModel: ObservableObject {
             spendableOnchainBalanceSats = Int(savings.spendableSats)
             totalOnchainSats = Int(savings.totalSats)
         }
-        totalLightningSats = Int(spending.sats)
-        balanceInTransferToSpending = Int(spending.toSpendingSats)
-        balanceInTransferToSavings = Int(inTransferToSavings)
+        if reading > publishedSpendingReading {
+            publishedSpendingReading = reading
+            totalLightningSats = Int(spending.sats)
+            balanceInTransferToSpending = Int(spending.toSpendingSats)
+            balanceInTransferToSavings = Int(inTransferToSavings)
+        }
         totalBalanceSats = totalOnchainSats + totalLightningSats + balanceInTransferToSavings + balanceInTransferToSpending
         // After the balance: whoever waits for it reads the balance next
         if savings != nil, hasSynced, !hasSyncedOnchainSinceStart {

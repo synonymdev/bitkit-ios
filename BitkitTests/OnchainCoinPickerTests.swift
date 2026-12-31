@@ -204,7 +204,7 @@ final class OnchainCoinPickerTests: XCTestCase {
     @MainActor
     func testAMaximumThatShrankIsToldAndNothingElse() async throws {
         let wallet = WalletViewModel(
-            onchainBackend: backend, transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore()),
             openPayments: payments
         )
@@ -229,7 +229,7 @@ final class OnchainCoinPickerTests: XCTestCase {
     @MainActor
     func testACoinIsLostOnlyWhenTheWalletSaysSo() async {
         let wallet = WalletViewModel(
-            onchainBackend: backend, transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore()),
             openPayments: payments
         )
@@ -247,7 +247,7 @@ final class OnchainCoinPickerTests: XCTestCase {
     @MainActor
     func testAPaymentThatIsDroppedMeanwhileMakesTheAppPickAgain() async throws {
         let wallet = WalletViewModel(
-            onchainBackend: backend, transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: TransferService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore()),
             openPayments: payments
         )

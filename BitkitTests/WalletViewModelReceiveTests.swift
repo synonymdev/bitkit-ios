@@ -86,7 +86,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             )
         )
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
@@ -148,7 +148,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             )
         )
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
@@ -207,7 +207,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             let shown = OnchainShownAddresses(defaults: memory)
             source.requests.isTold = { shown.isTold($0) }
             let wallet = ReceiveWalletSpy(
-                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                transferService: TransferService(), sheetViewModel: SheetViewModel(),
                 feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: reservations, onchainReadiness: source
             )
             wallet.onchainAddress = address
@@ -400,7 +400,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             )
         )
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
@@ -452,7 +452,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let reserved = try await reservations.currentOrRotatedPublicAddress(for: "pubky" + String(repeating: "y", count: 52))
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
@@ -554,7 +554,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         let session = SessionManager()
         func makeWallet() -> ReceiveWalletSpy {
             let wallet = ReceiveWalletSpy(
-                transferService: TransferService(lightningService: .shared),
+                transferService: TransferService(),
                 sheetViewModel: SheetViewModel(),
                 feeEstimatesManager: FeeEstimatesManager(),
                 receiveSessionIsCurrent: session.receiveSessionIsCurrent
@@ -786,7 +786,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             )
         )
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
@@ -836,7 +836,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             )
         )
         let wallet = ReceiveWalletSpy(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations

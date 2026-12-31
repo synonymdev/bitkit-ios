@@ -89,10 +89,14 @@ final class TransferServiceActivityTests: XCTestCase {
         )
     }
 
+    private var recorder: NodeRemovalRecorder {
+        NodeRemovalRecorder(defaults: transferDefaults, sources: .init(orders: { [] }))
+    }
+
     private func makeService() -> Bitkit.TransferService {
         Bitkit.TransferService(
             storage: Bitkit.TransferStorage(defaults: transferDefaults),
-            lightningService: .shared
+            recorder: recorder
         )
     }
 
@@ -1605,108 +1609,76 @@ final class TransferServiceActivityTests: XCTestCase {
         )
     }
 
-    /// The wallet found the sweep before the node named it. The close is over then.
-    func testASweepWhoseTxidIsKnownLaterIsMarkedThen() async throws {
-        let service = Bitkit.LightningService.shared
-        // No node runs in these tests, so there were none
-        addTeardownBlock { @MainActor in Bitkit.LightningService.shared.setCachedBalancesForTesting(nil) }
-        await service.setCachedBalancesForTesting(FakeOnchainReader.balances(total: 0, spendable: 0, lightning: 0))
-        let (sweep, saved, shared) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
-        for activity in [received(sweep), received(saved), received(shared, channelId: "first")] {
-            try await self.activity.insert(.onchain(activity))
+    /// Only a Spark exit still ends by itself. What the rows of an earlier version say of a channel or order changes nothing.
+    func testEveryTransferButASparkExitSettles() async throws {
+        let storage = Bitkit.TransferStorage(defaults: transferDefaults)
+        let types: [Bitkit.TransferType] = [.toSpending, .toSavings, .manualSetup, .forceClose, .coopClose, .sparkExit]
+        for type in types {
+            try storage.insert(Bitkit.Transfer(id: type.rawValue, type: type, amountSats: 500, createdAt: 1))
+            try storage.insert(Bitkit.Transfer(
+                id: "\(type.rawValue)-channel", type: type, amountSats: 500, channelId: "channel", fundingTxId: "funding", createdAt: 1
+            ))
         }
+        try storage.insert(Bitkit.Transfer(id: "order", type: .toSpending, amountSats: 500, lspOrderId: "order", createdAt: 1))
+
+        try await makeService().syncTransferStates()
+
+        XCTAssertEqual(try storage.getActiveTransfers().map(\.type), [.sparkExit, .sparkExit])
+        XCTAssertEqual(recorder.record?.paidOrdersWithoutChannel, ["order"], "Counted before it settled")
+    }
+
+    func testATransferStaysOpenWhileItsOrderCannotBeRecorded() async throws {
+        let storage = Bitkit.TransferStorage(defaults: transferDefaults)
+        try storage.insert(Bitkit.Transfer(id: "order", type: .toSpending, amountSats: 500, lspOrderId: "order", createdAt: 1))
+        let failing = NodeRemovalRecorder(defaults: transferDefaults, sources: .init(orders: { throw URLError(.cannotOpenFile) }))
+        let service = Bitkit.TransferService(storage: storage, recorder: failing)
+
+        await assertThrowsAsync { try await service.syncTransferStates() }
+
+        XCTAssertEqual(try storage.getActiveTransfers().count, 1)
+        XCTAssertNil(failing.record?.paidOrdersWithoutChannel)
+    }
+
+    /// A restored row's funding still reads as a transfer in the activity list, also without a known channel.
+    func testTheFundingOfASettledTransferStaysATransfer() async throws {
+        let storage = Bitkit.TransferStorage(defaults: transferDefaults)
+        let (known, unknown) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        for txid in [known, unknown] {
+            var sent = received(txid)
+            sent.txType = .sent
+            try await activity.insert(.onchain(sent))
+        }
+        try storage.insert(Bitkit.Transfer(id: "a", type: .manualSetup, amountSats: 500, channelId: "channel", fundingTxId: known, createdAt: 1))
+        try storage.insert(Bitkit.Transfer(id: "b", type: .toSpending, amountSats: 500, fundingTxId: unknown, createdAt: 1))
+
+        try await makeService().syncTransferStates()
+
+        for (txid, channel) in [(known, "channel"), (unknown, nil)] {
+            let found = try await activity.getOnchainActivityByTxId(txid: txid)
+            XCTAssertEqual(found?.isTransfer, true)
+            XCTAssertEqual(found?.channelId, channel)
+        }
+    }
+
+    /// Version 3.2.1 kept the sweeps of a close on its transfer. The wallet can find one long after the transfer settled.
+    func testASweepOnRecordIsMarkedWhenTheWalletFindsIt() async throws {
+        let (sweep, shared) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        let share = Bitkit.SweepShare(channelSats: 500, totalSats: 500)
+        try Bitkit.TransferStorage(defaults: transferDefaults).insert(Bitkit.Transfer(
+            id: "t", type: .forceClose, amountSats: 500, channelId: "channel", createdAt: 1, sweepShares: [sweep.uppercased(): share, shared: share]
+        ))
         let transfers = makeService()
         try await transfers.syncTransferStates()
-        var found = try await activity.getOnchainActivityByTxId(txid: sweep)
-        XCTAssertEqual(found?.isTransfer, false)
 
-        // One is on record and the node stopped since, the others come from the node
-        try Bitkit.TransferStorage(defaults: transferDefaults).insert(Bitkit.Transfer(
-            id: "t", type: .forceClose, amountSats: 500, channelId: "saved-channel", createdAt: 1,
-            sweepShares: [saved: Bitkit.SweepShare(channelSats: 500, totalSats: 500)]
-        ))
-        await service.setCachedBalancesForTesting(FakeOnchainReader.balances(total: 0, spendable: 0, lightning: 0, sweeps: [
-            .broadcastAwaitingConfirmation(
-                channelId: "channel",
-                latestBroadcastHeight: 1,
-                latestSpendingTxid: sweep.uppercased(),
-                amountSatoshis: 500
-            ),
-            .broadcastAwaitingConfirmation(channelId: "second", latestBroadcastHeight: 1, latestSpendingTxid: shared, amountSatoshis: 500),
-        ]))
+        try await activity.insert(.onchain(received(sweep)))
+        try await activity.insert(.onchain(received(shared, channelId: "first")))
         try await transfers.syncTransferStates()
-        for (txid, channel) in [(sweep, "channel"), (saved, "saved-channel"), (shared, "first")] {
-            found = try await activity.getOnchainActivityByTxId(txid: txid)
+
+        for (txid, channel) in [(sweep, "channel"), (shared, "first")] {
+            let found = try await activity.getOnchainActivityByTxId(txid: txid)
             XCTAssertEqual(found?.isTransfer, true)
             XCTAssertEqual(found?.channelId, channel, "A sweep that pays several channels keeps its first")
         }
-    }
-
-    func testOnlyAReceivedActivityCountsAsAChannelsOnchainActivity() async throws {
-        func onchain(_ id: String, _ txType: PaymentType) -> Activity {
-            .onchain(OnchainActivity(
-                walletId: WalletScope.default,
-                id: id,
-                txType: txType,
-                txId: id,
-                value: 1000,
-                fee: 500,
-                feeRate: 2,
-                address: "bc1q...",
-                confirmed: true,
-                timestamp: 1,
-                isBoosted: false,
-                boostTxIds: [],
-                isTransfer: true,
-                doesExist: true,
-                confirmTimestamp: 123,
-                channelId: "closedchan",
-                transferTxId: nil,
-                contact: nil,
-                createdAt: 1,
-                updatedAt: 1,
-                seenAt: 1
-            ))
-        }
-        try await activity.insert(onchain("funding", .sent))
-
-        let afterFunding = await activity.hasOnchainActivityForChannel(channelId: "closedchan")
-        try await activity.insert(onchain("sweep", .received))
-        let afterSweep = await activity.hasOnchainActivityForChannel(channelId: "closedchan")
-
-        XCTAssertFalse(afterFunding)
-        XCTAssertTrue(afterSweep)
-    }
-
-    func testACloseReceiptThatLeftTheMempoolIsNoChannelOnchainActivity() async throws {
-        // A force close replaced the cooperative close: its receipt keeps the channel ID but no longer exists.
-        try await activity.insert(.onchain(OnchainActivity(
-            walletId: WalletScope.default,
-            id: "coopclose",
-            txType: .received,
-            txId: "coopclose",
-            value: 99724,
-            fee: 0,
-            feeRate: 2,
-            address: "bc1q...",
-            confirmed: false,
-            timestamp: 1,
-            isBoosted: false,
-            boostTxIds: [],
-            isTransfer: true,
-            doesExist: false,
-            confirmTimestamp: nil,
-            channelId: "replacedchan",
-            transferTxId: nil,
-            contact: nil,
-            createdAt: 1,
-            updatedAt: 1,
-            seenAt: 1
-        )))
-
-        let hasActivity = await activity.hasOnchainActivityForChannel(channelId: "replacedchan")
-
-        XCTAssertFalse(hasActivity)
     }
 }
 

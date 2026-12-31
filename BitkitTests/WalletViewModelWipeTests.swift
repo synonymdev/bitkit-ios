@@ -126,7 +126,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         return WalletViewModel(
             onchainReader: onchainReader,
             nodeLifecycle: node,
-            transferService: Bitkit.TransferService(lightningService: .shared),
+            transferService: Bitkit.TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout,

@@ -62,7 +62,9 @@ final class TransferNavigationTests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        transfer.sparkBalanceSats = { 0 }
+        transfer.sparkWithdrawFeeSats = 1250
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm())
         assertOpensProgress("running")
         for _ in 0 ..< 100 where transfer.isSavingsTransferRunning {
             try await Task.sleep(nanoseconds: 20_000_000)

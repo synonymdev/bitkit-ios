@@ -56,7 +56,7 @@ final class OnchainBoostTests: XCTestCase {
         let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
         let service = activity, id = originalTxid
         let wallet = WalletViewModel(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(), feeEstimatesManager: FeeEstimatesManager()
         )
         var refreshError: Error?

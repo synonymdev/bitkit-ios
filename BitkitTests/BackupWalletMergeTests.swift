@@ -458,34 +458,6 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(try transfers.getAll().map(\.isSettled), [true])
     }
 
-    func testAForceCloseThisNodeStillSweepsStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
-        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
-        let mine = Bitkit.Transfer(id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", createdAt: 1)
-        try transfers.insert(mine)
-        // The other phone's node has no balance for chan-x, so its sync settled the imported row.
-        let theirs = Bitkit.Transfer(
-            id: "fc", type: .forceClose, amountSats: 75000, channelId: "chan-x", isSettled: true, createdAt: 1, settledAt: 9
-        )
-
-        // This node still holds chan-x's pending sweep.
-        try transfers.insertMissingOrSettled([theirs], claimedChannelIds: ["chan-x"])
-
-        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [false])
-    }
-
-    func testAChannelTransferStaysPendingWhileThisNodesBalancesAreUnknown() throws {
-        let transfers = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
-        let mine = Bitkit.Transfer(id: "cc", type: .coopClose, amountSats: 50000, channelId: "chan-y", createdAt: 1)
-        try transfers.insert(mine)
-        let theirs = Bitkit.Transfer(
-            id: "cc", type: .coopClose, amountSats: 50000, channelId: "chan-y", isSettled: true, createdAt: 1, settledAt: 9
-        )
-
-        try transfers.insertMissingOrSettled([theirs], claimedChannelIds: nil)
-
-        XCTAssertEqual(try transfers.getAll().map(\.isSettled), [false])
-    }
-
     func testASparkExitRunningHereStaysPendingWhenTheOtherPhoneCallsItSettled() throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var localJson = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])
@@ -521,6 +493,7 @@ final class BackupWalletMergeTests: XCTestCase {
         additions.transfers = [
             Bitkit.Transfer(id: "a", type: .toSavings, amountSats: 1, createdAt: 2),
             Bitkit.Transfer(id: "b", type: .toSpending, amountSats: 2000, createdAt: 3),
+            Bitkit.Transfer(id: "exit", type: .sparkExit, amountSats: 3000, createdAt: 4),
         ]
         additions.reservedReceiveIndexCeilings = ["nativeSegwit": 4]
         additions.highestWatchOnlyAccountIndexes = ["1": 2]
@@ -539,7 +512,8 @@ final class BackupWalletMergeTests: XCTestCase {
         )
 
         let stored = try transfers.getAll()
-        XCTAssertEqual(stored.map(\.id), ["a", "b"])
+        XCTAssertEqual(stored.map(\.id), ["a", "b", "exit"])
+        XCTAssertEqual(stored.map(\.isSettled), [true, true, false], "Only a Spark exit still ends by itself")
         XCTAssertEqual(stored.first?.type, mine.type)
         let ceilings = await reservations.backupSnapshot()
         XCTAssertEqual(ceilings, ["nativeSegwit": 4])

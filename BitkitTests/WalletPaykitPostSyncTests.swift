@@ -27,7 +27,7 @@ final class WalletPaykitPostSyncTests: XCTestCase {
     func testTheEndOfAnOwedScanPublishesAddressesAgain() async {
         let source = OnchainReadinessSource()
         let wallet = WalletViewModel(
-            transferService: TransferService(lightningService: .shared),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             onchainReadiness: source
