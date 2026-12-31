@@ -1486,6 +1486,25 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(activities.notices.count, 3)
     }
 
+    /// It left the list before it was announced, so the user does not know of it.
+    func testAPaymentToTheShownAddressThatWasDroppedBeforeItsNoticeIsAnnouncedWhenItComesBack() async throws {
+        for isFoundByScan in [false, true] {
+            for isInBlock in [false, true] {
+                try setUpWithError()
+                show(1)
+                wallet.addEvents([Self.received(1, history: isFoundByScan), Self.evicted(1)])
+                try await drain(historyHeight: 100, owesRestoreLook: true)
+                XCTAssertEqual(activities.notices, [.removed(txid: Self.txid(1))])
+                XCTAssertNil(activities.activity(1)?.seenAt)
+                wallet.addEvents([isInBlock ? Self.confirmed(1, height: 101) : Self.received(1)])
+                try await drain(historyHeight: 100, owesRestoreLook: true)
+                XCTAssertEqual(
+                    activities.notices, [.removed(txid: Self.txid(1)), received(1)], "by scan: \(isFoundByScan), in a block: \(isInBlock)"
+                )
+            }
+        }
+    }
+
     func testAReplacementOfAQuietPaymentIsAnnouncedWhenItPaysTheShownAddress() async throws {
         for isOneRead in [false, true] {
             try setUpWithError()
