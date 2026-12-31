@@ -501,7 +501,6 @@ struct AppScene: View {
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
         let walletVm = WalletViewModel(
             transferService: transferService,
-            sheetViewModel: sheetViewModel,
             feeEstimatesManager: feeEstimatesManager,
             pubkyProfile: pubkyProfile,
             receiveSessionIsCurrent: sessionManager.receiveSessionIsCurrent

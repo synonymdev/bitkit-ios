@@ -1034,7 +1034,7 @@ class WalletViewModel: ObservableObject {
     }
 
     struct SettledLightningPayment {
-        let paymentHash: PaymentHash
+        let paymentHash: String
         let feePaidSats: UInt64
     }
 
