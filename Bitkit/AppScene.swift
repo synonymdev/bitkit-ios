@@ -675,6 +675,7 @@ struct AppScene: View {
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
+            .onChange(of: SparkManager.shared.isReady) { _, isReady in handleSparkReady(isReady) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: onchain.current.state, initial: true) { tellUnavailableSavings() }
@@ -1593,6 +1594,16 @@ struct AppScene: View {
         }
     }
 
+    /// Both ask Spark for its payments, which it may not have listed yet when the wallet started.
+    private func handleSparkReady(_ isReady: Bool) {
+        guard isReady, wallet.nodeLifecycleState == .running else { return }
+        if didCompleteWalletBackupRestore {
+            restorePubkySwaps()
+        }
+        guard PaykitFeatureFlags.isUIEnabled else { return }
+        Task { await paykitAllowanceManager.recoverOpenAttempts() }
+    }
+
     private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
         failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: { WipeCoordinator.shared.isGateUp }, restarter: nodeRestarter)
         if state == .initializing {
@@ -1728,7 +1739,7 @@ struct AppScene: View {
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {
         WakeRegistrationInputs(
-            isNodeReady: wallet.nodeLifecycleState == .running && !wipeCoordinator.isGateUp,
+            isWalletReady: wallet.walletExists == true && !wipeCoordinator.isGateUp,
             pushToken: pushManager.deviceToken,
             authorizationStatus: pushManager.authorizationStatus,
             notificationsEnabled: settings.enableNotifications,

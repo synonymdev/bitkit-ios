@@ -2,7 +2,6 @@ import BitkitCore
 import Combine
 import CryptoKit
 import Foundation
-import LDKNode
 import Paykit
 
 enum PaykitPaymentProofKind: String, Codable {
@@ -270,6 +269,12 @@ struct PaykitLightningPaymentProofLookup: PaykitLightningPaymentProofLookingUp {
         case .unavailable: .unavailable
         }
     }
+}
+
+/// What decides whether a payment that nothing here knows was never sent.
+struct PaykitSendHistory: Sendable {
+    var isRestoring: @Sendable () async -> Bool = { BackupService.shared.isRestoringBackup }
+    var recordsSends: @Sendable (_ madeAt: Date) -> Bool = { LightningService.shared.storedPayments.recordsSends(madeAt: $0) }
 }
 
 private actor PaykitProofMutationLock {

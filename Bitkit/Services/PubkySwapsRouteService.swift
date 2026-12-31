@@ -103,8 +103,7 @@ enum PubkySwapsRouteService {
     /// The Lightning payments this wallet sent, pending or settled, by hash and the amount paid to the payee. Throws when
     /// Spark can't list its own or the stored ones can't be read, as no listed swap can be checked without them.
     private static func sentPayments() async throws -> [PubkySwapSentPayment] {
-        let service = LightningService.shared
-        let spark = try await service.channelFreeRailPayments()
+        let spark = try await LightningService.shared.channelFreeRailPayments()
         let stored = try await CoreService.shared.activity.get(filter: .lightning, txType: .sent).compactMap { activity in
             if case let .lightning(row) = activity {
                 row
@@ -112,13 +111,11 @@ enum PubkySwapsRouteService {
                 nil
             }
         }
-        return sentPayments(spark: spark, stored: stored, isNodeSend: service.storedPayments.isNodeSend)
+        return sentPayments(spark: spark, stored: stored)
     }
 
-    /// A payment Spark lists is judged by that list, any other by its row. One the node may have sent counts as pending.
-    static func sentPayments(
-        spark: [ChannelFreeRailPayment], stored: [LightningActivity], isNodeSend: (_ paymentHash: String) -> Bool
-    ) -> [PubkySwapSentPayment] {
+    /// A payment Spark lists is judged by that list, any other by its row.
+    static func sentPayments(spark: [ChannelFreeRailPayment], stored: [LightningActivity]) -> [PubkySwapSentPayment] {
         // A USDT send's row has another id than a payment hash
         let rows = Dictionary(stored.filter { $0.id.count == 64 && $0.id.allSatisfy(\.isHexDigit) }.map { ($0.id.lowercased(), $0) }) { $1 }
         let listed = Set(spark.filter { $0.direction == .outbound }.map { $0.paymentHash.lowercased() })
@@ -126,7 +123,7 @@ enum PubkySwapsRouteService {
             let row = rows[hash]
             let attempt = ChannelFreeRailPayment.latestOutboundAttempt(spark, paymentHash: hash)
             let isPaid = attempt?.status == .succeeded || row?.status == .succeeded
-            let isPending = isNodeSend(hash) || attempt.map { $0.status == .pending } ?? (row?.status == .pending)
+            let isPending = attempt.map { $0.status == .pending } ?? (row?.status == .pending)
             guard isPaid || isPending, let amountSats = attempt?.amountSats ?? row?.value else { return nil }
             return PubkySwapSentPayment(paymentHashHex: hash, amountSat: amountSats, settled: isPaid)
         }
