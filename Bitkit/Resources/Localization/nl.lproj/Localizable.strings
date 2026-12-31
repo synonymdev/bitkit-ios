@@ -1880,7 +1880,6 @@
 "wallet__onchain_hardware_pending" = "Deze hardwarewallet-transactie wacht op geverifieerde verwerking van de betaling. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_rejected_pending" = "De backend heeft deze transactie geweigerd. Mogelijk heeft deze het netwerk toch bereikt. Start geen aparte betaling. {reason}";
 "wallet__onchain_unknown_pending" = "Deze transactie is mogelijk verzonden. De uitkomst is onbekend. Start geen aparte betaling.";
-"wallet__onchain_earlier_restored" = "De lokale gegevens van de eerdere betaling zijn hersteld. Er is geen nieuwe betaling verzonden.";
 "wallet__onchain_pending_followup_failed" = "Deze betaling is verzonden, maar de lokale gegevens konden niet worden hersteld. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_pending_followup" = "Deze betaling is verzonden. De lokale verwerking is nog bezig. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_broadcast_rejected" = "Verzending geweigerd";

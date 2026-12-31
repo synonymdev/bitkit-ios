@@ -1875,7 +1875,6 @@
 "wallet__onchain_hardware_pending" = "Tato transakce z hardwarové peněženky čeká na ověřené dokončení platby. Tuto platbu neposílejte znovu.";
 "wallet__onchain_rejected_pending" = "Backend tuto transakci odmítl. Přesto se mohla dostat do sítě. Nezahajujte samostatnou platbu. {reason}";
 "wallet__onchain_unknown_pending" = "Tato transakce mohla být odeslána. Její výsledek není znám. Nezahajujte samostatnou platbu.";
-"wallet__onchain_earlier_restored" = "Místní údaje dřívější platby byly obnoveny. Žádná nová platba nebyla odeslána.";
 "wallet__onchain_pending_followup_failed" = "Tato platba byla odeslána, ale její místní údaje se nepodařilo obnovit. Tuto platbu neposílejte znovu.";
 "wallet__onchain_pending_followup" = "Tato platba byla odeslána. Místní dokončení stále probíhá. Tuto platbu neposílejte znovu.";
 "wallet__onchain_broadcast_rejected" = "Odeslání do sítě odmítnuto";

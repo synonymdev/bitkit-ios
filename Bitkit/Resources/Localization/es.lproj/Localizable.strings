@@ -1767,7 +1767,6 @@
 "wallet__onchain_hardware_pending" = "Esta transacción del monedero de hardware está pendiente de la verificación del pago. No envíe este pago de nuevo.";
 "wallet__onchain_rejected_pending" = "El servidor rechazó esta transacción. Es posible que aun así haya llegado a la red. No inicie un pago aparte. {reason}";
 "wallet__onchain_unknown_pending" = "Es posible que esta transacción se haya enviado. Su resultado es desconocido. No inicie un pago aparte.";
-"wallet__onchain_earlier_restored" = "Se restauraron los datos locales del pago anterior. No se envió ningún pago nuevo.";
 "wallet__onchain_pending_followup_failed" = "Este pago se envió, pero no se pudieron restaurar sus datos locales. No envíe este pago de nuevo.";
 "wallet__onchain_pending_followup" = "Este pago se envió. El seguimiento local sigue pendiente. No envíe este pago de nuevo.";
 "wallet__onchain_broadcast_rejected" = "Difusión rechazada";
