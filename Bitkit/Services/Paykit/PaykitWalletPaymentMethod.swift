@@ -312,6 +312,8 @@ struct PaykitSignedTransaction: Codable, Equatable {
 struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
     let amountSats: UInt64
+    /// What the user was asked before a payment to a contact with earlier ones still open.
+    var payAgain: PaykitPayAgain?
     /// Where the review sent the payment, so Paykit pays that endpoint or nothing; nil when Paykit chooses it.
     var destination: PaykitDestination?
     var satsPerVbyte: UInt32?
@@ -612,8 +614,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             : lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
     }
 
-    /// Whether the candidate is an invoice that another payment than the one for `paysFor` paid, as a contact can still list
-    /// it, and an invoice is paid once.
+    /// Whether the candidate is an invoice that another payment than the one for `paysFor` paid or, for a payment without a request,
+    /// may still pay, as a contact can still list it, and an invoice is paid once.
     private func isPaidByAnother(_ candidate: EndpointCandidate, paysFor: String?) -> Bool {
         guard candidate.identifier == PaykitBitcoin.lightningBolt11, let hash = rails.paymentHash(bolt11: candidate.payload) else {
             return false
@@ -728,6 +730,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
+        fresh.payee = payment.payee
+        fresh.payer = payment.payer
         fresh.allowance = plan?.allowance
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
@@ -926,6 +930,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             usdtPayee: payee
         )
         fresh.paysFor = plan?.paysFor
+        fresh.payee = payment.payee
+        fresh.payer = payment.payer
         let begun = try begin(fresh)
         guard begun.isNew else { return nil }
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.

@@ -103,6 +103,40 @@ final class ActivityListSyncTests: XCTestCase {
         XCTAssertEqual(replacementRows.count, 1, "Fresh replacement sync must be admitted after wipe releases")
     }
 
+    func testAnEarlierFailureShowsAsTheLaterPaymentOfItsInvoiceOnlyWhileThatIsOpen() async throws {
+        let previous = Bitkit.ActivityService.paymentsMadeAgain
+        defer { Bitkit.ActivityService.paymentsMadeAgain = previous }
+        let activity = Bitkit.ActivityService(coreService: .shared)
+        let hash = String(repeating: "a", count: 64)
+        func sync(
+            _ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: Bitkit.ActivityService.PaymentMadeAgain]
+        ) async throws -> LightningActivity? {
+            Bitkit.ActivityService.paymentsMadeAgain = { paidAgain }
+            try await activity.syncLdkNodePayments([LDKNode.PaymentDetails(
+                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+                amountMsat: 1_000_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: time
+            )])
+            guard case let .lightning(row)? = try await activity.get(walletId: WalletScope.default).first else { return nil }
+            return row
+        }
+        let again = [hash: Bitkit.ActivityService.PaymentMadeAgain(earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500)]
+
+        let alone = try await sync(.failed, at: 200, paidAgain: [:])
+        XCTAssertEqual(alone?.status, .failed)
+        for _ in 0 ..< 2 {
+            let open = try await sync(.failed, at: 200, paidAgain: again)
+            XCTAssertEqual(open?.status, .pending, "The next sync of the same failure changes nothing")
+            XCTAssertEqual(open?.value, 5000, "The first try was for 1,000")
+            XCTAssertEqual(open?.timestamp, 300)
+        }
+        let later = try await sync(.failed, at: 301, paidAgain: again)
+        XCTAssertEqual(later?.status, .failed, "The later payment failed")
+        let paid = try await sync(.succeeded, at: 302, paidAgain: [:])
+        XCTAssertEqual(paid?.status, .succeeded)
+        let afterwards = try await sync(.failed, at: 200, paidAgain: again)
+        XCTAssertEqual(afterwards?.status, .succeeded, "Nothing changes a success")
+    }
+
     @MainActor
     func testOverlappingSyncsDoNotLoadPaymentsAndUnavailableNodeAllowsRetry() async throws {
         let started = expectation(description: "First payment list suspended")

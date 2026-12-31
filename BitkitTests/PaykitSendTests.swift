@@ -132,7 +132,7 @@ final class PaykitSendTests: XCTestCase {
         refused.state = .failed
         refused.failureReason = PaykitPaymentRefusal.earlierSendOpen.rawValue
         let cases: [(outcome: PaymentOutcome, end: PaymentOutcome, attempt: PaykitMethodAttempt, told: PaykitAppOutcomeEffects.Notice)] = [
-            (.pending(attemptId: "a1"), .paid(attemptId: "a1", proofMessageId: nil), attempt(.onchain), .paid),
+            (.pending(attemptId: "a1"), .paid(attemptId: "a1", proofMessageId: nil), attempt(.onchain), .contactPaid),
             (.failed(attemptId: "a1", reason: "refused"), .pending(attemptId: "a1"), refused, .contactPaymentFailed),
         ]
 
@@ -627,7 +627,9 @@ final class PaykitSendTests: XCTestCase {
     func testAPaymentWhoseMethodPaidIsShownAsSentBeforePaykitHasWrittenIt() async throws {
         for isShown in [true, false] {
             notices.withLock { $0 = [] }
-            let unwritten = PaykitPayment(result: .outcome(.paidOutcomeUnwritten(attemptId: "a1")), attempt: attempt(.lightning))
+            var attempt = attempt(.lightning)
+            attempt.paysFor = "request"
+            let unwritten = PaykitPayment(result: .outcome(.paidOutcomeUnwritten(attemptId: "a1")), attempt: attempt)
             host.answer = .success(unwritten)
             let send = send(request)
 
@@ -1788,6 +1790,8 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var duringContactAsk: () async -> Void = {}
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
+    /// How the earlier payments to a contact did so far.
+    var earlier: [PaykitMethodAttempt.State] = []
     var listSenders: Set<String> = []
     var isReadable = true
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
@@ -1828,8 +1832,12 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         listSenders.contains(publicKey)
     }
 
-    func isPaying(contact publicKey: String) -> Bool {
-        contactsBeingPaid.contains(publicKey)
+    func contactHold(_ publicKey: String, asked _: PaykitPayAgain?) -> PaykitContactHold? {
+        contactsBeingPaid.contains(publicKey) ? .underWay : nil
+    }
+
+    func earlierPayments(_: PaykitPayAgain) -> [PaykitMethodAttempt.State] {
+        earlier
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

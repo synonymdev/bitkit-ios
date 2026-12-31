@@ -1139,12 +1139,29 @@ class ActivityService {
 
             try await ServiceQueue.background(.core) {
                 if let payment = payments.first(where: { $0.id == paymentHash }) {
-                    try await self.processLightningPayment(payment)
+                    try await self.processLightningPayment(Self.withPaymentsMadeAgain([payment])[0])
                 } else {
                     Logger.info("Payment not found for hash \(paymentHash) - syncing all payments", context: "CoreService.handlePaymentEvent")
                     try await self.syncLdkNodePayments(payments)
                 }
             }
+        }
+    }
+
+    /// The node's `payments`, with each failure whose invoice an open Paykit payment pays again as that payment: the node keeps that
+    /// record until it saves the later one, and says nothing of it before.
+    private static func withPaymentsMadeAgain(_ payments: [PaymentDetails]) -> [PaymentDetails] {
+        guard payments.contains(where: { $0.status == .failed }) else { return payments }
+        let open = paymentsMadeAgain()
+        return payments.map { payment in
+            guard payment.status == .failed, let again = open[payment.id.lowercased()],
+                  again.earlierRecordMs == payment.latestUpdateTimestamp * 1000
+            else { return payment }
+            var shown = payment
+            shown.status = .pending
+            shown.amountMsat = again.msats ?? payment.amountMsat
+            shown.latestUpdateTimestamp = again.createdAtMs / 1000
+            return shown
         }
     }
 
@@ -1167,6 +1184,17 @@ class ActivityService {
     /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
     /// nil for others. Set at launch.
     nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
+
+    /// An open Paykit payment of an invoice whose earlier failure the node recorded at `earlierRecordMs`.
+    struct PaymentMadeAgain {
+        let earlierRecordMs: UInt64
+        let msats: UInt64?
+        let createdAtMs: UInt64
+    }
+
+    /// The open Paykit payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase payment
+    /// hash. Set at launch.
+    nonisolated(unsafe) static var paymentsMadeAgain: () -> [String: PaymentMadeAgain] = { [:] }
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
@@ -1407,7 +1435,7 @@ class ActivityService {
                 var latestCaughtError: Error?
                 var storedInboundOnchainPayment = false
 
-                for payment in payments {
+                for payment in Self.withPaymentsMadeAgain(payments) {
                     if case let .onchain(txid, _) = payment.kind {
                         do {
                             // By txid too, as processOnchainPayment finds a migrated activity stored under another id.

@@ -1537,6 +1537,10 @@
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
 "wallet__payment_request_paid" = "O seu pagamento foi concluído.";
 "wallet__payment_request_failed" = "O seu pagamento não foi concluído. Nada foi enviado.";
+"wallet__contact_pay_again_check" = "Consultar a Atividade";
+"wallet__contact_pay_again_continue" = "Continuar mesmo assim";
+"wallet__contact_pay_again_text" = "O seu pagamento anterior a este contacto ainda pode ser concluído. Se enviar outro pagamento, poderá pagar duas vezes.";
+"wallet__contact_pay_again_title" = "Pagamento anterior pendente";
 "wallet__contact_pay_clock_behind" = "O relógio do seu dispositivo está atrasado. Corrija-o e tente novamente.";
 "wallet__contact_pay_refused" = "Este pagamento não pode ser feito agora. Nada foi enviado.";
 "subscriptions__active" = "Ativa";

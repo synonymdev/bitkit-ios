@@ -1404,6 +1404,10 @@ struct SendConfirmationView: View {
             // While it counts as submitted, as Send closes at once for a request that is over, before the user was told why.
             await onDestinationChanged(context)
             throw error
+        } catch let earlier as PaykitEarlierPaymentOpen {
+            await app.askToPayAgain(earlier, for: context)
+            // Resets the swipe, so a payment beside the earlier one gets its own.
+            throw CancellationError()
         } catch {
             Logger.error("Paykit payment not sent: \(error)", context: "SendConfirmation")
             navigationPath.append(.failure(SendFailureContext(

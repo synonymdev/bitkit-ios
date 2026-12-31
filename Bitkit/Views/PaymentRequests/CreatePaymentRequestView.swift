@@ -274,6 +274,7 @@ struct RequestOrPayView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .modifier(PayAgainAlert(presentationID: presentationID))
         .task { contactsManager.refreshPaymentRequestReach() }
         .onDisappear {
             payTask?.cancel()
@@ -319,7 +320,7 @@ struct RequestOrPayView: View {
                 guard let sheets, let dismissalProbe else { return false }
                 return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
             },
-            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled, agreed: $0) }
         ) { route, context in
             let discard = { app.discardContactPaymentPreparation(id: context.id) }
             sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {

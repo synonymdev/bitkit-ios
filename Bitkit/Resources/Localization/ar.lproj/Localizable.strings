@@ -1677,6 +1677,10 @@
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل.";
 "wallet__payment_request_paid" = "اكتملت دفعتك.";
 "wallet__payment_request_failed" = "لم تكتمل دفعتك. لم يتم إرسال أي شيء.";
+"wallet__contact_pay_again_check" = "راجع النشاط";
+"wallet__contact_pay_again_continue" = "المتابعة على أي حال";
+"wallet__contact_pay_again_text" = "قد تتم دفعتك السابقة إلى جهة الاتصال هذه. إرسال دفعة أخرى قد يؤدي إلى الدفع مرتين.";
+"wallet__contact_pay_again_title" = "الدفعة السابقة معلقة";
 "wallet__contact_pay_clock_behind" = "ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.";
 "wallet__contact_pay_refused" = "لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.";
 "subscriptions__active" = "نشط";

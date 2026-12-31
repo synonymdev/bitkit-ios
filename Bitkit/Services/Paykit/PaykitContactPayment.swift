@@ -4,16 +4,25 @@ import Paykit
 enum PaykitContactPayment: Equatable {
     case open([PaykitDestination])
     case failure(messageKey: String)
+    /// Nothing tells how earlier payments to the contact ended, which the user is asked about before paying it again.
+    case earlierOpen(PaykitPayAgain)
 
     /// How long Bitkit 3.2 waited for a contact's own details.
     static let listWait: Duration = .seconds(12)
 
     private static let unanswered = "wallet__payment_request_identity_unconfirmed"
 
+    /// `agreed` is what the user said to `earlierOpen` before.
     static func resolve(
-        _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
+        _ publicKey: String, includesUsdt: Bool, agreed: PaykitPayAgain? = nil, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
-        guard !host.isPaying(contact: publicKey) else { return .failure(messageKey: "usdt__error_pending") }
+        // Asked before Paykit is, which may wait for the contact's details only because of that payment.
+        switch host.contactHold(publicKey, asked: agreed) {
+        case .underWay: return .failure(messageKey: "usdt__error_pending")
+        case .unknown: return .failure(messageKey: "wallet__contact_pay_refused")
+        case let .open(again): return .earlierOpen(again)
+        case nil: break
+        }
         do {
             let found = try await afterList(of: publicKey, host: host) {
                 try await host.stoppingWaits {

@@ -61,6 +61,9 @@ class ToastWindowManager: ObservableObject {
         removals.withLock { $0 }
     }
 
+    /// Sends when `removePaymentToasts` ran.
+    static let paymentToastsRemoved = PassthroughSubject<Void, Never>()
+
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
     private var autoHideDuration: Double = 0
@@ -145,6 +148,7 @@ class ToastWindowManager: ObservableObject {
     /// are for is gone, and the Allowances' notifications with them. The others stay, such as the one that says why it is.
     func removePaymentToasts() {
         Self.removals.withLock { $0 += 1 }
+        Self.paymentToastsRemoved.send()
         PaykitAllowanceNotifier.removeAll()
         let isForPayment = { (toast: Toast) in
             ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }

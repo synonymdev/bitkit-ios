@@ -289,7 +289,67 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
 
         try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertTrue(checks.all().isEmpty)
-        XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
+        XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .contactPaid])
+    }
+
+    /// The journal can fail to give the attempt, and Paykit's record comes only later.
+    func testAPaymentThatWentThroughNamesARequestOnlyWhenThereWasOne() {
+        let cases: [(paysFor: String?, requestHash: Data?, notice: PaykitAppOutcomeEffects.Notice)] = [
+            (nil, nil, .contactPaid), ("request", Data([1]), .paid),
+        ]
+        for (paysFor, requestHash, notice) in cases {
+            var attempt = PaykitMethodAttempt(
+                attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00001", rail: .lightning,
+                createdAtMs: 1
+            )
+            attempt.paysFor = paysFor
+            let payment = PaymentEntry(
+                attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: PaykitTestIdentity.payee,
+                requestHash: requestHash, period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
+                endpoint: PaykitBitcoin.lightningBolt11, stage: .finished, commitPending: false, restored: false, paidByMethod: false,
+                proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            )
+
+            XCTAssertEqual(PaykitAppOutcomeEffects.notice(for: paid, payment: payment, attempt: attempt), notice)
+            XCTAssertEqual(PaykitAppOutcomeEffects.notice(for: paid, payment: payment, attempt: nil), notice)
+            XCTAssertEqual(PaykitAppOutcomeEffects.notice(for: paid, attempt: attempt), notice)
+        }
+    }
+
+    @MainActor
+    func testTheMessageOfAContactsPaymentThatWentThroughIsntTitledAsARequest() async {
+        await hideToasts()
+        PaykitAppOutcomeEffects.show(.paid)
+        PaykitAppOutcomeEffects.show(.contactPaid)
+
+        let titles = await hideToasts().map(\.title)
+
+        XCTAssertEqual(titles, [t("wallet__payment_request"), t("wallet__toast_payment_success_title")])
+    }
+
+    func testAnOpenLightningPaymentGoesIntoTheActivityAsPendingWithItsAmountAndContact() async throws {
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let added = OSAllocatedUnfairLock(initialState: [LightningActivity]())
+        var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true })
+        effects.addMissing = { activity in added.withLock { $0.append(activity) } }
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningLnurl, payload: "lnurl1", amountValue: "0.000010001", rail: .lightning,
+            createdAtMs: 5999
+        )
+        attempt.payee = PaykitTestIdentity.payee
+        try await effects.showOpen(attempt)
+        XCTAssertEqual(added.withLock { $0 }, [], "No invoice is known yet")
+        attempt.bolt11 = "lnbcrt1"
+        attempt.paymentHash = "abcd"
+
+        try await effects.showOpen(attempt)
+
+        let expected = try LightningActivity(
+            walletId: WalletScope.default, id: "abcd", txType: .sent, status: .pending, value: 1001, fee: 0, invoice: "lnbcrt1", message: "",
+            timestamp: 5, preimage: nil, contact: PaykitWalletContacts.publicKey(PaykitTestIdentity.payee), createdAt: 5, updatedAt: 5,
+            seenAt: nil
+        )
+        XCTAssertEqual(added.withLock { $0 }, [expected])
     }
 
     /// Paykit can still doubt a payment that the app saw settle.
