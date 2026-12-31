@@ -902,6 +902,32 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(markedNow.map(\.request.paymentRequestId), [request.paymentRequestId])
     }
 
+    /// Paykit reads a mark without a period as one for every period, and writes a timestamp in its own way.
+    func testAMarkCountsForItsPeriodHoweverItIsWritten() async throws {
+        let start = "2027-01-01T08:00:00Z"
+        let request = try Fixtures.subscriptionRequest(period: Paykit.BillingPeriod(startsAt: start, endsAt: "2027-02-01T08:00:00Z"))
+        let cases: [(marked: Paykit.BillingPeriod?, isLeft: Bool)] = [
+            (nil, true),
+            (Paykit.BillingPeriod(startsAt: "2027-01-01T08:00:00+00:00", endsAt: "2027-02-01T08:00:00+00:00"), true),
+            (Paykit.BillingPeriod(startsAt: "2027-01-01T08:00:00.000Z", endsAt: "2027-02-01T08:00:00.000Z"), true),
+            (Paykit.BillingPeriod(startsAt: "2026-12-01T08:00:00Z", endsAt: start), false),
+        ]
+        for (marked, isLeft) in cases {
+            let harness = AllowanceHarness()
+            await harness.executor.activate(identity: Fixtures.identityKey)
+            var occurrence = Fixtures.occurrence(requestId: request.paymentRequestId, attempts: [], allowanceId: nil)
+            occurrence.key = Paykit.PaymentOccurrenceKey(
+                request: Paykit.PaymentRequestScope(counterparty: request.counterparty, paymentRequestId: request.paymentRequestId),
+                billingPeriod: marked
+            )
+            occurrence.disposition = .manualOnly
+            await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [occurrence]))
+            try await harness.executor.markManualOnly(request)
+            let added = await harness.sdk.manualOnlyOccurrences
+            XCTAssertEqual(added.map(\.billingPeriod?.startsAt), isLeft ? [] : [start], "\(String(describing: marked))")
+        }
+    }
+
     func testARequestWaitsForALaterPassWhileTheFloorCannotBeSaved() async throws {
         let harness = AllowanceHarness()
         await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 7))

@@ -1073,7 +1073,8 @@ actor PaykitAllowanceExecutor {
             }
             return try await payment.value
         } catch {
-            Logger.warn("Automatic allowance payment stayed manual: \(error)", context: "PaykitAllowance")
+            Logger.warn("Automatic allowance payment stayed manual: \(OnchainWalletService.redacted(error))", context: "PaykitAllowance")
+            Logger.debug("Automatic allowance payment stayed manual: \(error)", context: "PaykitAllowance")
             return .manual
         }
     }
@@ -1252,7 +1253,7 @@ actor PaykitAllowanceExecutor {
     private func holdForOpenPayment(
         _ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState
     ) async -> PaykitAllowanceAutoPayResult? {
-        if Self.occurrence(of: request, in: ledger)?.disposition == .manualOnly {
+        if Self.isLeftToUser(request, in: ledger) {
             Logger.info("Kept an incoming request manual: it is left to the user", context: "PaykitAllowance")
             return .manual
         }
@@ -1297,22 +1298,41 @@ actor PaykitAllowanceExecutor {
     private func markManualOnly(_ request: PaykitPaymentRequest, ledger: Paykit.AllowanceAccountingState?) async throws {
         let known = ledger.flatMap { Self.occurrence(of: request, in: $0) }
         guard known?.attempts.contains(where: { $0.status != .failed }) != true else { throw PaykitAllowanceError.paymentAlreadyRecorded }
-        guard known?.disposition != .manualOnly else { return }
+        guard ledger.map({ Self.isLeftToUser(request, in: $0) }) != true else { return }
         let scope = Paykit.PaymentRequestScope(counterparty: request.counterparty, paymentRequestId: request.paymentRequestId)
         _ = try await sdk.markPaymentManualOnly(
             occurrence: Paykit.PaymentOccurrence(request: scope, billingPeriod: request.billingPeriod?.sdkValue)
         )
     }
 
+    /// A mark without a billing period is one for every period.
+    private static func isLeftToUser(_ request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState) -> Bool {
+        occurrences(of: request, in: ledger).contains {
+            $0.disposition == .manualOnly && ($0.key.billingPeriod == nil || isSamePeriod($0.key.billingPeriod, request.billingPeriod?.sdkValue))
+        }
+    }
+
     private static func occurrence(
         of request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState
     ) -> Paykit.PaymentOccurrenceRecord? {
-        let startsAt = (request.billingPeriod?.sdkValue.startsAt).map(PaykitSubscriptionTimestamp.canonical)
-        return ledger.history.occurrences.first {
+        occurrences(of: request, in: ledger).first { isSamePeriod($0.key.billingPeriod, request.billingPeriod?.sdkValue) }
+    }
+
+    private static func occurrences(
+        of request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState
+    ) -> [Paykit.PaymentOccurrenceRecord] {
+        ledger.history.occurrences.filter {
             $0.key.request.paymentRequestId == request.paymentRequestId &&
-                PubkyPublicKeyFormat.matches($0.key.request.counterparty, request.counterparty) &&
-                ($0.key.billingPeriod?.startsAt).map(PaykitSubscriptionTimestamp.canonical) == startsAt
+                PubkyPublicKeyFormat.matches($0.key.request.counterparty, request.counterparty)
         }
+    }
+
+    /// Compared as times, because Paykit writes a timestamp in its own way.
+    private static func isSamePeriod(_ one: Paykit.BillingPeriod?, _ other: Paykit.BillingPeriod?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        guard let start = PaykitPreciseInstant(timestamp: one.startsAt), let otherStart = PaykitPreciseInstant(timestamp: other.startsAt)
+        else { return one.startsAt == other.startsAt }
+        return start.seconds == otherStart.seconds && start.nanoseconds == otherStart.nanoseconds
     }
 
     private func reserveAndPay(

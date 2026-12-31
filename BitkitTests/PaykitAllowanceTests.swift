@@ -924,11 +924,41 @@ enum PaykitAllowanceFixtures {
         acceptedEndpoints: [String] = [lightningIdentifier],
         paymentReference: String = "invoice-123"
     ) throws -> PaykitPaymentRequest {
-        let record = try Paykit.PaymentRequestRecord(
+        let record = try requestRecord(
+            id: id, counterparty: counterparty, amount: amount, asset: asset, conversion: conversion, createdAt: createdAt,
+            acceptedEndpoints: acceptedEndpoints, paymentReference: paymentReference
+        )
+        return try XCTUnwrap(PaykitPaymentRequest(record: record, now: now, network: .regtest))
+    }
+
+    /// The request of one billing period of a monthly subscription.
+    static func subscriptionRequest(period: Paykit.BillingPeriod) throws -> PaykitPaymentRequest {
+        let record = try requestRecord(state: .activeRecurring, recurrence: Paykit.PaymentRequestRecurrence(
+            every: 1, unit: "month", startsAt: period.startsAt, anchor: period.startsAt, endsAt: nil
+        ))
+        return try PaykitPaymentRequest(
+            subscription: XCTUnwrap(PaykitSubscription(record: record)), billingPeriod: XCTUnwrap(PaykitBillingPeriod(sdkPeriod: period)),
+            lifecycleState: .activeRecurring
+        )
+    }
+
+    private static func requestRecord(
+        id: String = "550e8400-e29b-41d4-a716-446655440001",
+        counterparty: String = counterpartyKey,
+        state: Paykit.PaymentRequestLifecycleState = .proposed,
+        amount: String = "0.00001",
+        asset: String = PaykitIssuerInterop.bitcoinAsset,
+        conversion: Paykit.PaymentConversion? = nil,
+        recurrence: Paykit.PaymentRequestRecurrence? = nil,
+        createdAt: String = "2026-09-24T11:00:00Z",
+        acceptedEndpoints: [String] = [lightningIdentifier],
+        paymentReference: String = "invoice-123"
+    ) throws -> Paykit.PaymentRequestRecord {
+        try Paykit.PaymentRequestRecord(
             counterparty: counterparty,
             paymentRequestId: id,
             localRole: .payer,
-            state: .proposed,
+            state: state,
             proposalStreamItemId: 1,
             proposalOutboundMessageId: nil,
             proposalOutboundStatus: nil,
@@ -941,7 +971,7 @@ enum PaykitAllowanceFixtures {
                 amount: Paykit.PaymentRequestAmount(value: amount, asset: asset),
                 paymentReference: Paykit.PaymentReference(text: paymentReference),
                 proposalExpiresAt: nil,
-                recurrence: nil,
+                recurrence: recurrence,
                 acceptedPaymentEndpointIdentifiers: acceptedEndpoints,
                 paymentEndpoints: nil,
                 requiredAppId: "bitkit",
@@ -964,6 +994,5 @@ enum PaykitAllowanceFixtures {
             lastEventAt: createdAt,
             invalidReason: nil
         )
-        return try XCTUnwrap(PaykitPaymentRequest(record: record, now: now, network: .regtest))
     }
 }
