@@ -172,6 +172,35 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(look?.types, [.taproot, .nestedSegwit, .legacy])
     }
 
+    /// An address of a contact may be of any type then. The look must not wait for the ledger.
+    func testAnUnreadableLedgerOfReservedAddressesHoldsBackOnlyNewAddresses() async throws {
+        settings.reservedError = FakeFailure()
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        var types = try await loaded(wallet)
+        XCTAssertEqual(types, Set(Bitkit.AddressType.allAddressTypes))
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot, .nestedSegwit, .legacy])
+        try await service.endOffTypesLook()
+
+        try await service.syncAndScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit])
+        XCTAssertEqual(scans(wallet), 1, "each type is looked at once")
+        XCTAssertTrue(try record().offTypesLooked)
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertFalse(facts.offTypesLookOwed)
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out")
+        } catch is OnchainReservedIndexesUnreadable {}
+
+        settings.reservedError = nil
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 4)
+    }
+
     func testATypeWithAChangeAddressOnlyOrAnUnreadableIndexIsLookedAt() async throws {
         var change = index("nested_segwit", nil)
         change.hasChangeIndex = true
