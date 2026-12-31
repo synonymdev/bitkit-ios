@@ -53,8 +53,9 @@ final class QuickPayPaymentCoordinator {
     }
 
     private let store: QuickPaySpendStore
-    /// Submits a BOLT11 payment, running the check it is given before the payment leaves and telling it once the send is admitted.
-    private let submit: (String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String
+    /// Submits a BOLT11 payment, running the check it is given before the payment leaves and telling it once the send is
+    /// admitted, and on which rail.
+    private let submit: (String, @escaping () throws -> Void, @escaping (LightningPaymentRail) -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
     private let reportedPaidFeeSats: (String) -> UInt64?
 
@@ -73,7 +74,7 @@ final class QuickPayPaymentCoordinator {
     init(
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
-        submit: ((String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String)? = nil,
+        submit: ((String, @escaping () throws -> Void, @escaping (LightningPaymentRail) -> Void) async throws -> String)? = nil,
         listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
         reportedPaidFeeSats: @escaping (String) -> UInt64? = { LightningService.shared.reportedPaidFeeSats(paymentHash: $0) }
     ) {
@@ -85,13 +86,13 @@ final class QuickPayPaymentCoordinator {
             // A test that fakes only the send runs the check and admits it right before it.
             self.submit = { bolt11, beforeSubmission, onAdmitted in
                 try beforeSubmission()
-                onAdmitted()
+                onAdmitted(.ldk)
                 return try await sendBolt11(bolt11)
             }
         } else {
             self.submit = { bolt11, beforeSubmission, onAdmitted in
                 try await String(LightningService.shared.send(
-                    bolt11: bolt11, beforeSubmission: beforeSubmission, onAdmitted: { _ in onAdmitted() }
+                    bolt11: bolt11, beforeSubmission: beforeSubmission, onAdmitted: { onAdmitted($0) }
                 ))
             }
         }
@@ -439,12 +440,18 @@ final class QuickPayPaymentCoordinator {
 
         let check = app.quickPaySubmissionCheck()
         let submission = SubmissionMark()
+        let nodeAdmission = SubmissionMark()
         op.submission = submission
         op.dispatched = true
         do {
             // One refused for an earlier payment of the invoice ends with that payment.
             defer { op.submission = nil }
-            let paymentId = try await submit(bolt11, { try check() }, { submission.set() })
+            let paymentId = try await submit(bolt11, { try check() }, { rail in
+                submission.set()
+                if rail == .ldk {
+                    nodeAdmission.set()
+                }
+            })
             if submission.isSet {
                 store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
             } else {
@@ -466,7 +473,9 @@ final class QuickPayPaymentCoordinator {
             attached.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
             return
         } catch {
-            op.refusedAsDuplicate = !submission.isSet && Self.isDuplicatePayment(error)
+            // The node refuses a repeat before anything leaves, also once admitted. Spark can refuse its retry of an admitted
+            // attempt that already went out.
+            op.refusedAsDuplicate = Self.isDuplicatePayment(error) && (!submission.isSet || nodeAdmission.isSet)
             await handleDispatchError(error, op: op, app: app, wallet: wallet)
             return
         }

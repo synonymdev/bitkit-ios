@@ -660,6 +660,32 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
+    /// The node looks for a repeat only after the send is admitted. Spark can refuse a retry of an attempt that went out.
+    func testADuplicateRefusedAfterAdmissionIsntCountedOnlyWhenTheNodeRefusedIt() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for (rail, isCounted) in [(LightningPaymentRail.ldk, false), (.channelFree, true)] {
+            defaults.removePersistentDomain(forName: suiteName)
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                submit: { _, beforeSubmission, onAdmitted in
+                    try beforeSubmission()
+                    onAdmitted(rail)
+                    throw NodeError.DuplicatePayment(message: "dup")
+                },
+                listRows: { [Self.row(invoiceHash, .pending)] }
+            )
+
+            let route = await firstRoute(from: coordinator)
+
+            guard case .pending = route else {
+                return XCTFail("Expected pending, got \(String(describing: route))")
+            }
+            coordinator.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true)
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday() > 0, isCounted, "\(rail)")
+        }
+    }
+
     func testARefusedDuplicateReportedPaidSinceIsntCountedWhenItIsOpenedAgain() async throws {
         let invoiceHash = try Self.invoiceHash
         var isPaid = false
@@ -713,7 +739,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             let outcome = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
             XCTAssertEqual(outcome, QuickPayCompletionOutcome.none)
             try beforeSubmission()
-            onAdmitted()
+            onAdmitted(.ldk)
             _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
             return invoiceHash
         }, listRows: { [] })
@@ -1371,7 +1397,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = try Self.invoiceHash
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
-            sendBolt11: { _ in throw NodeError.DuplicatePayment(message: "dup") },
+            sendBolt11: { _ in throw NodeError.PersistenceFailed(message: "io") },
             listRows: { [] }
         )
         XCTAssertFalse(coordinator.hasOpen(invoiceHash))
