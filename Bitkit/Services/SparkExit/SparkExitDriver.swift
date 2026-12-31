@@ -233,52 +233,61 @@ struct SparkExitDriver {
     private func noteOwnPayment(_ record: inout SparkExitRecord) async {
         guard record.isAwaitingOwnPayment || record.isEndedPaymentPending, let tip = try? await chain.tipHeight() else { return }
         record = record.withSavingsSendLooked(tip: tip)
-        guard record.isAwaitingOwnPayment || record.isEndedPaymentPending, let paid = record.fundingPaymentTxid else { return }
+        guard record.isAwaitingOwnPayment || record.isEndedPaymentPending, let shown = record.fundingPaymentTxid else { return }
         let seenAt = record.fundingPaymentSeenAtHeight ?? tip
         record.fundingPaymentSeenAtHeight = seenAt
-        switch try? await chain.isKnown(txid: paid) {
-        case true?: record.fundingPaymentMissingSince = nil
-        case false?: record.fundingPaymentMissingSince = record.fundingPaymentMissingSince ?? tip
-        case nil: break
+        var known: [String] = []
+        var isUnread = false
+        for txid in record.fundingPaymentVersions {
+            switch try? await chain.isKnown(txid: txid) {
+            case true?: known.append(txid)
+            case false?: break
+            case nil: isUnread = true
+            }
+        }
+        if let newest = known.last {
+            record.fundingPaymentMissingSince = nil
+            // The one shown can have died unsent
+            if !isUnread, !known.contains(shown) {
+                record.fundingPaymentTxid = newest
+            }
+        } else if !isUnread {
+            record.fundingPaymentMissingSince = record.fundingPaymentMissingSince ?? tip
         }
         let isMissing = record.fundingPaymentMissingSince.map { tip.saturatingSub($0) >= Self.ownPaymentMissingBlocks } ?? false
         let isTooOld = tip.saturatingSub(seenAt) >= Self.ownPaymentTimeoutBlocks
         guard isMissing || isTooOld else { return }
-        Logger.warn("Spark exit forgets its funding payment \(paid) (missing: \(isMissing), too old: \(isTooOld))", context: "SparkExitDriver")
-        record.fundingPaymentTxid = nil
-        record.fundingPaymentSeenAtHeight = nil
-        record.fundingPaymentMissingSince = nil
+        Logger.warn("Spark exit forgets its funding payment (missing: \(isMissing), too old: \(isTooOld))", context: "SparkExitDriver")
+        record.forgetFundingPayment()
     }
 
     /// A savings payment that confirmed at the funding address without covering the funding is no longer waited for: it
     /// counts as funding seen there, and the rest is asked for and reminded about at once.
     private func countShortOwnPayment(_ record: inout SparkExitRecord) async {
-        guard record.isAwaitingOwnPayment, let paid = record.fundingPaymentTxid, let address = record.funding.first?.address,
-              let utxos = try? await chain.utxos(address: address), utxos.contains(where: { $0.txid == paid && $0.status.confirmed })
+        guard record.isAwaitingOwnPayment, record.fundingPaymentTxid != nil, let address = record.funding.first?.address,
+              let utxos = try? await chain.utxos(address: address),
+              utxos.contains(where: { record.isFundingPayment($0.txid) && $0.status.confirmed })
         else { return }
-        Logger.info("Spark exit savings payment \(paid) confirmed short, asking for the rest", context: "SparkExitDriver")
-        record.fundingPaymentTxid = nil
-        record.fundingPaymentSeenAtHeight = nil
-        record.fundingPaymentMissingSince = nil
+        Logger.info("Spark exit savings payment confirmed short, asking for the rest", context: "SparkExitDriver")
+        record.forgetFundingPayment()
         record.isFundingPaymentShort = true
     }
 
-    /// An ended exit's savings payment that had not arrived: once at the funding address it joins the leftover and is
-    /// swept with it, after any sweep in flight settles (a confirmed one is kept in `sweptLeftover`). One no host
-    /// sees is forgotten by the own-payment expiry.
+    /// An ended exit's savings payment that had not arrived: once at the funding address, whichever of its transactions
+    /// it is, it joins the leftover and is swept with it, after any sweep in flight settles (a confirmed one is kept in
+    /// `sweptLeftover`). One no host sees is forgotten by the own-payment expiry; the look at an ended exit's address
+    /// (`SparkExitManager.lookAtEndedAddress`) reads on after that.
     private func followEndedPayment(_ record: inout SparkExitRecord) async {
-        guard !record.isActive, let paid = record.fundingPaymentTxid else { return }
+        guard !record.isActive, record.fundingPaymentTxid != nil else { return }
         guard record.isEndedPaymentPending else {
             // Already in the leftover (or adopted as funding): nothing more to follow.
-            record.fundingPaymentTxid = nil
-            record.fundingPaymentSeenAtHeight = nil
-            record.fundingPaymentMissingSince = nil
+            record.forgetFundingPayment()
             return
         }
         guard let address = record.funding.first?.address, let tip = try? await chain.tipHeight(),
               let listed = try? await chain.utxos(address: address)
         else { return }
-        guard listed.contains(where: { $0.txid == paid }) else {
+        guard listed.contains(where: { record.isFundingPayment($0.txid) }) else {
             await noteOwnPayment(&record)
             return
         }
@@ -301,14 +310,12 @@ struct SparkExitDriver {
                 .map { SparkExitRecord.Leftover(txid: $0.txid, vout: $0.vout, valueSats: $0.value) }
         } else {
             let known = Set(record.leftover.map { "\($0.txid):\($0.vout)" })
-            record.leftover += listed.filter { $0.txid == paid && !known.contains("\($0.txid):\($0.vout)") }
+            record.leftover += listed.filter { record.isFundingPayment($0.txid) && !known.contains("\($0.txid):\($0.vout)") }
                 .map { SparkExitRecord.Leftover(txid: $0.txid, vout: $0.vout, valueSats: $0.value) }
         }
-        Logger.info("Spark exit funding payment \(paid) arrived after the exit ended; sweeping it back", context: "SparkExitDriver")
+        Logger.info("Spark exit funding payment arrived after the exit ended; sweeping it back", context: "SparkExitDriver")
         record.leftoverSweep = SparkExitRecord.LeftoverSweep(waitingSince: tip, checkedAtHeight: tip, retryAtHeight: tip)
-        record.fundingPaymentTxid = nil
-        record.fundingPaymentSeenAtHeight = nil
-        record.fundingPaymentMissingSince = nil
+        record.forgetFundingPayment()
     }
 
     /// While a higher fee's top-up is awaited: the current generation is checked and its ready steps sent. A

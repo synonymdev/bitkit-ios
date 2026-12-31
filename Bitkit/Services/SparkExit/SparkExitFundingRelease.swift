@@ -28,8 +28,9 @@ enum SparkExitFundingRelease {
             return exit.earlier.contains { $0.address == attempt.address }
         }
         // A payment the exit still waits for; once other funding filled it, the txid stays behind unwatched.
-        let awaited = record.isAwaitingOwnPayment || record.isEndedPaymentPending ? record.fundingPaymentTxid : nil
-        let landed = record.funding.compactMap(\.txid) + record.leftover.map(\.txid) + [awaited].compactMap { $0 }
+        let awaited = record.isAwaitingOwnPayment || record.isEndedPaymentPending
+        let awaitedTxids = awaited && record.fundingPaymentTxid != nil ? record.fundingPaymentVersions : []
+        let landed = record.funding.compactMap(\.txid) + record.leftover.map(\.txid) + awaitedTxids
         guard !landed.contains(where: { attempt.containsCandidate($0) }) else { return false }
         return !record.isActive || record.fundingShortfallSats == nil
     }
@@ -53,7 +54,7 @@ enum SparkExitFundingRelease {
               record.funding.first?.address == attempt.address, let utxos
         else { return false }
         // Other wallets' coins alone cover the funding: nothing is left to ask, and its release takes care of it.
-        let isOwnPaid = record.fundingPaymentTxid.map { attempt.containsCandidate($0) } ?? false
+        let isOwnPaid = record.fundingPaymentTxid != nil && record.fundingPaymentVersions.contains { attempt.containsCandidate($0) }
         var unpaid = record
         if isOwnPaid {
             unpaid.fundingPaymentTxid = nil

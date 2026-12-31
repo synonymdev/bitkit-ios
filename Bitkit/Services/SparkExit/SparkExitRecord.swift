@@ -214,6 +214,9 @@ struct SparkExitRecord: Codable, Equatable {
     var transferId: String?
     /// The fee funding payment Bitkit broadcast from savings, so the exit shows it as paid instead of asking again.
     var fundingPaymentTxid: String?
+    /// Every transaction of that payment, oldest first, once one replaced another: each can still confirm in place of the
+    /// others. A payment whose last one a node refused keeps them here while `fundingPaymentTxid` is nil.
+    var fundingPaymentTxids: [String]?
     /// The start's savings payment of the fee funding, refused before it went out because its fee rose above the one
     /// confirmed: progress offers to pay it from savings at the new fee.
     var savingsRefusal: SavingsRefusal?
@@ -307,6 +310,10 @@ struct SparkExitRecord: Codable, Equatable {
     var leftBehindLeaves: [LeftBehindLeaf]?
     /// Set once the user opened the result of an exit that failed or lost leaves.
     var isResultSeen: Bool?
+    /// Until when an ended exit's funding address is read for coins that arrive late. The first read that works at or
+    /// after it is the last one and sets `isAddressWatchOver`.
+    var addressWatchedUntil: Date?
+    var isAddressWatchOver: Bool?
     /// Set and saved before a rebuild, so nothing of the diverged generation is broadcast while it is replaced.
     var isRebuilding = false
     var lastBuildAt: Date?
@@ -408,8 +415,8 @@ struct SparkExitRecord: Codable, Equatable {
     /// The exit ended while a savings payment Bitkit sent to its funding address had not arrived: it is followed
     /// until it lands (and joins the leftover) or the own-payment expiry forgets it.
     var isEndedPaymentPending: Bool {
-        guard !isActive, let paid = fundingPaymentTxid else { return false }
-        return !funding.contains { $0.txid == paid } && !leftover.contains { $0.txid == paid }
+        guard !isActive, fundingPaymentTxid != nil else { return false }
+        return !isFundingPaymentAdopted && !leftover.contains { isFundingPayment($0.txid) }
     }
 
     var fundingInputs: [CpfpInput] {
@@ -529,6 +536,7 @@ struct SparkExitRecord: Codable, Equatable {
         if extraSats > 0 {
             phase = .needsFunding(requiredSats: fundedSats + extraSats)
             fundingPaymentTxid = paymentTxid
+            fundingPaymentTxids = nil
         } else {
             isRebuilding = true
             lastBuildAt = nil
@@ -566,8 +574,76 @@ struct SparkExitRecord: Codable, Equatable {
         if isSavingsSendUnsaved {
             return true
         }
-        guard let paid = fundingPaymentTxid else { return false }
-        return !funding.contains { $0.txid == paid }
+        return fundingPaymentTxid != nil && !isFundingPaymentAdopted
+    }
+
+    /// Every transaction of the payment from savings, oldest first.
+    var fundingPaymentVersions: [String] {
+        let known = fundingPaymentTxids ?? []
+        guard let fundingPaymentTxid, !known.contains(where: { $0.caseInsensitiveCompare(fundingPaymentTxid) == .orderedSame }) else { return known }
+        return known + [fundingPaymentTxid]
+    }
+
+    func isFundingPayment(_ txid: String?) -> Bool {
+        guard let txid else { return false }
+        return fundingPaymentVersions.contains { $0.caseInsensitiveCompare(txid) == .orderedSame }
+    }
+
+    private var isFundingPaymentAdopted: Bool {
+        funding.contains { isFundingPayment($0.txid) }
+    }
+
+    /// Whether `replacement` takes the place of a payment from savings to this exit.
+    func isFunded(by replacement: OnchainReplacement) -> Bool {
+        replacement.earlierTxids.contains(where: isFundingPayment) || funding.first?.address == replacement.address
+    }
+
+    /// Keeps `txid` as the payment from savings, with its other transactions when it is one of them.
+    mutating func setFundingPayment(_ txid: String) {
+        if !isFundingPayment(txid) {
+            fundingPaymentTxids = nil
+        }
+        fundingPaymentTxid = txid
+    }
+
+    /// Keeps `txid` as the payment from savings beside the `earlier` transactions it replaces.
+    mutating func replaceFundingPayment(_ earlier: [String], with txid: String) {
+        // Those of another payment, such as one the exit took before, are not versions of this one
+        var versions = earlier.contains(where: isFundingPayment) ? fundingPaymentVersions : []
+        for version in earlier + [txid] where !versions.contains(where: { $0.caseInsensitiveCompare(version) == .orderedSame }) {
+            versions.append(version)
+        }
+        fundingPaymentTxid = txid
+        fundingPaymentTxids = versions
+        fundingPaymentSeenAtHeight = nil
+        fundingPaymentMissingSince = nil
+    }
+
+    mutating func forgetFundingPayment() {
+        fundingPaymentTxid = nil
+        fundingPaymentTxids = nil
+        fundingPaymentSeenAtHeight = nil
+        fundingPaymentMissingSince = nil
+        // Left from a retry that was handed on before its outcome was known
+        savingsSendStarted = nil
+    }
+
+    /// An ended exit's address is read for `SparkExitEarlierAddress.watchSeconds` from `now`.
+    func withAddressWatch(from now: Date) -> SparkExitRecord {
+        guard !isActive, addressWatchedUntil == nil else { return self }
+        var watched = self
+        watched.addressWatchedUntil = now.addingTimeInterval(SparkExitEarlierAddress.watchSeconds)
+        return watched
+    }
+
+    /// An ended exit with what its funding address held at `now`: late coins join the leftover. The reads end with the
+    /// first one at or after `addressWatchedUntil`, but not while a sweep is out or the leftover waits.
+    func withAddressLooked(_ utxos: [EsploraUtxo], at now: Date) -> SparkExitRecord {
+        var looked = SparkExitMath.addingLateCoins(utxos, to: self)
+        if let until = looked.addressWatchedUntil, now >= until, !looked.isLeftoverSweepPending {
+            looked.isAddressWatchOver = true
+        }
+        return looked
     }
 
     /// A savings payment started before the exit was funded, whose txid was never kept: it may still land.

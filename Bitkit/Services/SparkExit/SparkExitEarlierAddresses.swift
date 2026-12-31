@@ -18,6 +18,10 @@ struct SparkExitEarlierAddress: Codable, Equatable, Identifiable {
     /// What the address holds, when known.
     var sats: UInt64?
     let date: Date
+    /// A read worked at or after the end of `watchSeconds`; until then the address is read.
+    var isReadAfterPeriod: Bool?
+    /// The address of an ended exit a new one replaced: shown only while it holds coins.
+    var isHiddenWhileEmpty: Bool?
 
     var id: String {
         address
@@ -27,9 +31,13 @@ struct SparkExitEarlierAddress: Codable, Equatable, Identifiable {
     static let watchSeconds: TimeInterval = 28 * 24 * 3600
 
     /// Read in the foreground for what it holds: kept change always, so change spent by hand shows as spent, and a
-    /// cancelled exit's address younger than `watchSeconds`, for a late payment.
-    func isWatched(now: Date) -> Bool {
-        kind == .keptChange || now.timeIntervalSince(date) < Self.watchSeconds
+    /// cancelled or replaced exit's address for `watchSeconds`, for a late payment, and once more after them.
+    var isWatched: Bool {
+        kind == .keptChange || isReadAfterPeriod != true
+    }
+
+    var isShown: Bool {
+        isHiddenWhileEmpty != true || (sats ?? 0) > 0
     }
 
     /// The leftover an ended exit kept at its funding address.
@@ -62,29 +70,31 @@ struct SparkExitEarlierAddress: Codable, Equatable, Identifiable {
         now: Date,
         utxos: (String) async throws -> [EsploraUtxo]
     ) async -> [SparkExitEarlierAddress] {
-        await updating(entries, balances: balances(entries, now: now, utxos: utxos))
+        await updating(entries, balances: balances(entries, utxos: utxos), now: now)
     }
 
     /// What each watched address that could be read holds now, by address.
     static func balances(
         _ entries: [SparkExitEarlierAddress],
-        now: Date,
         utxos: (String) async throws -> [EsploraUtxo]
     ) async -> [String: UInt64] {
         var balances: [String: UInt64] = [:]
-        for entry in entries where entry.isWatched(now: now) {
+        for entry in entries where entry.isWatched {
             guard let held = try? await utxos(entry.address) else { continue }
             balances[entry.address] = held.reduce(0) { $0 + $1.value }
         }
         return balances
     }
 
-    /// The entries with the `balances` read; the others keep what they showed.
-    static func updating(_ entries: [SparkExitEarlierAddress], balances: [String: UInt64]) -> [SparkExitEarlierAddress] {
+    /// The entries with the `balances` read at `now`; the others keep what they showed.
+    static func updating(_ entries: [SparkExitEarlierAddress], balances: [String: UInt64], now: Date) -> [SparkExitEarlierAddress] {
         entries.map { entry in
             guard let sats = balances[entry.address] else { return entry }
             var updated = entry
             updated.sats = sats > 0 ? sats : nil
+            if entry.kind != .keptChange, now.timeIntervalSince(entry.date) >= Self.watchSeconds {
+                updated.isReadAfterPeriod = true
+            }
             return updated
         }
     }
@@ -114,14 +124,19 @@ struct SparkExitEarlierAddressStore {
     }
 
     /// Adds `entry` unless its address is listed already. Kept change at a cancelled exit's address, which a later exit
-    /// reused, replaces that entry, so it is read for good.
+    /// reused, replaces that entry, so it is read for good. A later exit's end at an address reads it on from then.
     @discardableResult
     func add(_ entry: SparkExitEarlierAddress) throws -> [SparkExitEarlierAddress] {
         let stored = (try? load()) ?? []
         if let index = stored.firstIndex(where: { $0.address == entry.address }) {
-            guard entry.kind == .keptChange, stored[index].kind != .keptChange else { return stored }
+            let known = stored[index]
+            guard known.kind != .keptChange, entry.kind == .keptChange || entry.date > known.date else { return stored }
             var entries = stored
             entries[index] = entry
+            if entry.kind != .keptChange {
+                entries[index].sats = known.sats
+                entries[index].isHiddenWhileEmpty = known.isHiddenWhileEmpty == true ? entry.isHiddenWhileEmpty : nil
+            }
             try save(entries)
             return entries
         }

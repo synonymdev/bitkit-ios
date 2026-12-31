@@ -445,6 +445,33 @@ enum SparkExitMath {
         isFunded && !isStarting && !hasAutoStarted && hasReadFunding
     }
 
+    /// An ended exit's record with the coins that reached its address since in its leftover, which the sweep sends to
+    /// savings: those neither in the leftover nor spent by a sweep a node accepted, which a host behind the sweep's block
+    /// can still list. Compared by output, as one transaction can pay the address twice. A sweep that is out or waits
+    /// reads the whole address itself, so then nothing changes here.
+    static func addingLateCoins(_ utxos: [EsploraUtxo], to record: SparkExitRecord) -> SparkExitRecord {
+        guard !record.isActive, !record.isLeftoverSweepPending else { return record }
+        let sweep = record.leftoverSweep.flatMap { $0.isAccepted || $0.isConfirmed == true ? $0 : nil }
+        let sweepHexes = (record.acceptedSweeps ?? []).map(\.txHex) + [sweep?.txHex].compactMap { $0 }
+        let spent = sweepHexes.flatMap { SparkExitTxid.inputOutpoints(hex: $0) ?? [] }.map { "\($0.txid):\($0.vout)" }
+        let held = Set(record.leftover.map { "\($0.txid):\($0.vout)" } + spent)
+        let late = utxos.filter { !held.contains("\($0.txid):\($0.vout)") }
+            .map { SparkExitRecord.Leftover(txid: $0.txid, vout: $0.vout, valueSats: $0.value) }
+        guard !late.isEmpty else { return record }
+        var updated = record
+        if let sweep, sweep.isConfirmed == true, let txid = sweep.txid {
+            // Kept to show, and what it spent is no longer leftover
+            if !(record.sweptLeftover ?? []).contains(where: { $0.txid == txid }) {
+                updated.sweptLeftover = (record.sweptLeftover ?? []) + [.init(txid: txid, valueSats: sweep.valueSats)]
+            }
+            updated.leftover = late
+        } else {
+            updated.leftover += late
+        }
+        updated.leftoverSweep = nil
+        return updated
+    }
+
     /// The exit's sweeps to savings: the recovery's, else the one that landed before a retry replaced it, and those of
     /// generations a Redo replaced.
     static func sweepTxids(_ record: SparkExitRecord) -> [String] {
@@ -548,8 +575,8 @@ enum SparkExitMath {
     static func fundingState(_ record: SparkExitRecord, utxos: [EsploraUtxo]?) -> SparkExitFundingState? {
         guard let shortfall = record.fundingShortfallSats else { return nil }
         // Paid until it confirms or the exit adopted it; adopted, a later rebuild may have spent it already.
-        if let paid = record.fundingPaymentTxid, !record.funding.contains(where: { $0.txid == paid }),
-           !(utxos ?? []).contains(where: { $0.txid == paid && $0.status.confirmed })
+        if let paid = record.fundingPaymentTxid, !record.funding.contains(where: { record.isFundingPayment($0.txid) }),
+           !(utxos ?? []).contains(where: { record.isFundingPayment($0.txid) && $0.status.confirmed })
         {
             return .paid(txid: paid)
         }
