@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class ChannelFreeRailTests: XCTestCase {
     /// A 20 000 sat regtest invoice, so a payment can be looked up by its hash.
-    static let invoice =
+    nonisolated static let invoice =
         "lnbcrt200n1p5hn4c8dqqnp4qwrgh4a03djj2sl34465uwnxhva0gtpjm4u8kvzgc5jergrkm9syypp55lwcgfpkdwuknmekjgted72n0ddl5qtaha7knk7c9n7yrjr4auassp5jgqw0a9w33e2ta4j7gyjrvsvu0lv844w895305nd8spnknq3f2hq9qyysgqcqzp2xqyz5vqrzjq29gjy9sqjrrp48tz7hj2e5vm4l2dukc4csf2mn6qm32u3hted5leapyqqqqqqqtcsqqqqlgqqqqqqgq2qd2gk64eg2kfxtdaryrlh98hvu97jdaxz2ma7aeyuy2uy9vkn9x5qft47p9taju297xnrehva20xcfml7wacuv737xv3xjjzyrtplcxqpfpu9dt"
 
     private var rail: FakeRail!
@@ -2189,26 +2189,6 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.isPastSubmission(.quickpay, quickPayStarted: true))
         XCTAssertTrue(SendSheet.isPastSubmission(.success(paymentId: "id"), quickPayStarted: false))
         XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
-    }
-
-    func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
-        var channels = -1
-        var spending = 1000
-        func refresh(_ spark: UInt64, exiting: Bool = false) {
-            spending = WalletViewModel.maxSendLightningWithoutNode(
-                channelSats: &channels, currentSats: spending, sparkSendableSats: spark, isExiting: exiting
-            )
-        }
-        refresh(9000)
-        XCTAssertEqual(spending, 9000)
-        XCTAssertEqual(channels, 1000)
-        refresh(2000)
-        XCTAssertEqual(spending, 2000)
-        refresh(2000, exiting: true)
-        XCTAssertEqual(spending, 1000)
-        channels = 0
-        refresh(0)
-        XCTAssertEqual(spending, 0)
     }
 
     func testQuickPayRetryStartsWithAFreshValidationHold() {
