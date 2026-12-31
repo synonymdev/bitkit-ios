@@ -8,7 +8,7 @@ final class PushNotificationManager: ObservableObject {
 
     private init() {}
 
-    /// Without the test relay, existing installations register with APNs on system permission alone.
+    /// Without a relay, installations register with APNs on system permission alone.
     static func shouldRegister(authorized: Bool, enabled: Bool, relayEnabled: Bool) -> Bool {
         authorized && (!relayEnabled || enabled)
     }
