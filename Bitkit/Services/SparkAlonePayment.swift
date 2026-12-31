@@ -22,38 +22,71 @@ extension LightningService {
               hasCompleteLdkAttempts
         else { return false }
         guard let bolt11 else { return true }
-        guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11),
-              PaykitLivePaymentRails.invoiceRefusal(bolt11: bolt11, amountMsats: nil, now: now()) == nil
-        else { return false }
-        return keptLdkAttempt(paymentHash: String(invoice.paymentHash()), asksNode: false) == .clear
+        return isPayable(bolt11: bolt11)
     }
 
     /// The same for one BOLT11 invoice: also none of its sends went over the node, as only the node tells how that ended.
     /// `amountSats` is the invoice's own where nil.
     func sparkAlonePays(bolt11: String, amountSats: UInt64?) -> Bool {
-        guard let amountSats = Self.paymentAmountSats(bolt11: bolt11, sats: amountSats), sparkAloneCovers(amountSats: amountSats),
-              PaykitLivePaymentRails.invoiceRefusal(bolt11: bolt11, amountMsats: nil, now: now()) == nil,
+        guard let amountSats = Self.paymentAmountSats(bolt11: bolt11, sats: amountSats), sparkAloneCovers(amountSats: amountSats)
+        else { return false }
+        return isPayable(bolt11: bolt11)
+    }
+
+    /// The invoice can still be paid, and the node never sent it, as its kept hashes tell once they are complete.
+    private func isPayable(bolt11: String) -> Bool {
+        guard PaykitLivePaymentRails.invoiceRefusal(bolt11: bolt11, amountMsats: nil, now: now()) == nil,
               let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         else { return false }
         return keptLdkAttempt(paymentHash: String(invoice.paymentHash()), asksNode: false) == .clear
     }
 
+    /// Whether `sparkAlonePays` only lacks Spark's first sync of this run: the balance it kept covers the payment.
+    @MainActor
+    private func sparkAlonePaysOnceSynced(bolt11: String, amountSats: UInt64?) -> Bool {
+        guard let rail = channelFreeRail, rail.isReady, rail.readySendableSats == nil,
+              let amountSats = Self.paymentAmountSats(bolt11: bolt11, sats: amountSats), amountSats > 0, rail.sendableSats >= amountSats,
+              !ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: storedChannelCount())
+        else { return false }
+        return isPayable(bolt11: bolt11)
+    }
+
     /// `sparkAlonePays` for a send of an ordinary invoice, which also waits for the node where a Lightning payment of its
-    /// hash was sent before: the kept hashes of a node send go once its invoice expired, while its activity stays.
+    /// hash was sent before: the kept hashes of a node send go once its invoice expired, while its activity stays. Where only
+    /// Spark's first sync is missing it waits for that, for up to `timeout`. Throws when cancelled meanwhile, so nothing is sent.
     @MainActor
     func sparkAlonePaysOrdinarySend(
         bolt11: String,
         amountSats: UInt64?,
+        waitingAtMost timeout: Duration = .seconds(5),
         activity: (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
-    ) async -> Bool {
+    ) async throws -> Bool {
         guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else { return false }
-        do {
-            if case let .lightning(earlier) = try await activity(String(invoice.paymentHash())), earlier.txType == .sent {
-                return false
+        let hash = String(invoice.paymentHash())
+        func mayHaveBeenSent() async throws -> Bool {
+            var isSent = false
+            do {
+                if case let .lightning(earlier) = try await activity(hash) {
+                    isSent = earlier.txType == .sent
+                }
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                Logger.warn("An earlier send of the invoice not read: \(error)", context: "LightningService")
+                isSent = true
             }
-        } catch {
-            Logger.warn("An earlier send of the invoice not read: \(error)", context: "LightningService")
-            return false
+            // The read itself doesn't end with a cancelled send.
+            try Task.checkCancellation()
+            return isSent
+        }
+        guard try await !mayHaveBeenSent() else { return false }
+        if sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats) {
+            let deadline = ContinuousClock.now + timeout
+            while true {
+                try await Task.sleep(for: .milliseconds(50))
+                guard ContinuousClock.now < deadline, sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats) else { break }
+            }
+            guard try await !mayHaveBeenSent() else { return false }
         }
         // Asked after the read, so it counts what is known now.
         return sparkAlonePays(bolt11: bolt11, amountSats: amountSats)

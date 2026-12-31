@@ -1802,7 +1802,7 @@ class LightningService: NodeLifecycleService {
         if let rail = channelFreeRail {
             if sparkOnly {
                 spark = await covers(rail, bolt11: bolt11, sats: sats) ? rail : nil
-            } else if !isNodeRunning, await sparkPaysWithoutNode(bolt11, sats), await covers(rail, bolt11: bolt11, sats: sats) {
+            } else if !isNodeRunning, try await sparkPaysWithoutNode(bolt11, sats), await covers(rail, bolt11: bolt11, sats: sats) {
                 // Only once Spark covers it, so this never refuses a send that could wait for the node.
                 sparkOnly = true
                 spark = rail
@@ -1814,6 +1814,10 @@ class LightningService: NodeLifecycleService {
             throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
         }
         let asksNode = !sparkOnly || isNodeRunning
+        Logger.info(
+            "Sending over \(spark == nil ? "the node" : asksNode ? "Spark, after the node's list" : "Spark, without the node")",
+            context: "LightningService"
+        )
         if let rail = spark {
             // LDK refuses its own repeats; Spark doesn't, so a Spark send checks both rails.
             if let paid = try await settledEarlierAttempt(
@@ -1965,9 +1969,10 @@ class LightningService: NodeLifecycleService {
     /// sets it, as extensions build this service without the rail.
     @LockedHook var channelFreeRailSupported: @Sendable () async -> Bool = { false }
 
-    /// Whether Spark alone pays an ordinary send of `bolt11`, which then needn't wait for a node that isn't running. The app
-    /// sets it, as what tells isn't part of the other targets that have this class.
-    @LockedHook var sparkPaysWithoutNode: @MainActor @Sendable (_ bolt11: String, _ sats: UInt64?) async -> Bool = { _, _ in false }
+    /// Whether Spark alone pays an ordinary send of `bolt11`, which then needn't wait for a node that isn't running. Throws
+    /// when the send was cancelled meanwhile. The app sets it, as what tells isn't part of the other targets that have this
+    /// class.
+    @LockedHook var sparkPaysWithoutNode: @MainActor @Sendable (_ bolt11: String, _ sats: UInt64?) async throws -> Bool = { _, _ in false }
 
     /// Payment hashes sent over the rail, kept across launches: while the rail can't list its payments, only these may
     /// have an attempt there that a node payment would repeat.

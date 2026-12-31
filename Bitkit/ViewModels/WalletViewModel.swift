@@ -327,7 +327,7 @@ class WalletViewModel: ObservableObject {
         }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
-            await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
+            try await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
         }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
