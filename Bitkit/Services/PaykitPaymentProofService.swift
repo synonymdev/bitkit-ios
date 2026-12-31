@@ -738,7 +738,13 @@ actor PaykitPaymentProofService {
         }
         try await requireRecoveryPayer(payer)
         let record = try await payerRecord(requestId)
-        let stored = try await loadProofs().filter { PubkyPublicKeyFormat.matches($0.identity, payer) && $0.requestId == requestId }
+        // A proof is marked as started before its payment goes out, so one that is not belongs to no payment. `prepare`
+        // replaces it for the same reason
+        let stored = try await loadProofs().filter {
+            PubkyPublicKeyFormat.matches($0.identity, payer) && $0.requestId == requestId &&
+                ($0.paymentStarted || $0.paymentIdentifier != nil || $0.proofData != nil || $0.hasUnsupportedOnchainWallet ||
+                    $0.hardwareSignedTransaction != nil)
+        }
         var delivered: [(proof: Paykit.PaymentProofRecord, period: PaykitBillingPeriod?)] = []
         for proof in record.paymentProofs {
             let period = proof.billingPeriod.flatMap { PaykitBillingPeriod(sdkPeriod: $0) }

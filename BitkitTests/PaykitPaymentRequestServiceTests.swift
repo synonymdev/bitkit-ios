@@ -11640,6 +11640,12 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     func testAClosedPaymentPassesWithAProofOfOneOfItsTransactionsWrittenOrDelivered() async throws {
         let (first, second, foreign) = (sendAgainTxids[0], sendAgainTxids[1], String(repeating: "c3", count: 32))
         let written = sendAgainProof(first, proofData: first.uppercased())
+        var unstarted = sendAgainProof(nil)
+        unstarted.paymentStarted = false
+        var unstartedForAnother = sendAgainProof(foreign)
+        unstartedForAnother.paymentStarted = false
+        var signedElsewhere = unstarted
+        signedElsewhere.hardwareSignedTransaction = "00"
         let cases: [(String, [PendingPaykitPaymentProof], [String], Bool)] = [
             ("written", [written], [], true),
             ("written and delivered", [written], [second], true),
@@ -11649,6 +11655,11 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             ("delivered for both", [], [first, foreign], false),
             ("a proof that names nothing yet", [sendAgainProof(nil)], [], false),
             ("a proof that names nothing yet beside a delivered one", [sendAgainProof(nil)], [first], false),
+            ("a proof that was only prepared beside a delivered one", [unstarted], [first], true),
+            ("a proof that was only prepared beside a written one", [written, unstarted], [], true),
+            ("only a proof that was prepared", [unstarted], [], false),
+            ("a proof that names another payment and is not marked as started", [unstartedForAnother], [first], false),
+            ("a proof that a hardware wallet signed", [signedElsewhere], [first], false),
         ]
         for (name, stored, delivered, passes) in cases {
             let record = try sendAgainRecord(state: delivered.isEmpty ? .accepted : .proofSubmitted, delivered: delivered)
