@@ -13,6 +13,7 @@ struct SpendingConfirm: View {
     @ObservedObject private var onchain = OnchainReadinessSource.shared
     @State private var isPaying = false
     @State private var hideSwipeButton = false
+    @StateObject private var earlierTransfer = EarlierTransferFlow()
 
     /// Fee rates move while the screen is open, so the quote is redone this often as well as on every change.
     private static let requoteInterval: Duration = .seconds(60)
@@ -75,6 +76,7 @@ struct SpendingConfirm: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
+        .earlierPaymentAlert(earlierTransfer.alert)
         .onAppear { SparkFundingRecovery.confirmScreenOpen = true }
         .onDisappear { SparkFundingRecovery.confirmScreenOpen = false }
         .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
@@ -127,6 +129,12 @@ struct SpendingConfirm: View {
         isPaying = true
         defer { isPaying = false }
 
+        try await earlierTransfer.check(
+            isFromSavings: true,
+            amountText: { currency.bitcoinAmountText(sats: $0) },
+            showPending: { await showPending(txid: $0) },
+            showActivity: { navigation.navigate(.activityDetail(.onchain($0))) }
+        )
         guard let fresh = await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager) else {
             throw AppError(message: t("lightning__spending_confirm__error_quote"), debugMessage: "Re-quote before sending failed")
         }
@@ -205,8 +213,7 @@ struct SpendingConfirm: View {
                 app.toast(type: .warning, title: t("wallet__onchain_broadcast_unconfirmed"),
                           description: t("wallet__onchain_broadcast_unconfirmed_note"))
             }
-            let route = await SendConfirmationView.onchainPendingRoute(txid: unresolved.txid, requestId: nil)
-            sheets.showSheet(.send, data: SendConfig(view: route))
+            await showPending(txid: unresolved.txid)
             throw unresolved
         } catch {
             if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
@@ -215,6 +222,12 @@ struct SpendingConfirm: View {
             Logger.error("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
             // The wallet of the transfer is gone, and its funding may have been sent
             guard !(error is CancellationError) else { throw error }
+            if case OnchainSendAttemptError.blocked = error {
+                // An open send, of this transfer or of another payment: it is retried on Payment Pending and nowhere else
+                app.toast(error)
+                await showPending(txid: nil)
+                throw error
+            }
             app.toast(
                 type: .error,
                 title: t("wallet__send_error_tx_failed"),
@@ -222,6 +235,11 @@ struct SpendingConfirm: View {
             )
             throw error
         }
+    }
+
+    private func showPending(txid: String?) async {
+        let route = await SendConfirmationView.onchainPendingRoute(txid: txid, requestId: nil)
+        sheets.showSheet(.send, data: SendConfig(view: route))
     }
 }
 

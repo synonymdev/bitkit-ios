@@ -304,4 +304,43 @@ final class EarlierPaymentFlowTests: XCTestCase {
         XCTAssertEqual(asked?.recoveryContext?.paymentIdentity, bob)
         XCTAssertEqual(asked?.candidateTxids, [one, two])
     }
+
+    // MARK: - Transfers
+
+    func testATransferIsAskedAboutOnceWhileAnEarlierOneCanStillGoThrough() async {
+        source.drop(one, coins: [coin], to: "bcrt1qexit")
+        source.activities[one]?.isTransfer = true
+        let transfer = EarlierTransferFlow(earlierPayments: earlierPayments)
+        var answer = EarlierPaymentAlert.Answer.view
+        var prompts: [EarlierPaymentAlert.Prompt] = []
+        let asked = transfer.alert.$prompt.compactMap { $0 }.sink { prompt in
+            prompts.append(prompt)
+            Task { @MainActor in transfer.alert.answer(answer) }
+        }
+        defer { asked.cancel() }
+        func confirm() async -> Bool {
+            do {
+                try await transfer.check(
+                    isFromSavings: true, amountText: { "\($0) sats" }, showPending: { _ in XCTFail("it is closed") },
+                    showActivity: { [unowned self] in steps.append("activity \($0.txId)") }
+                )
+                return true
+            } catch {
+                return false
+            }
+        }
+        var goesOn = await confirm()
+        XCTAssertFalse(goesOn)
+        XCTAssertEqual(steps, ["activity \(one)"])
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("lightning__transfer_earlier_text", variables: ["amount": "50000 sats"]), answers: [.view, .transferAnyway]
+        )])
+
+        answer = .transferAnyway
+        goesOn = await confirm()
+        XCTAssertTrue(goesOn)
+        goesOn = await confirm()
+        XCTAssertTrue(goesOn)
+        XCTAssertEqual(prompts.count, 2, "the second swipe after new fees does not ask again")
+    }
 }

@@ -5,13 +5,14 @@ import SwiftUI
 @MainActor
 final class EarlierPaymentAlert: ObservableObject {
     enum Answer: String {
-        case sendAgain, view, payAnyway, cancel
+        case sendAgain, view, payAnyway, transferAnyway, cancel
 
         var title: String {
             switch self {
             case .sendAgain: t("wallet__send_dropped_prompt_again")
             case .view: t("wallet__send_dropped_prompt_view")
             case .payAnyway: t("wallet__send_dropped_prompt_continue")
+            case .transferAnyway: t("lightning__transfer_earlier_continue")
             case .cancel: t("common__dialog_cancel")
             }
         }
@@ -238,5 +239,45 @@ final class EarlierPaymentFlow: ObservableObject {
         if answer == .view, let activity {
             review.showActivity(activity)
         }
+    }
+}
+
+/// Asks before a transfer to Spending while an earlier one can still go through. One for each screen of a transfer.
+@MainActor
+final class EarlierTransferFlow: ObservableObject {
+    let alert = EarlierPaymentAlert()
+    private let earlierPayments: OnchainEarlierPayments
+    /// The earlier transfer the user knows about, and transfers anyway.
+    private var acceptedTxid: String?
+
+    init(earlierPayments: OnchainEarlierPayments = OnchainEarlierPayments()) {
+        self.earlierPayments = earlierPayments
+    }
+
+    /// Returns when the transfer may go on, and throws `CancellationError` when it does not.
+    func check(
+        isFromSavings: Bool, amountText: (UInt64) -> String, showPending: (_ txid: String) async -> Void, showActivity: (OnchainActivity) -> Void
+    ) async throws {
+        guard let earlier = await earlierPayments.transfer(isFromSavings: isFromSavings), earlier.txid != acceptedTxid else { return }
+        Logger.info("Asking about an earlier transfer", context: "EarlierTransferFlow")
+        let canView = earlier.isPending || earlier.activity != nil
+        let answer = await alert.ask(EarlierPaymentAlert.Prompt(
+            text: t("lightning__transfer_earlier_text", variables: ["amount": amountText(earlier.amountSats)]),
+            answers: canView ? [.view, .transferAnyway] : [.transferAnyway]
+        ))
+        switch answer {
+        case .transferAnyway:
+            acceptedTxid = earlier.txid
+            return
+        case .view where earlier.isPending:
+            await showPending(earlier.txid)
+        case .view:
+            if let activity = earlier.activity {
+                showActivity(activity)
+            }
+        default:
+            break
+        }
+        throw CancellationError()
     }
 }

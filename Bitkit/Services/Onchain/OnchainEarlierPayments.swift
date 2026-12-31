@@ -28,6 +28,15 @@ struct EarlierPaymentQuestion: Equatable {
     var activity: OnchainActivity?
 }
 
+/// An earlier transfer to Spending that can still go through. It can only wait: Bitkit does not send it again.
+struct EarlierTransfer: Equatable {
+    var txid: String
+    var amountSats: UInt64
+    /// Its send is still open, and shows on Payment Pending.
+    var isPending: Bool
+    var activity: OnchainActivity?
+}
+
 /// The question before a payment to a person whom an earlier payment from Savings may still reach, and its answers.
 struct OnchainEarlierPayments {
     /// The records of the earlier payment do not tell enough to send it again.
@@ -80,6 +89,17 @@ struct OnchainEarlierPayments {
             txid: earlier.txid, txids: earlier.txids, isDropped: isDropped, amountSats: activity?.value ?? attempt?.amountSats,
             recipient: name ?? key?.ellipsis(maxLength: Self.shortLength) ?? "", wayOut: wayOut, canPayAnyway: canPayAnyway, activity: activity
         )
+    }
+
+    /// The earlier transfer to ask about before another one. An open send stops one from Savings by itself.
+    func transfer(isFromSavings: Bool) async -> EarlierTransfer? {
+        guard let earlier = await openPayments.openTransfer() else { return nil }
+        let isPending = earlier.source == .attempt
+        guard !(isPending && isFromSavings) else { return nil }
+        let activity = await openPayments.activity(ofAny: earlier.txids)
+        let attempt = await openPayments.attempt(of: earlier)
+        guard let amountSats = activity?.value ?? attempt?.amountSats else { return nil }
+        return EarlierTransfer(txid: earlier.txid, amountSats: amountSats, isPending: isPending, activity: activity)
     }
 
     /// The payment that was open when an allowance left the request to the user. Nil when none was.
