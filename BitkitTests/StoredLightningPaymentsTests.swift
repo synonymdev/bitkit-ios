@@ -4,7 +4,7 @@ import XCTest
 
 final class StoredLightningPaymentsTests: XCTestCase {
     private let suite = "StoredLightningPaymentsTests"
-    private let hash = String(repeating: "ab", count: 32)
+    private let invoiceHash = String(repeating: "ab", count: 32)
     private let now = 1000
     private var store: UserDefaults!
 
@@ -27,8 +27,8 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     private func payments(_ row: LightningActivity?) -> Bitkit.StoredLightningPayments {
-        Bitkit.StoredLightningPayments(store: store) { [hash] id in
-            id == hash ? row.map { .lightning($0) } : nil
+        Bitkit.StoredLightningPayments(store: store) { [invoiceHash] id in
+            id == invoiceHash ? row.map { .lightning($0) } : nil
         }
     }
 
@@ -39,7 +39,7 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     private func status(_ payments: Bitkit.StoredLightningPayments) async -> String {
-        switch await payments.status(paymentHash: hash.uppercased()) {
+        switch await payments.status(paymentHash: invoiceHash.uppercased()) {
         case .paid: "paid"
         case .pending: "pending"
         case .failed: "failed"
@@ -48,7 +48,7 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     private func check(_ payments: Bitkit.StoredLightningPayments, expiresAt: Int? = 2000) async -> String {
-        switch await payments.sendCheck(paymentHash: hash.uppercased(), expiresAt: expiresAt, now: now) {
+        switch await payments.sendCheck(paymentHash: invoiceHash.uppercased(), expiresAt: expiresAt, now: now) {
         case .paid: "paid"
         case .pending: "pending"
         case .pendingRow: "pending row"
@@ -57,12 +57,12 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     private func keepNodeSend() {
-        store.set([hash], forKey: Bitkit.StoredLightningPayments.nodeSendsKey)
+        store.set([invoiceHash], forKey: Bitkit.StoredLightningPayments.nodeSendsKey)
     }
 
     func testARowDecidesWithoutAKeptNodeSend() async {
         for (row, expected) in [(.succeeded, "paid"), (.pending, "pending"), (.failed, "failed")] as [(BitkitCore.PaymentState, String)] {
-            let answer = await status(payments(Self.row(id: hash, status: row)))
+            let answer = await status(payments(Self.row(id: invoiceHash, status: row)))
             XCTAssertEqual(answer, expected)
         }
         let none = await status(payments(nil))
@@ -71,19 +71,19 @@ final class StoredLightningPaymentsTests: XCTestCase {
 
     func testAKeptNodeSendIsPendingUnlessItsRowIsPaid() async {
         keepNodeSend()
-        for row in [nil, Self.row(id: hash, status: .pending), Self.row(id: hash, status: .failed)] {
+        for row in [nil, Self.row(id: invoiceHash, status: .pending), Self.row(id: invoiceHash, status: .failed)] {
             let answer = await status(payments(row))
             let send = await check(payments(row))
             XCTAssertEqual(answer, "pending", "\(String(describing: row?.status))")
             XCTAssertEqual(send, "pending", "\(String(describing: row?.status))")
         }
-        let paid = await check(payments(Self.row(id: hash, status: .succeeded)))
+        let paid = await check(payments(Self.row(id: invoiceHash, status: .succeeded)))
         XCTAssertEqual(paid, "paid")
     }
 
     func testASendRespectsAPendingRowAndIgnoresAFailedOne() async {
-        let pending = await check(payments(Self.row(id: hash, status: .pending)))
-        let failed = await check(payments(Self.row(id: hash, status: .failed)))
+        let pending = await check(payments(Self.row(id: invoiceHash, status: .pending)))
+        let failed = await check(payments(Self.row(id: invoiceHash, status: .failed)))
         let none = await check(payments(nil))
         XCTAssertEqual(pending, "pending row")
         XCTAssertEqual(failed, "clear")
@@ -93,7 +93,7 @@ final class StoredLightningPaymentsTests: XCTestCase {
     func testAPendingPaymentHoldsAnInvoiceOnlyUntilItExpires() async {
         // The kept entry has no expiry of its own; the invoice's counts.
         keepNodeSend()
-        let row = Self.row(id: hash, status: .pending)
+        let row = Self.row(id: invoiceHash, status: .pending)
         let valid = await check(payments(row), expiresAt: now + 1)
         let expired = await check(payments(row), expiresAt: now)
         let unknown = await check(payments(row), expiresAt: nil)
@@ -103,7 +103,7 @@ final class StoredLightningPaymentsTests: XCTestCase {
         // Its status doesn't end with the invoice, as it can still settle.
         let answer = await status(payments(row))
         XCTAssertEqual(answer, "pending")
-        let paid = await check(payments(Self.row(id: hash, status: .succeeded)), expiresAt: now)
+        let paid = await check(payments(Self.row(id: invoiceHash, status: .succeeded)), expiresAt: now)
         XCTAssertEqual(paid, "paid")
     }
 
@@ -119,22 +119,22 @@ final class StoredLightningPaymentsTests: XCTestCase {
     }
 
     func testAReceivedPaymentIsNoSend() async {
-        let answer = await status(payments(Self.row(id: hash, status: .succeeded, txType: .received)))
+        let answer = await status(payments(Self.row(id: invoiceHash, status: .succeeded, txType: .received)))
         XCTAssertEqual(answer, "not known")
     }
 
     // MARK: - Own invoices
 
     func testAnOwnInvoiceIsKnownAcrossLaunchesUntilItExpires() {
-        Bitkit.SparkOwnInvoices(store: store).add(paymentHash: hash.uppercased(), expiresAt: 2000, now: now)
+        Bitkit.SparkOwnInvoices(store: store).add(paymentHash: invoiceHash.uppercased(), expiresAt: 2000, now: now)
 
         let relaunched = Bitkit.SparkOwnInvoices(store: store)
-        XCTAssertEqual(relaunched.contains(paymentHash: hash, now: 1999), true)
-        XCTAssertEqual(relaunched.contains(paymentHash: hash, now: 2000), false)
+        XCTAssertEqual(relaunched.contains(paymentHash: invoiceHash, now: 1999), true)
+        XCTAssertEqual(relaunched.contains(paymentHash: invoiceHash, now: 2000), false)
         XCTAssertEqual(relaunched.contains(paymentHash: "other", now: now), false)
 
         relaunched.clear()
-        XCTAssertEqual(relaunched.contains(paymentHash: hash, now: now), false)
+        XCTAssertEqual(relaunched.contains(paymentHash: invoiceHash, now: now), false)
     }
 
     func testTheOwnInvoiceListKeepsTheOnesThatExpireLastPastItsLimit() {
@@ -145,16 +145,16 @@ final class StoredLightningPaymentsTests: XCTestCase {
         )
         let invoices = Bitkit.SparkOwnInvoices(store: store)
 
-        invoices.add(paymentHash: hash, expiresAt: now + limit + 1, now: now)
+        invoices.add(paymentHash: invoiceHash, expiresAt: now + limit + 1, now: now)
 
         XCTAssertEqual(store.dictionary(forKey: Bitkit.SparkOwnInvoices.key)?.count, limit)
-        XCTAssertEqual(invoices.contains(paymentHash: hash, now: now), true)
+        XCTAssertEqual(invoices.contains(paymentHash: invoiceHash, now: now), true)
         XCTAssertEqual(invoices.contains(paymentHash: "hash1", now: now), false, "the one that expires first goes")
         XCTAssertEqual(invoices.contains(paymentHash: "hash2", now: now), true)
     }
 
     func testAnUnreadableOwnInvoiceListSaysSo() {
         store.set("not a list", forKey: Bitkit.SparkOwnInvoices.key)
-        XCTAssertNil(Bitkit.SparkOwnInvoices(store: store).contains(paymentHash: hash, now: now))
+        XCTAssertNil(Bitkit.SparkOwnInvoices(store: store).contains(paymentHash: invoiceHash, now: now))
     }
 }
