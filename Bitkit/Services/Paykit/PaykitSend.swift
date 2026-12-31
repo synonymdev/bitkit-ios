@@ -101,7 +101,7 @@ struct PaykitSend {
                     return try await host.pay(request, plan: plan)
                 } else {
                     var plan = plan
-                    plan.payAgain = context.agreedPayAgain
+                    plan.payAgain = context.askedPayAgain
                     return try await host.payContact(context.publicKey, plan: plan)
                 }
             }

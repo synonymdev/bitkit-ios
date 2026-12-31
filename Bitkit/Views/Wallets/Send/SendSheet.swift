@@ -644,6 +644,12 @@ struct SendSheet: View {
         )
     }
 
+    /// Whether this send ends once an earlier payment to its contact went through: not after it submitted one of its own, whose end it
+    /// shows.
+    static func closesForEarlierPayment(_ flow: SendPresentationState, hasSubmitted: Bool) -> Bool {
+        !hasSubmitted && !flow.showsResult
+    }
+
     /// A rescan of a payment QuickPay already tracks was submitted before, so no hold or late validation may hide its
     /// status.
     static func hasQuickPayStarted(
@@ -1077,7 +1083,10 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
-        .modifier(PayAgainAlert(presentationID: config.presentationID, canLeave: { isCurrentPresentation && !hasSubmittedPayment }))
+        .modifier(PayAgainAlert(
+            presentationID: config.presentationID,
+            canLeave: { isCurrentPresentation && Self.closesForEarlierPayment(flow, hasSubmitted: hasSubmittedPayment) }
+        ))
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {

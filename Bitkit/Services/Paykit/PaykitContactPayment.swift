@@ -17,11 +17,11 @@ enum PaykitContactPayment: Equatable {
         _ publicKey: String, includesUsdt: Bool, agreed: PaykitPayAgain? = nil, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
         // Asked before Paykit is, which may wait for the contact's details only because of that payment.
-        switch host.contactHold(publicKey) {
+        switch host.contactHold(publicKey, asked: agreed) {
         case .underWay: return .failure(messageKey: "usdt__error_pending")
         case .unknown: return .failure(messageKey: "wallet__contact_pay_refused")
-        case let .open(again) where agreed?.covers(again) != true: return .earlierOpen(again)
-        case .open, nil: break
+        case let .open(again): return .earlierOpen(again)
+        case nil: break
         }
         do {
             let found = try await afterList(of: publicKey, host: host) {
