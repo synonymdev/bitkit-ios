@@ -8,14 +8,25 @@ struct NodeRemovalRecord: Codable, Equatable {
     struct SavedSpending: Codable, Equatable {
         let totalSats: UInt64
         let foundAt: Date
+        /// Spark's part of the total. Only test builds between the two versions saved it.
+        var savedSparkSats: UInt64?
         var sparkSats: UInt64?
         var sparkReadAt: Date?
+        var sparkReading: SparkReading?
 
-        /// Too low after a payment came in on Spark meanwhile, too high after Spark was spent, or the node's money
-        /// claimed, on another phone.
+        /// Exact when Spark's part was saved. Else too low after a payment came in on Spark meanwhile, too high after
+        /// Spark was spent, or the node's money claimed, on another phone.
         var estimatedNodeSats: UInt64? {
-            sparkSats.map { totalSats > $0 ? totalSats - $0 : 0 }
+            (savedSparkSats ?? sparkSats).map { totalSats > $0 ? totalSats - $0 : 0 }
         }
+    }
+
+    enum SparkReading: String, Codable {
+        case balance
+        /// A force transfer ran: the balance is what it leaves in Spending.
+        case duringExit
+        /// This build has no Spark, so nothing was read.
+        case unsupported
     }
 
     struct Channels: Codable, Equatable {
@@ -38,11 +49,17 @@ struct NodeRemovalRecord: Codable, Equatable {
         var lines: [String] = []
         if let spending {
             lines.append("Spending saved by the version with a node: \(spending.totalSats) sats, found \(Self.text(spending.foundAt))")
-            if let sparkSats = spending.sparkSats, let estimate = spending.estimatedNodeSats {
-                lines.append("First balance of Spark: \(sparkSats) sats, read \(spending.sparkReadAt.map(Self.text) ?? "-")")
-                lines.append("Estimate of the node's part: \(estimate) sats (above 1000: \(estimate > 1000 ? "yes" : "no"))")
+            if let savedSparkSats = spending.savedSparkSats {
+                lines.append("Spark's part of it, as saved: \(savedSparkSats) sats")
+            }
+            if let sparkSats = spending.sparkSats {
+                let exit = spending.sparkReading == .duringExit ? ", during a force transfer" : ""
+                lines.append("First balance of Spark: \(sparkSats) sats, read \(spending.sparkReadAt.map(Self.text) ?? "-")\(exit)")
             } else {
-                lines.append("First balance of Spark: not read")
+                lines.append("First balance of Spark: \(spending.sparkReading == .unsupported ? "Spark is not supported" : "not read")")
+            }
+            if let estimate = spending.estimatedNodeSats {
+                lines.append("Estimate of the node's part: \(estimate) sats (above 1000: \(estimate > 1000 ? "yes" : "no"))")
             }
         } else {
             lines.append("Spending saved by the version with a node: none")
@@ -110,36 +127,46 @@ final class NodeRemovalRecorder: @unchecked Sendable {
         }
     }
 
-    /// Called before the number of the earlier version is replaced for the first time.
-    func keepSavedTotal(_ sats: UInt64) {
+    /// Called before the number of the earlier version is replaced for the first time, with Spark's part if it was saved.
+    func keepSavedTotal(_ sats: UInt64, savedSparkSats: UInt64? = nil) {
         write { [now] in
             guard $0.spending == nil else { return }
-            $0.spending = .init(totalSats: sats, foundAt: now())
+            $0.spending = .init(totalSats: sats, foundAt: now(), savedSparkSats: savedSparkSats)
         }
     }
 
     /// Only the first answer after the saved total counts, also when it comes at a later start.
-    func sparkAnswered(sats: UInt64) {
+    func sparkAnswered(sats: UInt64, isExiting: Bool = false) {
         write { [now] in
             guard $0.spending != nil, $0.spending?.sparkSats == nil else { return }
             $0.spending?.sparkSats = sats
             $0.spending?.sparkReadAt = now()
+            $0.spending?.sparkReading = isExiting ? .duringExit : .balance
         }
     }
 
-    /// Called before `openTransfers` are settled.
+    /// A later build with Spark still writes its first answer.
+    func sparkIsUnsupported() {
+        write {
+            guard $0.spending != nil, $0.spending?.sparkReading == nil else { return }
+            $0.spending?.sparkReading = .unsupported
+        }
+    }
+
+    /// Called before `openTransfers` are settled. The stored orders are gone through once. After that only the open transfers
+    /// add to the list, as the backup of another phone with an earlier version can bring them at any time.
     func recordOrders(openTransfers: [Transfer]) async throws {
-        guard record?.paidOrdersWithoutChannel == nil else { return }
+        let transferred = openTransfers.filter { $0.channelId == nil }.compactMap(\.lspOrderId)
+        let known = record?.paidOrdersWithoutChannel
+        guard known == nil || !Set(transferred).isSubset(of: known ?? []) else { return }
         let wipes = Self.lock.withLock { Self.wipes }
         let orders = try await sources.orders()
         let withChannel = Set(orders.filter { $0.channel != nil }.map(\.id))
-        let paid = orders.filter { $0.state2 == .paid }.map(\.id)
-        let transferred = openTransfers.filter { $0.channelId == nil }.compactMap(\.lspOrderId)
-        var seen = withChannel
-        let withoutChannel = (paid + transferred).filter { seen.insert($0).inserted }
+        let paid = known == nil ? orders.filter { $0.state2 == .paid }.map(\.id) : []
+        let withoutChannel = (paid + transferred).filter { !withChannel.contains($0) }
         write(unlessWipedSince: wipes) {
-            guard $0.paidOrdersWithoutChannel == nil else { return }
-            $0.paidOrdersWithoutChannel = withoutChannel
+            var seen = Set<String>()
+            $0.paidOrdersWithoutChannel = (($0.paidOrdersWithoutChannel ?? []) + withoutChannel).filter { seen.insert($0).inserted }
         }
     }
 

@@ -51,6 +51,9 @@ final class SparkManager: ChannelFreeLightningRail {
     private(set) var isReady = false
     /// The last start failed; the next start clears it when it begins.
     private(set) var hasStartFailed = false
+    /// The last start failed at Spark itself or after it, and not at a step on this phone before it.
+    private(set) var hasConnectFailed = false
+    private var didReachConnect = false
     private(set) var walletIndex = 0
     /// What Spark read, which sends and withdrawals use.
     private(set) var balanceSats: UInt64 = 0
@@ -441,6 +444,7 @@ final class SparkManager: ChannelFreeLightningRail {
         guard let network = Self.sparkNetwork, !isWiping else { return }
         // A retry reads as connecting until it fails again.
         hasStartFailed = false
+        hasConnectFailed = false
         self.walletIndex = walletIndex
         SparkExitManager.shared.load(walletIndex: walletIndex)
         do {
@@ -478,6 +482,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await settleCrossChainSend()
         } catch {
             hasStartFailed = true
+            hasConnectFailed = didReachConnect
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
         }
     }
@@ -505,6 +510,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func connect(walletIndex: Int, network: BreezSdkSpark.Network, generation: Int) async throws {
+        didReachConnect = false
         guard !isWiping else { throw CancellationError() }
         guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: walletIndex)) else {
             throw CustomServiceError.mnemonicNotFound
@@ -522,6 +528,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await builder.withRestChainService(url: chainServiceUrl, apiType: chainAPI, credentials: nil)
         }
         syncedThisRun = false
+        didReachConnect = true
         let connected = try await builder.build()
         guard generation == connectGeneration, !isWiping else {
             try? await connected.disconnect()
@@ -648,6 +655,8 @@ final class SparkManager: ChannelFreeLightningRail {
         activitiesSynced = false
         isReady = false
         hasStartFailed = false
+        hasConnectFailed = false
+        didReachConnect = false
         return disconnectError
     }
 

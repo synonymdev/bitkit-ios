@@ -211,6 +211,21 @@ final class CoreOnchainReaderTests: XCTestCase {
         await wallet.updateBalanceState()
         XCTAssertEqual(wallet.totalLightningSats, 3700)
         XCTAssertEqual(wallet.maxSendLightningSats, 0)
+        // The send sheet offers Spending for no amount, whatever it shows
+        XCTAssertTrue(wallet.spendableOnchainBalanceSats >= 3000)
+        XCTAssertFalse(wallet.canSwitchWalletForUnifiedInvoice(amountSats: 3000))
+        XCTAssertEqual(PaykitRouteService.lightningSpendableSats(source: .spending, maxSendLightningSats: wallet.maxSendLightningSats), 0)
+    }
+
+    /// A build between the two versions saved Spark's part. Only the record uses it to tell the node's.
+    func testTheRecordTakesSparksSavedPart() async {
+        startAfterTheUpdate()
+        BalanceManager.saveSparkSpending(.init(sats: 3000, toSpendingSats: 0))
+        let wallet = launch(savingsReader(5000))
+        await wallet.publishSavings()
+        XCTAssertEqual(wallet.totalLightningSats, 3000)
+        XCTAssertEqual(NodeRemovalRecorder.shared.record?.spending?.totalSats, 3700)
+        XCTAssertEqual(NodeRemovalRecorder.shared.record?.spending?.estimatedNodeSats, 700)
     }
 
     func testSpendingShowsWhileSavingsCannotBeRead() async {

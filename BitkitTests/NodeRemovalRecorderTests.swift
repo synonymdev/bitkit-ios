@@ -65,7 +65,7 @@ final class NodeRemovalRecorderTests: XCTestCase {
         now = Date(timeIntervalSince1970: 2000)
         recorder().sparkAnswered(sats: 3000)
         recorder().sparkAnswered(sats: 1)
-        XCTAssertEqual(recorder().record?.spending, .init(totalSats: 3700, foundAt: found, sparkSats: 3000, sparkReadAt: now))
+        XCTAssertEqual(recorder().record?.spending, .init(totalSats: 3700, foundAt: found, sparkSats: 3000, sparkReadAt: now, sparkReading: .balance))
         XCTAssertEqual(recorder().record?.spending?.estimatedNodeSats, 700)
     }
 
@@ -73,6 +73,27 @@ final class NodeRemovalRecorderTests: XCTestCase {
         recorder().keepSavedTotal(3700)
         recorder().sparkAnswered(sats: 5000)
         XCTAssertEqual(recorder().record?.spending?.estimatedNodeSats, 0)
+    }
+
+    func testTheRecordSaysWhatSparksFirstNumberIs() throws {
+        recorder().keepSavedTotal(3700)
+        recorder().sparkIsUnsupported()
+        XCTAssertNil(recorder().record?.spending?.estimatedNodeSats)
+        XCTAssertTrue(try XCTUnwrap(recorder().record?.supportText).contains("Spark is not supported"))
+
+        recorder().sparkAnswered(sats: 1000, isExiting: true)
+        recorder().sparkIsUnsupported()
+        XCTAssertEqual(recorder().record?.spending?.sparkReading, .duringExit)
+        XCTAssertEqual(recorder().record?.spending?.sparkSats, 1000)
+        XCTAssertTrue(try XCTUnwrap(recorder().record?.supportText).contains("during a force transfer"))
+    }
+
+    func testSparksPartThatWasSavedMakesTheEstimate() throws {
+        recorder().keepSavedTotal(3700, savedSparkSats: 3000)
+        XCTAssertEqual(recorder().record?.spending?.estimatedNodeSats, 700, "Known before Spark answers")
+        recorder().sparkAnswered(sats: 9000)
+        XCTAssertEqual(recorder().record?.spending?.estimatedNodeSats, 700)
+        XCTAssertTrue(try XCTUnwrap(recorder().record?.supportText).contains("as saved: 3000 sats"))
     }
 
     func testAPaidOrderWithoutAChannelIsCountedOnce() async throws {
@@ -87,8 +108,11 @@ final class NodeRemovalRecorderTests: XCTestCase {
         try await recorder { $0.orders = { orders } }.recordOrders(openTransfers: rows)
         XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open"])
 
-        try await recorder().recordOrders(openTransfers: [row("later")])
-        XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open"], "Written once")
+        // Another phone with an earlier version brings a row later. The stored orders are not gone through again
+        let later = try orders + [order("paid-later", state: .paid)]
+        try await recorder { $0.orders = { later } }.recordOrders(openTransfers: [row("later"), row("opened"), row("paid")])
+        XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open", "later"])
+        try await recorder { $0.orders = { throw URLError(.cannotOpenFile) } }.recordOrders(openTransfers: [])
     }
 
     func testTheChannelsAreTheEntriesWithoutAClose() async throws {
