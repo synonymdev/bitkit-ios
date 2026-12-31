@@ -1863,7 +1863,6 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                         XCTFail("Preparing confirmation must not submit a payment request")
                     }
                 },
-                routingCacheResetAttempted: false,
                 isAmountReviewRequired: Binding(
                     get: { navigation?.flow.isAmountReviewRequired ?? false },
                     set: { navigation?.flow.isAmountReviewRequired = $0 }

@@ -486,7 +486,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             var path: [SendRoute] = []
             let view = SendPendingScreen(
                 paymentHash: "abcd", retryRoute: .quickpay, paymentRequest: nil, paykitPaymentRequestId: nil,
-                routingCacheResetAttempted: false, ownsSend: { ownsSend },
+                ownsSend: { ownsSend },
                 navigationPath: Binding(get: { path }, set: { path = $0 })
             )
             .environment(PaykitPaymentRequestManager())
@@ -1320,8 +1320,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         QuickPayPaymentCoordinator.Presentation(
             appendRoute: onRoute,
             replaceQuickPay: onConfirm,
-            addPendingPaymentHash: { _ in },
-            routingCacheResetAttempted: false
+            addPendingPaymentHash: { _ in }
         )
     }
 

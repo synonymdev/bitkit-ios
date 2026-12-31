@@ -290,7 +290,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         input.updateFromSats(150, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
         wallet.sendAmountSats = 150
         flow.navigationPath = [.lnurlPayConfirm]
-        flow.routingCacheResetAttempted = true
         prompt.isSendMounted = false
         try await Task.sleep(for: .milliseconds(500))
         prompt.isSendMounted = true
@@ -300,7 +299,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.navigationPath, [.lnurlPayConfirm])
         XCTAssertEqual(flow.draftAmountInput?.amountSats, 150)
         XCTAssertTrue(flow.draftAmountInput === input)
-        XCTAssertTrue(flow.routingCacheResetAttempted)
         XCTAssertEqual(wallet.sendAmountSats, 150)
         XCTAssertEqual(app.lnurlPayData?.minSendable, 149_500)
         sheets.hideSheet(reason: "Close remounted review")

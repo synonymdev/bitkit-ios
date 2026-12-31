@@ -16,7 +16,6 @@ struct LnurlPayConfirm: View {
     @Binding var isSubmittingPayment: Bool
     let requestPinCheck: () async -> Bool
     let prepareIncomingPaymentRequest: () async throws -> Void
-    let routingCacheResetAttempted: Bool
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -251,7 +250,6 @@ struct LnurlPayConfirm: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: CancellationError(),
                 retryRoute: .lnurlPayConfirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: app.scannedLightningInvoice?.bolt11,
                 contactPaymentContext: app.contactPaymentContext
             )))
@@ -259,7 +257,6 @@ struct LnurlPayConfirm: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .lnurlPayConfirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: "LNURL: \(lnurlPayData.uri)",
                 contactPaymentContext: app.contactPaymentContext
             )))
@@ -513,7 +510,6 @@ struct LnurlPayConfirm: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .lnurlPayConfirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: bolt11Invoice ?? "LNURL: \(lnurlPayData.uri)",
                 contactPaymentContext: contactPaymentContext
             )))

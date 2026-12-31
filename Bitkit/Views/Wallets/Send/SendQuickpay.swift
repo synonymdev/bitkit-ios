@@ -7,7 +7,6 @@ struct SendQuickpay: View {
     @EnvironmentObject var wallet: WalletViewModel
 
     @Binding var navigationPath: [SendRoute]
-    let routingCacheResetAttempted: Bool
     var replaceQuickPay: (SendRoute) -> Void
     let sessionID: QuickPayPaymentCoordinator.SessionID
     let isCurrentPresentation: () -> Bool
@@ -72,8 +71,7 @@ struct SendQuickpay: View {
             presentation: QuickPayPaymentCoordinator.Presentation(
                 appendRoute: { navigationPath.append($0) },
                 replaceQuickPay: replaceQuickPay,
-                addPendingPaymentHash: { app.addPendingPaymentHash($0) },
-                routingCacheResetAttempted: routingCacheResetAttempted
+                addPendingPaymentHash: { app.addPendingPaymentHash($0) }
             ),
             sessionID: sessionID,
             recoveryOnly: recoveryOnly

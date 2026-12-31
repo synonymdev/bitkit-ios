@@ -31,7 +31,6 @@ struct SendPendingScreen: View {
     let retryRoute: SendRetryRoute
     let paymentRequest: String?
     let paykitPaymentRequestId: PaykitPaymentRequest.ID?
-    let routingCacheResetAttempted: Bool
     var attemptService: OnchainSendAttemptService = .shared
     var ordinaryPendingContext: OnchainSendPendingContext?
     var hardwareWalletId: String?
@@ -1103,7 +1102,6 @@ struct SendPendingScreen: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: AppError(paymentFailureReason: resolution.failureReason),
                 retryRoute: retryRoute,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: paymentRequest,
                 contactPaymentContext: contactPaymentContext
             )))

@@ -890,8 +890,7 @@ final class PaykitRouteTests: XCTestCase {
             XCTAssertEqual(
                 SendConfirmationView.serviceLegFailureRoute(
                     $0,
-                    attempt: SparkWithdrawalAttempt(address: self.onchain.value, amountSats: 20000, requestId: nil),
-                    routingCacheResetAttempted: false
+                    attempt: SparkWithdrawalAttempt(address: self.onchain.value, amountSats: 20000, requestId: nil)
                 ),
                 .sparkWithdrawalPending(SparkWithdrawalAttempt(address: self.onchain.value, amountSats: 20000, requestId: nil))
             )

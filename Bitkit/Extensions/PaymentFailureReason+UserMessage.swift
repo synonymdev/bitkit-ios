@@ -29,13 +29,4 @@ extension PaymentFailureReason {
             return "wallet__payment_failed_description"
         }
     }
-
-    var shouldResetRoutingCachesOnRetry: Bool {
-        switch self {
-        case .routeNotFound, .retriesExhausted:
-            return true
-        default:
-            return false
-        }
-    }
 }

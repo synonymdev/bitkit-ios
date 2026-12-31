@@ -36,7 +36,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             let request = try PaykitPaymentRequest.parseIncoming(record: record, now: Date(), network: .regtest).get()
             let view = SendConfirmationView(
                 navigationPath: .constant([]), isSubmittingPayment: .constant(false), hwSend: HwSendCoordinator(retainedSends: .inMemory()),
-                requestPinCheck: { false }, prepareIncomingPaymentRequest: {}, routingCacheResetAttempted: false,
+                requestPinCheck: { false }, prepareIncomingPaymentRequest: {},
                 preparingRequest: request, isAmountReviewRequired: .constant(false)
             )
             XCTAssertEqual(view.accentColor, accent)
