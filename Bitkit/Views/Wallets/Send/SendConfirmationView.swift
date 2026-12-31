@@ -2286,7 +2286,7 @@ struct SendConfirmationView: View {
         let balance = if app.selectedWalletToPayFrom == .lightning {
             wallet.spendingSats(paying: amount)
         } else {
-            hardwareBalanceSats ?? max(UInt64(clamping: wallet.totalOnchainSats), UInt64(clamping: wallet.spendableOnchainBalanceSats))
+            hardwareBalanceSats ?? max(wallet.savingsSats, UInt64(clamping: wallet.spendableOnchainBalanceSats))
         }
         if amount > balance / 2 {
             warnings.append(.balance)
