@@ -1,4 +1,5 @@
 @testable import Bitkit
+import LDKNode
 import XCTest
 
 final class EnvConfigurationTests: XCTestCase {
@@ -24,6 +25,67 @@ final class EnvConfigurationTests: XCTestCase {
             XCTAssertFalse(Env.isE2E)
         #endif
     }
+
+    private static let stagingDispatch = "https://dispatch.staging.pubky.app"
+    private static let staging = Env.PaykitOrigins(dispatch: stagingDispatch, relay: "https://push.staging.pubky.app")
+    private static let local = Env.PaykitOrigins(dispatch: "https://dispatch.test", relay: "https://push.test")
+    private static let withoutRelay = Env.PaykitOrigins(dispatch: stagingDispatch, relay: nil)
+
+    private func origins(
+        _ network: LDKNode.Network = .regtest, isDebug: Bool = true, isPushTest: Bool = false,
+        isE2E: Bool = false, isUnitTest: Bool = false, isPreview: Bool = false
+    ) -> Env.PaykitOrigins {
+        Env.paykitOrigins(
+            network: network, isDebug: isDebug, isPushTest: isPushTest, isE2E: isE2E, isUnitTest: isUnitTest, isPreview: isPreview
+        )
+    }
+
+    func testOnlyStagingAndPushTestBuildsHaveARelay() {
+        let cases: [(String, Env.PaykitOrigins, Env.PaykitOrigins)] = [
+            ("debug on regtest", origins(), Self.staging),
+            ("push test", origins(isPushTest: true), Self.local),
+            ("push test with E2E", origins(isPushTest: true, isE2E: true), Self.local),
+            ("E2E", origins(isE2E: true), Self.withoutRelay),
+            ("unit tests", origins(isUnitTest: true), Self.withoutRelay),
+            ("preview", origins(isPreview: true), Self.withoutRelay),
+            ("release on regtest", origins(isDebug: false), Self.withoutRelay),
+            ("release on regtest as a push test", origins(isDebug: false, isPushTest: true), Self.withoutRelay),
+            ("testnet", origins(.testnet), Self.withoutRelay),
+            ("testnet as a push test", origins(.testnet, isPushTest: true), Self.withoutRelay),
+            ("signet", origins(.signet), Self.withoutRelay),
+            ("release on mainnet", origins(.bitcoin, isDebug: false), .init(dispatch: nil, relay: nil)),
+            ("debug on mainnet", origins(.bitcoin), .init(dispatch: nil, relay: nil)),
+            ("E2E on mainnet", origins(.bitcoin, isE2E: true), .init(dispatch: nil, relay: nil)),
+        ]
+        for (build, actual, expected) in cases {
+            XCTAssertEqual(actual, expected, build)
+        }
+    }
+
+    func testARelayNeverComesWithTheOtherPairsDispatch() {
+        for network in [LDKNode.Network.bitcoin, .testnet, .signet, .regtest] {
+            for flags in 0 ..< 32 {
+                let isDebug = flags & 1 != 0
+                let pair = origins(
+                    network, isDebug: isDebug, isPushTest: flags & 2 != 0, isE2E: flags & 4 != 0, isUnitTest: flags & 8 != 0,
+                    isPreview: flags & 16 != 0
+                )
+                if pair.relay != nil {
+                    XCTAssertTrue(pair == Self.staging || pair == Self.local, "\(pair)")
+                    XCTAssertTrue(isDebug && network == .regtest, "\(network), \(flags)")
+                } else {
+                    XCTAssertNotEqual(pair.dispatch, Self.local.dispatch)
+                }
+            }
+        }
+    }
+
+    #if !PAYKIT_PUSH_TEST
+        func testUnitTestsHaveNoRelay() {
+            XCTAssertNil(Env.paykitPushRelayOrigin)
+            XCTAssertEqual(Env.paykitDispatchOrigin, Self.stagingDispatch)
+        }
+    #endif
 
     #if DEBUG || E2E_BUILD
         func testBackupFixtureRequiresAnExplicitValidPair() throws {
