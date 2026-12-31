@@ -474,6 +474,37 @@ final class EarlierPaymentFlowTests: XCTestCase {
         try await flow.onPrepared(prepared([other]), for: payment)
     }
 
+    /// Sending the earlier one again can fail for its old fee. Another payment to its address can then only replace it.
+    func testAPaymentToTheSameAddressReplacesTheEarlierOneOrIsNotSent() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst")
+        let payment = OnchainNewPayment(address: "BCRT1QFIRST", isFromSavings: true)
+        let other = OnchainOutpoint(txid: String(repeating: "d4", count: 32), vout: 1)
+        let (goesOn, prompts) = try await swipe(payment, spending: [other, coin], answers: [.replace])
+        XCTAssertTrue(goesOn)
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("wallet__send_replace_prompt_text", variables: ["amount": "50000 sats", "recipient": "bcrt1qfirst"]),
+            answers: [.sendAgain, .replace]
+        )])
+        do {
+            try await flow.onPrepared(prepared([other]), for: payment)
+            XCTFail("sent")
+        } catch is EarlierPaymentNotReplaced {}
+        XCTAssertEqual(payments.list.map(\.isReplaced), [false])
+        try await flow.onPrepared(prepared([other, coin]), for: payment)
+        XCTAssertEqual(payments.list.map(\.isReplaced), [true])
+    }
+
+    func testAPaymentToTheSameAddressWithoutACoinOfTheEarlierOneIsNotOffered() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst")
+        let other = OnchainOutpoint(txid: String(repeating: "d4", count: 32), vout: 1)
+        var payment = OnchainNewPayment(address: "bcrt1qfirst", isFromSavings: true)
+        for (coins, mayReplace) in [([other], true), ([coin], false)] {
+            payment.mayReplace = mayReplace
+            let prompts = try await swipe(payment, spending: coins, answers: [.cancel]).prompts
+            XCTAssertEqual(prompts.first?.answers, [.sendAgain])
+        }
+    }
+
     func testASendOfEverythingHasNoOtherCoinsToTry() async throws {
         source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
         _ = try await swipe(toAlice(), spending: [coin], answers: [.replace])
