@@ -312,6 +312,8 @@ struct PaykitSignedTransaction: Codable, Equatable {
 struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
     let amountSats: UInt64
+    /// What the user agreed to before a payment to a contact with earlier ones still open.
+    var payAgain: PaykitPayAgain?
     /// Where the review sent the payment, so Paykit pays that endpoint or nothing; nil when Paykit chooses it.
     var destination: PaykitDestination?
     var satsPerVbyte: UInt32?
@@ -415,12 +417,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         history: true,
         historyRetentionMs: nil,
         historySurvivesRestore: false,
-        longestCompletionMs: longestCompletionMs,
+        longestCompletionMs: 24 * 60 * 60 * 1000,
         paymentTimeToleranceMs: 2 * 60 * 60 * 1000
     )
-
-    /// The longest a payment takes to go through or fail.
-    static let longestCompletionMs: UInt64 = 24 * 60 * 60 * 1000
 
     static var endpoints: [EndpointSupport] {
         PaykitBitcoin.endpointSupport() + (Env.isUsdtEnabled ? [PaykitUsdt.endpointSupport] : [])
@@ -615,8 +614,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             : lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
     }
 
-    /// Whether the candidate is an invoice that another payment than the one for `paysFor` paid, as a contact can still list
-    /// it, and an invoice is paid once.
+    /// Whether the candidate is an invoice that another payment than the one for `paysFor` paid or, for a payment without a request,
+    /// may still pay, as a contact can still list it, and an invoice is paid once.
     private func isPaidByAnother(_ candidate: EndpointCandidate, paysFor: String?) -> Bool {
         guard candidate.identifier == PaykitBitcoin.lightningBolt11, let hash = rails.paymentHash(bolt11: candidate.payload) else {
             return false

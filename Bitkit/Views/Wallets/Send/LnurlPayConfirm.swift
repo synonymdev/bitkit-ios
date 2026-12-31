@@ -383,6 +383,9 @@ struct LnurlPayConfirm: View {
             throw error
         } catch let error as PaykitDestinationChanged {
             throw error
+        } catch let earlier as PaykitEarlierPaymentOpen {
+            await app.askToPayAgain(earlier, for: context)
+            throw CancellationError()
         } catch {
             Logger.error("Paykit LNURL payment not sent: \(error)")
             navigationPath.append(.failure(SendFailureContext(

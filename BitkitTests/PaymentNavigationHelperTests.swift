@@ -1026,7 +1026,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
             settings: settings,
             alternativeOnchainBalanceSats: 0,
             isCurrent: isCurrent,
-            resolvePayment: resolvePayment,
+            resolvePayment: { _ in try await resolvePayment() },
             present: present
         )
     }

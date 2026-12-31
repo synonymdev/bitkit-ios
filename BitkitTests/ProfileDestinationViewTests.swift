@@ -361,7 +361,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             let response = ProfileResponse(profile: profile)
             let manager = SignedInProfileManager(remoteProfileResolver: { _ in try await response.resolve() })
             manager.publicKey = SignedInProfileManager.pubky
-            let window = hostCreateProfile(manager)
+            let window = try hostCreateProfile(manager)
             defer { close(window) }
 
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -383,7 +383,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         let other = "pubky" + String(repeating: "o", count: 52)
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
-        let window = hostCreateProfile(manager)
+        let window = try hostCreateProfile(manager)
         defer { close(window) }
         await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
         await eventually("the name field is there") { textField(in: window) != nil }
@@ -409,7 +409,7 @@ final class ProfileDestinationViewTests: XCTestCase {
         })
         // A second look would miss the record.
         var looks = 0
-        let window = hostCreateProfile(manager) { _ in
+        let window = try hostCreateProfile(manager) { _ in
             looks += 1
             return looks > 1
         }
@@ -420,6 +420,47 @@ final class ProfileDestinationViewTests: XCTestCase {
         await eventually("the page said that the profile can't be read") {
             ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
         }
+        await eventually("the name field is there") { textField(in: window) != nil }
+
+        try await requireAccessibilityTree(in: window)
+        // Save reads the profile again instead of creating one, also without a name.
+        for reads in 2 ... 3 {
+            ToastWindowManager.shared.hideToast()
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+            // The read says again that it failed, which ends what this Save does.
+            await eventually("Save read the profile again") {
+                await lookups.keys.count == reads && ToastWindowManager.shared.currentToast != nil
+            }
+        }
+        XCTAssertEqual(manager.creations, 0)
+        XCTAssertEqual(looks, 1)
+    }
+
+    func testCreateProfileReadsAProfileThatTurnedUpAtSaveWithoutAnotherLook() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            // None at first, then a read that fails.
+            if await lookups.keys.count > 1 {
+                throw URLError(.notConnectedToInternet)
+            }
+            throw PubkyServiceError.profileNotFound
+        })
+        manager.creationError = PubkyAppProfileError.changedElsewhere
+        // A second look would miss the record.
+        var looks = 0
+        let window = try hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await eventually("the page read the profile") { await lookups.keys.count == 1 }
         await eventually("the name field is there") { textField(in: window) != nil }
         let name = try XCTUnwrap(textField(in: window))
         name.becomeFirstResponder()
@@ -432,10 +473,47 @@ final class ProfileDestinationViewTests: XCTestCase {
             await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
             await eventually("Save read the profile again") { await lookups.keys.count == reads }
         }
+
+        XCTAssertEqual(manager.creations, 1)
         XCTAssertEqual(looks, 1)
     }
 
-    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async {
+    func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let retry = ProfileOperationGate(name: "Profile read of Save")
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            if await lookups.keys.count > 1 {
+                retry.markStarted()
+                // Save's task isn't cancelled when the page is left.
+                for await _ in retry.stream {}
+            }
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = try hostCreateProfile(manager)
+        await eventually("the form is held") { ToastWindowManager.shared.currentToast != nil }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+        try await requireAccessibilityTree(in: window)
+        ToastWindowManager.shared.hideToast()
+        await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+        await fulfillment(of: [retry.started], timeout: 5)
+
+        // The page disappears while its window stays.
+        window.rootViewController = UIViewController()
+        try await Task.sleep(for: .milliseconds(500))
+        retry.finish()
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        close(window)
+    }
+
+    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async throws {
         snapshotAppDefaultsDomain()
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
@@ -443,31 +521,29 @@ final class ProfileDestinationViewTests: XCTestCase {
             _ = try? await lookups.resolve($0)
             throw URLError(.notConnectedToInternet)
         })
-        let window = hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
+        let window = try hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
         defer { close(window) }
 
         await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
         await eventually("the name field is there") { textField(in: window) != nil }
         XCTAssertNil(ToastWindowManager.shared.currentToast)
+        try await requireAccessibilityTree(in: window)
+        // Nothing holds the form, so Save creates a profile and needs a name.
+        XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), false)
     }
 
     /// By default every pubky has a record here, so the page reads its profile.
     private func hostCreateProfile(
         _ manager: PubkyProfileManager,
         look: @escaping (String) async throws -> Bool = { _ in false }
-    ) -> UIWindow {
+    ) throws -> UIWindow {
         let view = CreateProfileView(newPubkyLook: { NewPubkyLook(setUp: {}, look: look, discard: {}) })
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .preferredColorScheme(.dark)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
-        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        window.rootViewController?.view.layoutIfNeeded()
-        return window
+        return try hostInScene(view)
     }
 
     private func hostProfile(_ manager: PubkyProfileManager) throws -> UIWindow {
@@ -477,6 +553,11 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .preferredColorScheme(.dark)
+        return try hostInScene(view)
+    }
+
+    /// The test's window in the app's scene, which gets its key window back when the test ends.
+    private func hostInScene(_ view: some View) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -511,6 +592,7 @@ final class ProfileDestinationViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+        window.windowScene = nil
     }
 
     /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
@@ -744,9 +826,33 @@ private actor ProfileLookups {
 @MainActor
 private final class SignedInProfileManager: PubkyProfileManager {
     static let pubky = "pubky" + String(repeating: "y", count: 52)
+    private(set) var creations = 0
+    var creationError: Error?
 
     override func activePublicKey() async throws -> String {
         Self.pubky
+    }
+
+    override func createIdentity(
+        name _: String,
+        bio _: String,
+        links _: [PubkyProfileLink],
+        tags _: [String],
+        existingImageUrl _: String?,
+        baseRevision _: String?,
+        baseTagsUnread _: Bool,
+        avatarImage _: UIImage?,
+        onlyFor _: String?,
+        maySignIn _: Bool,
+        loadStoredSecretKey _: () async throws -> String?,
+        publicKeyOfSecretKey _: (String) throws -> String,
+        signIn _: (String, Int) async throws -> String,
+        signUp _: @escaping @Sendable (String, Int) async throws -> Void
+    ) async throws {
+        creations += 1
+        if let creationError {
+            throw creationError
+        }
     }
 }
 

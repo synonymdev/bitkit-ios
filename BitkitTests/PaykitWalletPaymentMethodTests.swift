@@ -1542,6 +1542,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    func testAnInvoiceAnotherPaymentMayStillPayIsNotOfferedForAPaymentWithoutARequest() throws {
+        let invoice = EndpointCandidate(id: 0, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+        for paidFor in ["other", nil] {
+            XCTAssertEqual(try offered([invoice, candidate(1, p2wpkh)], paysFor: nil, after: .submitting, of: paidFor), [1])
+            XCTAssertEqual(try offered([invoice], paysFor: nil, after: .submitting, of: paidFor), [])
+            XCTAssertEqual(try offered([invoice, candidate(1, p2wpkh)], paysFor: nil, after: .submitting, of: paidFor, hash: "hash-2"), [0, 1])
+            XCTAssertEqual(try offered([invoice, candidate(1, p2wpkh)], paysFor: nil, after: .failed, of: paidFor), [0, 1])
+        }
+    }
+
     func testAnInvoiceIsOfferedUnlessAnotherPaymentPaidIt() throws {
         let candidates = [EndpointCandidate(id: 0, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"), candidate(1, p2wpkh)]
 

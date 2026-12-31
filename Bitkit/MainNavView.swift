@@ -411,6 +411,7 @@ struct MainNavView: View {
             } message: {
                 Text(t("other__clipboard_redirect_msg"))
             }
+            .modifier(PayAgainAlert())
     }
 
     /// The modifiers come in groups, each its own `some View`, so no one expression grows too long to type-check in time.

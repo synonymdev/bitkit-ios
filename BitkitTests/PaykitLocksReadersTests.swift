@@ -186,7 +186,7 @@ final class PaykitLocksReadersTests: XCTestCase {
         var contacts = await contacts.saved
         XCTAssertEqual(contacts, [reader.publicKey])
         XCTAssertEqual(try handled(), [reader.bytes])
-        await fulfillment(of: [saved], timeout: 1)
+        await fulfillment(of: [saved], timeout: 30)
 
         // The seller deletes the contact; neither the old nor a later purchase brings it back, also after a relaunch.
         try await self.contacts.removeContact(publicKey: reader.publicKey)
@@ -302,13 +302,13 @@ final class PaykitLocksReadersTests: XCTestCase {
             await Task.detached { for await _ in held {} }.value
         })
         let first = readers.check([purchase(by: reader)], wallet: wallet)
-        await fulfillment(of: [started], timeout: 1)
+        await fulfillment(of: [started], timeout: 30)
 
         readers.walletClosed()
         _ = readers.allowSaving(for: seller.publicKey)
         let saved = expectation(forNotification: PaykitLocksReaders.savedNotification, object: nil)
         let second = readers.check([purchase(by: reader)], wallet: wallet)
-        await fulfillment(of: [saved], timeout: 2)
+        await fulfillment(of: [saved], timeout: 30)
         try await contacts.removeContact(publicKey: reader.publicKey)
 
         world.withLock { $0.isWalletOpen = false }

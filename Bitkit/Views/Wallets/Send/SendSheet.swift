@@ -140,11 +140,13 @@ final class SendPresentationState {
         confirmSwipeHolds > 0 || runningConfirmSwipes > 0
     }
 
-    /// A swipe goes before the look for an earlier send of the invoice, so its screens don't wait behind that.
+    /// A swipe goes before the look for an earlier send of the invoice, so its screens don't wait behind that and the answer
+    /// changes nothing it pays. That is decided again once the swipe ends without paying.
     func confirmSwipeRuns(_ isRunning: Bool) {
         runningConfirmSwipes += isRunning ? 1 : -1
-        if isRunning {
+        if isRunning, earlierSendQuestion != nil {
             earlierSendQuestion = nil
+            rechecksSpendingOnConfirm = true
         }
     }
 
@@ -570,7 +572,12 @@ struct SendSheet: View {
             isNodeRunning: wallet.nodeLifecycleState == .running,
             isLightningPayment: isLightningPayment,
             hasAnyChannels: Self.channelCanPay(app.contactPaymentContext, paysBySwap: app.paykitSwapRoute != nil)
-                && ((wallet.channels?.isEmpty == false) || wallet.channelCount > 0) && app.wasSentBefore == false,
+                && ((wallet.channels?.isEmpty == false) || wallet.channelCount > 0)
+                && Self.waitsForChannels(
+                    wasSentBefore: app.wasSentBefore,
+                    channelsCouldPay: channelsCouldPayScannedInvoice,
+                    hasWaited: flow.channelWaitExpired
+                ),
             hasUsableChannels: wallet.hasUsableChannels,
             sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount),
             isPaykitPayment: app.contactPaymentContext != nil && !sparkAlonePaysScannedInvoice
@@ -897,6 +904,13 @@ struct SendSheet: View {
         return !hasUsableChannels
     }
 
+    /// Whether the review waits for channels that still connect. It doesn't once its invoice was sent. While that can't be told,
+    /// it waits once and only for channels that could pay, as Savings is on offer meanwhile.
+    static func waitsForChannels(wasSentBefore: Bool?, channelsCouldPay: Bool, hasWaited: Bool) -> Bool {
+        guard let wasSentBefore else { return channelsCouldPay && !hasWaited }
+        return !wasSentBefore
+    }
+
     /// Whether a channel can pay from Spending. A contact or a request that only takes an address is paid by Spark, or by a swap
     /// over a channel.
     static func channelCanPay(_ context: ContactPaymentContext?, paysBySwap: Bool) -> Bool {
@@ -978,13 +992,19 @@ struct SendSheet: View {
     }
 
     private var channelsCanPayScannedInvoice: Bool {
-        !isExpiredCode && LightningService.channelsCover(
-            amountSats: Self.deferredLightningAmount(
-                requested: nil,
-                invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
-                enteredSats: wallet.sendAmountSats
-            ),
-            channels: wallet.channels ?? []
+        !isExpiredCode && LightningService.channelsCover(amountSats: scannedLightningAmountSats, channels: wallet.channels ?? [])
+    }
+
+    /// As `channelsCanPayScannedInvoice`, but once their peers are back, too. Channels that aren't read yet may.
+    private var channelsCouldPayScannedInvoice: Bool {
+        !isExpiredCode && wallet.channels.map { LightningService.outboundSats($0) > scannedLightningAmountSats } ?? true
+    }
+
+    private var scannedLightningAmountSats: UInt64 {
+        Self.deferredLightningAmount(
+            requested: nil,
+            invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
+            enteredSats: wallet.sendAmountSats
         )
     }
 
@@ -1057,6 +1077,7 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
+        .modifier(PayAgainAlert(presentationID: config.presentationID, canLeave: { isCurrentPresentation && !hasSubmittedPayment }))
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
@@ -2018,20 +2039,21 @@ struct SendSheet: View {
         flow.earlierSendQuestion = question
         let generation = app.sendStateGeneration
         Task {
-            let staysOnLightning = await app.staysOnLightning()
-            if flow.earlierSendQuestion == question {
-                flow.earlierSendQuestion = nil
-            }
+            let staysOnLightning = await app.staysOnLightning(ifStillAsked: {
+                flow.earlierSendQuestion == question && !flow.swipeHoldsSource
+            })
+            guard flow.earlierSendQuestion == question else { return }
+            flow.earlierSendQuestion = nil
             guard isCurrentPresentation, app.sendStateGeneration == generation else { return }
+            guard !flow.swipeHoldsSource else {
+                flow.rechecksSpendingOnConfirm = true
+                return
+            }
             let route = flow.navigationPath.last ?? currentRoot
             guard !staysOnLightning else {
                 if app.wasSentBefore != false, route == .quickpay {
                     showHeldPayment(at: .confirm)
                 }
-                return
-            }
-            guard !flow.swipeHoldsSource else {
-                flow.rechecksSpendingOnConfirm = true
                 return
             }
             guard Self.reviewsBitcoinTarget(route), wallet.nodeLifecycleState == .running, !hasSubmittedPayment else { return }
@@ -2416,6 +2438,9 @@ struct SendSheet: View {
         } catch is PaykitDestinationChanged {
             await reviewChangedDestination(context)
             // Resets the swipe, so the details now shown get their own swipe.
+            throw CancellationError()
+        } catch let earlier as PaykitEarlierPaymentOpen {
+            await app.askToPayAgain(earlier, for: context)
             throw CancellationError()
         }
     }
