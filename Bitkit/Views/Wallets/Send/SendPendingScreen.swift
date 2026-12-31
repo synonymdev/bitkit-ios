@@ -449,38 +449,36 @@ struct SendPendingScreen: View {
                 app.toast(type: .warning, title: Self.invalidRetryFeeText(max: feeLimits.maxFee))
                 return
             }
-            // Capture the original request deadline without mutating its proof before authentication.
-            let paymentDeadline: PaykitPreciseInstant? = if original.requestId != nil {
-                try await proofService.authorizeOnchainRecovery(original, restoreStartedProof: false).paymentDeadline
-            } else {
-                nil
-            }
-            let result = try await attemptService.retrySamePayment(
-                using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
-                approvePrepared: { prepared in
-                    guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                    let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
-                        t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
-                    guard await requestRetryApproval(message) else { throw CancellationError() }
-                    if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
-                        guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
-                    }
-                    if fee > original.amountSats / 2 {
-                        guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
+            let result = try await OnchainSendAgain.retry(
+                original,
+                check: { try await $0.authorize(isApproved: $1, requests: paymentRequests, proofs: proofService) },
+                authenticate: {
+                    guard settings.requirePinForPayments && settings.pinEnabled else { return }
+                    if settings.useBiometrics && BiometricAuth.isAvailable {
+                        isAuthenticatingRecovery = true
+                        defer { isAuthenticatingRecovery = false }
+                        guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
+                    } else {
+                        guard await requestPinCheck() else { throw CancellationError() }
                     }
                 },
-                authorize: { attempt, _ in
-                    if settings.requirePinForPayments && settings.pinEnabled {
-                        if settings.useBiometrics && BiometricAuth.isAvailable {
-                            isAuthenticatingRecovery = true
-                            defer { isAuthenticatingRecovery = false }
-                            guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
-                        } else {
-                            guard await requestPinCheck() else { throw CancellationError() }
-                        }
-                    }
-                    let deadline = try await OnchainSendAgain(open: attempt).authorize(requests: paymentRequests, proofs: proofService)
-                    guard deadline == paymentDeadline else { throw PaykitPaymentRequestError.requestUnavailable }
+                send: { paymentDeadline, authorize in
+                    try await attemptService.retrySamePayment(
+                        using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                        approvePrepared: { prepared in
+                            guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
+                            let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
+                                t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
+                            guard await requestRetryApproval(message) else { throw CancellationError() }
+                            if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
+                                guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
+                            }
+                            if fee > original.amountSats / 2 {
+                                guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
+                            }
+                        },
+                        authorize: { attempt, _ in try await authorize(attempt) }
+                    )
                 }
             )
             let proofPriority: PaykitSdkOperationLock.Priority =

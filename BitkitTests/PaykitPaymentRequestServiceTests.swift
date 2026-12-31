@@ -11549,6 +11549,66 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
     }
 
+    func testARetryIsCheckedBeforeTheApprovalAndAgainRightBeforeTheBroadcast() async {
+        struct Refused: Error {}
+        let attempt = sendAgain(isClosed: false).attempt
+        let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(3600))
+        // Runs a retry whose checks give these answers, one after the other, and returns what happened.
+        func run(_ answers: [Result<PaykitPreciseInstant?, Error>]) async -> [String] {
+            var steps: [String] = []
+            var answers = answers
+            do {
+                try await OnchainSendAgain.retry(
+                    attempt,
+                    check: { payment, isApproved in
+                        XCTAssertEqual(payment.attempt, attempt)
+                        steps.append("check \(isApproved)")
+                        return try answers.removeFirst().get()
+                    },
+                    authenticate: { steps.append("PIN") },
+                    send: { given, authorize in
+                        XCTAssertEqual(given, deadline)
+                        steps.append("approval")
+                        try await authorize(attempt)
+                        steps.append("broadcast")
+                    }
+                )
+            } catch {
+                steps.append("refused")
+            }
+            return steps
+        }
+        let sent = await run([.success(deadline), .success(deadline)])
+        XCTAssertEqual(sent, ["check false", "approval", "PIN", "check true", "broadcast"])
+        let early = await run([.failure(Refused())])
+        XCTAssertEqual(early, ["check false", "refused"], "nobody is asked for a retry that is refused")
+        for late in [.failure(Refused()), .success(nil)] as [Result<PaykitPreciseInstant?, Error>] {
+            let steps = await run([.success(deadline), late])
+            XCTAssertEqual(steps, ["check false", "approval", "PIN", "check true", "refused"])
+        }
+    }
+
+    func testTheCheckBeforeTheApprovalChangesNoProof() async throws {
+        var proof = sendAgainProof(sendAgainTxids[0])
+        proof.paymentStarted = false
+        let record = try sendAgainRecord()
+        let store = PaymentProofMemoryStore()
+        await store.seed([proof])
+        let proofs = PaykitPaymentProofService(
+            sdk: PaymentProofSdkMock(identity: sendAgainPayer, records: [record]), store: store,
+            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+        )
+        let manager = PaykitPaymentRequestManager(service: PaykitPaymentRequestService(sdk: PaymentRequestSdkMock(records: [record])))
+        manager.activate(identity: sendAgainPayer)
+        let payment = sendAgain(isClosed: false, requestId: proof.requestId)
+        _ = try await payment.authorize(isApproved: false, requests: manager, proofs: proofs, exit: { _ in })
+        let before = await store.snapshot()
+        XCTAssertEqual(before, [proof])
+        _ = try await payment.authorize(requests: manager, proofs: proofs, exit: { _ in })
+        let after = await store.snapshot()
+        XCTAssertEqual(after.map(\.paymentStarted), [true])
+    }
+
     func testARequestThatIsGoneBlockedExpiredOrOfAnotherPayerRefusesToSendItsPaymentAgain() async throws {
         let proof = sendAgainProof(sendAgainTxids[0])
         let later = Date().addingTimeInterval(3600)

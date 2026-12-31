@@ -2081,7 +2081,7 @@ final class PaykitPaymentRequestManager {
     }
 
     func ensureOnchainRecoveryAllowed(
-        _ attempt: OnchainSendAttempt, isClosed: Bool = false, proofService: PaykitPaymentProofService
+        _ attempt: OnchainSendAttempt, isClosed: Bool = false, restoreStartedProof: Bool = true, proofService: PaykitPaymentProofService
     ) async throws -> (request: PaykitPaymentRequest, paymentDeadline: PaykitPreciseInstant?) {
         let generation = stateGeneration
         guard let identity = activeIdentity,
@@ -2090,7 +2090,7 @@ final class PaykitPaymentRequestManager {
         // Durable original-payment authorization replaces only the lost process-local approval.
         let authorization = isClosed
             ? try await proofService.authorizeClosedOnchainPayment(attempt)
-            : try await proofService.authorizeOnchainRecovery(attempt)
+            : try await proofService.authorizeOnchainRecovery(attempt, restoreStartedProof: restoreStartedProof)
         let request = authorization.request
         try await service.ensurePaymentAllowed(request)
         guard generation == stateGeneration, PubkyPublicKeyFormat.matches(activeIdentity, identity),

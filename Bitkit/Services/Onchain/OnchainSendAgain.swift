@@ -43,18 +43,44 @@ struct OnchainSendAgain {
     ///
     /// Returns the time the request has to be paid by. The caller hands it to the wallet, which looks at it once more
     /// when it broadcasts.
+    ///
+    /// - Parameter isApproved: False before the user approved it: then no proof is changed.
     @MainActor
     func authorize(
-        requests: PaykitPaymentRequestManager, proofs: PaykitPaymentProofService,
+        isApproved: Bool = true, requests: PaykitPaymentRequestManager, proofs: PaykitPaymentProofService,
         exit: (OnchainSendAttempt) async throws -> Void = { try await SparkExitFundingRelease.authorizePayAgain($0) }
     ) async throws -> PaykitPreciseInstant? {
         try checkOrder()
         try await exit(attempt)
         guard attempt.requestId != nil else { return nil }
-        let deadline = try await requests.ensureOnchainRecoveryAllowed(attempt, isClosed: isClosed, proofService: proofs).paymentDeadline
+        let deadline = try await requests.ensureOnchainRecoveryAllowed(
+            attempt, isClosed: isClosed, restoreStartedProof: isApproved, proofService: proofs
+        ).paymentDeadline
         guard let payer = attempt.recoveryContext?.paymentIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
         try await proofs.requireRecoveryPayer(payer)
         try PaykitPaymentRequest.checkPaymentDeadline(deadline)
         return deadline
+    }
+
+    /// Sends the payment of an open attempt again. It is checked before the user approves anything, so that nobody enters
+    /// a PIN for a retry that is refused, and once more right before the broadcast.
+    ///
+    /// - Parameters:
+    ///   - check: `authorize`, told whether the user approved.
+    ///   - authenticate: The PIN or biometrics.
+    ///   - send: Asks for the approval of the amount and the fee, and calls `authorize` right before the broadcast.
+    @MainActor
+    static func retry<Outcome>(
+        _ attempt: OnchainSendAttempt, check: @escaping (OnchainSendAgain, _ isApproved: Bool) async throws -> PaykitPreciseInstant?,
+        authenticate: @escaping () async throws -> Void,
+        send: (_ deadline: PaykitPreciseInstant?, _ authorize: @escaping (OnchainSendAttempt) async throws -> Void) async throws -> Outcome
+    ) async throws -> Outcome {
+        let deadline = try await check(OnchainSendAgain(open: attempt), false)
+        return try await send(deadline) { attempt in
+            try await authenticate()
+            guard try await check(OnchainSendAgain(open: attempt), true) == deadline else {
+                throw PaykitPaymentRequestError.requestUnavailable
+            }
+        }
     }
 }
