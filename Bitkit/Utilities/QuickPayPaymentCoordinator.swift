@@ -188,7 +188,8 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    func reconcileAgainstLdk() {
+    @discardableResult
+    func reconcileAgainstLdk() -> Task<Void, Never> {
         Task {
             let rows = await loadPaymentRows()
             let live = liveSubmittingHashes
@@ -253,8 +254,8 @@ final class QuickPayPaymentCoordinator {
     }
 
     /// A failure told for a payment. A late one of an earlier attempt can't be told from the current one's by what it carries,
-    /// so a payment held here is looked up first: one that shows as pending or succeeded isn't ended by it, and `onEnd` isn't
-    /// called. Payments that can't be read don't speak against the failure.
+    /// so a payment held here is looked up first: one that shows as pending or succeeded isn't ended by it, nor is one tried
+    /// anew meanwhile, and `onEnd` isn't called. Payments that can't be read don't speak against the failure.
     @discardableResult
     func completeFailure(
         paymentId: String?,
@@ -273,11 +274,13 @@ final class QuickPayPaymentCoordinator {
             let rows = await loadPaymentRows()
             // A success can have been handled while the payments were read.
             guard op?.terminalSuccess != true, !isUnderWay(record, in: rows) else { return }
-            // Ended otherwise meanwhile, it has nothing left to settle, and a newer reservation isn't this failure's.
-            guard store.record(matching: record.invoicePaymentHash)?.id == record.id else {
+            // Ended otherwise meanwhile, it has nothing left to settle.
+            guard let current = store.record(matching: record.invoicePaymentHash) else {
                 onEnd(.none)
                 return
             }
+            // A newer reservation isn't this failure's, and neither is what the screen shows of it.
+            guard current.id == record.id else { return }
             onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
         }
         op?.failureCheck = check

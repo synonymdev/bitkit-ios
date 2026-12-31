@@ -1107,6 +1107,25 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             return XCTFail("Expected pending, got \(String(describing: routes.first))")
         }
         XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), 100)
+    }
+
+    func testALateFailureLeavesAPaymentTriedAnewMeanwhileAlone() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let earlier = store.record(matching: invoiceHash)?.id
+        let coordinator = QuickPayPaymentCoordinator(store: store, listRows: { [self] in
+            store.releaseBound(paymentHash: invoiceHash)
+            try reserveSubmittedRecord(invoiceHash)
+            return [Self.row(invoiceHash, .failed)]
+        })
+        var ends: [QuickPayCompletionOutcome] = []
+
+        await coordinator.completeFailure(paymentId: "pid", paymentHash: invoiceHash) { ends.append($0) }?.value
+
+        XCTAssertTrue(ends.isEmpty)
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertNotEqual(store.record(matching: invoiceHash)?.id, earlier)
         XCTAssertEqual(store.spentCentsToday(), 500)
     }
 
@@ -1120,13 +1139,12 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
                 isListed = true
                 return [Self.row(invoiceHash, .failed)]
             },
-            reportedPaidFeeSats: { _ in 1 }
+            reportedPaidFeeSats: { _ in isListed ? 1 : nil }
         )
 
-        coordinator.reconcileAgainstLdk()
-        await eventually("the payments are read") { isListed }
-        try await Task.sleep(for: .milliseconds(50))
+        await coordinator.reconcileAgainstLdk().value
 
+        XCTAssertTrue(isListed)
         XCTAssertNotNil(store.record(matching: invoiceHash))
         XCTAssertEqual(store.spentCentsToday(), 500)
     }
@@ -1145,7 +1163,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             return XCTFail("Expected success, got \(String(describing: route))")
         }
         XCTAssertNil(store.record(matching: invoiceHash))
-        XCTAssertEqual(store.spentCentsToday(), 500)
+        XCTAssertEqual(store.spentCentsToday(), 100)
     }
 
     func testAmbiguousDispatchWithOpenRecordGoesPending() async throws {
