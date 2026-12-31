@@ -1626,7 +1626,7 @@
 "wallet__boost_fee_error" = "Nous n'avons pas pu charger les frais. Veuillez réessayer.";
 "wallet__boost_recomended_button" = "Utilise les frais suggérés";
 "wallet__boost_swipe" = "Balayer pour booster";
-"wallet__boost_error_descendant" = "Un paiement ultérieur utilise la monnaie rendue de celui-ci. Augmentez plutôt les frais de ce paiement ultérieur.";
+"wallet__boost_error_descendant" = "Un paiement ultérieur utilise la monnaie rendue de celui-ci. Boostez plutôt ce paiement ultérieur.";
 "wallet__boost_error_fee_fixed" = "Bitkit ne peut pas modifier les frais de ce paiement. Attendez sa confirmation.";
 "wallet__boost_error_funds" = "Votre épargne ne peut pas payer ces frais. Choisissez des frais plus bas.";
 "wallet__boost_error_no_change" = "Ce paiement a envoyé toutes ses pièces, ses frais ne peuvent donc pas être augmentés.";

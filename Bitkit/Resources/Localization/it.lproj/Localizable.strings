@@ -1590,7 +1590,7 @@
 "wallet__boost_fee_error" = "Non è stato possibile caricare la commissione. Riprova.";
 "wallet__boost_recomended_button" = "Utilizza la tariffa suggerita";
 "wallet__boost_swipe" = "Scorri per Potenziare";
-"wallet__boost_error_descendant" = "Un pagamento successivo usa il resto di questo. Aumenta invece la commissione di quel pagamento.";
+"wallet__boost_error_descendant" = "Un pagamento successivo usa il resto di questo. Potenzia invece quel pagamento.";
 "wallet__boost_error_fee_fixed" = "Bitkit non può modificare la commissione di questo pagamento. Attendi la conferma.";
 "wallet__boost_error_funds" = "I tuoi risparmi non bastano per questa commissione. Scegline una più bassa.";
 "wallet__boost_error_no_change" = "Questo pagamento ha inviato tutte le sue monete, quindi la sua commissione non può essere aumentata.";

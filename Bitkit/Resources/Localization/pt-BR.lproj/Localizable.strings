@@ -1626,7 +1626,7 @@
 "wallet__boost_fee_error" = "Não conseguimos carregar a taxa. Tente novamente.";
 "wallet__boost_recomended_button" = "Usar Taxa Sugerida";
 "wallet__boost_swipe" = "Arraste para acelerar";
-"wallet__boost_error_descendant" = "Um pagamento posterior usa o troco deste. Aumente a taxa daquele pagamento.";
+"wallet__boost_error_descendant" = "Um pagamento posterior usa o troco deste. Impulsione aquele pagamento.";
 "wallet__boost_error_fee_fixed" = "A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.";
 "wallet__boost_error_funds" = "Sua poupança não é suficiente para esta taxa. Escolha uma taxa menor.";
 "wallet__boost_error_no_change" = "Este pagamento enviou todas as suas moedas, então sua taxa não pode ser aumentada.";

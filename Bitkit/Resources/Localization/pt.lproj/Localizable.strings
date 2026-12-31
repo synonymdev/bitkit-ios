@@ -1345,7 +1345,7 @@
 "wallet__boost_fee_recomended" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Aqui está uma recomendação:";
 "wallet__boost_fee_error" = "Não foi possível carregar a taxa. Tente novamente.";
 "wallet__boost_swipe" = "Arraste para acelerar";
-"wallet__boost_error_descendant" = "Um pagamento posterior usa o troco deste. Aumente antes a taxa desse pagamento.";
+"wallet__boost_error_descendant" = "Um pagamento posterior usa o troco deste. Impulsione antes esse pagamento.";
 "wallet__boost_error_fee_fixed" = "A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.";
 "wallet__boost_error_funds" = "As suas poupanças não chegam para esta taxa. Escolha uma taxa mais baixa.";
 "wallet__boost_error_no_change" = "Este pagamento enviou todas as suas moedas, por isso a sua taxa não pode ser aumentada.";

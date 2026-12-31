@@ -1613,7 +1613,7 @@
 "wallet__boost_fee_error" = "Wir konnten die Gebühr nicht laden. Bitte versuche es erneut.";
 "wallet__boost_recomended_button" = "Empfohlene Gebühr verwenden";
 "wallet__boost_swipe" = "Zum Beschleunigen wischen";
-"wallet__boost_error_descendant" = "Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Erhöhe stattdessen die Gebühr der späteren Zahlung.";
+"wallet__boost_error_descendant" = "Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Beschleunige stattdessen die spätere Zahlung.";
 "wallet__boost_error_fee_fixed" = "Bitkit kann die Gebühr dieser Zahlung nicht ändern. Warte, bis sie bestätigt ist.";
 "wallet__boost_error_funds" = "Dein Sparguthaben reicht für diese Gebühr nicht aus. Wähle eine niedrigere Gebühr.";
 "wallet__boost_error_no_change" = "Diese Zahlung hat alle ihre Coins gesendet, daher kann ihre Gebühr nicht erhöht werden.";

@@ -1522,7 +1522,7 @@
 "wallet__boost_fee_error" = "No pudimos cargar la comisión. Inténtelo de nuevo.";
 "wallet__boost_recomended_button" = "Usar Comisión Sugerida";
 "wallet__boost_swipe" = "Deslizar para impulsar";
-"wallet__boost_error_descendant" = "Un pago posterior usa el cambio de este. Sube la comisión de ese pago en su lugar.";
+"wallet__boost_error_descendant" = "Un pago posterior usa el cambio de este. Impulsa ese pago en su lugar.";
 "wallet__boost_error_fee_fixed" = "Bitkit no puede cambiar la comisión de este pago. Espera a que se confirme.";
 "wallet__boost_error_funds" = "Tus ahorros no alcanzan para esta comisión. Elige una más baja.";
 "wallet__boost_error_no_change" = "Este pago envió todas sus monedas, así que su comisión no se puede subir.";

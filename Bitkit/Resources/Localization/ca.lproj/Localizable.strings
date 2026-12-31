@@ -1506,7 +1506,7 @@
 "wallet__boost_fee_recomended" = "La teva transacció pot liquidar-se més ràpid si incloues una comissió de xarxa addicional. Aquí tens una recomanació:";
 "wallet__boost_fee_error" = "No hem pogut carregar la tarifa. Torna-ho a provar.";
 "wallet__boost_swipe" = "Llisca per impulsar";
-"wallet__boost_error_descendant" = "Un pagament posterior fa servir el canvi d'aquest. Apuja la comissió d'aquell pagament.";
+"wallet__boost_error_descendant" = "Un pagament posterior fa servir el canvi d'aquest. Impulsa aquell pagament.";
 "wallet__boost_error_fee_fixed" = "Bitkit no pot canviar la comissió d'aquest pagament. Espera que es confirmi.";
 "wallet__boost_error_funds" = "Els teus estalvis no poden pagar aquesta comissió. Tria'n una de més baixa.";
 "wallet__boost_error_no_change" = "Aquest pagament va enviar totes les seves monedes, així que la seva comissió no es pot apujar.";
