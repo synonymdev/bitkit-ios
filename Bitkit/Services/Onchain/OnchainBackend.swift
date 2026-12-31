@@ -308,6 +308,10 @@ struct PreparedOnchainSend {
     let inputs: [OnchainOutpoint]
     let recipientAmountSats: UInt64
     var miningFeeSats: UInt64?
+    /// What the newest transaction of the payment pays, when this retry pays another amount.
+    var insteadOfSats: UInt64?
+    /// Nothing tells what the newest transaction of the payment pays, so the user has to check the amount.
+    var isAmountUnchecked = false
     /// Sends the transaction once: every later call gets the first call's result.
     let broadcast: () async throws -> OnchainSendOutcome
     /// Frees the coins of a transaction that will not be sent.

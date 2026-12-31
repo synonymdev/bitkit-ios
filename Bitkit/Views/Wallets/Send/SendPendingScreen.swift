@@ -230,9 +230,7 @@ struct SendPendingScreen: View {
             }
         }
         .alert(t("wallet__onchain_retry_original"), isPresented: $showingRetryConfirmation) {
-            if onchainAttempt?.isMaxAmount != true {
-                TextField(t("wallet__onchain_retry_fee"), text: $retryFeeRate).keyboardType(.numberPad)
-            }
+            TextField(t("wallet__onchain_retry_fee"), text: $retryFeeRate).keyboardType(.numberPad)
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
                 guard let rate = UInt32(retryFeeRate), rate > 0, rate <= Self.maxRetryFeeRate else {
@@ -243,11 +241,7 @@ struct SendPendingScreen: View {
             }
             .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= Self.maxRetryFeeRate } != true)
         } message: {
-            Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
-                "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
-                "address": onchainAttempt?.address ?? "",
-                "fee": String(onchainAttempt?.recoveryContext?.satsPerVbyte ?? 1),
-            ]))
+            Text(onchainAttempt.map { Self.retryNote($0, isSparkExitFunding: isSparkExitFunding) } ?? "")
         }
         .alert(retryApprovalTitle, isPresented: Binding(
             get: { retryApprovalMessage != nil },
@@ -508,6 +502,8 @@ struct SendPendingScreen: View {
         retryingOnchain = true
         defer { retryingOnchain = false }
         let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
+        // A Spark exit needs the amount it asked for. Asked again here, as the exit may have started to need it since
+        let mayPayLess = await !proofService.isSparkExitFunding(original)
         do {
             try OnchainSendAgain(open: original).checkOrder()
             let maxFee = await SendFeeCustom.highestRate(limit: wallet.getFeeLimits().maxFee, named: currentRefusal?.refusal.minFeeRate)
@@ -531,15 +527,15 @@ struct SendPendingScreen: View {
                 send: { paymentDeadline, authorize in
                     try await attemptService.retrySamePayment(
                         using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                        mayPayLess: mayPayLess,
                         approvePrepared: { prepared in
                             guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                            let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
-                                t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
+                            let message = Self.retryApprovalText(prepared, address: original.address, feeSats: fee)
                             guard await requestRetryApproval(message) else { throw CancellationError() }
                             if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
                                 guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
                             }
-                            if fee > original.amountSats / 2 {
+                            if fee > prepared.recipientAmountSats / 2 {
                                 guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
                             }
                         },
@@ -579,21 +575,46 @@ struct SendPendingScreen: View {
         self.scanHold = nil
     }
 
+    /// What the dialog that asks for the fee rate says: whether the amount can change, and what the payment pays now.
+    static func retryNote(_ attempt: OnchainSendAttempt, isSparkExitFunding: Bool) -> String {
+        let canPayLess = attempt.isMaxAmount && !attempt.hasFixedAmount && !isSparkExitFunding
+        return t(canPayLess ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note") + "\n\n" +
+            attempt.address + "\n" + CurrencyFormatter.formatSats(attempt.settledAmountSats)
+    }
+
+    /// What the user approves before a retry is sent. Another amount than the newest transaction pays is named with it.
+    static func retryApprovalText(_ prepared: PreparedOnchainSend, address: String, feeSats: UInt64) -> String {
+        let amount = CurrencyFormatter.formatSats(prepared.recipientAmountSats)
+        var lines = [address, amount]
+        if let previous = prepared.insteadOfSats {
+            lines.append(t(
+                "wallet__send_retry_smaller_amount",
+                variables: ["amount": "₿ \(amount)", "previous": "₿ \(CurrencyFormatter.formatSats(previous))"]
+            ))
+        }
+        if prepared.isAmountUnchecked {
+            lines.append(t("wallet__send_amount_changed_title"))
+        }
+        lines.append(t("wallet__send_fee_total", variables: ["feeSats": String(feeSats)]))
+        return lines.joined(separator: "\n")
+    }
+
     private static let maxRetryFeeRate: UInt32 = 999
 
     /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
-    /// names the rate when that is not enough. A send of everything is retried at its own rate, which the user cannot change.
+    /// names the rate when that is not enough. A send of everything has no coins left for a higher fee, so it starts from
+    /// its own rate until a later version, which pays less, went out at a higher one.
     /// A dropped transaction is offered at its own rate, at which it is sent again as it is.
     static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?, openPayments: [OnchainOpenPayment]) -> UInt32 {
         guard let attempt, let recovery = attempt.recoveryContext else { return 1 }
-        guard !attempt.isMaxAmount else { return recovery.satsPerVbyte }
         if let open = openPayments.first(where: { !attempt.candidateTxids.isDisjoint(with: $0.txids) }), open.state == .dropped,
            let ownRate = recovery.feeRate(for: open.txid)
         {
             return UInt32(min(max(UInt64(ownRate), refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
         }
         let highest = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)
-        return UInt32(min(max(UInt64(highest) + 1, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+        let next = attempt.isMaxAmount && highest == recovery.satsPerVbyte ? highest : highest + 1
+        return UInt32(min(max(UInt64(next), refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
     }
 
     private static func invalidRetryFeeText(max: UInt32) -> String {

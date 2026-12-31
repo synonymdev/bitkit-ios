@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import XCTest
 
 final class SparkExitFundingReleaseTests: XCTestCase {
@@ -52,6 +53,63 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5, openPayments: []), 8, "a higher one was sent since")
         XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5000, openPayments: []), 999, "the field takes no more")
         XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil, openPayments: []), 1)
+    }
+
+    private func everything(isAmountFixed: Bool) -> OnchainSendAttempt {
+        var send = OnchainSendAttempt(
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qto",
+            amountSats: 5000, isMaxAmount: true, status: .unknown, txid: candidate
+        )
+        send.isAmountFixed = isAmountFixed
+        send.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [], satsPerVbyte: 4, paymentIdentity: nil, candidateTxids: [candidate], candidateFeeRates: [candidate: 4]
+        )
+        return send
+    }
+
+    func testAPaymentOfEverythingIsOfferedAtItsOwnRateUntilALaterVersionPaidMore() {
+        var send = everything(isAmountFixed: false)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 4)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 9, openPayments: []), 9)
+        send.recoveryContext?.candidateFeeRates?["second"] = 7
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 8)
+    }
+
+    func testTheRetryTellsWhetherTheAmountCanChange() {
+        let changes = t("wallet__onchain_retry_max_note"), stays = t("wallet__onchain_retry_note")
+        XCTAssertNotEqual(changes, stays)
+        let recipient = "\n\nbcrt1qto\n" + CurrencyFormatter.formatSats(5000)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: false), isSparkExitFunding: false), changes + recipient)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: false), isSparkExitFunding: true), stays + recipient)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: true), isSparkExitFunding: false), stays + recipient)
+    }
+
+    func testTheApprovalNamesAnAmountThatChanged() {
+        var prepared = Bitkit.PreparedOnchainSend(
+            txid: candidate, inputs: [], recipientAmountSats: 99000, broadcast: { throw CancellationError() }
+        )
+        let changed = t("wallet__send_amount_changed_title")
+        func text() -> String {
+            SendPendingScreen.retryApprovalText(prepared, address: "bcrt1qto", feeSats: 440)
+        }
+        XCTAssertEqual(text().components(separatedBy: "\n").count, 3)
+        XCTAssertTrue(text().contains("440"))
+        prepared.insteadOfSats = 100_000
+        XCTAssertTrue(text().contains("₿ \(CurrencyFormatter.formatSats(99000))"), text())
+        XCTAssertTrue(text().contains("₿ \(CurrencyFormatter.formatSats(100_000))"), text())
+        XCTAssertFalse(text().contains(changed))
+        prepared.insteadOfSats = nil
+        prepared.isAmountUnchecked = true
+        XCTAssertTrue(text().contains(changed))
+    }
+
+    func testAnAmountFromAnInvoiceIsNeverSentAsEverything() {
+        let invoice = OnChainInvoice(address: "bcrt1qto", amountSatoshis: 5000, label: nil, message: nil, params: nil)
+        let open = OnChainInvoice(address: "bcrt1qto", amountSatoshis: 0, label: nil, message: nil, params: nil)
+        XCTAssertTrue(SendAmountView.isAskedAmount(5000, onchain: invoice, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(5001, onchain: invoice, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(5000, onchain: open, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(0, onchain: open, lightning: nil))
     }
 
     func testADroppedPaymentIsOfferedAtItsOwnRateSoThatItIsSentAsItIs() {

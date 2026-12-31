@@ -1895,6 +1895,9 @@
 "wallet__send_retry_address_unsettled" = "Un pagamento precedente a questo indirizzo non è ancora concluso. Riprova tra qualche minuto.";
 "wallet__send_retry_fee_fixed" = "Bitkit non può modificare la commissione di questo pagamento. Invialo di nuovo con la stessa commissione o attendi la conferma.";
 "wallet__send_retry_fee_minimum" = "Questo nuovo tentativo richiede almeno {rate} sat/vB. Il primo pagamento può ancora andare a buon fine.";
+"wallet__send_retry_amount_fixed" = "Questo pagamento ha inviato tutte le sue monete e l'importo è fisso. Potrai aumentare la commissione quando avrai altre monete confermate.";
+"wallet__send_retry_checking" = "Bitkit sta ancora controllando questo pagamento. Prova un'altra commissione tra qualche minuto.";
+"wallet__send_retry_smaller_amount" = "Con questa commissione il destinatario riceve {amount} invece di {previous}.";
 "wallet__send_unknown_prompt_text" = "Hai inviato {amount} a {recipient} e Bitkit non sa ancora se il pagamento ha raggiunto la rete. Attendi invece di pagare una seconda volta.";
 "wallet__send_unknown_prompt_text_no_amount" = "Hai inviato un pagamento precedente a {recipient} e Bitkit non sa ancora se ha raggiunto la rete. Attendi invece di pagare una seconda volta.";
 "wallet__send_fee_candidate_unavailable" = "La transazione che hai verificato non può più essere inviata. Non è stato inviato nulla. Controlla il pagamento e riprova.";
@@ -1905,7 +1908,7 @@
 "wallet__onchain_unavailable_storage" = "Al momento non è possibile aprire i tuoi risparmi. I tuoi bitcoin sono al sicuro. Libera spazio di archiviazione e riavvia Bitkit.";
 "wallet__onchain_catching_up" = "I tuoi bitcoin sono al sicuro. I tuoi risparmi si stanno ancora sincronizzando. Potrai inviare dai risparmi al termine.";
 "wallet__onchain_retry_invalid_fee" = "Inserisci un tasso di commissione intero da 1 a {max} sat/vB.";
-"wallet__onchain_retry_max_note" = "Riprova a inviare {amount} sats a {address} usando gli stessi coin originali e il tasso di commissione originale di {fee} sat/vB. Inviando tutto non restano coin per una commissione più alta senza ridurre l'importo per il destinatario. L'importo resta invariato. Questo non può creare un pagamento separato.";
+"wallet__onchain_retry_max_note" = "Inserisci la tariffa di commissione che autorizzi in sat/vB. Con un'altra commissione il destinatario può ricevere un importo diverso. Bitkit lo mostra prima.";
 "usdt__address" = "Indirizzo destinatario";
 "usdt__amount" = "Importo";
 "usdt__bridge_attention" = "Il bridge richiede attenzione";

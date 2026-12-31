@@ -62,6 +62,27 @@ extension OnchainSendAttempt {
         return versions.compactMap { $0 }.allSatisfy { !$0.isDisjoint(with: spent) }
     }
 
+    /// Whether `prepared` may go out as this payment: a version again as it was, or a new one that shares a coin with every
+    /// version. It never pays more than the newest one, which the user approved last, and pays less only when the amount
+    /// is not fixed.
+    func canRetry(with prepared: PreparedOnchainSend) -> Bool {
+        let paid = prepared.recipientAmountSats
+        // A version whose amount the journal does not know is approved as if it were the first
+        func paysAsked() -> Bool {
+            paid == amountSats || (!hasFixedAmount && paid < amountSats)
+        }
+        if containsCandidate(prepared.txid) {
+            return amount(of: prepared.txid).map { $0 == paid } ?? paysAsked()
+        }
+        guard conflicts(prepared.inputs, withEvery: (recoveryContext?.candidateTxids ?? []).map { inputs(of: $0) }) else { return false }
+        guard let newest = newestAmountSats else { return paysAsked() }
+        if paid == newest {
+            return true
+        }
+        // A fee bump may add a coin, a smaller amount pays its fee from the original ones
+        return !hasFixedAmount && paid < newest && Self.coins(prepared.inputs).isSubset(of: originalCoins)
+    }
+
     /// Adds what the new version `prepared` pays and spends, before it is listed. The first time this is kept in an older
     /// attempt, its versions get the one amount they all pay, and the first its coins; what a later one spends is read
     /// from the wallet.

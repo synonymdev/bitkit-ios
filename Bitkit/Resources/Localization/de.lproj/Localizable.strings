@@ -1920,6 +1920,9 @@
 "wallet__send_retry_address_unsettled" = "Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Versuche es in ein paar Minuten erneut.";
 "wallet__send_retry_fee_fixed" = "Bitkit kann die Gebühr dieser Zahlung nicht ändern. Sende sie mit derselben Gebühr erneut oder warte, bis sie bestätigt ist.";
 "wallet__send_retry_fee_minimum" = "Dieser neue Versuch braucht mindestens {rate} sat/vB. Die erste Zahlung kann noch ankommen.";
+"wallet__send_retry_amount_fixed" = "Diese Zahlung hat alle ihre Coins gesendet und ihr Betrag steht fest. Die Gebühr lässt sich erhöhen, sobald du andere bestätigte Coins hast.";
+"wallet__send_retry_checking" = "Bitkit prüft diese Zahlung noch. Versuche in ein paar Minuten eine andere Gebühr.";
+"wallet__send_retry_smaller_amount" = "Bei dieser Gebühr erhält der Empfänger {amount} statt {previous}.";
 "wallet__send_unknown_prompt_text" = "Du hast {amount} an {recipient} gesendet und Bitkit weiß noch nicht, ob die Zahlung das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.";
 "wallet__send_unknown_prompt_text_no_amount" = "Du hast eine frühere Zahlung an {recipient} gesendet und Bitkit weiß noch nicht, ob sie das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.";
 "wallet__send_fee_candidate_unavailable" = "Die geprüfte Transaktion kann nicht mehr gesendet werden. Es wurde nichts gesendet. Überprüfe die Zahlung und versuche es erneut.";
@@ -1930,7 +1933,7 @@
 "wallet__onchain_unavailable_storage" = "Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Gib etwas Speicherplatz frei und starte Bitkit neu.";
 "wallet__onchain_catching_up" = "Deine Bitcoin sind sicher. Dein Sparkonto wird noch synchronisiert. Danach kannst du vom Sparkonto senden.";
 "wallet__onchain_retry_invalid_fee" = "Gib einen ganzzahligen Gebührensatz von 1 bis {max} sat/vB ein.";
-"wallet__onchain_retry_max_note" = "Sende {amount} sats erneut an {address} mit denselben ursprünglichen Coins und dem ursprünglichen Gebührensatz von {fee} sat/vB. „Alles senden“ lässt keine Coins für eine höhere Gebühr übrig, ohne den Empfängerbetrag zu verringern. Der Betrag bleibt unverändert. Dadurch kann keine separate Zahlung entstehen.";
+"wallet__onchain_retry_max_note" = "Gib den Gebührensatz, den du autorisierst, in sat/vB ein. Bei einer anderen Gebühr kann der Empfänger einen anderen Betrag erhalten. Bitkit zeigt ihn zuerst an.";
 "usdt__address" = "Empfängeradresse";
 "usdt__amount" = "Betrag";
 "usdt__bridge_attention" = "Bridge erfordert Prüfung";

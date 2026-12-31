@@ -36,6 +36,10 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case retryNotBuilt(OnchainError)
     /// The server did not take a transaction of the payment that it was given again. Another node may have it.
     case retryRefused(reason: String)
+    /// The payment sent all of its coins, so a higher fee needs a smaller amount, and its amount is fixed.
+    case retryAmountFixed
+    /// A smaller amount has to wait until it is known whether the wallet still finds the payment on the network.
+    case retryStillChecking
     case preDispatch(Error)
     case preDispatchCleanupFailed
 
@@ -55,7 +59,7 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
             t("wallet__onchain_followup_failed")
         case .retryConstruction:
             t("wallet__onchain_retry_construction")
-        case .retryUnavailable, .retryFeeTooLow, .retryNotBuilt, .retryRefused:
+        case .retryUnavailable, .retryFeeTooLow, .retryNotBuilt, .retryRefused, .retryAmountFixed, .retryStillChecking:
             retryRefusal?.text ?? t("wallet__onchain_retry_unavailable")
         case let .preDispatch(error):
             error.localizedDescription
@@ -69,6 +73,8 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
         case let .retryFeeTooLow(minimum): OnchainRefusal(key: "wallet__send_retry_fee_minimum", minFeeRate: minimum)
         case let .retryNotBuilt(reason): reason.refusalOnRetry
         case .retryRefused: OnchainRefusal(key: "wallet__send_again_refused")
+        case .retryAmountFixed: OnchainRefusal(key: "wallet__send_retry_amount_fixed")
+        case .retryStillChecking: OnchainRefusal(key: "wallet__send_retry_checking")
         case let .preDispatch(error): OnchainError.of(error)?.refusalOnSendAgain
         default: nil
         }
@@ -820,9 +826,11 @@ actor OnchainSendAttemptService {
         return (try? winningResult(attemptId: attemptId)) ?? result
     }
 
+    /// - Parameter mayPayLess: Whether a payment of everything may pay the recipient less to afford a higher fee. The
+    ///   user has to see the amount in `approvePrepared` then.
     func retrySamePayment(
         using sender: any OnchainSendWallet, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil,
+        paymentDeadline: PaykitPreciseInstant? = nil, mayPayLess: Bool = false,
         approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendOutcome {
@@ -838,18 +846,18 @@ actor OnchainSendAttemptService {
         defer { dispatchEnded() }
         let authorizedFeeRate = satsPerVbyte ?? recovery.satsPerVbyte
         guard authorizedFeeRate > 0, authorizedFeeRate <= 999 else { throw OnchainSendAttemptError.unresolved }
-        // Send-all already spends the original inputs minus its fee. A bump cannot
-        // preserve both the exact input set and the original recipient amount.
-        guard !original.isMaxAmount || authorizedFeeRate == recovery.satsPerVbyte else {
-            throw OnchainSendAttemptError.retryConstruction
-        }
         try checkWallet(sender, index: index, sendingWallet: node)
         if let winner = try winningResult(attemptId: original.id) {
             return winner
         }
-        let prepared: PreparedOnchainSend
+        // The wallet reads from the attempt whether its amount is fixed
+        var asked = original
+        if !mayPayLess {
+            asked.isAmountFixed = true
+        }
+        var prepared: PreparedOnchainSend
         do {
-            prepared = try await sender.prepareRetry(original, satsPerVByte: UInt64(authorizedFeeRate), deadline: paymentDeadline)
+            prepared = try await sender.prepareRetry(asked, satsPerVByte: UInt64(authorizedFeeRate), deadline: paymentDeadline)
         } catch let error as OnchainSendAttemptError {
             throw error
         } catch {
@@ -874,11 +882,12 @@ actor OnchainSendAttemptService {
         // From here to the broadcast, every exit frees the coins of the prepared transaction.
         var attempt: OnchainSendAttempt
         do {
-            // The payment is unchanged and conflicts with every earlier transaction of it: it spends all their coins.
             do {
-                try validateReceipt(prepared, amount: original.amountSats, inputs: nil)
-                guard Set(recovery.inputs).isSubset(of: prepared.inputs) else { throw OnchainSendAttemptError.unresolved }
+                try validateReceipt(prepared, amount: nil, inputs: nil)
+                guard asked.canRetry(with: prepared) else { throw OnchainSendAttemptError.unresolved }
             } catch { throw OnchainSendAttemptError.retryConstruction }
+            prepared.insteadOfSats = original.newestAmountSats.flatMap { $0 == prepared.recipientAmountSats ? nil : $0 }
+            prepared.isAmountUnchecked = original.newestAmountSats == nil
             try checkWallet(sender, index: index, sendingWallet: node)
             if let winner = try winningResult(attemptId: original.id) {
                 await prepared.release()
