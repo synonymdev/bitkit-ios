@@ -100,6 +100,16 @@ final class OnchainOffTypesLookTests: XCTestCase {
         types = try await loaded(wallet)
         XCTAssertEqual(types, [.nativeSegwit])
         XCTAssertEqual(scans(wallet), 1)
+
+        // Turned on later it needs a sync and no scan of its own: bitkit-core kept what the first one found
+        let syncs = wallet.calls.filter { $0 == "sync" }.count
+        try await service.addMonitoredAddressType(.taproot)
+        settings.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        try await service.syncAndScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot])
+        XCTAssertEqual(scans(wallet), 1)
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, syncs + 1)
     }
 
     func testATypeThatIsTurnedOnDuringTheLookStaysLoaded() async throws {
@@ -170,6 +180,69 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(types, Set(Bitkit.AddressType.allAddressTypes))
         let look = try await service.offTypesLook()
         XCTAssertEqual(look?.types, [.taproot, .nestedSegwit, .legacy])
+    }
+
+    /// The sync after the scan runs beside the look, which unloads the types that stay off.
+    @MainActor
+    func testATypeThatIsUnloadedDuringASyncIsNoFailedSync() async throws {
+        let wallet = core.willOpen()
+        let starter = OnchainWalletStarter(wallet: service, environment: OnchainWalletStarterEnvironment(
+            allowsWork: { true }, addressTypes: { (.nativeSegwit, [.nativeSegwit]) }, reconcileAccounts: {},
+            // No timer ends, so that nothing but the starter's own answer brings another sync
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        ))
+        starter.start()
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        for _ in 0 ..< 500 where !starter.readiness.isOpen || starter.readiness.scanOwed || starter.readiness.scanRunning {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await starter.sync()
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+        XCTAssertFalse(starter.readiness.lastSyncFailed)
+
+        let last = try XCTUnwrap(starter.readiness.lastSyncAt), hold = Hold()
+        wallet.syncHold = hold
+        starter.requestSync()
+        await hold.waitUntilReached()
+        try await service.endOffTypesLook()
+        wallet.syncHold = nil
+        hold.release()
+        // Joins the sync that runs
+        await starter.sync()
+        XCTAssertFalse(starter.readiness.lastSyncFailed)
+        XCTAssertGreaterThan(try XCTUnwrap(starter.readiness.lastSyncAt), last)
+        await starter.stop()
+    }
+
+    /// An address of a contact may be of any type then. The look must not wait for the ledger.
+    func testAnUnreadableLedgerOfReservedAddressesHoldsBackOnlyNewAddresses() async throws {
+        settings.reservedError = FakeFailure()
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        var types = try await loaded(wallet)
+        XCTAssertEqual(types, Set(Bitkit.AddressType.allAddressTypes))
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot, .nestedSegwit, .legacy])
+        try await service.endOffTypesLook()
+
+        try await service.syncAndScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit])
+        XCTAssertEqual(scans(wallet), 1, "each type is looked at once")
+        XCTAssertTrue(try record().offTypesLooked)
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertFalse(facts.offTypesLookOwed)
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out")
+        } catch is OnchainReservedIndexesUnreadable {}
+
+        settings.reservedError = nil
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 4)
     }
 
     func testATypeWithAChangeAddressOnlyOrAnUnreadableIndexIsLookedAt() async throws {

@@ -26,6 +26,9 @@ final class BoostFeeTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
+        let readiness = OnchainReadinessSource.shared.current
+        addTeardownBlock { @MainActor in OnchainReadinessSource.shared.current = readiness }
+        OnchainReadinessSource.shared.current = .ready
         wallet.onPrepareBoost = { @MainActor [unowned self] asked, rate in
             XCTAssertEqual(asked, txid)
             XCTAssertTrue(made.allSatisfy { $0.releases > 0 }, "The coins of the one before are still held")
@@ -229,6 +232,12 @@ final class BoostFeeTests: XCTestCase {
         XCTAssertEqual(fee.note, t("wallet__boost_fee_error"))
         XCTAssertFalse(fee.isReady || fee.canRaise || fee.canLower)
         XCTAssertTrue(wallet.boosts.isEmpty)
+
+        // Savings that are not ready are the reason then
+        OnchainReadinessSource.shared.current = OnchainReadiness(state: .catchingUp)
+        let early = makeFee()
+        await early.open { throw OnchainWalletError.FeeEstimateUnavailable }
+        XCTAssertEqual(early.note, OnchainReadiness.catchingUpText)
     }
 
     func testABoostThatNamesNoFeeIsFreedAndCannotBeSwiped() async {

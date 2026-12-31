@@ -523,6 +523,39 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(starter.readiness.lastSyncAt, clock.now)
     }
 
+    func testASyncThatAChangeEndedIsRepeatedAtOnceAndIsNoFailure() async {
+        let starter = await startedStarter()
+        await clock.advance(3)
+        let before = starter.readiness, hold = Hold()
+        wallet.supersededSyncs = 1
+        wallet.onSuperseded = { [wallet] in wallet.syncHold = hold }
+        starter.requestSync()
+        await hold.waitUntilReached()
+        XCTAssertEqual(wallet.count("sync"), 3)
+        XCTAssertEqual(starter.readiness, before, "neither failed nor synced")
+        await clock.advance(OnchainWalletStarter.Interval.longSync)
+        XCTAssertTrue(starter.isSyncLong, "still one sync for whoever waits")
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertEqual(starter.readiness.lastSyncAt, clock.now)
+        XCTAssertFalse(starter.readiness.lastSyncFailed)
+        XCTAssertEqual(wallet.count("sync"), 3)
+    }
+
+    func testASecondSyncInARowThatAChangeEndedWaitsForTheTimer() async {
+        let starter = await startedStarter()
+        let before = starter.readiness
+        wallet.supersededSyncs = 2
+        starter.requestSync()
+        await clock.settle()
+        XCTAssertEqual(wallet.count("sync"), 3)
+        XCTAssertEqual(starter.readiness, before, "neither failed nor synced")
+        await clock.advance(10)
+        XCTAssertEqual(wallet.count("sync"), 4)
+        XCTAssertEqual(starter.readiness.lastSyncAt, clock.now)
+    }
+
     func testAWalletThatCannotCatchUpSaysSoAndGoesOnByItself() async {
         wallet.current = .starter(syncedOnce: false, completeOnce: false)
         wallet.syncError = OnchainWalletError.Connection(reason: "")
@@ -1404,6 +1437,9 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var types: [Bitkit.AddressType] = [.nativeSegwit]
 
     var syncError: Error?
+    /// So many of the next syncs end because an account was unloaded meanwhile.
+    var supersededSyncs = 0
+    var onSuperseded: () -> Void = {}
     var syncHold: Hold?
     var syncPays = true
     var onSyncEnd: (() -> Void)?
@@ -1482,6 +1518,11 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     func sync() async throws {
         calls.append("sync")
         await syncHold?.wait()
+        if supersededSyncs > 0 {
+            supersededSyncs -= 1
+            onSuperseded()
+            throw OnchainWalletError.SyncSuperseded
+        }
         if let syncError {
             throw syncError
         }

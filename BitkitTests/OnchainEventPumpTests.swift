@@ -1986,6 +1986,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     }
 
     func testALookOwedAfterTheOneOfTheRestoreSilencesNothing() async throws {
+        // ldk-node never used Taproot, so the look at the types that are off leaves it out
+        settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 2, unidentifiedIndex: nil)]
         let wallet = try await restore()
         try await service.syncAndScan()
         XCTAssertTrue(try floorRecord().unlistedHidden)
@@ -1998,6 +2000,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     /// The type comes with the settings of the backup, after the scan has begun.
     func testATypeLoadedDuringTheLookOfTheRestoreKeepsItOwed() async throws {
+        // ldk-node never used Taproot, so the look at the types that are off leaves it out
+        settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 2, unidentifiedIndex: nil)]
         let wallet = try await restore()
         try await service.sync()
         let hold = Hold()

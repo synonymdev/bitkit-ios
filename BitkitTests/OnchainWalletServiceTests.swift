@@ -3206,13 +3206,20 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func sync() async throws -> OnchainSyncResult {
+        let planned = lock.withLock { loadedAccounts(state) }
         await syncHold?.wait()
         // What a sync finds is stored with its events, also when the sync fails after that
         addEvents(syncEvents)
         syncEvents = []
         let result = try answerSync()
+        // As bitkit-core does when an account was unloaded meanwhile, after it stored what it found for the others
+        guard lock.withLock({ planned.isSubset(of: loadedAccounts(state)) }) else { throw OnchainWalletError.SyncSuperseded }
         await onSyncAnswered?()
         return result
+    }
+
+    private func loadedAccounts(_ state: State) -> Set<OnchainWalletAccount> {
+        Set(([state.primary] + state.monitored).map { OnchainWalletAccount(addressType: $0, accountIndex: 0) } + state.accounts)
     }
 
     private func answerSync() throws -> OnchainSyncResult {

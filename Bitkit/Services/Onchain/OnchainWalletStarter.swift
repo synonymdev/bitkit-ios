@@ -552,12 +552,20 @@ final class OnchainWalletStarter: ObservableObject {
             }
         }
         do {
-            try await wallet.sync()
+            do {
+                try await wallet.sync()
+            } catch OnchainWalletError.SyncSuperseded where session == self.session && isInFront && environment.allowsWork() {
+                // An account was unloaded or the server changed meanwhile, as at the end of the look at the types that are off
+                try await wallet.sync()
+            }
         } catch {
             guard session == self.session else { return false }
             if error is OnchainWalletNotOpen {
                 closeSession()
                 startOpeningTimer()
+            } else if case OnchainWalletError.SyncSuperseded = error {
+                // No failure, and not synced either: the timer brings the next one
+                Logger.info("On-chain sync ended by a change of the accounts or the server", context: Self.context)
             } else if !(error is OnchainScanRunning) {
                 readiness.lastSyncFailed = true
                 Logger.warn("On-chain sync failed: \(OnchainWalletService.redacted(error))", context: Self.context)
