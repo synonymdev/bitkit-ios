@@ -184,6 +184,33 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(types, [.nativeSegwit, .nestedSegwit, .legacy])
     }
 
+    /// The node, still running beside the wallet, handed out the first address of a type that is off.
+    func testATypeThatWasUsedSinceTheScanGetsAnotherOneWhileTheLookIsOwed() async throws {
+        settings.ldkIndexes = [index("native_segwit", 3)]
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        var types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit])
+        XCTAssertEqual(scans(wallet), 1)
+
+        settings.ldkIndexes.append(index("taproot", 2))
+        try await service.importLdkIndexes(reread: true)
+        XCTAssertEqual(try record().floors[taproot.floorKey], 2)
+        var facts = try await service.facts()
+        XCTAssertTrue(facts.scanOwed)
+
+        try await service.sync()
+        try await service.runOwedScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot])
+        XCTAssertTrue(wallet.calls.contains("reveal taproot/0 to 2"))
+        XCTAssertEqual(scans(wallet), 2)
+        facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+    }
+
     func testAScanThatFailsLeavesTheLookOwed() async throws {
         let wallet = try await openUpdated()
         wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
