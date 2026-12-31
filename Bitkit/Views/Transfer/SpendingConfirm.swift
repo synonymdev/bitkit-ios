@@ -219,20 +219,9 @@ struct SpendingConfirm: View {
             if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
                 flow.bindApproval(to: attemptId, after: error)
             }
-            Logger.error("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
-            // The wallet of the transfer is gone, and its funding may have been sent
-            guard !(error is CancellationError) else { throw error }
-            if case OnchainSendAttemptError.blocked = error {
-                // An open send, of this transfer or of another payment: it is retried on Payment Pending and nowhere else
-                app.toast(error)
-                await showPending(txid: nil)
-                throw error
-            }
-            app.toast(
-                type: .error,
-                title: t("wallet__send_error_tx_failed"),
-                description: OnchainReadiness.refusalText(of: error) ?? AppError(error: error).message
-            )
+            Logger.error("Failed to transfer to spending: \(OnchainWalletService.redacted(error))", context: "SpendingConfirm")
+            Logger.debug("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
+            await Self.showFailure(error, app: app) { await showPending(txid: nil) }
             throw error
         }
     }
@@ -244,6 +233,23 @@ struct SpendingConfirm: View {
 }
 
 extension SpendingConfirm {
+    /// Tells why the funding was not sent.
+    static func showFailure(_ error: Error, app: AppViewModel, showPending: () async -> Void) async {
+        // The wallet of the transfer is gone, and its funding may have been sent
+        guard !(error is CancellationError) else { return }
+        if case OnchainSendAttemptError.blocked = error {
+            // An open send, of this transfer or of another payment: it is retried on Payment Pending and nowhere else
+            app.toast(error)
+            await showPending()
+            return
+        }
+        app.toast(
+            type: .error,
+            title: t("wallet__send_error_tx_failed"),
+            description: OnchainReadiness.refusalText(of: error) ?? AppError(error: error).message
+        )
+    }
+
     /// A Spark funding that resolved on its own while this screen stayed open, after an unknown outcome the user left
     /// pending, would let the swipe send the transfer again; the swipe's own funding resolves while it is paying.
     static func followsRecovered(_ resolution: OnchainSendLocalResolution, isPaying: Bool) -> Bool {

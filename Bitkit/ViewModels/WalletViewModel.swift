@@ -1118,7 +1118,10 @@ class WalletViewModel: ObservableObject {
             try await setUtxoSelection(coinSelectionAlgorythm: algorithm, payment: payment, isCurrentSend: isCurrentSend)
         } catch {
             guard !Task.isCancelled, isCurrentSend(), !(error is CancellationError) else { throw CancellationError() }
-            Logger.warn("No new coins for \(selectedFeeRateSatsPerVByte) sat/vB, keeping those picked before: \(error)")
+            Logger.warn(
+                "No new coins for \(selectedFeeRateSatsPerVByte) sat/vB, keeping those picked before: \(OnchainWalletService.redacted(error))"
+            )
+            Logger.debug("No new coins: \(error)")
         }
     }
 
