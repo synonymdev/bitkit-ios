@@ -11458,8 +11458,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     /// Runs the checks for a request with this record, stored proofs and payee. Nil when they refuse.
     private func authorizeSendAgain(
         isClosed: Bool, record: PaymentRequestRecord?, stored: [PendingPaykitPaymentProof], active: String? = nil, isBlocked: Bool = false,
-        failsStore: Bool = false
+        failsStore: Bool = false, attempt: OnchainSendAttempt? = nil
     ) async throws -> PaykitPreciseInstant?? {
+        let attempts = MemoryAttemptStore()
+        try attempts.save([attempt].compactMap { $0 })
         let store = PaymentProofMemoryStore()
         await store.seed(stored)
         if failsStore {
@@ -11468,7 +11470,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let records = [record].compactMap { $0 }
         let proofs = PaykitPaymentProofService(
             sdk: PaymentProofSdkMock(identity: active ?? sendAgainPayer, records: records), store: store,
-            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+            attemptService: OnchainSendAttemptService(store: attempts), logInfo: { _ in }, logWarning: { _ in }
         )
         let sdk = PaymentRequestSdkMock(records: records)
         if isBlocked {
@@ -11669,6 +11671,22 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 let open = try await authorizeSendAgain(isClosed: false, record: record, stored: stored)
                 XCTAssertTrue(open == nil, "\(name): an open attempt is refused as before")
             }
+        }
+    }
+
+    /// The app ended after it noted an attempt and before it marked the proof as started.
+    func testAClosedPaymentIsRefusedWhileAnotherAttemptPaysItsRequest() async throws {
+        var unstarted = sendAgainProof(nil)
+        unstarted.paymentStarted = false
+        let record = try sendAgainRecord(state: .proofSubmitted, delivered: [sendAgainTxids[0]])
+        for (txid, passes) in [(String(repeating: "c3", count: 32), false), (sendAgainTxids[1], true)] {
+            var attempt = OnchainSendAttempt(
+                id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: unstarted.requestId, orderId: nil,
+                address: "bcrt1qoriginal", amountSats: 100_000, isMaxAmount: false, status: .unknown, txid: txid
+            )
+            attempt.recoveryContext = sendAgain(isClosed: false).attempt.recoveryContext
+            let closed = try await authorizeSendAgain(isClosed: true, record: record, stored: [unstarted], attempt: attempt)
+            XCTAssertEqual(closed != nil, passes, txid)
         }
     }
 

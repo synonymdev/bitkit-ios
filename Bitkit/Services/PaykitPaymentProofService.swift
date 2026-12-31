@@ -737,6 +737,12 @@ actor PaykitPaymentProofService {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         try await requireRecoveryPayer(payer)
+        // The app can end between the note of an attempt and the start of its proof, so the attempt is asked too
+        if let open = try await attemptService.unresolvedAttempt(walletId: attempt.walletId), open.requestId == requestId,
+           open.txid.map(attempt.containsCandidate) != true
+        {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
         let record = try await payerRecord(requestId)
         // A proof is marked as started before its payment goes out, so one that is not belongs to no payment. `prepare`
         // replaces it for the same reason
