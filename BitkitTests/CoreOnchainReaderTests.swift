@@ -849,12 +849,12 @@ final class CoreOnchainReaderTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(200))
 
         // A wait that goes on would hold the wallet
-        weak var left = wallet
+        let isHeld = { [weak wallet] in wallet != nil }
         wallet = nil
-        for _ in 0 ..< 100 where left != nil {
+        for _ in 0 ..< 100 where isHeld() {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNil(left)
+        XCTAssertFalse(isHeld())
     }
 
     func testSavingsWhoseSyncFailsOrThatAreScannedAreToldAtOnce() async {
