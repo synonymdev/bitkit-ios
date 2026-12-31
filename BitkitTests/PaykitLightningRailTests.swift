@@ -1113,6 +1113,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var whileSubmitting: (() -> Void)?
     /// Runs as the payments are listed.
     var whileListing: (() -> Void)?
+    /// How often it was asked for a direct transfer, its last question about an invoice from before a restore.
+    @MainActor var transferLooks = 0
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
         "lnbcrt1fake"
@@ -1160,7 +1162,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func mayPayBySparkTransfer(bolt11 _: String, sats _: UInt64?) async throws -> Bool {
-        false
+        await MainActor.run { transferLooks += 1 }
+        return false
     }
 
     func hasKeyedSend(paymentHash _: String) -> Bool {

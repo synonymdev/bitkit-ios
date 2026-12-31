@@ -655,6 +655,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// of the two knows counts also where the other can't tell.
     func testAnExpiredInvoiceFromBeforeARestoreIsToldByTheNodeAndSparksOperators() async throws {
         snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances")
+        defer { service.clearEventCallback() }
         service.markSparkHistoryUnseeded()
         service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
@@ -689,6 +690,15 @@ final class SparkAlonePaymentTests: XCTestCase {
             ("Spark lists it as paid", .paid, {
                 self.spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)]
             }),
+            ("Spark reports it as paid after its answer, while the node still looks", .paid, {
+                self.service.nodePayments = {
+                    await self.eventually("Spark was asked its last question") { self.spark.transferLooks > 0 }
+                    self.service.emitChannelFreeRailEvent(
+                        .paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0)
+                    )
+                    return []
+                }
+            }),
             ("its operators show it as failed", .unsent, { self.spark.sendStatus = .failed }),
             ("its operators show no send", .unsent, {}),
         ]
@@ -699,12 +709,17 @@ final class SparkAlonePaymentTests: XCTestCase {
             service.nodePayments = { [] }
             spark.payments = []
             spark.sendStatus = nil
+            spark.transferLooks = 0
             arrange()
 
-            let earlier = await withDeadline(.seconds(10)) { [service] in
+            let answer = await withDeadline(.seconds(10)) { [service] in
                 await service.earlierPayment(bolt11: Self.invoice, paymentHash: hash, asksNode: true, activity: { _ in nil })
-            } ?? nil
+            }
 
+            guard let earlier = answer else {
+                XCTFail("No answer in time: \(name)")
+                continue
+            }
             XCTAssertEqual(earlier, expected, name)
         }
     }
