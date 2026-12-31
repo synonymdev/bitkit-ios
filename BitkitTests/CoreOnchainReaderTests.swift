@@ -862,22 +862,25 @@ final class CoreOnchainReaderTests: XCTestCase {
         XCTAssertNil(left)
     }
 
-    func testSavingsWhoseSyncFailsAreToldAtOnce() async {
+    func testSavingsWhoseSyncFailsOrThatAreScannedAreToldAtOnce() async {
         snapshotAppDefaultsDomain()
-        let source = OnchainReadinessSource()
-        source.current.state = .catchingUp
-        var syncs = 0
-        let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) {
-            syncs += 1
-            source.current.lastSyncFailed = true
+        for fails in [true, false] {
+            let source = OnchainReadinessSource()
+            source.current.state = .catchingUp
+            var syncs = 0
+            let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) {
+                syncs += 1
+                source.current.lastSyncFailed = fails
+                source.current.scanRunning = !fails
+            }
+            wallet.hasSyncedOnchainSinceStart = true
+            wallet.spendableOnchainBalanceSats = 1000
+            let start = ContinuousClock.now
+            let sats = await wallet.savings(atLeast: 5000)
+            XCTAssertEqual(sats, 1000)
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), fails ? "The sync failed" : "A scan runs")
+            XCTAssertEqual(syncs, 1)
         }
-        wallet.hasSyncedOnchainSinceStart = true
-        wallet.spendableOnchainBalanceSats = 1000
-        let start = ContinuousClock.now
-        let sats = await wallet.savings(atLeast: 5000)
-        XCTAssertEqual(sats, 1000)
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
-        XCTAssertEqual(syncs, 1)
     }
 
     func testWorkIsTriedAgainOnlyWhenASyncCanBringCoins() async throws {
