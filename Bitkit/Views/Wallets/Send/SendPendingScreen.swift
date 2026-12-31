@@ -63,6 +63,7 @@ struct SendPendingScreen: View {
     @State private var onchainAttempt: OnchainSendAttempt?
     @State private var onchainStateUnavailable = false
     @State private var ordinarySendResolved = false
+    @State private var ordinaryOutcome = OrdinaryOutcome()
     @State private var localFollowupUnavailable = false
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
@@ -418,6 +419,29 @@ struct SendPendingScreen: View {
         }
     }
 
+    /// What became of a payment without a request while this screen shows it.
+    struct OrdinaryOutcome {
+        /// A retry from this screen reached the network, so the payment was sent now.
+        var wasSentAgain = false
+        /// Its activity, once the payment is known to be sent. That can be before the retry returns.
+        var sent: OnchainActivity?
+
+        /// Known to be sent by an earlier try, and nothing was sent now.
+        var isOnlyRestored: Bool {
+            sent != nil && !wasSentAgain
+        }
+
+        var sentRoute: SendRoute? {
+            guard wasSentAgain, let sent else { return nil }
+            return .recoveredSuccess(paymentId: sent.txId, walletId: sent.walletId, isRequest: false)
+        }
+    }
+
+    private func showSentAgain() {
+        guard let route = ordinaryOutcome.sentRoute else { return }
+        navigationPath.append(route)
+    }
+
     private func applySparkWithdrawalResolution(_ resolution: SparkContactWithdrawalResolution) {
         guard !ordinarySendResolved, let attempt = sparkWithdrawal,
               let route = Self.sparkWithdrawalRoute(for: resolution, attempt: attempt)
@@ -515,6 +539,7 @@ struct SendPendingScreen: View {
                 app.toast(type: .warning, title: Self.invalidRetryFeeText(max: maxFee))
                 return
             }
+            var isHandedOver = false
             let result = try await OnchainSendAgain.retry(
                 original,
                 check: { try await $0.authorize(isApproved: $1, requests: paymentRequests, proofs: proofService) },
@@ -543,10 +568,15 @@ struct SendPendingScreen: View {
                                 guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
                             }
                         },
+                        onHandedOver: { isHandedOver = true },
                         authorize: { attempt, _ in try await authorize(attempt) }
                     )
                 }
             )
+            if isHandedOver {
+                ordinaryOutcome.wasSentAgain = true
+                showSentAgain()
+            }
             let proofPriority: PaykitSdkOperationLock.Priority =
                 if case .accepted = result, original.walletId == OnchainSendAttemptService.walletId(index: 0) {
                     .interactive
@@ -761,7 +791,7 @@ struct SendPendingScreen: View {
         if pendingHardwareWalletId != nil {
             return t("wallet__onchain_hardware_pending")
         }
-        if ordinarySendResolved {
+        if ordinaryOutcome.isOnlyRestored, !retryingOnchain {
             return t("wallet__onchain_earlier_restored")
         }
         switch onchainAttempt?.status {
@@ -835,6 +865,9 @@ struct SendPendingScreen: View {
             if SparkFundingRecovery.pendingScreenGoesHome(confirmScreenOpen: SparkFundingRecovery.confirmScreenOpen) {
                 navigation.reset()
             }
+        } else {
+            ordinaryOutcome.sent = resolution.activity
+            showSentAgain()
         }
     }
 
