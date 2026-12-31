@@ -39,7 +39,7 @@ struct SendFeeRate: View {
     }
 
     private func isDisabled(for speed: TransactionSpeed) -> Bool {
-        guard let amount = wallet.sendAmountSats else { return true }
+        guard let amount = app.onchainAmountSats(wallet.sendAmountSats) else { return true }
 
         let fee = getFee(for: speed)
         let totalSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) }
@@ -59,7 +59,7 @@ struct SendFeeRate: View {
                     // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
                     try await wallet.setFeeRate(speed: speed) { wallet.isCurrentFeeRateChoice(choice, speed: speed) }
                     wallet.keepFeeRateChoice(choice, speed: speed)
-                    app.selectedWalletToPayFrom = .onchain
+                    app.payOnchain(from: wallet)
                     if navigationPath.last == .feeRate {
                         navigationPath.removeLast()
                     }
@@ -91,7 +91,7 @@ struct SendFeeRate: View {
     private func calculateTransactionFees() async {
         guard let estimates = feeEstimatesManager.estimates,
               let address = app.scannedOnchainInvoice?.address,
-              let amountSats = wallet.sendAmountSats
+              let amountSats = app.onchainAmountSats(wallet.sendAmountSats)
         else {
             return
         }

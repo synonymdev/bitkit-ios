@@ -710,18 +710,26 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertNil(wallet.selectedUtxos)
     }
 
+    /// A code's address asks for another amount than its invoice. An invoice that has expired is gone after the switch, so a
+    /// failure can't go back to it.
     func testActiveSwitchPreparesUtxosAndStillReportsGenuineErrors() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         for operation in [ControlledSendWallet.Operation.fee, .manualUtxos, .selection] {
-            for fails in [false, true] {
+            for (fails, isExpired) in [(false, false), (true, false), (false, true), (true, true)] {
+                let name = "\(operation), fails: \(fails), expired: \(isExpired)"
                 let wallet = ControlledSendWallet(operation: operation, fails: fails)
                 let app = AppViewModel()
                 let sheets = SheetViewModel()
                 sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
                 app.scannedOnchainInvoice = invoice
+                app.scannedLightningInvoice = LightningInvoice(
+                    bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: 7000,
+                    timestampSeconds: isExpired ? 0 : UInt64(Date().timeIntervalSince1970), expirySeconds: 3600, isExpired: isExpired,
+                    description: nil, networkType: .regtest, payeeNodeId: nil
+                )
                 app.selectedWalletToPayFrom = .lightning
-                wallet.sendAmountSats = 6007
+                wallet.sendAmountSats = 7000
                 wallet.selectedFeeRateSatsPerVByte = operation == .fee ? nil : 2
                 SettingsViewModel.shared.coinSelectionMethod = operation == .manualUtxos ? .manual : .autopilot
                 var path: [SendRoute] = operation == .selection ? [.feeRate] : []
@@ -735,18 +743,27 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     ToastWindowManager.shared.hideToast()
                 }
                 try await Task.sleep(for: .milliseconds(100))
-                app.selectedWalletToPayFrom = .onchain
+                app.payOnchain(from: wallet)
                 path = []
                 try await waitFor(wallet.started)
                 wallet.resume()
                 try await waitFor(wallet.finished)
+                if fails, isExpired, operation == .fee {
+                    await waitUntil { wallet.feeRateLoadFailed }
+                    XCTAssertTrue(wallet.feeRateLoadFailed, "The swipe offers to try again")
+                }
                 try await Task.sleep(for: .milliseconds(100))
 
-                XCTAssertEqual(app.selectedWalletToPayFrom, fails ? .lightning : .onchain)
-                XCTAssertEqual(shownToasts.isEmpty, !fails)
-                XCTAssertEqual(path, !fails && operation == .manualUtxos ? [.utxoSelection] : [])
+                let returns = fails && !isExpired
+                XCTAssertEqual(app.selectedWalletToPayFrom, returns ? .lightning : .onchain, name)
+                XCTAssertEqual(wallet.sendAmountSats, returns ? 7000 : 6007, name)
+                XCTAssertEqual(app.scannedLightningInvoice == nil, isExpired, name)
+                XCTAssertEqual(shownToasts.isEmpty, !fails, name)
+                XCTAssertEqual(path, !fails && operation == .manualUtxos ? [.utxoSelection] : [], name)
+                XCTAssertEqual(sheets.activeSheetConfiguration == nil, fails && isExpired && operation == .selection, name)
                 if !fails, operation == .selection {
                     XCTAssertNotNil(wallet.selectedUtxos)
+                    XCTAssertEqual(Set(wallet.feeAmounts), [6007], name)
                 }
             }
         }
@@ -894,6 +911,36 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 XCTAssertNotNil(wallet.selectedUtxos)
             }
         }
+    }
+
+    /// They are paid from Savings, though the invoice is still on review.
+    func testTheSpeedsOfACodeArePricedForTheAmountItsAddressAsksFor() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        let wallet = ControlledSendWallet(operation: .selection)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.scannedLightningInvoice = linkInvoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 7000
+        wallet.selectedFeeRateSatsPerVByte = 2
+        let navigation = SendConfirmationTestNavigation()
+        let window = host(app: app, wallet: wallet, sheets: sheets,
+                          path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation)
+        defer { close(window) }
+        try await navigation.waitForAppearance(.confirm)
+
+        for route in [SendRoute.feeRate, .feeCustom] {
+            wallet.feeAmounts = []
+            navigation.path.append(route)
+            try await navigation.waitForAppearance(route)
+            await waitUntil { !wallet.feeAmounts.isEmpty }
+            XCTAssertEqual(Set(wallet.feeAmounts), [6007], "\(route)")
+        }
+        XCTAssertEqual(wallet.sendAmountSats, 7000)
     }
 
     func testCustomFeePendingWalletSwitchDoesNotSurviveSendTeardown() async throws {
@@ -2412,6 +2459,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var successfulCoinPreparations = 0
     private(set) var selectedAlgorithm: CoinSelectionAlgorithm?
     var feeUtxos: [SpendableUtxo]?
+    var feeAmounts: [UInt64] = []
     var feeSats: UInt64 = 10
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
@@ -2480,6 +2528,7 @@ private final class ControlledSendWallet: WalletViewModel {
                                     utxosToSpend: [SpendableUtxo]? = nil) async throws -> UInt64
     {
         feeUtxos = utxosToSpend
+        feeAmounts.append(amountSats)
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }

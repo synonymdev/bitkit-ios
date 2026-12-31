@@ -1391,7 +1391,7 @@ extension AppViewModel {
                 isCurrentScan: isCurrentScanGeneration
             )
         }
-        let paymentState = scanPaymentOperations.state()
+        var paymentState = scanPaymentOperations.state()
         contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
             && !sparkAlonePaysContact(data)
 
@@ -1440,8 +1440,8 @@ extension AppViewModel {
                         return
                     }
 
-                    // Paykit tells a contact's payments apart itself.
-                    if lnNetworkMatch, contactPaymentContext == nil, !paysNowOrLater(lightningInvoice, paymentState) {
+                    // Before Spending pays it or another source is offered. Paykit tells a contact's payments apart itself.
+                    if lnNetworkMatch, contactPaymentContext == nil {
                         let wasSent = await askWhetherSent(lightningInvoice)
                         try ensureScannedDataHandlingOwnership(
                             handlingId,
@@ -1453,6 +1453,8 @@ extension AppViewModel {
                             wasSentBefore = wasSent
                             return
                         }
+                        // The node can have started meanwhile
+                        paymentState = scanPaymentOperations.state()
                     }
 
                     if lnNetworkMatch, !lightningInvoice.isExpired,
@@ -1762,18 +1764,6 @@ extension AppViewModel {
         return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
-    /// Whether a code's invoice is still paid over Lightning, now or once the node or a channel is back, and doesn't leave the
-    /// code to Savings.
-    private func paysNowOrLater(_ invoice: LightningInvoice, _ state: ScanPaymentState) -> Bool {
-        guard !invoice.isExpired else { return false }
-        if scanPaymentOperations.canSendLightning(invoice.amountSatoshis) {
-            return true
-        }
-        return state.isNodeRunning
-            ? Self.awaitsChannel(state, amountSats: invoice.amountSatoshis)
-            : !Self.onlySparkCanPayAndCannot(state, canSendLightning: false)
-    }
-
     private func askWhetherSent(_ invoice: LightningInvoice) async -> Bool? {
         let paymentHash = invoice.paymentHash.hex
         if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
@@ -1789,13 +1779,35 @@ extension AppViewModel {
         return scannedLightningInvoice
     }
 
+    /// What Savings or a hardware wallet pays: the address of a code can ask for another amount than its invoice.
+    func onchainAmountSats(_ reviewedSats: UInt64?) -> UInt64? {
+        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else {
+            return reviewedSats
+        }
+        return amountSats
+    }
+
+    /// Moves the payment to Savings or a hardware wallet, for the amount they pay. A code loses an invoice that has expired
+    /// then, as nothing can pay that anymore.
+    func payOnchain(from wallet: WalletViewModel) {
+        let hasExpiredInvoice = unifiedInvoiceOnLightning?.hasExpiredByNow == true
+        if let amountSats = onchainAmountSats(wallet.sendAmountSats) {
+            wallet.restoreScannedSendAmount(amountSats)
+        }
+        selectedWalletToPayFrom = .onchain
+        if hasExpiredInvoice {
+            scannedLightningInvoice = nil
+        }
+    }
+
     /// Asked before a code moves to Savings or a hardware wallet. It doesn't where its invoice was sent before, and they are no
-    /// longer offered then, nor where that can't be told. Also true once another payment or source took over meanwhile.
-    func staysOnLightning() async -> Bool {
+    /// longer offered then, nor where that can't be told. Also true once another payment or source took over meanwhile, or it
+    /// is no longer asked, such as after a swipe. The answer then changes nothing.
+    func staysOnLightning(ifStillAsked isStillAsked: () -> Bool = { true }) async -> Bool {
         guard let invoice = unifiedInvoiceOnLightning else { return false }
         let generation = sendStateGeneration
         let wasSent = await askWhetherSent(invoice)
-        guard sendStateGeneration == generation, unifiedInvoiceOnLightning != nil else { return true }
+        guard isStillAsked(), sendStateGeneration == generation, unifiedInvoiceOnLightning != nil else { return true }
         wasSentBefore = wasSent
         if wasSent == true {
             scannedOnchainInvoice = nil
@@ -1810,7 +1822,7 @@ extension AppViewModel {
         let tap = UUID()
         leavingLightning = tap
         Task {
-            if await !staysOnLightning(), leavingLightning == tap {
+            if await !staysOnLightning(ifStillAsked: { leavingLightning == tap }), leavingLightning == tap {
                 leave()
             }
         }
@@ -2794,6 +2806,13 @@ extension AppViewModel {
         await MainActor.run {
             max(lightningService.channelCacheCount, lightningService.channels?.count ?? 0) == 1
         }
+    }
+}
+
+private extension LightningInvoice {
+    /// `isExpired` says it for the moment the invoice was read.
+    var hasExpiredByNow: Bool {
+        isExpired || Date().timeIntervalSince1970 >= Double(timestampSeconds) + Double(expirySeconds)
     }
 }
 

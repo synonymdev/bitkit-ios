@@ -1161,7 +1161,7 @@ struct SendConfirmationView: View {
             app.selectedWalletToPayFrom = .lightning
         case .savings:
             hwSend.selectWallet(nil)
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         case let .hardware(walletId):
             app.paykitRoute = Self.route(app.paykitRoute, afterSelecting: source)
             let balance = hwWalletManager.fundingBalance(walletId: walletId)
@@ -1174,7 +1174,7 @@ struct SendConfirmationView: View {
                 initialAvailableSats: balance > reserve ? balance - reserve : 0,
                 showsLoading: true
             )
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         }
     }
 
@@ -2516,7 +2516,11 @@ struct SendConfirmationView: View {
         }
         guard isCurrentSend(), context.walletType == .onchain, context.address != nil, context.hardwareWalletID == nil else { return }
 
+        // Not for a code whose expired invoice went with the switch, which is like any other address from then on
+        let canReturn = app.contactPaymentContext != nil || app.scannedLightningInvoice != nil
+
         func returnToFundingSelection() {
+            guard canReturn else { return }
             if app.contactPaymentContext?.incomingPaymentRequest == nil || app.scannedLightningInvoice != nil {
                 app.selectedWalletToPayFrom = .lightning
             } else {
@@ -2536,12 +2540,16 @@ struct SendConfirmationView: View {
             } catch {
                 guard isCurrentSend(), !(error is CancellationError) else { return }
                 Logger.error("Failed to set fee rate when switching to on-chain: \(error)")
-                returnToFundingSelection()
-                app.toast(type: .error, title: t("other__try_again"))
-                return
+                if canReturn {
+                    returnToFundingSelection()
+                    app.toast(type: .error, title: t("other__try_again"))
+                    return
+                }
+                // Tries once more, and offers that to the user where it fails again
+                await loadMissingFeeRate()
             }
         }
-        guard isCurrentSend() else { return }
+        guard isCurrentSend(), wallet.selectedFeeRateSatsPerVByte != nil else { return }
 
         if settings.coinSelectionMethod == .manual {
             if wallet.selectedUtxos == nil || wallet.selectedUtxos?.isEmpty == true {
@@ -2570,6 +2578,9 @@ struct SendConfirmationView: View {
                     title: t("other__try_again"),
                     description: error.localizedDescription
                 )
+                if !canReturn, wallet.hasSyncedOnchainSinceStart {
+                    leaveAfterPreparationFailure()
+                }
                 return
             }
         }

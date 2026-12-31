@@ -877,6 +877,9 @@ struct SendAmountView: View {
                 }
             } catch { conversionError = t("wallet__payment_request_rate_unavailable"); return }
         }
+        if source != .spending, let onchainSats = app.onchainAmountSats(amountSats), onchainSats != amountSats {
+            amountViewModel.updateFromSats(onchainSats, currency: currency)
+        }
         continuing.endQuote(app)
         conversionError = nil
         app.paykitUsesUsdt = source == .usdt
@@ -900,7 +903,7 @@ struct SendAmountView: View {
             wallet.sendAmountSats = draft > 0 ? draft : nil
             wallet.sendAmountDraftGeneration = app.sendStateGeneration
         }
-        Self.selectWallet(of: source, app: app)
+        Self.selectWallet(of: source, app: app, wallet: wallet)
         updateFixedLightningAmount()
     }
 
@@ -917,17 +920,17 @@ struct SendAmountView: View {
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
     /// routed for Spending is dropped here, as Confirm's own switch does.
-    static func selectWallet(of source: SendFundingSource, app: AppViewModel) {
+    static func selectWallet(of source: SendFundingSource, app: AppViewModel, wallet: WalletViewModel) {
         switch source {
         case .usdt:
             break
         case .spending:
             app.selectedWalletToPayFrom = .lightning
         case .savings:
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         case .hardware:
             app.paykitRoute = SendConfirmationView.route(app.paykitRoute, afterSelecting: source)
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         }
     }
 

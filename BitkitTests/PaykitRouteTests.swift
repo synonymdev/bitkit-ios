@@ -198,15 +198,37 @@ final class PaykitRouteTests: XCTestCase {
         app.paykitRoute = routed
         app.selectedWalletToPayFrom = .lightning
 
-        SendAmountView.selectWallet(of: .hardware(walletId: "trezor"), app: app)
+        SendAmountView.selectWallet(of: .hardware(walletId: "trezor"), app: app, wallet: WalletViewModel())
 
         XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
         XCTAssertNil(app.paykitRoute?.serviceLeg, "Confirm must never describe the Spark leg for a hardware wallet's send")
         XCTAssertEqual(app.paykitRoute?.endpoints, routed.endpoints)
 
         app.paykitRoute = routed
-        SendAmountView.selectWallet(of: .savings, app: app)
+        SendAmountView.selectWallet(of: .savings, app: app, wallet: WalletViewModel())
         XCTAssertEqual(app.paykitRoute, routed, "Savings asks the router again on Continue")
+    }
+
+    /// Its invoice asks for another amount, which Spending pays.
+    @MainActor
+    func testACodePaidOnChainStartsFromTheAmountItsAddressAsksFor() {
+        snapshotAppDefaultsDomain()
+        for source in [SendFundingSource.savings, .hardware(walletId: "trezor")] {
+            let (app, wallet) = (AppViewModel(), WalletViewModel())
+            app.scannedLightningInvoice = LightningInvoice(
+                bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: 3000,
+                timestampSeconds: UInt64(Date().timeIntervalSince1970), expirySeconds: 3600, isExpired: false,
+                description: nil, networkType: .regtest, payeeNodeId: nil
+            )
+            app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qcode", amountSatoshis: 2000, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .lightning
+            wallet.sendAmountSats = 3000
+
+            SendAmountView.selectWallet(of: source, app: app, wallet: wallet)
+
+            XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+            XCTAssertEqual(wallet.sendAmountSats, 2000)
+        }
     }
 
     func testAnLnurlOutsideItsLimitsLeavesTheSparkLegToTheRouter() throws {

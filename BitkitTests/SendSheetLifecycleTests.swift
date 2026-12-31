@@ -1208,35 +1208,55 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(flow.syncTimedOut)
     }
 
-    /// The overlay would hide the swipe's PIN, and the answer switch the source it was approved with.
+    /// The overlay would hide the swipe's PIN, and the answer change the source or the code it was approved with.
     func testASwipeGoesBeforeTheLookForAnEarlierSend() async throws {
-        let answer = Gate()
-        var operations = NodeStub().operations()
-        operations.wasSentLimit = .seconds(60)
-        operations.wasSent = { _, _ in
-            await answer.wait()
-            return false
-        }
-        let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
-        defer {
+        for wasSent in [false, true] {
+            let answer = Gate()
+            var answers = 0
+            var operations = NodeStub().operations()
+            operations.wasSentLimit = .seconds(60)
+            operations.wasSent = { _, _ in
+                await answer.wait()
+                answers += 1
+                return wasSent
+            }
+            let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
+            defer {
+                answer.open()
+                close(sheets, window)
+            }
+            let flow = try await openCode(app: app, sheets: sheets, wallet: wallet)
+            wallet.nodeLifecycleState = .running
+            try await waitUntil { answer.isWaitedOn }
+            XCTAssertNotNil(flow.earlierSendQuestion)
+
+            flow.confirmSwipeRuns(true)
+            XCTAssertNil(flow.earlierSendQuestion)
             answer.open()
-            close(sheets, window)
+            try await waitUntil { answers == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(flow.rechecksSpendingOnConfirm)
+            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+            XCTAssertNotNil(app.scannedOnchainInvoice)
+            XCTAssertEqual(app.wasSentBefore, false)
+
+            flow.confirmSwipeRuns(false)
+            try await waitUntil { wasSent ? app.wasSentBefore == true : app.selectedWalletToPayFrom == .onchain }
+            XCTAssertEqual(app.selectedWalletToPayFrom, wasSent ? .lightning : .onchain, "Decided again once the swipe ended without paying")
+            XCTAssertEqual(app.scannedOnchainInvoice == nil, wasSent)
         }
-        let flow = try await openCode(app: app, sheets: sheets, wallet: wallet)
-        wallet.nodeLifecycleState = .running
-        try await waitUntil { answer.isWaitedOn }
-        XCTAssertNotNil(flow.earlierSendQuestion)
+    }
 
-        flow.confirmSwipeRuns(true)
-        XCTAssertNil(flow.earlierSendQuestion)
-        answer.open()
-        try await waitUntil { flow.rechecksSpendingOnConfirm }
-        XCTAssertTrue(flow.rechecksSpendingOnConfirm)
-        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
-
-        flow.confirmSwipeRuns(false)
-        try await waitUntil { app.selectedWalletToPayFrom == .onchain }
-        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain, "Decided again once the swipe ended without paying")
+    /// Spending can pay such a code once its channel is back. Otherwise Savings is on offer at once, and it is after the wait.
+    func testACodeWaitsOnceForAChannelThatCouldPayWhileItsEarlierSendCantBeTold() {
+        func waits(_ wasSent: Bool?, channelsCouldPay: Bool = true, hasWaited: Bool = false) -> Bool {
+            SendSheet.waitsForChannels(wasSentBefore: wasSent, channelsCouldPay: channelsCouldPay, hasWaited: hasWaited)
+        }
+        XCTAssertTrue(waits(nil))
+        XCTAssertFalse(waits(nil, channelsCouldPay: false))
+        XCTAssertFalse(waits(nil, hasWaited: true))
+        XCTAssertFalse(waits(true))
+        XCTAssertTrue(waits(false, channelsCouldPay: false, hasWaited: true), "As every other payment")
     }
 
     func testAQuestionAboutAnEarlierCodeNeitherHoldsNorEndsTheNextOnes() async throws {
