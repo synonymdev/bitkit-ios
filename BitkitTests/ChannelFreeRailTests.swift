@@ -2664,6 +2664,17 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(holds(route: .amount), "Another amount can still be typed")
     }
 
+    func testAFallbackIsDecidedWhenSavingsAreCompleteOrTheWaitForThemEnded() {
+        XCTAssertTrue(SendSheet.hasSyncedForFallback(awaitsSync: false, hasSynced: true, hasEndedWait: false))
+        XCTAssertFalse(
+            SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: true, hasEndedWait: false), "Savings still catch up"
+        )
+        XCTAssertTrue(SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: true, hasEndedWait: true))
+        XCTAssertFalse(
+            SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: false, hasEndedWait: true), "The first sync decides it"
+        )
+    }
+
     func testTheFirstSyncRechecksASpendingReviewTheChannelsNoLongerCover() {
         func lostCover(
             isUnified: Bool = true, paysFromSpending: Bool = true, channelsCanPay: Bool = false,
