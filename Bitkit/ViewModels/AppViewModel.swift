@@ -172,6 +172,8 @@ struct ScanPaymentOperations {
     var wasSentLimit: Duration = .seconds(3)
     /// As `wasSent`, and whether it went through.
     var earlierPayment: @MainActor (_ bolt11: String, _ paymentHash: String) async -> EarlierLightningPayment? = { _, _ in .unsent }
+    /// Whether a payment of this invoice was reported as gone through. That can happen while the two above are still asked.
+    var wasReportedPaid: (_ paymentHash: String) -> Bool = { _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -203,7 +205,8 @@ struct ScanPaymentOperations {
             canSendLightning: lightningService.canSend,
             sparkAlonePays: lightningService.sparkAlonePays,
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
-            earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) }
+            earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
+            wasReportedPaid: lightningService.wasReportedPaid
         )
     }
 }
@@ -1801,7 +1804,10 @@ extension AppViewModel {
             return true
         }
         let wasSent = scanPaymentOperations.wasSent
-        return await withDeadline(scanPaymentOperations.wasSentLimit) { await wasSent(invoice.bolt11, paymentHash) } ?? nil
+        let answer = await withDeadline(scanPaymentOperations.wasSentLimit) { await wasSent(invoice.bolt11, paymentHash) } ?? nil
+        // A look that is cut off gives no answer, also where the payment was reported meanwhile
+        guard answer != true, scanPaymentOperations.wasReportedPaid(paymentHash) else { return answer }
+        return true
     }
 
     /// The invoice of a code for this network, where its Lightning part is one. An LNURL there is not looked up.
@@ -1823,7 +1829,9 @@ extension AppViewModel {
             return .pending
         }
         let earlierPayment = scanPaymentOperations.earlierPayment
-        return await withDeadline(scanPaymentOperations.wasSentLimit) { await earlierPayment(invoice.bolt11, paymentHash) } ?? nil
+        let answer = await withDeadline(scanPaymentOperations.wasSentLimit) { await earlierPayment(invoice.bolt11, paymentHash) } ?? nil
+        guard answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) else { return answer }
+        return .paid
     }
 
     /// Whether a hardware wallet doesn't pay a code, which its Send then says. Where it can't be told, it does.

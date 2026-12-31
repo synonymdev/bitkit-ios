@@ -724,6 +724,84 @@ final class SparkAlonePaymentTests: XCTestCase {
         }
     }
 
+    /// Asked before a hardware wallet signs and before a code leaves Lightning. A look that is cut off gives no answer.
+    func testAPaymentReportedWhileTheLookTakesTooLongCountsAsPaid() async throws {
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances")
+        defer { service.clearEventCallback() }
+        service.markSparkHistoryUnseeded()
+        let hash = try invoiceHash
+        let invoice = BitkitCore.LightningInvoice(
+            bolt11: Self.invoice, paymentHash: hash.hexaData, amountSatoshis: 20, timestampSeconds: 0, expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        let report = { [service] in
+            service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+        }
+        var beforeAnswer: () -> Void = {}
+        let look = { [service] (bolt11: String, paymentHash: String) async -> EarlierLightningPayment? in
+            let answer = await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+            beforeAnswer()
+            return answer
+        }
+        var operations = ScanPaymentOperations.live(lightningService: service)
+        operations.earlierPayment = look
+        operations.wasSent = { bolt11, paymentHash in await look(bolt11, paymentHash).map { $0 != .unsent } }
+        operations.wasSentLimit = .seconds(2)
+        let cases: [(String, () -> Void)] = [
+            ("the node answers too late", {
+                self.service.nodePayments = {
+                    await self.eventually("Spark was asked its last question") { self.spark.transferLooks > 0 }
+                    report()
+                    try? await Task.sleep(for: .seconds(60))
+                    return []
+                }
+            }),
+            ("Spark's operators answer too late", {
+                self.spark.whileAskingOperators = {
+                    report()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }),
+            ("reported once the look was through", { beforeAnswer = report }),
+        ]
+        func openApp(_ arrange: () -> Void) -> AppViewModel {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.nodePayments = { [] }
+            spark.whileAskingOperators = nil
+            spark.transferLooks = 0
+            beforeAnswer = {}
+            arrange()
+            return AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
+        }
+        for (name, arrange) in cases {
+            let signing = openApp(arrange)
+            let funding = MockHwFunding()
+            let signer = HwFundingSigner(
+                funding: funding, connecting: MockHwConnecting(), feeRateProvider: { 1 }, addressProvider: { "bcrt1qcode" }, timeouts: (5, 5, 5)
+            )
+            await assertThrowsAsync(name) {
+                _ = try await signer.prepareSignedPayment(
+                    walletId: "trezor:test-wallet", address: "bcrt1qcode", sats: 20, satsPerVByte: 1,
+                    beforeSigning: { try await signing.checkHardwareCode(invoice, in: nil, isShown: { true }) }
+                )
+            }
+            XCTAssertEqual(funding.signCalls, 0, name)
+            XCTAssertEqual(signing.hardwareCodeRefusal?.earlier, .paid, name)
+
+            let leaving = openApp(arrange)
+            leaving.scannedLightningInvoice = invoice
+            leaving.scannedOnchainInvoice = BitkitCore.OnChainInvoice(
+                address: "bcrt1qcode", amountSatoshis: 20, label: nil, message: nil, params: nil
+            )
+            leaving.selectedWalletToPayFrom = .lightning
+            let stays = await leaving.staysOnLightning()
+            XCTAssertTrue(stays, name)
+            XCTAssertEqual(leaving.wasSentBefore, true, name)
+            XCTAssertNil(leaving.scannedOnchainInvoice, name)
+        }
+    }
+
     private func markNeverListed() {
         service.railAttemptsStore.removeObject(forKey: Self.listedAtKey)
     }
