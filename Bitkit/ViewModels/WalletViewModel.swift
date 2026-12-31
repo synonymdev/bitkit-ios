@@ -210,8 +210,8 @@ class WalletViewModel: ObservableObject {
     var sparkSpending: () -> SparkSpending? = { SparkManager.shared.isReady ? WalletViewModel.currentSparkSpending() : nil }
     /// Whether this build has Spark at all, a seam for tests.
     var hasSpark: () -> Bool = { SparkManager.shared.isSupported }
-    /// Whether Spark's last start failed, a seam for tests.
-    var hasSparkFailed: () -> Bool = { SparkManager.shared.hasStartFailed }
+    /// Whether Spark's last start failed to get an answer from it, a seam for tests.
+    var hasSparkFailed: () -> Bool = { SparkManager.shared.hasConnectFailed }
     /// The deposits this phone sent, known before Spark is read.
     var pendingSparkDepositSats: () -> UInt64 = { SparkManager.shared.pendingDepositSats }
     /// What a running exit leaves in Spending, as its record says it without Spark. Nil when none runs. A seam for tests.
@@ -1874,13 +1874,16 @@ class WalletViewModel: ObservableObject {
     private func currentSpending() -> SparkSpending {
         let last = BalanceManager.savedSparkSpending()
         // Before the number shown is replaced for the first time
-        nodeRemoval.keepSavedTotal(UInt64(max(0, totalLightningSats)))
+        nodeRemoval.keepSavedTotal(UInt64(max(0, totalLightningSats)), savedSparkSats: last?.sats)
         if let spark = sparkSpending() {
             BalanceManager.saveSparkSpending(spark)
-            nodeRemoval.sparkAnswered(sats: spark.sats)
+            nodeRemoval.sparkAnswered(sats: spark.sats, isExiting: sparkSatsOutsideExit() != nil)
             return spark
         }
-        guard hasSpark() else { return SparkSpending(sats: 0, toSpendingSats: 0) }
+        guard hasSpark() else {
+            nodeRemoval.sparkIsUnsupported()
+            return SparkSpending(sats: 0, toSpendingSats: 0)
+        }
         let hasFirstStartEnded = hasSparkFailed() && isNetworkConnected()
         let shown = last ?? (hasFirstStartEnded ? SparkSpending(sats: 0, toSpendingSats: 0) : shownSpending)
         // The exit can have begun after the last save. What it takes counts in In Transfer to Savings

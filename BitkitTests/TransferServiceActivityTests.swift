@@ -1680,6 +1680,21 @@ final class TransferServiceActivityTests: XCTestCase {
             XCTAssertEqual(found?.channelId, channel, "A sweep that pays several channels keeps its first")
         }
     }
+
+    /// The node may never have told of a sweep. Its money is Savings, and it reads as received.
+    func testASweepThatNothingRecordedStaysAReceivedPayment() async throws {
+        let sweep = UUID().uuidString.lowercased()
+        let storage = Bitkit.TransferStorage(defaults: transferDefaults)
+        try storage.insert(Bitkit.Transfer(id: "t", type: .forceClose, amountSats: 480, channelId: "channel", createdAt: 1))
+        try await activity.insert(.onchain(received(sweep)))
+
+        try await makeService().syncTransferStates()
+
+        let found = try await activity.getOnchainActivityByTxId(txid: sweep)
+        XCTAssertEqual(found?.isTransfer, false)
+        XCTAssertNil(found?.channelId)
+        XCTAssertEqual(try storage.getActiveTransfers().count, 0)
+    }
 }
 
 private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unchecked Sendable {
