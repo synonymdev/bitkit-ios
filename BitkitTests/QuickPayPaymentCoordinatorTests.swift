@@ -663,7 +663,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     /// The node looks for a repeat only after the send is admitted. Spark can refuse a retry of an attempt that went out.
     func testADuplicateRefusedAfterAdmissionIsntCountedOnlyWhenTheNodeRefusedIt() async throws {
         let invoiceHash = try Self.invoiceHash
-        for (rail, isCounted) in [(LightningPaymentRail.ldk, false), (.channelFree, true)] {
+        for (rail, isCounted) in [(Bitkit.LightningPaymentRail.ldk, false), (.channelFree, true)] {
             defaults.removePersistentDomain(forName: suiteName)
             let coordinator = QuickPayPaymentCoordinator(
                 store: store,
