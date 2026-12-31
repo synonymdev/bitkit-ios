@@ -4,6 +4,8 @@ import Paykit
 enum PaykitContactPayment: Equatable {
     case open([PaykitDestination])
     case failure(messageKey: String)
+    /// Nothing told how an earlier payment to the contact ended, which the user hears before paying it again.
+    case earlierUnclear
 
     /// How long Bitkit 3.2 waited for a contact's own details.
     static let listWait: Duration = .seconds(12)
@@ -13,7 +15,12 @@ enum PaykitContactPayment: Equatable {
     static func resolve(
         _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
-        guard !host.isPaying(contact: publicKey) else { return .failure(messageKey: "usdt__error_pending") }
+        // Asked before Paykit is, which may wait for the contact's details only because of that payment.
+        switch host.contactHold(publicKey) {
+        case .open: return .failure(messageKey: "usdt__error_pending")
+        case .unclear: return .earlierUnclear
+        case nil: break
+        }
         do {
             let found = try await afterList(of: publicKey, host: host) {
                 try await host.stoppingWaits {

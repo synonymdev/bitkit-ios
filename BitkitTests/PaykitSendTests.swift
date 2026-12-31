@@ -1828,8 +1828,8 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         listSenders.contains(publicKey)
     }
 
-    func isPaying(contact publicKey: String) -> Bool {
-        contactsBeingPaid.contains(publicKey)
+    func contactHold(_ publicKey: String) -> PaykitContactHold? {
+        contactsBeingPaid.contains(publicKey) ? .open : nil
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

@@ -25,6 +25,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var state: State = .submitting
     /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
     var paysFor: String?
+    /// Who is paid; nil in one an older version began.
+    var payee: Data?
     /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
     var allowance: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
@@ -85,6 +87,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var failureReason: String?
     /// Whether the user was told that this one, made under an Allowance, was paid.
     var isToldPaid: Bool?
+    /// Whether the user was told that this one, to a contact, may have gone out, so it holds back no other one.
+    var isToldUnclear: Bool?
 
     /// The bitcoin amount paid; nil for USDT.
     var sats: UInt64? {
@@ -344,6 +348,16 @@ final class PaykitMethodJournal: @unchecked Sendable {
     func noteToldPaid(_ attemptId: String) throws {
         guard try attempt(attemptId)?.isToldPaid != true else { return }
         try update(attemptId) { $0.isToldPaid = true }
+    }
+
+    /// The payments to `payee`, for no request, without a known end that the user wasn't told may have gone out.
+    func open(to payee: Data) throws -> [PaykitMethodAttempt] {
+        try attempts().filter { $0.state == .submitting && $0.payee == payee && $0.paysFor == nil && $0.isToldUnclear != true }
+    }
+
+    /// Saves that the user was told that the attempt may have gone out.
+    func noteToldUnclear(_ attemptId: String) throws {
+        try update(attemptId) { $0.isToldUnclear = true }
     }
 
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.

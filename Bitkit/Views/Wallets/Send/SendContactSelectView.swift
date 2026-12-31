@@ -87,6 +87,8 @@ struct SendContactSelectView: View {
                 )
             case let .failure(messageKey):
                 PaymentNavigationHelper.tellContactNotOpened(.warning, t(messageKey), in: app)
+            case .earlierUnclear:
+                PaymentNavigationHelper.tellEarlierUnclear(contact.publicKey)
             }
         } catch is CancellationError {
             // The user left the picker.

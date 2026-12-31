@@ -415,9 +415,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         history: true,
         historyRetentionMs: nil,
         historySurvivesRestore: false,
-        longestCompletionMs: 24 * 60 * 60 * 1000,
+        longestCompletionMs: longestCompletionMs,
         paymentTimeToleranceMs: 2 * 60 * 60 * 1000
     )
+
+    /// The longest a payment takes to go through or fail.
+    static let longestCompletionMs: UInt64 = 24 * 60 * 60 * 1000
 
     static var endpoints: [EndpointSupport] {
         PaykitBitcoin.endpointSupport() + (Env.isUsdtEnabled ? [PaykitUsdt.endpointSupport] : [])
@@ -728,6 +731,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
+        fresh.payee = payment.payee
         fresh.allowance = plan?.allowance
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
@@ -926,6 +930,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             usdtPayee: payee
         )
         fresh.paysFor = plan?.paysFor
+        fresh.payee = payment.payee
         let begun = try begin(fresh)
         guard begun.isNew else { return nil }
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.

@@ -292,6 +292,31 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
     }
 
+    func testAnOpenLightningPaymentGoesIntoTheActivityAsPendingWithItsAmountAndContact() async throws {
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let added = OSAllocatedUnfairLock(initialState: [LightningActivity]())
+        var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true })
+        effects.addMissing = { activity in added.withLock { $0.append(activity) } }
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningLnurl, payload: "lnurl1", amountValue: "0.000010001", rail: .lightning,
+            createdAtMs: 5999
+        )
+        attempt.payee = PaykitTestIdentity.payee
+        try await effects.showOpen(attempt)
+        XCTAssertEqual(added.withLock { $0 }, [], "No invoice is known yet")
+        attempt.bolt11 = "lnbcrt1"
+        attempt.paymentHash = "abcd"
+
+        try await effects.showOpen(attempt)
+
+        let expected = try LightningActivity(
+            walletId: WalletScope.default, id: "abcd", txType: .sent, status: .pending, value: 1001, fee: 0, invoice: "lnbcrt1", message: "",
+            timestamp: 5, preimage: nil, contact: PaykitWalletContacts.publicKey(PaykitTestIdentity.payee), createdAt: 5, updatedAt: 5,
+            seenAt: nil
+        )
+        XCTAssertEqual(added.withLock { $0 }, [expected])
+    }
+
     /// Paykit can still doubt a payment that the app saw settle.
     @MainActor
     func testAPaymentTheAppKnowsAsPaidKeepsItsCheckWithoutTheNotice() async throws {

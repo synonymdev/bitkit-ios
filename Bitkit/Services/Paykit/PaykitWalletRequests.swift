@@ -272,6 +272,16 @@ protocol PaykitOutcomeEffects: Sendable {
     /// Tells that `attempt`, made under an Allowance, paid `payee`, unless that was told before. `removals` are those from before the
     /// payment.
     func tellPaid(_ attempt: PaykitMethodAttempt, to payee: Data, removals: Int)
+    /// Shows `attempt`, a Lightning payment whose end isn't known, as pending, unless the activity has it.
+    func showOpen(_ attempt: PaykitMethodAttempt) async throws
+}
+
+/// What an earlier payment to a contact, made for no request, does to another one.
+enum PaykitContactHold {
+    /// It can still go through or fail, so another one waits for that.
+    case open
+    /// Nothing told how it ended within the time a payment takes. The user hears so once, and may then pay again.
+    case unclear
 }
 
 enum PaykitRequestsError: LocalizedError {
@@ -1690,9 +1700,51 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    func isPaying(contact publicKey: String) -> Bool {
-        guard let payee = try? Self.peer(publicKey) else { return false }
-        return lock.withLock { contactsBeingPaid[payee] != nil }
+    /// The journal knows of an earlier payment also after its call was answered and after a restart, until it learns how that ended.
+    func contactHold(_ publicKey: String) -> PaykitContactHold? {
+        guard let payee = try? Self.peer(publicKey) else { return nil }
+        return lock.withLock { contactsBeingPaid[payee] != nil } ? .open : holdOfOpenPayments(to: payee)
+    }
+
+    private func holdOfOpenPayments(to payee: Data) -> PaykitContactHold? {
+        do {
+            let open = try journal.open(to: payee)
+            guard !open.isEmpty else { return nil }
+            let now = UInt64(now().timeIntervalSince1970 * 1000)
+            let canStillEnd = open.contains { $0.createdAtMs <= now && now - $0.createdAtMs < PaykitWalletPaymentMethod.longestCompletionMs }
+            return canStillEnd ? .open : .unclear
+        } catch {
+            // Then no payment begins either.
+            Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
+            return nil
+        }
+    }
+
+    /// The user was told of the payments behind `PaykitContactHold.unclear`, and decides whether to pay again.
+    func noteToldUnclear(contact publicKey: String) {
+        do {
+            for attempt in try journal.open(to: Self.peer(publicKey)) {
+                try journal.noteToldUnclear(attempt.attemptId)
+            }
+        } catch {
+            Logger.warn("Not saved that an open payment was told: \(error)", context: Self.context)
+        }
+    }
+
+    /// Shows the open payments that left on the node in the activity. The node saves one only after sending it, so it may lack one
+    /// the app ended with.
+    func showOpenPayments() async {
+        // One still being sent can be refused by the node, which then tells how it ended.
+        let open = ((try? journal.attempts()) ?? []).filter {
+            $0.state == .submitting && $0.lightningSentOn == .ldk && !journal.pays(of: $0.attemptId).isRunning
+        }
+        for attempt in open {
+            do {
+                try await effects()?.showOpen(attempt)
+            } catch {
+                Logger.warn("An open payment not shown: \(error)", context: Self.context)
+            }
+        }
     }
 
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
@@ -1703,13 +1755,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             contactsBeingPaid[payee] = payment
             return true
         }
-        guard isFree else {
-            throw PaykitSendRefused(reason: "earlier payment to this contact unanswered", message: t("usdt__error_pending"))
-        }
+        let refused = PaykitSendRefused(reason: "earlier payment to this contact didn't end yet", message: t("usdt__error_pending"))
+        guard isFree else { throw refused }
         return try await untilPaid { [self] hasBegun in
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
+            guard holdOfOpenPayments(to: payee) == nil else { throw refused }
             try await requireProfileStays()
             let answer = try await orderWork {
                 try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })

@@ -304,6 +304,19 @@ struct PaymentNavigationHelper {
         )
     }
 
+    /// Says that nothing told how an earlier payment to the contact ended. It counts as told only once the screen shows it, and then the
+    /// contact can be paid again.
+    static func tellEarlierUnclear(_ publicKey: String) {
+        guard !ToastWindowManager.areToastsDisabled() else { return }
+        Haptics.notify(.warning)
+        ToastWindowManager.shared.showToast(Toast(
+            type: .warning, title: t("slashtags__error_pay_title"), description: t("usdt__error_sent_earlier"),
+            accessibilityIdentifier: "PaymentRequestContactUnclearToast"
+        )) {
+            Task.detached { PaykitWalletRequests.shared.noteToldUnclear(contact: publicKey) }
+        }
+    }
+
     /// Says that what a contact lists couldn't be read, or that nothing says yet where it can be paid.
     static func tellContactUnread(_ error: Error, in app: AppViewModel) {
         tellContactNotOpened(.warning, (error as? PaykitSendRefused)?.message ?? t("slashtags__error_pay_not_opened_msg"), in: app)
@@ -364,6 +377,8 @@ struct PaymentNavigationHelper {
 
             case let .failure(messageKey):
                 tellContactNotOpened(.warning, t(messageKey), in: app)
+            case .earlierUnclear:
+                tellEarlierUnclear(publicKey)
             }
         } catch is CancellationError {
             return

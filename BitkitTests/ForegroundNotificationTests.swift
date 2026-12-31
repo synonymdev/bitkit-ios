@@ -153,6 +153,23 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
+    func testAMessageCountsAsShownOnlyOnceTheScreenShowsIt() async {
+        await hideToasts()
+        addTeardownBlock { await self.hideToasts() }
+        let toasts = ToastWindowManager.shared
+        var shown = [String]()
+        toasts.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
+
+        for name in ["dropped", "waiting"] {
+            toasts.showToast(Bitkit.Toast(type: .warning, title: name, autoHide: false)) { shown.append(name) }
+        }
+        XCTAssertEqual(shown, [], "Both wait behind the first message, and the second one replaces the other")
+
+        toasts.hideToast()
+        await eventually("the one that waited is on screen") { shown == ["waiting"] }
+    }
+
+    @MainActor
     func testTheNextMessageWaitsForTheUnlockOnceTheOneBeforeItIsGone() async {
         await hideToasts()
         addTeardownBlock { await self.hideToasts() }

@@ -1630,6 +1630,32 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual([rails.lightningSends.count, rails.onchainSends.count, usdt.sent.count], [0, 0, 0])
     }
 
+    func testTheJournalNamesWhoIsPaidFromEveryBalance() async throws {
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        // Another payment took each plan, so nothing goes out.
+        rails.isPlanTaken = true
+        let usdt = MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a3",
+            paymentReference: nil
+        )
+        let cases: [(PaykitPaymentPlan, MethodPayment)] = [
+            (PaykitPaymentPlan(rail: .lightning, amountSats: 1500), payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "a1")),
+            (
+                PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300),
+                payment(p2wpkh, payload: address, attemptId: "a2")
+            ),
+            (.usdt(units: 1_000_000, feeCap: 20), usdt),
+        ]
+
+        for (plan, payment) in cases {
+            rails.plan = plan
+            _ = try await subject.pay(payment: payment)
+        }
+
+        XCTAssertEqual(store.saved.map(\.payee), Array(repeating: PaykitTestIdentity.payee, count: 3))
+    }
+
     func testTheReviewedRequestsPaymentAtAnotherAmountSendsNothing() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", paysFor: "request-1")
