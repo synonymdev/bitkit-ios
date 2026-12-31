@@ -84,6 +84,42 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: true), isSparkExitFunding: false), stays + recipient)
     }
 
+    func testTheRetryNamesTheEarlierRateOnlyWhenItStartsAboveIt() {
+        let second = String(repeating: "cd", count: 32)
+        func raised(
+            _ send: OnchainSendAttempt, refusedMinimum: UInt64? = nil, _ state: OnchainOpenPayment.State? = nil
+        ) -> UInt32? {
+            let open = state.map { OnchainOpenPayment(txids: [candidate, second], txid: second, state: $0, source: .attempt) }
+            return SendPendingScreen.raisedFeeRate(send, refusedMinimum: refusedMinimum, openPayments: [open].compactMap { $0 })
+        }
+        var send = attempt()
+        send.recoveryContext?.candidateTxids = [candidate, second]
+        send.recoveryContext?.candidateFeeRates = [candidate: 9, second: 7]
+        XCTAssertEqual(raised(send), 9, "the highest one")
+        XCTAssertNil(raised(send, .dropped), "it is sent again as it is")
+        XCTAssertEqual(raised(send, refusedMinimum: 12, .dropped), 7)
+        send.recoveryContext?.candidateFeeRates = [candidate: 999]
+        XCTAssertNil(raised(send), "the field takes no more")
+
+        var all = everything(isAmountFixed: false)
+        XCTAssertNil(raised(all), "it starts from its own rate")
+        XCTAssertEqual(raised(all, refusedMinimum: 6), 4)
+        all.recoveryContext?.candidateFeeRates?["second"] = 7
+        XCTAssertEqual(raised(all), 7)
+
+        let note = SendPendingScreen.retryNote(send, isSparkExitFunding: false, raisedFeeRate: 9).components(separatedBy: "\n\n")
+        XCTAssertEqual(note.count, 3)
+        XCTAssertEqual(note[1], t("wallet__send_retry_higher_fee", variables: ["rate": "9"]))
+        XCTAssertTrue(note[1].contains("9"))
+    }
+
+    func testTheCancelWithRemainingCoinsSaysThatThePaymentCanStillGoThrough() {
+        XCTAssertEqual(SendPendingScreen.abandonNoteKey(attempt(), isCoinMissing: true), "wallet__onchain_cancel_left_note")
+        XCTAssertEqual(
+            SendPendingScreen.abandonNoteKey(attempt(), coinsSpentElsewhere: true, isCoinMissing: true), "wallet__onchain_abandon_spent_note"
+        )
+    }
+
     func testTheApprovalNamesAnAmountThatChanged() {
         var prepared = Bitkit.PreparedOnchainSend(
             txid: candidate, inputs: [], recipientAmountSats: 99000, broadcast: { throw CancellationError() }

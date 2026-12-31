@@ -1938,6 +1938,7 @@
 "wallet__send_retry_address_unsettled" = "Un paiement précédent à cette adresse n'est pas encore réglé. Réessayez dans quelques minutes.";
 "wallet__send_retry_fee_fixed" = "Bitkit ne peut pas modifier les frais de ce paiement. Renvoyez-le avec les mêmes frais ou attendez sa confirmation.";
 "wallet__send_retry_fee_minimum" = "Cette nouvelle tentative nécessite au moins {rate} sat/vB. Le premier paiement peut encore aboutir.";
+"wallet__send_retry_higher_fee" = "Une tentative précédente a payé {rate} sat/vB. Une nouvelle tentative nécessite des frais plus élevés pour la remplacer.";
 "wallet__send_retry_amount_fixed" = "Ce paiement a envoyé toutes ses pièces et son montant est fixe. Ses frais pourront être augmentés dès que vous aurez d'autres pièces confirmées.";
 "wallet__send_retry_checking" = "Bitkit vérifie encore ce paiement. Essayez d'autres frais dans quelques minutes.";
 "wallet__send_retry_smaller_amount" = "Avec ces frais, le destinataire reçoit {amount} au lieu de {previous}.";

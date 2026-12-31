@@ -1389,6 +1389,7 @@
 "wallet__send_retry_address_unsettled" = "لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. حاول مرة أخرى بعد بضع دقائق.";
 "wallet__send_retry_fee_fixed" = "لا يستطيع Bitkit تغيير رسوم هذه الدفعة. أرسلها مرة أخرى بالرسوم نفسها، أو انتظر حتى يتم تأكيدها.";
 "wallet__send_retry_fee_minimum" = "تحتاج إعادة المحاولة هذه إلى {rate} sat/vB على الأقل. لا يزال من الممكن أن تكتمل الدفعة الأولى.";
+"wallet__send_retry_higher_fee" = "دفعت محاولة سابقة {rate} sat/vB. تحتاج إعادة المحاولة إلى رسوم أعلى لتحل محلها.";
 "wallet__send_retry_amount_fixed" = "أرسلت هذه الدفعة كل عملاتها ومبلغها ثابت. يمكن رفع رسومها عندما تتوفر لديك عملات أخرى مؤكدة.";
 "wallet__send_retry_checking" = "لا يزال Bitkit يتحقق من هذه الدفعة. جرّب رسومًا أخرى بعد بضع دقائق.";
 "wallet__send_retry_smaller_amount" = "بهذه الرسوم يحصل المستلم على {amount} بدلًا من {previous}.";

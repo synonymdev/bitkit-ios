@@ -1927,6 +1927,7 @@
 "wallet__send_retry_address_unsettled" = "Předchozí platba na tuto adresu ještě není vyřízena. Zkuste to znovu za několik minut.";
 "wallet__send_retry_fee_fixed" = "Bitkit nemůže změnit poplatek této platby. Odešlete ji znovu se stejným poplatkem nebo počkejte na potvrzení.";
 "wallet__send_retry_fee_minimum" = "Tento nový pokus potřebuje alespoň {rate} sat/vB. První platba stále může projít.";
+"wallet__send_retry_higher_fee" = "Dřívější pokus zaplatil {rate} sat/vB. Nový pokus potřebuje vyšší poplatek, aby ho nahradil.";
 "wallet__send_retry_amount_fixed" = "Tato platba odeslala všechny své mince a její částka je pevná. Poplatek půjde zvýšit, až budete mít další potvrzené mince.";
 "wallet__send_retry_checking" = "Bitkit tuto platbu stále ověřuje. Zkuste jiný poplatek za několik minut.";
 "wallet__send_retry_smaller_amount" = "Při tomto poplatku dostane příjemce {amount} místo {previous}.";
