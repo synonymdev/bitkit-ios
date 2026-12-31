@@ -459,20 +459,20 @@ class ActivityService {
         }
     }
 
-    /// Whether `txId` is the child that boosts an incoming payment. A replacement names what it replaced in the same list,
-    /// also when that one is mined after all. The types tell them apart whatever was written first: a child is sent, and
-    /// only an incoming payment names one.
+    /// Whether `txId` is the child that boosts another payment, which names it. A replacement names what it replaced in the
+    /// same list, also when that one is mined after all. A replacement of a sent payment that lost is never confirmed, so it
+    /// does not count even before it is marked as gone. The React Native app also boosted sent payments with a child.
     func isCpfpChildTransaction(txId: String, walletId: String = WalletScope.default) async -> Bool {
         guard await getTxIdsInBoostTxIds(walletId: walletId).contains(txId),
               let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId),
-              activity.doesExist, !activity.isBoosted, activity.txType == .sent,
+              activity.doesExist, !activity.isBoosted,
               let others = try? await get(filter: .onchain, walletId: walletId)
         else {
             return false
         }
         return others.contains {
             guard case let .onchain(other) = $0 else { return false }
-            return other.txType == .received && other.boostTxIds.contains(txId)
+            return other.doesExist && (other.txType == .received || other.confirmed) && other.boostTxIds.contains(txId)
         }
     }
 

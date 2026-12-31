@@ -363,6 +363,28 @@ final class OnchainEventActivityTests: XCTestCase {
         XCTAssertFalse(isChild)
     }
 
+    /// Both rows as the import of a React Native wallet leaves them.
+    func testAnImportedChildIsABoostWhateverItsTypeAndThatOfItsParent() async throws {
+        func insert(_ txid: String, _ type: PaymentType, child: String? = nil) async throws {
+            try await activity.insert(.onchain(OnchainActivity(
+                walletId: WalletScope.default, id: txid, txType: type, txId: txid, value: 40000, fee: 300, feeRate: 9, address: "bcrt1qstored",
+                confirmed: true, timestamp: 500, isBoosted: child != nil, boostTxIds: child.map { [$0] } ?? [], isTransfer: false,
+                doesExist: true, confirmTimestamp: 600, channelId: nil, transferTxId: nil, contact: nil, createdAt: 500, updatedAt: 500, seenAt: 500
+            )))
+        }
+        let types: [(parent: PaymentType, child: PaymentType)] = [(.received, .sent), (.received, .received), (.sent, .sent)]
+        for (index, type) in types.enumerated() {
+            let parent = Self.txid(100 + 2 * index)
+            let child = Self.txid(101 + 2 * index)
+            try await insert(parent, type.parent, child: child)
+            try await insert(child, type.child)
+            let isChild = await activity.isCpfpChildTransaction(txId: child)
+            XCTAssertTrue(isChild, "\(type)")
+            let isParentAChild = await activity.isCpfpChildTransaction(txId: parent)
+            XCTAssertFalse(isParentAChild, "\(type)")
+        }
+    }
+
     private static func firstVersion(_ txid: String, isMined: Bool = false) -> OnchainWalletEvent {
         isMined ? confirmed(txid, sent: 100_000, received: 59440, fee: 560, own: true)
             : received(txid, sent: 100_000, received: 59440, fee: 560, own: true)
