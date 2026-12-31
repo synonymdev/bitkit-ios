@@ -75,6 +75,12 @@ final class OnchainReadinessScreensTests: XCTestCase {
         var synced = OnchainReadiness.ready
         synced.syncOwed = true
         XCTAssertTrue(ReceiveQr.mayBringAddress(from: synced, to: .ready))
+        // The index of a backup that is decided at a later sync, when nothing else changes
+        var undecided = OnchainReadiness.ready
+        undecided.isAddressUndecided = true
+        XCTAssertEqual(undecided.addressWait(), .loading)
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: undecided, to: .ready))
+        XCTAssertFalse(ReceiveQr.mayBringAddress(from: .ready, to: undecided))
         // A restored wallet hands out addresses once it is complete, while its scan is still owed
         let catchingUp = OnchainReadiness(state: .catchingUp, scanOwed: true)
         var complete = catchingUp

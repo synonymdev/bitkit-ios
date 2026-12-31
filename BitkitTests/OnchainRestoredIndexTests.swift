@@ -171,6 +171,9 @@ final class OnchainRestoredIndexTests: XCTestCase {
             let next = try await nextIndex()
             XCTAssertNil(next, "sync \(sync)")
         }
+        let waiting = try await service.facts()
+        XCTAssertTrue(waiting.isAddressUndecided)
+        XCTAssertFalse(waiting.syncOwed || waiting.scanOwed)
         // A restart does not count from the start again
         try await service.stop()
         restartApp()
@@ -181,6 +184,8 @@ final class OnchainRestoredIndexTests: XCTestCase {
         try await service.sync()
         XCTAssertEqual(try record().restoredIndexes, [:])
         XCTAssertEqual(try record().undecidedSyncs, [:])
+        let decided = try await service.facts()
+        XCTAssertFalse(decided.isAddressUndecided)
         let next = try await nextIndex()
         XCTAssertEqual(next, 2001)
     }
