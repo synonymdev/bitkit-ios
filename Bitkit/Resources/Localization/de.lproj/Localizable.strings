@@ -1917,6 +1917,8 @@
 "wallet__send_dropped_prompt_title" = "Eine frühere Zahlung hat das Netzwerk nicht erreicht";
 "wallet__send_dropped_prompt_view" = "Frühere Zahlung ansehen";
 "wallet__send_error_address_unsettled" = "Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Bitte um eine neue Adresse oder versuche es in etwa einer Stunde erneut.";
+"wallet__send_coins_changed" = "Eine der Münzen für diese Zahlung wurde inzwischen ausgegeben, deshalb hat Bitkit andere gewählt. Die Netzwerkgebühr beträgt jetzt {amount}. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
+"wallet__send_error_coin_gone" = "Eine der Münzen, die du gewählt hast, ist nicht mehr verfügbar. Es wurde nichts gesendet. Wähle deine Münzen erneut.";
 "wallet__send_error_coins_not_worth_fee" = "Bei dieser Gebühr kostet das Senden der Coins mehr, als sie wert sind. Wähle eine niedrigere Gebühr.";
 "wallet__send_error_parent_dropped" = "Sende zuerst die frühere Zahlung erneut, von der diese abhängt.";
 "wallet__send_error_unconfirmed_chain" = "Vor diesen Coins stehen zu viele unbestätigte Transaktionen. Warte auf eine Bestätigung und versuche es erneut.";

@@ -1028,6 +1028,17 @@ class WalletViewModel: ObservableObject {
         availableUtxos = utxos
     }
 
+    /// Whether a coin of the send cannot be spent any more. False when that cannot be read.
+    func hasLostCoin() async -> Bool {
+        do {
+            let spendable = try await Set(onchainBackend.spendableOutputs().map(\.outpoint.lowercased))
+            return !spendable.isSuperset(of: (selectedUtxos ?? []).map(\.outpoint.lowercased))
+        } catch {
+            Logger.warn("Failed to read the coins again: \(OnchainWalletService.redacted(error))", context: "WalletViewModel")
+            return false
+        }
+    }
+
     /// Takes the coins the user picked. A send of everything delivers what those bring, which a coin left out makes less.
     func pickCoins(_ coins: [OnchainUtxo], address: String?, isCurrentSend: () -> Bool = { true }) async throws {
         var maximum: UInt64?

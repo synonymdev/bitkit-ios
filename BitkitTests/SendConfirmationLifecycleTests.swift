@@ -1482,6 +1482,91 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(review.wallet.payments, ["bcrt1qexample 4000"])
     }
 
+    /// A prepared payment never goes out with other coins, or another fee, than the swipe approved.
+    func testACoinThatIsGoneAtTheSwipeGetsOthersAndANewSwipe() async throws {
+        let refused = Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.coinsChanged))
+        let other = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "2", count: 64), vout: 0), valueSats: 20000)
+        for newFee in [UInt64(700), nil] {
+            let review = savingsReview()
+            defer { close(review.window) }
+            await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+            try await Task.sleep(for: .milliseconds(300))
+            (review.wallet.onchainEnd, review.wallet.isCoinGone, review.wallet.coins) = (refused, true, [other])
+            let reviewedFee = review.wallet.feeSats
+            if let newFee {
+                review.wallet.whileSending = { [wallet = review.wallet] in wallet.feeSats = newFee }
+            }
+
+            let first = try await review.swipe()
+            XCTAssertFalse(first.goesOn)
+            XCTAssertEqual(review.wallet.selectedUtxos, [other])
+            XCTAssertEqual(review.path, [])
+            XCTAssertEqual(review.wallet.payments, ["bcrt1qexample 6007"])
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.accessibilityIdentifier, "SendCoinsChangedToast")
+            XCTAssertEqual(toast?.title, t(newFee == nil ? "wallet__send_error_tx_failed" : "wallet__send_fee_increased_title"))
+
+            review.wallet.isCoinGone = false
+            _ = try await review.swipe()
+            XCTAssertEqual(review.setup.pinChecks.count, 2, "approved anew")
+            XCTAssertEqual(review.wallet.reviewedFees, [reviewedFee, newFee ?? reviewedFee])
+        }
+    }
+
+    func testCoinsOfTheUserStayWhenOneIsGone() async throws {
+        let review = savingsReview()
+        defer { close(review.window) }
+        await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        SettingsViewModel.shared.coinSelectionMethod = .manual
+        let picked = review.wallet.selectedUtxos
+        review.wallet.onchainEnd = Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.coinsSpent))
+        (review.wallet.isCoinGone, review.wallet.coins) = (true, [])
+
+        let listRead = Task { [wallet = review.wallet] in
+            await eventually("the coins are read again") { wallet.preparationCount == 1 }
+            wallet.resume()
+        }
+        let first = try await review.swipe()
+        await listRead.value
+        XCTAssertFalse(first.goesOn)
+        XCTAssertEqual(review.wallet.selectedUtxos, picked)
+        XCTAssertEqual(review.path, [])
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "SendCoinGoneToast")
+    }
+
+    /// Without other coins the payment cannot be made, and a payment that expired has lost none.
+    func testARefusalWithoutOtherCoinsSaysSoAndOneWithAllCoinsStaysAFailure() async throws {
+        for isGone in [true, false] {
+            let review = savingsReview()
+            defer { close(review.window) }
+            await eventually("the fee is priced") { review.wallet.feeUtxos != nil && review.fullSwipe != nil }
+            try await Task.sleep(for: .milliseconds(300))
+            review.wallet.onchainEnd = Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.coinsChanged))
+            review.wallet.isCoinGone = isGone
+            review.wallet.coinsAtRate = { _ in throw Bitkit.OnchainError(.insufficientFunds) }
+
+            _ = try await review.swipe()
+            XCTAssertEqual(review.path.isEmpty, isGone)
+            if isGone {
+                XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "InsufficientSavingsToast")
+            }
+        }
+    }
+
+    func testOnlyAPaymentThatWasNotSentCanLackACoin() {
+        let cases: [(Error, Bool)] = [
+            (Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.coinsSpent)), true),
+            (Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.coinsChanged)), true),
+            (Bitkit.OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(.insufficientFunds)), false),
+            (Bitkit.OnchainError(.coinsSpent), false),
+            (Bitkit.OnchainSendAttemptError.unresolved, false),
+        ]
+        for (error, mayLack) in cases {
+            XCTAssertEqual(SendConfirmationView.mayLackACoin(error), mayLack, "\(error)")
+        }
+    }
+
     /// A request is for its amount and nothing less.
     func testASwipeForARequestWithAMaximumThatShrankGoesBackToTheAmount() async throws {
         let request = try onchainRequest(isQuoted: false)
@@ -2197,6 +2282,12 @@ private final class ControlledSendWallet: WalletViewModel {
         reviewedFees.append(reviewedMiningFeeSats)
         whileSending()
         throw onchainEnd
+    }
+
+    var isCoinGone = false
+
+    override func hasLostCoin() async -> Bool {
+        isCoinGone
     }
 
     override func shrunkMaximum(address _: String) async throws -> UInt64? {

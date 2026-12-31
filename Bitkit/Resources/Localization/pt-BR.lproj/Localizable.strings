@@ -1931,6 +1931,8 @@
 "wallet__send_dropped_prompt_title" = "Um pagamento anterior não chegou à rede";
 "wallet__send_dropped_prompt_view" = "Ver o pagamento anterior";
 "wallet__send_error_address_unsettled" = "Um pagamento anterior para este endereço ainda não está concluído. Peça um novo endereço ou tente novamente em cerca de uma hora.";
+"wallet__send_coins_changed" = "Uma das moedas deste pagamento foi gasta nesse meio-tempo, então o Bitkit escolheu outras. A taxa de rede agora é {amount}. Nada foi enviado. Deslize novamente para confirmar.";
+"wallet__send_error_coin_gone" = "Uma das moedas que você escolheu não está mais disponível. Nada foi enviado. Escolha suas moedas novamente.";
 "wallet__send_error_coins_not_worth_fee" = "Com esta taxa, enviar as moedas custa mais do que elas valem. Escolha uma taxa mais baixa.";
 "wallet__send_error_parent_dropped" = "Envie primeiro novamente o pagamento anterior de que este depende.";
 "wallet__send_error_unconfirmed_chain" = "Há transações não confirmadas demais antes destas moedas. Aguarde uma confirmação e tente novamente.";

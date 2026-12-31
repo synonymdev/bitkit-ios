@@ -1923,6 +1923,8 @@
 "wallet__send_dropped_prompt_title" = "Un pago anterior no llegó a la red";
 "wallet__send_dropped_prompt_view" = "Ver el pago anterior";
 "wallet__send_error_address_unsettled" = "Un pago anterior a esta dirección aún no está resuelto. Pide una dirección nueva o inténtalo de nuevo en una hora aproximadamente.";
+"wallet__send_coins_changed" = "Una de las monedas de este pago se gastó mientras tanto, así que Bitkit eligió otras. La comisión de red ahora es {amount}. No se envió nada. Deslice de nuevo para confirmar.";
+"wallet__send_error_coin_gone" = "Una de las monedas que eligió ya no está disponible. No se envió nada. Elija sus monedas de nuevo.";
 "wallet__send_error_coins_not_worth_fee" = "Con esta comisión, enviar las monedas cuesta más de lo que valen. Elige una comisión más baja.";
 "wallet__send_error_parent_dropped" = "Primero envía de nuevo el pago anterior del que depende este.";
 "wallet__send_error_unconfirmed_chain" = "Hay demasiadas transacciones sin confirmar antes de estas monedas. Espera una confirmación e inténtalo de nuevo.";

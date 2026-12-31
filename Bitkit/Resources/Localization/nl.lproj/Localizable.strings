@@ -1925,6 +1925,8 @@
 "wallet__send_dropped_prompt_title" = "Een eerdere betaling heeft het netwerk niet bereikt";
 "wallet__send_dropped_prompt_view" = "Eerdere betaling bekijken";
 "wallet__send_error_address_unsettled" = "Een eerdere betaling naar dit adres is nog niet afgerond. Vraag om een nieuw adres of probeer het over ongeveer een uur opnieuw.";
+"wallet__send_coins_changed" = "Een van de munten voor deze betaling is intussen uitgegeven, dus Bitkit heeft andere gekozen. De netwerkkosten zijn nu {amount}. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
+"wallet__send_error_coin_gone" = "Een van de munten die u hebt gekozen is niet meer beschikbaar. Er is niets verzonden. Kies uw munten opnieuw.";
 "wallet__send_error_coins_not_worth_fee" = "Bij deze kosten kost het verzenden van de munten meer dan ze waard zijn. Kies lagere kosten.";
 "wallet__send_error_parent_dropped" = "Verzend eerst de eerdere betaling opnieuw waarvan deze afhangt.";
 "wallet__send_error_unconfirmed_chain" = "Er gaan te veel onbevestigde transacties aan deze munten vooraf. Wacht op een bevestiging en probeer het opnieuw.";

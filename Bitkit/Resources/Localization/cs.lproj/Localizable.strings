@@ -1920,6 +1920,8 @@
 "wallet__send_dropped_prompt_title" = "Předchozí platba se nedostala do sítě";
 "wallet__send_dropped_prompt_view" = "Zobrazit předchozí platbu";
 "wallet__send_error_address_unsettled" = "Předchozí platba na tuto adresu ještě není vyřízena. Požádejte o novou adresu nebo to zkuste znovu asi za hodinu.";
+"wallet__send_coins_changed" = "Jedna z mincí pro tuto platbu byla mezitím utracena, takže Bitkit vybral jiné. Síťový poplatek je nyní {amount}. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.";
+"wallet__send_error_coin_gone" = "Jedna z mincí, které jste vybrali, už není k dispozici. Nic nebylo odesláno. Vyberte mince znovu.";
 "wallet__send_error_coins_not_worth_fee" = "Při tomto poplatku stojí odeslání mincí víc, než kolik mají hodnotu. Zvolte nižší poplatek.";
 "wallet__send_error_parent_dropped" = "Nejdříve odešlete znovu předchozí platbu, na které tato závisí.";
 "wallet__send_error_unconfirmed_chain" = "Těmto mincím předchází příliš mnoho nepotvrzených transakcí. Počkejte na potvrzení a zkuste to znovu.";
