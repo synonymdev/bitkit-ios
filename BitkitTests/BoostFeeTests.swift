@@ -14,24 +14,21 @@ final class BoostFeeTests: XCTestCase {
 
         fee.recommend(140)
         XCTAssertEqual(fee.rate, 140, "A large, cheap parent needs a high rate")
-        XCTAssertFalse(fee.canRaise)
+        XCTAssertTrue(fee.canRaise)
     }
 
-    func testAReceivedPaymentIsRaisedToHalfItsValueOr100() {
+    func testAReceivedPaymentIsRaisedTo1000WhateverItsValue() {
         var small = makeFee(.received, value: 5000)
-        small.recommend(9)
-        small.edit()
+        small.recommend(10)
         small.raise()
-        XCTAssertEqual(small.rate, 10)
-        XCTAssertFalse(small.canRaise, "2,500 sats are half of the payment")
-        small.raise()
-        XCTAssertEqual(small.rate, 10)
+        XCTAssertEqual(small.rate, 11, "Half of the payment is no limit")
 
         var large = makeFee(.received, value: 1_000_000)
-        large.recommend(99)
+        large.recommend(999)
         large.raise()
+        XCTAssertFalse(large.canRaise)
         large.raise()
-        XCTAssertEqual(large.rate, 100)
+        XCTAssertEqual(large.rate, 1000)
     }
 
     func testAReceivedPaymentIsNotLoweredToTheFeeItAlreadyPaid() {
