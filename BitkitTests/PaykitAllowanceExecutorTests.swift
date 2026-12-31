@@ -2493,6 +2493,28 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertFalse(harness.log.entries.contains("reserveManualPayment"))
     }
 
+    /// Without the mark, recovery after a kill would take the broadcast payment for one that was never sent.
+    func testAManualOnchainPaymentThatCannotBeMarkedSendingEndsAsNotSent() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(request, paymentEndpointIdentifier: Fixtures.lightningIdentifier)
+        let attemptId = try XCTUnwrap(begun)
+
+        harness.store.failSaves()
+        do {
+            try await harness.executor.manualOnchainPaymentSending(attemptId: attemptId)
+            XCTFail("The broadcast would go on")
+        } catch {}
+        harness.store.restoreSaves()
+        let isRecorded = await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .failed)
+
+        XCTAssertTrue(isRecorded)
+        let state = await harness.executor.localState(identity: Fixtures.identityKey)
+        XCTAssertEqual(state.journal.map(\.stage), [.failed])
+        XCTAssertFalse(state.hasSentPayment(request.id), "The request stays payable")
+    }
+
     func testRecoveryFailsARefusedManualLightningPaymentWhoseOutcomeWasNotRecorded() async throws {
         let harness = AllowanceHarness()
         await harness.executor.activate(identity: Fixtures.identityKey)

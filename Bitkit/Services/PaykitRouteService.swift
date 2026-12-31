@@ -220,7 +220,7 @@ enum PaykitRouteService {
     static func payReportingAllowance(
         beginAllowance: @escaping () async throws -> String?,
         authorize: @escaping () async throws -> Void,
-        markSending: @escaping (String) async -> Void,
+        markSending: @escaping (String) async throws -> Void,
         finishAllowance: (String, Paykit.PaymentOutcome, String?) async -> Void,
         pay: (_ beforeSend: () async throws -> Void) async throws -> String
     ) async throws -> String {
@@ -230,7 +230,7 @@ enum PaykitRouteService {
                 attemptId = try await beginAllowance()
                 try await authorize()
                 if let attemptId {
-                    await markSending(attemptId)
+                    try await markSending(attemptId)
                     // Marking it sending awaits, so the request is authorized again after it, right before Spark sends.
                     try await authorize()
                 }

@@ -334,6 +334,29 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertNil(SparkManager.pendingContactWithdrawal)
     }
 
+    func testLegWhoseAttemptCannotBeMarkedSendingSendsNothing() async {
+        struct NotSaved: Error {}
+        var outcomes: [Paykit.PaymentOutcome] = []
+        var isSent = false
+        do {
+            _ = try await PaykitRouteService.payReportingAllowance(
+                beginAllowance: { "attempt" },
+                authorize: {},
+                markSending: { _ in throw NotSaved() },
+                finishAllowance: { outcomes.append($1); XCTAssertNil($2) }
+            ) { beforeSend in
+                try await SparkManager.startJournaledWithdrawal(writeJournal: {}, beforeSend: beforeSend, closeUnsent: {})
+                isSent = true
+                return "txid"
+            }
+            XCTFail("Expected the send to end before Spark sends")
+        } catch {
+            XCTAssertTrue(error is SparkWithdrawalNotSent, "Refused with \(error)")
+        }
+        XCTAssertFalse(isSent)
+        XCTAssertEqual(outcomes, [.failed])
+    }
+
     func testLegReportsItsAllowanceAttemptWithTheSendsOutcome() async {
         struct Refused: Error {}
         struct Lost: Error {}
