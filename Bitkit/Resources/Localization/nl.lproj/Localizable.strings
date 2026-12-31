@@ -1895,6 +1895,7 @@
 "wallet__onchain_retry_construction" = "Deze vergoeding kan niet uit de oorspronkelijke coins worden betaald zonder het bedrag voor de ontvanger te wijzigen, of die coins zijn niet meer beschikbaar. Kies een lager vergoedingstarief of wacht tot de oorspronkelijke betaling wordt herkend. Er is geen aparte betaling verzonden.";
 "wallet__onchain_retry_unavailable" = "De nieuwe poging kon nu niet worden voorbereid. De oorspronkelijke betaling heeft het netwerk mogelijk al bereikt. Controleer uw verbinding en probeer alleen deze oorspronkelijke betaling opnieuw.";
 "wallet__send_retry_not_sent" = "Deze poging is niet verzonden. Uw eerste betaling kan nog doorgaan. Controleer dit opnieuw voordat u op een andere manier betaalt.";
+"wallet__send_server_unreachable" = "Bitkit kon de server niet bereiken. Er is niets verzonden. Probeer het opnieuw.";
 "wallet__send_fee_increased_title" = "Netwerkvergoeding gewijzigd";
 "wallet__send_fee_increased" = "De netwerkvergoeding is nu {amount}, hoger dan eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
 "wallet__send_amount_changed_title" = "Bedrag gewijzigd";

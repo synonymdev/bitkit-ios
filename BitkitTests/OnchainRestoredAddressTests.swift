@@ -4,7 +4,7 @@ import os
 import XCTest
 
 /// When a wallet restored from its recovery phrase hands out addresses: after the first whole sync that followed the
-/// import of ldk-node's index, and a few only, until its scan ended.
+/// import of ldk-node's index, and a few only, until its scan ended. And how one that was updated in place differs.
 final class OnchainRestoredAddressTests: XCTestCase {
     private var directory: URL!
     private var core: FakeOnchainCore!
@@ -301,6 +301,88 @@ final class OnchainRestoredAddressTests: XCTestCase {
         try await service.sync()
         XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count - before, 1)
         await assertHandsOut(41)
+    }
+
+    // MARK: - Updated in place
+
+    private func openUpdated() async throws -> FakeOnchainWallet {
+        try settings.forgetCreation()
+        settings.ldkNodeRan = true
+        let wallet = try await open()
+        XCTAssertTrue(try record().nodeIndexCurrent)
+        return wallet
+    }
+
+    private func syncs(_ wallet: FakeOnchainWallet) -> Int {
+        wallet.calls.filter { $0 == "sync" }.count
+    }
+
+    func testAnUpdatedWalletGivesAnAddressAfterOneSyncThatFoundAPayment() async throws {
+        let wallet = try await openUpdated()
+        try await service.sync()
+        await assertHandsOut(31)
+        wallet.paid = [31]
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        await service.setSyncOwedHandler { told.withLock { $0 += 1 } }
+        let before = syncs(wallet)
+        try await service.sync()
+
+        XCTAssertEqual(syncs(wallet) - before, 1)
+        XCTAssertEqual(told.withLock { $0 }, 0)
+        XCTAssertEqual(try record().syncOwed, [])
+        XCTAssertTrue(try record().isScanOwed(nativeSegwit))
+        await assertHandsOut(32)
+    }
+
+    /// The wallet has the sync's answer, and the record does not know of it yet.
+    func testAnUpdatedWalletGivesAnAddressWhileASyncMovesTheAccount() async throws {
+        let wallet = try await openUpdated()
+        try await service.sync()
+        await assertHandsOut(31)
+        wallet.paid = [31]
+        wallet.onSyncAnswered = { await self.assertHandsOut(32) }
+        try await service.sync()
+        wallet.onSyncAnswered = nil
+
+        XCTAssertEqual(try record().floorOf(nativeSegwit), 32)
+        XCTAssertEqual(try record().syncOwed, [])
+        await assertHandsOut(33)
+    }
+
+    func testAnUpdatedWalletStillOwesTheSyncAfterItsImport() async throws {
+        settings.ldkReadError = URLError(.timedOut)
+        let wallet = try await openUpdated()
+        try await service.sync()
+        await assertHandsOutNothing(nil, "before the import")
+        settings.ldkReadError = nil
+        try await service.importLdkIndexes()
+        XCTAssertEqual(try record().syncOwed, [nativeSegwit.floorKey])
+        await assertHandsOutNothing(nil, "after the import and before a sync")
+        wallet.syncError = URLError(.timedOut)
+        try? await service.sync()
+        await assertHandsOutNothing(nil, "after a sync that failed")
+        wallet.syncError = nil
+        try await service.sync()
+        await assertHandsOut(31)
+    }
+
+    func testAnUpdatedWalletNeverHandsOutAnAddressAgainOrOneItKnowsAsPaid() async throws {
+        let wallet = try await openUpdated()
+        try await service.sync()
+        // Each address is paid as soon as it is shown. The last three are asked for before the sync that lists the payment
+        for index in UInt32(31) ... 36 {
+            await assertHandsOut(index)
+            wallet.paid.insert(index)
+            if index < 34 {
+                try await service.sync()
+            }
+        }
+        // Another phone was paid further on
+        wallet.paid.insert(45)
+        try await service.sync()
+        await assertHandsOut(46)
+        try await service.runOwedScan()
+        await assertHandsOut(47)
     }
 
     // MARK: - Who waits for the scan

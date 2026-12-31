@@ -97,6 +97,11 @@ extension OnchainReadiness {
         state == .opening ? nil : sendRefusal
     }
 
+    /// `shownRefusal` for a screen with little room.
+    var shortRefusal: String? {
+        state == .catchingUp ? t("wallet__onchain_catching_up") : shownRefusal
+    }
+
     /// Why a send cannot be cancelled now. A cancel needs a sync, and none runs beside a scan.
     var cancelRefusal: String? {
         scanRunning ? t("wallet__onchain_cancel_wait") : sendRefusal

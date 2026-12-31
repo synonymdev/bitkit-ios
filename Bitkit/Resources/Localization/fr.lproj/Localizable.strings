@@ -1901,6 +1901,7 @@
 "wallet__onchain_retry_construction" = "Ces frais ne peuvent pas être payés à partir des UTXO d'origine sans modifier le montant du destinataire, ou ces UTXO ne sont plus disponibles. Choisissez un taux de frais plus bas ou attendez que le paiement d'origine soit reconnu. Aucun paiement séparé n'a été envoyé.";
 "wallet__onchain_retry_unavailable" = "La nouvelle tentative n'a pas pu être préparée pour le moment. Le paiement d'origine a peut-être déjà atteint le réseau. Vérifiez votre connexion et ne réessayez que ce paiement d'origine.";
 "wallet__send_retry_not_sent" = "Cette tentative n'a pas été envoyée. Votre premier paiement peut encore aboutir. Vérifiez à nouveau avant de payer autrement.";
+"wallet__send_server_unreachable" = "Bitkit n'a pas pu joindre le serveur. Rien n'a été envoyé. Veuillez réessayer.";
 "wallet__send_fee_increased_title" = "Frais de réseau modifiés";
 "wallet__send_fee_increased" = "Les frais de réseau sont maintenant de {amount}, plus élevés que ceux affichés au départ. Rien n'a été envoyé. Glissez à nouveau pour confirmer.";
 "wallet__send_amount_changed_title" = "Montant modifié";
