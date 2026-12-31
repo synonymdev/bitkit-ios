@@ -178,7 +178,7 @@ final class OnchainReservedIndexTests: XCTestCase {
     func testAnOwedSyncOutlivesTheAppAndEverythingThatFails() async throws {
         var wallet = try await open()
         try await service.syncAndScan()
-        // With the look at the types that are off still open, the next start owes a scan for them
+        // With the look at the types that are off still open, the next start loads them again, which reads as an owed scan
         try await service.endOffTypesLook()
         settings.reservedIndexes = [.nativeSegwit: 5]
         // Written before any reveal: the reveal is left to the next call
