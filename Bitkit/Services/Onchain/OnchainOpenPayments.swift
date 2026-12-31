@@ -322,8 +322,10 @@ final class OnchainOpenPayments: @unchecked Sendable {
             // The newest is one that no other replaces. bitkit-core has the time in seconds only
             let replaced = Set(version.entries.compactMap(\.replacesTxid))
             if version.txids.contains(where: candidates.contains) {
-                let others = version.entries.map(\.txid).filter { !candidates.contains($0) }
-                candidates = others.filter(replaced.contains) + candidates + others.filter { !replaced.contains($0) }
+                // One without a record is an older version too
+                let heads = version.entries.map(\.txid).filter { !replaced.contains($0) }
+                let others = version.txids.filter { !candidates.contains($0) }
+                candidates = others.filter { !heads.contains($0) } + candidates + others.filter(heads.contains)
                 continue
             }
             guard let newest = version.entries.max(by: {

@@ -104,6 +104,19 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         XCTAssertEqual(payments.list, [OnchainOpenPayment(txids: [two, one], txid: one, state: .dropped, source: .attempt)])
     }
 
+    func testTheAttemptKeepsAVersionThatOnlyARecordNames() async {
+        source.attempt = attempt([one, three])
+        source.entries = [entry(three, .dropped, .feeBump, replaces: two)]
+        await payments.refresh()
+        XCTAssertEqual(payments.list, [OnchainOpenPayment(txids: [two, one, three], txid: three, state: .dropped, source: .attempt)])
+
+        // Also when only the list as it was before knows it
+        source.entries = [entry(three, .dropped)]
+        await payments.refresh()
+        XCTAssertEqual(Set(payments.list.first?.txids ?? []), [one, two, three])
+        XCTAssertEqual(payments.list.map(\.txid), [three])
+    }
+
     func testVersionsStayOneElementWhenTheOneBetweenThemHasNoRecordAnyMore() async throws {
         source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, .feeBump, replaces: one, at: 2)]
         await payments.refresh()
