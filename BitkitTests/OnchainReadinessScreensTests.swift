@@ -148,6 +148,29 @@ final class OnchainReadinessScreensTests: XCTestCase {
         }
     }
 
+    /// A spinner undoes the dimming, see `SwipeButton`.
+    func testTheSwipeIsDimmedFromTheFirstFrameWhileSavingsCannotSend() {
+        func isLoading(_ state: OnchainReadiness.State, spendsSavings: Bool = true, rateMissing: Bool = false, preparing: Bool = false) -> Bool {
+            SendConfirmationView.isSwipeLoading(
+                hasStartedAutomaticPayment: false, isFeeRateMissing: rateMissing, feeRateLoadFailed: false, isPreparingWallet: preparing,
+                isAwaitingSavings: SendConfirmationView.awaitsSavings(spendsSavings: spendsSavings, state: state)
+            )
+        }
+        for state in [OnchainReadiness.State.opening, .catchingUp] {
+            XCTAssertFalse(isLoading(state, rateMissing: true), "the fee rate still loads")
+            XCTAssertFalse(isLoading(state, preparing: true), "just switched to savings")
+            XCTAssertTrue(isLoading(state, spendsSavings: false, preparing: true))
+        }
+        // Savings that are ready are not dimmed meanwhile
+        XCTAssertTrue(isLoading(.ready, rateMissing: true))
+        XCTAssertTrue(isLoading(.ready, preparing: true))
+        XCTAssertFalse(isLoading(.ready))
+        // What was swiped keeps its spinner
+        XCTAssertTrue(SendConfirmationView.isSwipeLoading(
+            hasStartedAutomaticPayment: false, isFeeRateMissing: false, feeRateLoadFailed: false, isSubmittingPayment: true, isAwaitingSavings: true
+        ))
+    }
+
     func testTheShortNoteHasTheFirstParagraphOnly() {
         XCTAssertEqual(OnchainReadiness(state: .catchingUp).shortRefusal, t("wallet__onchain_catching_up"))
         XCTAssertNil(OnchainReadiness.ready.shortRefusal)
