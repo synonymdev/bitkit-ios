@@ -2771,6 +2771,12 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         let payerCalls = await harness.payer.callCount
         XCTAssertEqual(payerCalls, 1, "Only the unsent proof of the failed payment is removed")
         XCTAssertTrue(harness.log.entries.contains(removed))
+        let stages = await Dictionary(uniqueKeysWithValues: harness.executor.localState(identity: Fixtures.identityKey).journal.map {
+            ($0.attemptId, $0.stage)
+        })
+        for id in ["unknown", "prepared"] {
+            XCTAssertEqual(try XCTUnwrap(stages[id]).isTerminal, false, id)
+        }
     }
 
     /// The ledger of a backup can be older than the send. An on-chain payment has no hash, so the journal alone tells.
