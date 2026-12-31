@@ -198,15 +198,92 @@ final class PaykitRouteTests: XCTestCase {
         app.paykitRoute = routed
         app.selectedWalletToPayFrom = .lightning
 
-        SendAmountView.selectWallet(of: .hardware(walletId: "trezor"), app: app)
+        SendAmountView.selectWallet(of: .hardware(walletId: "trezor"), app: app, wallet: WalletViewModel())
 
         XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
         XCTAssertNil(app.paykitRoute?.serviceLeg, "Confirm must never describe the Spark leg for a hardware wallet's send")
         XCTAssertEqual(app.paykitRoute?.endpoints, routed.endpoints)
 
         app.paykitRoute = routed
-        SendAmountView.selectWallet(of: .savings, app: app)
+        SendAmountView.selectWallet(of: .savings, app: app, wallet: WalletViewModel())
         XCTAssertEqual(app.paykitRoute, routed, "Savings asks the router again on Continue")
+    }
+
+    /// Its invoice asks for another amount, or for none and gets the 3,000 sats entered, which Spending pays, also after the
+    /// way back.
+    @MainActor
+    func testACodePaidOnChainStartsFromTheAmountItsAddressAsksFor() {
+        snapshotAppDefaultsDomain()
+        for invoiceSats in [3000, 0] as [UInt64] {
+            for source in [SendFundingSource.savings, .hardware(walletId: "trezor")] {
+                let name = "\(source), invoice: \(invoiceSats)"
+                let (app, wallet) = codeOnSpending(invoiceSats: invoiceSats, onchainSats: 2000)
+
+                SendAmountView.selectWallet(of: source, app: app, wallet: wallet)
+
+                XCTAssertEqual(app.selectedWalletToPayFrom, .onchain, name)
+                XCTAssertEqual(wallet.sendAmountSats, 2000, name)
+
+                SendAmountView.selectWallet(of: .hardware(walletId: "other"), app: app, wallet: wallet)
+                XCTAssertEqual(wallet.sendAmountSats, 2000, name)
+                SendAmountView.selectWallet(of: .spending, app: app, wallet: wallet)
+
+                XCTAssertEqual(app.selectedWalletToPayFrom, .lightning, name)
+                XCTAssertEqual(wallet.sendAmountSats, 3000, name)
+
+                SendAmountView.selectWallet(of: source, app: app, wallet: wallet)
+                wallet.sendAmountSats = 2500
+                SendAmountView.selectWallet(of: .spending, app: app, wallet: wallet)
+                XCTAssertEqual(wallet.sendAmountSats, invoiceSats == 0 ? 2500 : 3000, "\(name), another amount entered on Savings")
+            }
+        }
+    }
+
+    /// Amount goes to Spending by itself when the hardware wallet picked before is gone.
+    @MainActor
+    func testAmountShowsWhatWasEnteredOnceACodeIsBackOnSpending() async {
+        snapshotAppDefaultsDomain()
+        let (app, wallet) = codeOnSpending(invoiceSats: 0, onchainSats: 20000)
+        app.payOnchain(from: wallet)
+        let hwSend = HwSendCoordinator(retainedSends: .inMemory())
+        hwSend.selectWallet("gone")
+
+        let screen = showAmount(app, wallet: wallet, hwSend: hwSend)
+        await waitUntil("back on Spending") { app.selectedWalletToPayFrom == .lightning }
+
+        XCTAssertEqual(screen.amount.amountSats, 3000)
+        XCTAssertEqual(wallet.sendAmountSats, 3000)
+    }
+
+    /// The speeds list Instant beside Savings' own, and Confirm opens them, where Savings holds the 2,000 sats of the address
+    /// and Spending the 3,000 of the invoice.
+    @MainActor
+    func testACodeCanSwitchWhereEachBalanceCoversItsOwnAmount() {
+        snapshotAppDefaultsDomain()
+        for (savings, spending, expected) in [(2500, 3500, true), (1500, 3500, false), (3500, 2500, false)] {
+            let (app, wallet) = codeOnSpending(invoiceSats: 3000, onchainSats: 2000)
+            wallet.spendableOnchainBalanceSats = savings
+            wallet.maxSendLightningSats = spending
+
+            XCTAssertEqual(app.canSwitchWallet(wallet), expected, "Spending, \(savings) and \(spending)")
+            app.payOnchain(from: wallet)
+            XCTAssertEqual(app.canSwitchWallet(wallet), expected, "Savings, \(savings) and \(spending)")
+        }
+    }
+
+    /// A code on Spending, reviewed for 3,000 sats.
+    @MainActor
+    private func codeOnSpending(invoiceSats: UInt64, onchainSats: UInt64) -> (app: AppViewModel, wallet: WalletViewModel) {
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: invoiceSats,
+            timestampSeconds: UInt64(Date().timeIntervalSince1970), expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qcode", amountSatoshis: onchainSats, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 3000
+        return (app, wallet)
     }
 
     func testAnLnurlOutsideItsLimitsLeavesTheSparkLegToTheRouter() throws {
@@ -1119,14 +1196,14 @@ final class PaykitRouteTests: XCTestCase {
 
     /// Shows Amount with 20,000 sats. A test can't tap its Continue, so it runs `continuing` itself.
     @MainActor
-    private func showAmount(_ app: AppViewModel) -> AmountScreen {
+    private func showAmount(_ app: AppViewModel, wallet: WalletViewModel? = nil, hwSend: HwSendCoordinator? = nil) -> AmountScreen {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let screen = AmountScreen()
         screen.amount.isSeeded = true
         screen.edit(20000)
         let view = SendAmountView(
-            navigationPath: .constant([]), hwSend: HwSendCoordinator(retainedSends: .inMemory()), amountViewModel: screen.amount,
-            continuing: screen.continuing
+            navigationPath: .constant([]), hwSend: hwSend ?? HwSendCoordinator(retainedSends: .inMemory()),
+            amountViewModel: screen.amount, continuing: screen.continuing
         )
         .environment(HwWalletManager())
         .environment(UsdtWalletManager())
@@ -1134,7 +1211,7 @@ final class PaykitRouteTests: XCTestCase {
         .environmentObject(ContactsManager())
         .environmentObject(screen.currency)
         .environmentObject(SettingsViewModel.shared)
-        .environmentObject(WalletViewModel())
+        .environmentObject(wallet ?? WalletViewModel())
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
@@ -1480,6 +1557,37 @@ final class PaykitRouteTests: XCTestCase {
 
         XCTAssertTrue(control.isSwitchable, "After picking Spark, FROM still moves a fixed request to Savings")
         XCTAssertEqual(control.titleKey, "wallet__spending__title")
+    }
+
+    /// The code's address asks for 20,000 sats, its invoice for 3,000.
+    @MainActor
+    func testATapOnFromGoesOnToASourceThatHoldsWhatItWouldPay() {
+        snapshotAppDefaultsDomain()
+        let (app, wallet) = codeOnSpending(invoiceSats: 3000, onchainSats: 20000)
+        let (small, large) = (SendFundingSource.hardware(walletId: "small"), SendFundingSource.hardware(walletId: "large"))
+        var hardwareSats: [String: UInt64] = ["small": 10000, "large": 50000]
+        func next(after current: SendFundingSource = .spending, savings: Int, hasSavingsFailed: Bool = false) -> SendFundingSource? {
+            wallet.spendableOnchainBalanceSats = savings
+            return SendConfirmationView.nextFundingSource(
+                after: current, in: [.spending, .savings, small, large], app: app, wallet: wallet, hasSavingsFailed: hasSavingsFailed,
+                hardwareBalanceSats: { hardwareSats[$0] ?? 0 }
+            )
+        }
+        wallet.hasSyncedOnchainSinceStart = true
+
+        XCTAssertEqual(next(savings: 30000), .savings)
+        XCTAssertEqual(next(savings: 5000), large)
+        XCTAssertEqual(next(savings: 20000, hasSavingsFailed: true), large, "Savings holds the amount, but could not be prepared")
+        XCTAssertEqual(next(after: .savings, savings: 30000), large)
+        XCTAssertEqual(next(after: large, savings: 5000), .spending)
+
+        wallet.hasSyncedOnchainSinceStart = false
+        XCTAssertEqual(next(savings: 5000), .savings, "A deposit can still show up")
+
+        wallet.hasSyncedOnchainSinceStart = true
+        hardwareSats = [:]
+        XCTAssertEqual(next(savings: 5000), .savings, "Savings says what is wrong where nothing else can pay")
+        wallet.hasSyncedOnchainSinceStart = false
     }
 
     func testARefusedRerouteOnConfirmKeepsTheSwipeOffUntilAnotherSourceIsPicked() {

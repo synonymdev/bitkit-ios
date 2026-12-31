@@ -15,6 +15,14 @@ final class SparkAlonePaymentTests: XCTestCase {
     private var spark: FakeSpark!
     private var nodeAsked = 0
     private var channelCount: Int?
+    /// How often it was read since `atRound` was set: once by each round of a wait for Spark's first sync.
+    private var rounds = 0
+    private var atRound: (Int) -> Void = { _ in } {
+        didSet { rounds = 0 }
+    }
+
+    /// How long an ordinary send waits for that sync.
+    private var syncTimeout: Duration!
     /// What the app recorded of the invoice.
     private var recorded: () throws -> Activity? = { nil }
     private var restore: (() -> Void)!
@@ -30,8 +38,10 @@ final class SparkAlonePaymentTests: XCTestCase {
         let (now, nodePayments, storedCount) = (service.now, service.nodePayments, service.storedChannelCount)
         let paysWithoutNode = service.sparkPaysWithoutNode
         recorded = { nil }
+        atRound = { _ in }
+        syncTimeout = .seconds(60)
         service.sparkPaysWithoutNode = { [unowned self] bolt11, sats in
-            await service.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats, activity: { id in
+            try await service.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats, waitingAtMost: syncTimeout, activity: { id in
                 XCTAssertEqual(id, try? String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash()))
                 return try recorded()
             })
@@ -62,7 +72,11 @@ final class SparkAlonePaymentTests: XCTestCase {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()) + 1)
         service.now = { created }
-        service.storedChannelCount = { [unowned self] in channelCount }
+        service.storedChannelCount = { [unowned self] in
+            rounds += 1
+            atRound(rounds)
+            return channelCount
+        }
         service.nodePayments = { [unowned self] in
             nodeAsked += 1
             return []
@@ -184,31 +198,127 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(spark.sentFeeLimitSats, Bitkit.LightningService.defaultMaxFeeSats(amountSats: 20))
     }
 
-    /// The node's list, which here has the invoice paid, then decides: nothing goes over Spark.
-    func testAnOrdinarySendWaitsForTheNodeWhereSparkMayNotPayAlone() async throws {
-        let paidByNode = try nodeSend(invoiceHash, bolt11: Self.invoice, at: UInt64(service.now().timeIntervalSince1970))
-        let sent = try Activity.lightning(LightningActivity(
-            walletId: WalletScope.default, id: invoiceHash, txType: .sent, status: .succeeded, value: 20, fee: 0,
-            invoice: Self.invoice, message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
-        ))
-        service.nodePayments = { [unowned self] in
-            nodeAsked += 1
-            return [paidByNode]
+    /// As a swipe right after a cold start: Spark shows its kept balance, but can't list its payments before a sync.
+    func testAnOrdinarySendWaitsForSparksFirstSyncAndNotForTheNode() async throws {
+        spark.listsPayments = false
+        atRound = { [unowned self] in
+            if $0 == 3 {
+                spark.listsPayments = true
+            }
         }
+
+        let paid = try await service.send(bolt11: Self.invoice)
+
+        try XCTAssertEqual(paid, invoiceHash)
+        XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testAnOrdinarySendAsksTheNodeOnceSparksFirstSyncTakesTooLong() async throws {
+        spark.listsPayments = false
+        syncTimeout = .milliseconds(120)
+        let start = ContinuousClock.now
+
+        let paid = try await service.send(bolt11: Self.invoice)
+
+        try XCTAssertEqual(paid, invoiceHash)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, syncTimeout, "It waited")
+        XCTAssertEqual(nodeAsked, 1)
+        XCTAssertEqual(spark.sends, 1)
+    }
+
+    /// Also not by the way that asks the node, which an unreadable record leads to.
+    func testAnOrdinarySendCancelledBeforeItGoesOutWithoutTheNodeSendsNothing() async throws {
+        enum Moment: CaseIterable {
+            case duringTheWait, asTheRecordIsRead, asTheRecordIsReadAfterTheWait, byTheReadItself
+        }
+        for moment in Moment.allCases {
+            startOver()
+            spark.listsPayments = moment == .asTheRecordIsRead || moment == .byTheReadItself
+            var send: Task<PaymentHash, Error>?
+            atRound = { [unowned self] in
+                guard $0 == 2 else { return }
+                if moment == .duringTheWait {
+                    send?.cancel()
+                }
+                spark.listsPayments = true
+            }
+            var reads = 0
+            recorded = {
+                reads += 1
+                if moment == .byTheReadItself {
+                    throw CancellationError()
+                }
+                if moment == .asTheRecordIsRead || moment == .asTheRecordIsReadAfterTheWait && reads == 2 {
+                    send?.cancel()
+                }
+                return nil
+            }
+            let started = Task { try await service.send(bolt11: Self.invoice) }
+            send = started
+
+            do {
+                _ = try await started.value
+                XCTFail("Expected nothing to be sent, cancelled \(moment)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(moment): \(error)")
+            }
+
+            XCTAssertEqual(reads, moment == .asTheRecordIsReadAfterTheWait ? 2 : 1, "\(moment)")
+            XCTAssertEqual(spark.sends, 0, "\(moment)")
+            XCTAssertEqual(nodeAsked, 0, "\(moment)")
+            XCTAssertEqual(service.railAttemptsStore.stringArray(forKey: "channelFreeRailAttemptedPaymentHashes") ?? [], [], "\(moment)")
+        }
+    }
+
+    /// What became known during the wait counts: the node's list, which has the invoice paid, then decides.
+    func testAnOrdinarySendThatWaitedForSparkChecksEverythingAfterIt() async throws {
+        let sent = try sentActivity()
+        try listInvoiceAsPaidByNode()
+        let cases: [(String, () throws -> Void)] = [
+            ("a channel", { self.channelCount = 1 }),
+            ("a node send", { try self.service.recordLdkAttempt(paymentHash: self.invoiceHash) }),
+            ("a recorded send", { self.recorded = { sent } }),
+        ]
+        for (index, (name, change)) in cases.enumerated() {
+            startOver()
+            spark.listsPayments = false
+            atRound = { [unowned self] in
+                guard $0 == 2 else { return }
+                spark.listsPayments = true
+                do {
+                    try change()
+                } catch {
+                    XCTFail("\(name): \(error)")
+                }
+            }
+
+            let paid = try await service.send(bolt11: Self.invoice)
+
+            XCTAssertTrue(spark.listsPayments, "It waited until \(name) was known")
+            try XCTAssertEqual(paid, invoiceHash, name)
+            XCTAssertEqual(nodeAsked, index + 1, name)
+            XCTAssertEqual(spark.sends, 0, name)
+        }
+    }
+
+    /// The node's list, which here has the invoice paid, then decides: nothing goes over Spark. That Spark hasn't synced yet
+    /// holds up none of these.
+    func testAnOrdinarySendWaitsForTheNodeWhereSparkMayNotPayAlone() async throws {
+        let sent = try sentActivity()
+        try listInvoiceAsPaidByNode()
         let cases: [(String, () throws -> Void)] = [
             ("a channel", { self.channelCount = 1 }),
             ("channels not known", { self.channelCount = nil }),
             ("never listed", { self.markNeverListed() }),
             ("a kept node send", { try self.service.recordLdkAttempt(paymentHash: self.invoiceHash) }),
             ("a recorded send", { self.recorded = { sent } }),
-            ("the record not read", { self.recorded = { throw CancellationError() } }),
+            ("the record not read", { self.recorded = { throw ChannelFreeRailUnavailable() } }),
         ]
-        for (index, (name, arrange)) in cases.enumerated() {
-            service.forgetRailAttempts()
-            service.forgetLdkAttempts()
-            service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
-            channelCount = 0
-            recorded = { nil }
+        for (index, (name, arrange)) in (cases + cases).enumerated() {
+            startOver()
+            spark.listsPayments = index < cases.count
+            atRound = { round in XCTAssertEqual(round, 1, "Waited for Spark: \(name)") }
             try arrange()
 
             let paid = try await service.send(bolt11: Self.invoice)
@@ -217,6 +327,30 @@ final class SparkAlonePaymentTests: XCTestCase {
             XCTAssertEqual(nodeAsked, index + 1, name)
             XCTAssertEqual(spark.sends, 0, name)
         }
+    }
+
+    private func sentActivity() throws -> Activity {
+        try .lightning(LightningActivity(
+            walletId: WalletScope.default, id: invoiceHash, txType: .sent, status: .succeeded, value: 20, fee: 0,
+            invoice: Self.invoice, message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        ))
+    }
+
+    private func listInvoiceAsPaidByNode() throws {
+        let paidByNode = try nodeSend(invoiceHash, bolt11: Self.invoice, at: UInt64(service.now().timeIntervalSince1970))
+        service.nodePayments = { [unowned self] in
+            nodeAsked += 1
+            return [paidByNode]
+        }
+    }
+
+    /// A wallet known to have no channel, all of whose node sends are kept, none of them of the invoice.
+    private func startOver() {
+        service.forgetRailAttempts()
+        service.forgetLdkAttempts()
+        service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+        channelCount = 0
+        recorded = { nil }
     }
 
     func testAnOrdinarySendWithoutTheNodeIsNotSentOverSparkOnceTheNodeSendsTheInvoice() async throws {
@@ -583,6 +717,91 @@ final class SparkAlonePaymentTests: XCTestCase {
         try await service.wipeStorage(walletIndex: 97)
 
         XCTAssertFalse(try service.hasLdkAttempt(paymentHash: invoiceHash))
+    }
+
+    /// Asked before a code with this invoice is paid from Savings. The node isn't running, so the hashes kept of its sends
+    /// answer for it.
+    func testAnInvoiceWasSentWhereARecordShowsItAndWasntOnlyWhereEveryRecordCanTell() async throws {
+        let hash = try invoiceHash
+        func activity(_ status: BitkitCore.PaymentState, _ type: BitkitCore.PaymentType = .sent) -> () throws -> Activity? {
+            let activity = Activity.lightning(LightningActivity(
+                walletId: WalletScope.default, id: hash, txType: type, status: status, value: 20, fee: 0, invoice: Self.invoice,
+                message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+            ))
+            return { activity }
+        }
+        func onSpark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
+            [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: status, preimage: nil)]
+        }
+        let unreadable: () throws -> Activity? = { throw CancellationError() }
+        let cases: [(String, Bool?, () -> Void)] = [
+            ("never sent", false, {}),
+            ("a sent activity", true, { self.recorded = activity(.succeeded) }),
+            ("a pending activity", true, { self.recorded = activity(.pending) }),
+            ("a failed activity", false, { self.recorded = activity(.failed) }),
+            ("a received activity", false, { self.recorded = activity(.succeeded, .received) }),
+            ("the activity not read", nil, { self.recorded = unreadable }),
+            ("the activity not read, paid over Spark", true, {
+                self.recorded = unreadable
+                self.spark.payments = onSpark(.succeeded)
+            }),
+            ("a kept node send", true, { self.service.recordLdkAttempt(paymentHash: hash) }),
+            ("node sends not all kept", nil, { self.markNeverListed() }),
+            ("a sent activity, node sends not all kept", true, {
+                self.recorded = activity(.succeeded)
+                self.markNeverListed()
+            }),
+            ("paid over Spark", true, { self.spark.payments = onSpark(.succeeded) }),
+            ("pending over Spark", true, { self.spark.payments = onSpark(.pending) }),
+            ("failed over Spark", false, { self.spark.payments = onSpark(.failed) }),
+        ]
+        for (name, expected, arrange) in cases {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+            recorded = { nil }
+            spark.payments = []
+            arrange()
+
+            let wasSent = await service.wasSent(bolt11: Self.invoice, paymentHash: hash, activity: { id in
+                XCTAssertEqual(id, hash)
+                return try recorded()
+            })
+
+            XCTAssertEqual(wasSent, expected, name)
+        }
+        XCTAssertEqual(nodeAsked, 0)
+        XCTAssertEqual(spark.sends, 0)
+    }
+
+    /// Its address doesn't expire with it, and Spark's list can lack a send from before the restore.
+    func testAnExpiredInvoiceFromBeforeARestoreWasntSentOnlyWhereSparksOperatorsShowNone() async throws {
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances")
+        service.markSparkHistoryUnseeded()
+        service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let expired = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds()) + 1)
+        service.now = { expired }
+        let hash = try invoiceHash
+        let cases: [(String, Bool?, () -> Void)] = [
+            ("Spark isn't connected", nil, { self.service.channelFreeRail = nil }),
+            ("its operators show a send", nil, { self.spark.sendStatus = .succeeded }),
+            ("Spark lists it as paid", true, {
+                self.spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)]
+            }),
+            ("its operators show no send", false, {}),
+        ]
+        for (name, expected, arrange) in cases {
+            service.channelFreeRail = spark
+            service.forgetRailAttempts()
+            spark.payments = []
+            spark.sendStatus = nil
+            arrange()
+
+            let wasSent = await service.wasSent(bolt11: Self.invoice, paymentHash: hash, activity: { _ in nil })
+
+            XCTAssertEqual(wasSent, expected, name)
+        }
     }
 
     private func markNeverListed() {

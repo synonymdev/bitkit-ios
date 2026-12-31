@@ -1113,6 +1113,216 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.hwSend?.isActive, true)
     }
 
+    /// The node runs after the review opened, and Spending turns out not to cover the code, which a hardware wallet would.
+    func testACodeSpendingCantPayGoesToSavingsOnlyIfItsInvoiceWasNeverSent() async throws {
+        let cases: [(route: SendRoute, wasSent: Bool?, isExpired: Bool)] = [
+            (.confirm, true, false), (.quickpay, true, false), (.confirm, nil, false), (.quickpay, nil, false), (.confirm, false, false),
+            (.confirm, false, true),
+        ]
+        for (route, wasSent, isExpired) in cases {
+            let name = "\(route), \(String(describing: wasSent)), expired: \(isExpired)"
+            var asked = 0
+            var operations = NodeStub().operations()
+            operations.wasSent = { _, _ in
+                asked += 1
+                return wasSent
+            }
+            let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
+            defer { close(sheets, window) }
+            let spark = SparkStub()
+            if isExpired {
+                // Spark covers the amount, but not an expired invoice
+                connect(spark)
+            }
+            wallet.nodeLifecycleState = .starting
+            app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500, isExpired: isExpired)
+            app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .lightning
+            sheets.showSheet(.send, data: SendConfig(view: route))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.setupTask != nil }
+            XCTAssertEqual(asked, 0)
+
+            wallet.nodeLifecycleState = .running
+            try await waitUntil { asked > 0 && flow.earlierSendQuestion == nil }
+
+            XCTAssertEqual(asked, 1, name)
+            XCTAssertEqual(app.selectedWalletToPayFrom, wasSent == false ? .onchain : .lightning, name)
+            XCTAssertEqual(app.scannedLightningInvoice == nil, wasSent == false, name)
+            XCTAssertEqual(app.scannedOnchainInvoice == nil, wasSent == true, name)
+            if wasSent != false {
+                XCTAssertEqual(flow.navigationPath.last ?? flow.rootRoute, .confirm, name)
+                XCTAssertFalse(flow.syncTimedOut, name)
+            }
+            XCTAssertNotNil(sheets.sendSheetItem, "Send stays open: \(name)")
+            withExtendedLifetime(spark) {}
+        }
+    }
+
+    /// A channel that covers the amount doesn't pay an expired invoice, so it doesn't end the wait for Savings either.
+    func testAnExpiredCodeWaitsForSavingsAndIsAskedAboutOnce() async throws {
+        var asked = 0
+        var operations = NodeStub().operations()
+        operations.wasSent = { _, _ in
+            asked += 1
+            return false
+        }
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer { close(sheets, window) }
+        wallet.channels = [.mock(isChannelReady: true)]
+        let flow = try await openCode(app: app, sheets: sheets, wallet: wallet, isExpired: true)
+        wallet.nodeLifecycleState = .running
+        try await waitUntil { flow.fallbackAwaitsSavings }
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertTrue(flow.fallbackAwaitsSavings)
+        XCTAssertNil(flow.earlierSendQuestion)
+        XCTAssertEqual(asked, 1)
+    }
+
+    /// The fallback then still waits for the first Savings sync, which nothing else ends.
+    func testAWaitThatRunsOutWhileACodesInvoiceIsLookedUpShowsConnectionIssues() async throws {
+        let answer = Gate()
+        var operations = NodeStub().operations()
+        operations.wasSentLimit = .seconds(60)
+        operations.wasSent = { _, _ in
+            await answer.wait()
+            return false
+        }
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer {
+            answer.open()
+            close(sheets, window)
+        }
+        let flow = try await openCode(app: app, sheets: sheets, wallet: wallet)
+        wallet.nodeLifecycleState = .running
+        try await waitUntil { answer.isWaitedOn }
+        XCTAssertNotNil(flow.earlierSendQuestion)
+        XCTAssertFalse(flow.syncTimedOut)
+
+        flow.channelWaitExpired = true
+        answer.open()
+        try await waitUntil { flow.earlierSendQuestion == nil }
+
+        XCTAssertTrue(flow.fallbackAwaitsSavings)
+        XCTAssertTrue(flow.syncTimedOut)
+    }
+
+    /// The overlay would hide the swipe's PIN, and the answer change the source or the code it was approved with.
+    func testASwipeGoesBeforeTheLookForAnEarlierSend() async throws {
+        for wasSent in [false, true] {
+            let answer = Gate()
+            var answers = 0
+            var operations = NodeStub().operations()
+            operations.wasSentLimit = .seconds(60)
+            operations.wasSent = { _, _ in
+                await answer.wait()
+                answers += 1
+                return wasSent
+            }
+            let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
+            defer {
+                answer.open()
+                close(sheets, window)
+            }
+            let flow = try await openCode(app: app, sheets: sheets, wallet: wallet)
+            wallet.nodeLifecycleState = .running
+            try await waitUntil { answer.isWaitedOn }
+            XCTAssertNotNil(flow.earlierSendQuestion)
+
+            flow.confirmSwipeRuns(true)
+            XCTAssertNil(flow.earlierSendQuestion)
+            answer.open()
+            try await waitUntil { answers == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(flow.rechecksSpendingOnConfirm)
+            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+            XCTAssertNotNil(app.scannedOnchainInvoice)
+            XCTAssertEqual(app.wasSentBefore, false)
+
+            flow.confirmSwipeRuns(false)
+            try await waitUntil { wasSent ? app.wasSentBefore == true : app.selectedWalletToPayFrom == .onchain }
+            XCTAssertEqual(app.selectedWalletToPayFrom, wasSent ? .lightning : .onchain, "Decided again once the swipe ended without paying")
+            XCTAssertEqual(app.scannedOnchainInvoice == nil, wasSent)
+        }
+    }
+
+    /// Spending can pay such a code once its channel is back. Otherwise Savings is on offer at once, and it is after the wait.
+    func testACodeWaitsOnceForAChannelThatCouldPayWhileItsEarlierSendCantBeTold() {
+        func waits(_ wasSent: Bool?, channelsCouldPay: Bool = true, hasWaited: Bool = false) -> Bool {
+            SendSheet.waitsForChannels(wasSentBefore: wasSent, channelsCouldPay: channelsCouldPay, hasWaited: hasWaited)
+        }
+        XCTAssertTrue(waits(nil))
+        XCTAssertFalse(waits(nil, channelsCouldPay: false))
+        XCTAssertFalse(waits(nil, hasWaited: true))
+        XCTAssertFalse(waits(true))
+        XCTAssertTrue(waits(false, channelsCouldPay: false, hasWaited: true), "As every other payment")
+    }
+
+    func testAQuestionAboutAnEarlierCodeNeitherHoldsNorEndsTheNextOnes() async throws {
+        let gates = [Gate(), Gate()]
+        var (asked, answered) = (0, 0)
+        var operations = NodeStub().operations()
+        operations.wasSentLimit = .seconds(60)
+        operations.wasSent = { _, _ in
+            let gate = gates[min(asked, 1)]
+            asked += 1
+            await gate.wait()
+            answered += 1
+            return true
+        }
+        let (app, sheets, prompt, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer {
+            gates.forEach { $0.open() }
+            close(sheets, window)
+        }
+        let flow = try await openCode(app: app, sheets: sheets, wallet: wallet)
+        wallet.nodeLifecycleState = .running
+        try await waitUntil { asked == 1 }
+        XCTAssertNotNil(flow.earlierSendQuestion)
+
+        app.resetSendState(ownerID: sheets.activeSheetConfiguration?.presentationID)
+        showCode(in: app)
+        try await waitUntil { flow.earlierSendQuestion == nil }
+        XCTAssertNil(flow.earlierSendQuestion, "The new code waits for the old one's answer")
+
+        var hasStopped = false
+        prompt.onNodeChange = { hasStopped = hasStopped || $0 == .starting }
+        wallet.nodeLifecycleState = .starting
+        try await waitUntil { hasStopped }
+        wallet.nodeLifecycleState = .running
+        try await waitUntil { asked == 2 }
+        gates[0].open()
+        try await waitUntil { answered == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(flow.earlierSendQuestion, "The old answer ended the new question")
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+
+        gates[1].open()
+        try await waitUntil { flow.earlierSendQuestion == nil }
+        XCTAssertNil(flow.earlierSendQuestion)
+        XCTAssertEqual(app.wasSentBefore, true)
+        XCTAssertNil(app.scannedOnchainInvoice)
+    }
+
+    /// Opens the review of a code with an address and an invoice, which Spending can't pay, while the node starts.
+    private func openCode(
+        app: AppViewModel, sheets: SheetViewModel, wallet: WalletViewModel, isExpired: Bool = false
+    ) async throws -> SendPresentationState {
+        wallet.nodeLifecycleState = .starting
+        showCode(in: app, isExpired: isExpired)
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil }
+        return flow
+    }
+
+    private func showCode(in app: AppViewModel, isExpired: Bool = false) {
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500, isExpired: isExpired)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+    }
+
     func testAHeldLightningPaymentGoesOnOnceSparkIsReady() async throws {
         let node = NodeStub()
         let spark = SparkStub()
@@ -1520,9 +1730,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         .lightning(invoice: lightningInvoice(sats: sats))
     }
 
-    private static func lightningInvoice(sats: UInt64) -> LightningInvoice {
+    private static func lightningInvoice(sats: UInt64, isExpired: Bool = false) -> LightningInvoice {
         LightningInvoice(
-            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: sats, timestampSeconds: 1, expirySeconds: 3600, isExpired: false,
+            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: sats, timestampSeconds: 1, expirySeconds: 3600, isExpired: isExpired,
             description: nil, networkType: .regtest, payeeNodeId: nil
         )
     }

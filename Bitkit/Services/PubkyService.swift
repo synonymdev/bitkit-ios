@@ -51,10 +51,10 @@ enum PubkyService {
     // MARK: - Ahead of a Sign-Up
 
     /// Looks up, ahead of its sign-up, whether `publicKey` has a homeserver record. True when it has none, so it has no
-    /// profile to read, and a sign-up within the next minute looks less. Nothing is published.
+    /// profile to read, and a sign-up within the next minute looks less. Nothing is published. The client has to be
+    /// configured, so that nothing is waited for between the caller's last check and the look.
     static func prepareSignUp(publicKey: String) async throws -> Bool {
-        try await configureClient()
-        return try await pubkyPrepareGrantSignUp(publicKey: BitkitCore.rawPubkyPublicKey(value: publicKey))
+        try await pubkyPrepareGrantSignUp(publicKey: BitkitCore.rawPubkyPublicKey(value: publicKey))
     }
 
     /// Forgets what `prepareSignUp` found, when its page is left without a sign-up.

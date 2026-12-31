@@ -2372,6 +2372,9 @@ final class SparkManager: ChannelFreeLightningRail {
         ) {
             balanceCountsFrom = nil
         }
+        if isListed, !hasReadableList {
+            Logger.info("Spark synced and lists its payments", context: "SparkManager")
+        }
         hasReadableList = isListed
         isReady = true
         keptBalanceSats = kept

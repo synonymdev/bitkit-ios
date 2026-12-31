@@ -166,6 +166,10 @@ struct ScanPaymentOperations {
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
+    /// Whether this invoice has a Lightning payment that went through or still can, nil where that can't be told.
+    var wasSent: @MainActor (_ bolt11: String, _ paymentHash: String) async -> Bool? = { _, _ in false }
+    /// How long that is waited for. It can't be told then.
+    var wasSentLimit: Duration = .seconds(3)
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -195,7 +199,8 @@ struct ScanPaymentOperations {
                 )
             },
             canSendLightning: lightningService.canSend,
-            sparkAlonePays: lightningService.sparkAlonePays
+            sparkAlonePays: lightningService.sparkAlonePays,
+            wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) }
         )
     }
 }
@@ -235,6 +240,16 @@ class AppViewModel: ObservableObject {
     }
 
     private(set) var didRejectScannedPayment = false
+    /// Whether the invoice of the scanned code was sent before, as last asked. The code is then only reviewed over Lightning,
+    /// where the swipe shows the earlier payment. While it can't be told, which is nil, the code stays there too, but Savings
+    /// and hardware wallets are still offered, and choosing one asks again.
+    @Published private(set) var wasSentBefore: Bool? = false
+    /// The last tap whose move away from Lightning waits for that answer.
+    private var leavingLightning: UUID?
+    /// What was entered on Spending for the scanned code, before Savings or a hardware wallet took its address's amount.
+    private var enteredSpendingSats: UInt64?
+    /// The amount another source brought to the review, until Amount shows it.
+    private var switchedAmountSats: UInt64?
     /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
     /// reads it again.
     @Published private(set) var contactPaymentAwaitsNode = false
@@ -1384,7 +1399,7 @@ extension AppViewModel {
                 isCurrentScan: isCurrentScanGeneration
             )
         }
-        let paymentState = scanPaymentOperations.state()
+        var paymentState = scanPaymentOperations.state()
         contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
             && !sparkAlonePaysContact(data)
 
@@ -1431,6 +1446,23 @@ extension AppViewModel {
                         }
                         handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice)
                         return
+                    }
+
+                    // Before Spending pays it or another source is offered. Paykit tells a contact's payments apart itself.
+                    if lnNetworkMatch, contactPaymentContext == nil {
+                        let wasSent = await askWhetherSent(lightningInvoice)
+                        try ensureScannedDataHandlingOwnership(
+                            handlingId,
+                            claimedContactPaymentContext: claimedContactPaymentContext,
+                            isCurrentScan: isCurrentScanGeneration
+                        )
+                        if wasSent != false {
+                            handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice, onchainInvoice: wasSent == nil ? invoice : nil)
+                            wasSentBefore = wasSent
+                            return
+                        }
+                        // The node can have started meanwhile
+                        paymentState = scanPaymentOperations.state()
                     }
 
                     if lnNetworkMatch, !lightningInvoice.isExpired,
@@ -1740,6 +1772,118 @@ extension AppViewModel {
         return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
+    private func askWhetherSent(_ invoice: LightningInvoice) async -> Bool? {
+        let paymentHash = invoice.paymentHash.hex
+        if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
+            return true
+        }
+        let wasSent = scanPaymentOperations.wasSent
+        return await withDeadline(scanPaymentOperations.wasSentLimit) { await wasSent(invoice.bolt11, paymentHash) } ?? nil
+    }
+
+    /// The invoice of a code that Savings or a hardware wallet could pay too, while Spending does.
+    var unifiedInvoiceOnLightning: LightningInvoice? {
+        guard contactPaymentContext == nil, scannedOnchainInvoice != nil, selectedWalletToPayFrom == .lightning else { return nil }
+        return scannedLightningInvoice
+    }
+
+    /// What Savings or a hardware wallet pays: the address of a code can ask for another amount than its invoice.
+    func onchainAmountSats(_ reviewedSats: UInt64?) -> UInt64? {
+        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else {
+            return reviewedSats
+        }
+        return amountSats
+    }
+
+    /// What Spending pays: the invoice of a code has its own amount, or gets what was entered for it. An amount entered since,
+    /// in place of the address's, stays.
+    func spendingAmountSats(_ reviewedSats: UInt64?) -> UInt64? {
+        guard contactPaymentContext == nil, let onchainInvoice = scannedOnchainInvoice, let invoice = scannedLightningInvoice else {
+            return reviewedSats
+        }
+        if invoice.amountSatoshis > 0 {
+            return invoice.amountSatoshis
+        }
+        guard selectedWalletToPayFrom == .onchain, reviewedSats == onchainInvoice.amountSatoshis else { return reviewedSats }
+        return enteredSpendingSats ?? reviewedSats
+    }
+
+    /// Whether Savings and Spending both hold what each of them would pay.
+    func canSwitchWallet(_ wallet: WalletViewModel) -> Bool {
+        guard let onchainInvoice = scannedOnchainInvoice, scannedLightningInvoice != nil else { return false }
+        let reviewedSats = wallet.sendAmountSats ?? onchainInvoice.amountSatoshis
+        guard let onchainSats = onchainAmountSats(reviewedSats), let spendingSats = spendingAmountSats(reviewedSats) else { return false }
+        return onchainSats >= UInt64(Env.dustLimit)
+            && onchainSats <= UInt64(clamping: wallet.spendableOnchainBalanceSats)
+            && spendingSats <= UInt64(clamping: wallet.maxSendLightningSats)
+    }
+
+    /// Moves the payment to Savings or a hardware wallet, for the amount they pay. A code loses an invoice that has expired
+    /// then, as nothing can pay that anymore.
+    func payOnchain(from wallet: WalletViewModel) {
+        let hasExpiredInvoice = unifiedInvoiceOnLightning?.hasExpiredByNow == true
+        if unifiedInvoiceOnLightning != nil {
+            enteredSpendingSats = wallet.sendAmountSats
+        }
+        switchAmount(to: onchainAmountSats(wallet.sendAmountSats), in: wallet)
+        selectedWalletToPayFrom = .onchain
+        if hasExpiredInvoice {
+            scannedLightningInvoice = nil
+        }
+    }
+
+    /// Moves the payment to Spending, for the amount it pays.
+    func payFromSpending(_ wallet: WalletViewModel) {
+        switchAmount(to: spendingAmountSats(wallet.sendAmountSats), in: wallet)
+        selectedWalletToPayFrom = .lightning
+    }
+
+    private func switchAmount(to amountSats: UInt64?, in wallet: WalletViewModel) {
+        guard let amountSats, amountSats != wallet.sendAmountSats else { return }
+        wallet.restoreScannedSendAmount(amountSats)
+        switchedAmountSats = amountSats
+    }
+
+    /// The amount Amount has to show for the source picked last, there or on Confirm. Nil once it was taken, so that an amount
+    /// typed since stays.
+    func takeSwitchedAmount() -> UInt64? {
+        defer { switchedAmountSats = nil }
+        return switchedAmountSats
+    }
+
+    /// Asked before a code moves to Savings or a hardware wallet. It doesn't where its invoice was sent before, and they are no
+    /// longer offered then, nor where that can't be told. Also true once another payment or source took over meanwhile, or it
+    /// is no longer asked, such as after a swipe. The answer then changes nothing.
+    func staysOnLightning(ifStillAsked isStillAsked: () -> Bool = { true }) async -> Bool {
+        guard let invoice = unifiedInvoiceOnLightning else { return false }
+        let generation = sendStateGeneration
+        let wasSent = await askWhetherSent(invoice)
+        guard isStillAsked(), sendStateGeneration == generation, unifiedInvoiceOnLightning != nil else { return true }
+        wasSentBefore = wasSent
+        if wasSent == true {
+            scannedOnchainInvoice = nil
+        }
+        return wasSent != false
+    }
+
+    /// Runs `leave`, which moves the payment to Savings or a hardware wallet, unless it stays on Lightning, or another tap or
+    /// a swipe came meanwhile.
+    func leaveLightning(_ leave: @escaping () -> Void) {
+        guard unifiedInvoiceOnLightning != nil else { return leave() }
+        let tap = UUID()
+        leavingLightning = tap
+        Task {
+            if await !staysOnLightning(ifStillAsked: { leavingLightning == tap }), leavingLightning == tap {
+                leave()
+            }
+        }
+    }
+
+    /// Called as a payment is swiped, which goes before a tap that still waits.
+    func stopLeavingLightning() {
+        leavingLightning = nil
+    }
+
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
         selectedWalletToPayFrom = .onchain
         scannedOnchainInvoice = invoice
@@ -2033,6 +2177,9 @@ extension AppViewModel {
         paykitPaymentTerms = nil
         scannedLightningInvoice = nil
         scannedOnchainInvoice = nil
+        wasSentBefore = false
+        enteredSpendingSats = nil
+        switchedAmountSats = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
         contactLnurlPayload = nil
@@ -2712,6 +2859,13 @@ extension AppViewModel {
         await MainActor.run {
             max(lightningService.channelCacheCount, lightningService.channels?.count ?? 0) == 1
         }
+    }
+}
+
+private extension LightningInvoice {
+    /// `isExpired` says it for the moment the invoice was read.
+    var hasExpiredByNow: Bool {
+        isExpired || Date().timeIntervalSince1970 >= Double(timestampSeconds) + Double(expirySeconds)
     }
 }
 

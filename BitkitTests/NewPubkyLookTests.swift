@@ -15,17 +15,22 @@ final class NewPubkyLookTests: XCTestCase {
     private var duringSetUp: () -> Void = {}
     private var duringLook: () async -> Void = {}
 
-    private lazy var subject = NewPubkyLook(
-        setUp: { [unowned self] in duringSetUp() },
-        look: { [unowned self] _ in
-            looks += 1
-            let given = answer
-            await duringLook()
-            return try given.get()
-        },
-        discard: { [unowned self] in discards += 1 },
-        now: { [unowned self] in started + time }
-    )
+    private lazy var subject = makeLook()
+
+    /// The look of one form. Every one asks and is counted here.
+    private func makeLook() -> NewPubkyLook {
+        NewPubkyLook(
+            setUp: { [unowned self] in duringSetUp() },
+            look: { [unowned self] _ in
+                looks += 1
+                let given = answer
+                await duringLook()
+                return try given.get()
+            },
+            discard: { [unowned self] in discards += 1 },
+            now: { [unowned self] in started + time }
+        )
+    }
 
     private var existing: PubkyProfile {
         PubkyProfile(publicKey: publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
@@ -166,8 +171,23 @@ final class NewPubkyLookTests: XCTestCase {
         XCTAssertEqual(looks, 3)
     }
 
-    private func openPage() async -> PubkyProfile? {
-        await subject.profile(publicKey: publicKey) { hasRecord in
+    func testALeftFormsLateAnswerLeavesTheNextFormsOneAlone() async {
+        let (answered, answers) = AsyncStream<Void>.makeStream()
+        duringLook = { for await _ in answered {} }
+        let first = Task { await openPage() }
+        await eventually("the first form looks") { looks == 1 }
+
+        subject.leave()
+        duringLook = {}
+        _ = await openPage(makeLook())
+        answers.finish()
+        _ = await first.value
+
+        XCTAssertEqual(discards, 1)
+    }
+
+    private func openPage(_ form: NewPubkyLook? = nil) async -> PubkyProfile? {
+        await (form ?? subject).profile(publicKey: publicKey) { hasRecord in
             reads += 1
             readWithRecord = hasRecord
             return existing
