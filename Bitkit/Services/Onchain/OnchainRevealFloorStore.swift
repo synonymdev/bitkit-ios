@@ -154,9 +154,10 @@ struct OnchainWalletFloors: Codable, Equatable {
         return completeOnce && early <= Self.maxHandedOutEarly && count + left <= Self.maxHandedOutEarly - early
     }
 
-    /// Whether `account` needs no scan for its next address. What it hands out then rests on the syncs alone.
+    /// Whether `account` of a restored wallet needs no scan for its next address. What it hands out then rests on the syncs
+    /// alone. Not for a wallet that was updated in place: its index is the last one this phone handed out.
     func isAheadOfScan(_ account: OnchainAccount) -> Bool {
-        isScanOwed(account) && indexed.contains(account.floorKey)
+        !nodeIndexCurrent && isScanOwed(account) && indexed.contains(account.floorKey)
     }
 
     /// The account hands out nothing before another sync.
@@ -168,7 +169,7 @@ struct OnchainWalletFloors: Codable, Equatable {
 
     /// Written together with the floor of the addresses that were handed out.
     func handedOut(_ account: OnchainAccount, count: UInt32) -> OnchainWalletFloors {
-        guard isAheadOfScan(account) else { return self }
+        guard isScanOwed(account), indexed.contains(account.floorKey) else { return self }
         var copy = self
         copy.handedOutEarly[account.floorKey, default: 0] += count
         return copy
