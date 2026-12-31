@@ -1719,9 +1719,12 @@ actor PaykitAllowanceExecutor {
     }
 
     /// Called right before a manual on-chain broadcast, so recovery after a kill reads the attempt as unknown, not failed.
-    /// Nothing may be broadcast when this throws: recovery would release the request for a second payment.
+    /// Nothing may be broadcast when this throws: recovery would release the request for a second payment, or did so already,
+    /// when it ran since the payment began and took it for one that was never sent.
     func manualOnchainPaymentSending(attemptId: String) throws {
-        guard let identity = activeIdentity else { throw PaykitAllowanceError.unavailable }
+        guard let identity = activeIdentity, !hasTerminalStage(attemptId: attemptId, identity: identity) else {
+            throw PaykitAllowanceError.unavailable
+        }
         try setStageDurably(.sending, attemptId: attemptId, identity: identity)
     }
 

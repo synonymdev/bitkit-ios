@@ -2515,6 +2515,34 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertFalse(state.hasSentPayment(request.id), "The request stays payable")
     }
 
+    /// The SDK takes the second "failed" as it is no other outcome, so the send can roll its proof back.
+    func testAManualOnchainPaymentThatRecoveryEndedMeanwhileIsNotSent() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(request, paymentEndpointIdentifier: Fixtures.lightningIdentifier)
+        let attemptId = try XCTUnwrap(begun)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 4, occurrences: [
+            Fixtures.occurrence(
+                requestId: "req-a",
+                attempts: [Fixtures.attemptRecord(id: attemptId, mode: .manual, allowanceId: nil, status: .submitted)]
+            ),
+        ]))
+
+        await harness.executor.recover(identity: Fixtures.identityKey)
+        do {
+            try await harness.executor.manualOnchainPaymentSending(attemptId: attemptId)
+            XCTFail("The broadcast would go on")
+        } catch {}
+        let isRecorded = await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .failed)
+
+        XCTAssertTrue(isRecorded)
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes.map(\.outcome), [.failed, .failed])
+        let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+        XCTAssertEqual(journal.map(\.stage), [.failed])
+    }
+
     func testRecoveryFailsARefusedManualLightningPaymentWhoseOutcomeWasNotRecorded() async throws {
         let harness = AllowanceHarness()
         await harness.executor.activate(identity: Fixtures.identityKey)
