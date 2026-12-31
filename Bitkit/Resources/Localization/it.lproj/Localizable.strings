@@ -1857,6 +1857,7 @@
 "wallet__onchain_retry_construction" = "Questa commissione non può essere pagata con i coin originali mantenendo invariato l'importo per il destinatario, oppure quei coin non sono più disponibili. Scegli un tasso di commissione più basso o attendi che il pagamento originale venga riconosciuto. Nessun pagamento separato è stato inviato.";
 "wallet__onchain_retry_unavailable" = "Non è stato possibile preparare il nuovo tentativo in questo momento. Il pagamento originale potrebbe aver già raggiunto la rete. Controlla la connessione e riprova solo questo pagamento originale.";
 "wallet__send_retry_not_sent" = "Questo tentativo non è stato inviato. Il tuo primo pagamento potrebbe ancora andare a buon fine. Controlla di nuovo prima di pagare in altro modo.";
+"wallet__send_server_unreachable" = "Bitkit non è riuscito a raggiungere il server. Non è stato inviato nulla. Per favore riprova.";
 "wallet__send_fee_increased_title" = "Commissione di rete cambiata";
 "wallet__send_fee_increased" = "La commissione di rete ora è di {amount}, più alta di quella mostrata all'inizio. Non è stato inviato nulla. Scorri di nuovo per confermare.";
 "wallet__send_amount_changed_title" = "Importo cambiato";

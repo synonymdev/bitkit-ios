@@ -422,6 +422,23 @@ final class SendConfirmationViewTests: XCTestCase {
         }
     }
 
+    func testOnlyASavingsSendRefusedBeforeItsBroadcastSaysThatTheServerWasNotReached() {
+        let old = t("wallet__payment_failed_description")
+        let unreachable = t("wallet__send_server_unreachable")
+        XCTAssertNotEqual(unreachable, "wallet__send_server_unreachable")
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.connection))), unreachable)
+
+        // Refused before the broadcast for another reason
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.insufficientFunds))), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.refused(reason: "reason")))), old)
+        // The payment may be out
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.unresolved), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.outcomeNotSaved), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainError(.connection)), old, "nothing says that it was not sent")
+        // Lightning
+        XCTAssertEqual(sendFailureMessage(for: Bitkit.AppError(message: "wallet__payment_failed_description", debugMessage: nil)), old)
+    }
+
     func testAnInvoiceSharingThePaymentHashOfAnotherPaidInvoiceIsRefusedAsPaid() {
         let earlier = Self.sentLightning(invoice: "lnbcrt1otherpayee", value: 1000, status: .succeeded)
         XCTAssertThrowsError(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "lnbcrt1samehash")) {

@@ -1759,6 +1759,7 @@
 "wallet__onchain_retry_construction" = "Aquesta tarifa no es pot pagar amb les monedes originals mantenint l'import del destinatari, o aquestes monedes ja no estan disponibles. Tria una taxa de tarifa més baixa o espera que es reconegui el pagament original. No s'ha enviat cap pagament separat.";
 "wallet__onchain_retry_unavailable" = "Ara mateix no s'ha pogut preparar el reintent. És possible que el pagament original ja hagi arribat a la xarxa. Comprova la connexió i reintenta només aquest pagament original.";
 "wallet__send_retry_not_sent" = "Aquest intent no s'ha enviat. El teu primer pagament encara es pot completar. Torna-ho a comprovar abans de pagar d'una altra manera.";
+"wallet__send_server_unreachable" = "Bitkit no ha pogut connectar amb el servidor. No s'ha enviat res. Si us plau, torna-ho a provar.";
 "wallet__send_fee_increased_title" = "La tarifa de xarxa ha canviat";
 "wallet__send_fee_increased" = "La tarifa de xarxa ara és de {amount}, més alta que la mostrada inicialment. No s'ha enviat res. Torna a desplaçar per confirmar.";
 "wallet__send_amount_changed_title" = "L'import ha canviat";

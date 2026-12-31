@@ -1882,6 +1882,7 @@
 "wallet__onchain_retry_construction" = "Diese Gebühr kann nicht aus den ursprünglichen Coins bezahlt werden, ohne den Empfängerbetrag zu ändern, oder diese Coins sind nicht mehr verfügbar. Wähle einen niedrigeren Gebührensatz oder warte, bis die ursprüngliche Zahlung erkannt wird. Es wurde keine separate Zahlung gesendet.";
 "wallet__onchain_retry_unavailable" = "Die Wiederholung konnte gerade nicht vorbereitet werden. Die ursprüngliche Zahlung hat das Netzwerk möglicherweise bereits erreicht. Überprüfe deine Verbindung und wiederhole nur diese ursprüngliche Zahlung.";
 "wallet__send_retry_not_sent" = "Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf anderem Weg zahlst.";
+"wallet__send_server_unreachable" = "Bitkit konnte den Server nicht erreichen. Es wurde nichts gesendet. Bitte versuche es erneut.";
 "wallet__send_fee_increased_title" = "Netzwerkgebühr geändert";
 "wallet__send_fee_increased" = "Die Netzwerkgebühr beträgt jetzt {amount} und ist höher als zuerst angezeigt. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
 "wallet__send_amount_changed_title" = "Betrag geändert";

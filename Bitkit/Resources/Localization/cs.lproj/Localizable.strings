@@ -1885,6 +1885,7 @@
 "wallet__onchain_retry_construction" = "Tento poplatek nelze zaplatit z původních mincí bez změny částky pro příjemce, nebo tyto mince již nejsou k dispozici. Zvolte nižší sazbu poplatku nebo počkejte, až bude původní platba rozpoznána. Žádná samostatná platba nebyla odeslána.";
 "wallet__onchain_retry_unavailable" = "Opakování se teď nepodařilo připravit. Původní platba se už mohla dostat do sítě. Zkontrolujte připojení a opakujte pouze tuto původní platbu.";
 "wallet__send_retry_not_sent" = "Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jinak, zkontrolujte to znovu.";
+"wallet__send_server_unreachable" = "Bitkit se nemohl spojit se serverem. Nic nebylo odesláno. Zkuste to prosím znovu.";
 "wallet__send_fee_increased_title" = "Síťový poplatek se změnil";
 "wallet__send_fee_increased" = "Síťový poplatek je nyní {amount}, tedy vyšší, než bylo původně zobrazeno. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.";
 "wallet__send_amount_changed_title" = "Částka se změnila";
