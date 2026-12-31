@@ -966,6 +966,38 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testConfirmAsksForNoFeeUntilSavingsCanSendAndThenShowsItsOwn() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        SettingsViewModel.shared.coinSelectionMethod = .autopilot
+        OnchainReadinessSource.shared.current = OnchainReadiness(state: .catchingUp)
+        let coins = [OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 6500)]
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.coinsAtRate = { _ in coins }
+        wallet.savingsWaitLimit = .milliseconds(50)
+        var calculations = 0
+        wallet.whileCalculatingFee = { calculations += 1 }
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+        let navigation = SendConfirmationTestNavigation()
+        let window = host(app: app, wallet: wallet, sheets: sheets,
+                          path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation)
+        defer { close(window) }
+        try await navigation.waitForAppearance(.confirm)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(calculations, 0, "the wait reached its limit and savings still cannot send")
+        XCTAssertNil(wallet.selectedUtxos)
+
+        OnchainReadinessSource.shared.current = .ready
+        await eventually("the fee is calculated without leaving Confirm") { calculations > 0 }
+        XCTAssertEqual(wallet.feeUtxos, coins)
+        XCTAssertEqual(navigation.path, [.confirm])
+    }
+
     func testManualPickerBackReturnsToConfirmationAndAllowsSelectionAgain() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
