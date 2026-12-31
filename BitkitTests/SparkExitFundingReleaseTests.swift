@@ -249,18 +249,22 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertFalse(SparkExitFundingRelease.mayPayAgain(send, exit: replaced, utxos: []))
     }
 
-    /// A start lists the ended exit's address only over an unresolved savings send of its wallet to it, and refuses to
-    /// start while the send journal can't be read.
-    @MainActor func testAStartKeepsAnEndedExitsAddressOnlyOverItsUnresolvedSavingsSend() async throws {
+    /// A start shows the ended exit's address only over an unresolved savings send of its wallet to it. Otherwise it keeps it
+    /// hidden until its reads are over. It refuses to start while the send journal can't be read.
+    @MainActor func testAStartShowsAnEndedExitsAddressOnlyOverItsUnresolvedSavingsSend() async throws {
         let pending = try await listedOnStart(walletIndex: 9980, status: .pending)
         XCTAssertEqual(pending?.map(\.address), [fundingAddress])
         XCTAssertEqual(pending?.first?.kind, .cancelledFunding)
-        let accepted = try await listedOnStart(walletIndex: 9981, status: .accepted)
-        XCTAssertEqual(accepted, [], "a payment that went out landed")
-        let none = try await listedOnStart(walletIndex: 9982, status: nil)
-        XCTAssertEqual(none, [])
-        let otherWallet = try await listedOnStart(walletIndex: 9984, status: .pending, journalWallet: 0)
-        XCTAssertEqual(otherWallet, [], "another wallet's send says nothing of this exit")
+        XCTAssertEqual(pending?.map(\.isHiddenWhileEmpty), [nil])
+        for isWatchOver in [false, true] {
+            let hidden: [Bool?] = isWatchOver ? [] : [true]
+            let accepted = try await listedOnStart(walletIndex: 9981, status: .accepted, isWatchOver: isWatchOver)
+            XCTAssertEqual(accepted?.map(\.isHiddenWhileEmpty), hidden, "a payment that went out landed")
+            let none = try await listedOnStart(walletIndex: 9982, status: nil, isWatchOver: isWatchOver)
+            XCTAssertEqual(none?.map(\.isHiddenWhileEmpty), hidden)
+            let otherWallet = try await listedOnStart(walletIndex: 9984, status: .pending, journalWallet: 0, isWatchOver: isWatchOver)
+            XCTAssertEqual(otherWallet?.map(\.isHiddenWhileEmpty), hidden, "another wallet's send says nothing of this exit")
+        }
         let unreadable = try await listedOnStart(walletIndex: 9983, status: .pending, isJournalUnreadable: true)
         XCTAssertNil(unreadable, "started over an unread journal")
     }
@@ -270,7 +274,8 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         walletIndex: Int,
         status: OnchainSendAttempt.Status?,
         journalWallet: Int? = nil,
-        isJournalUnreadable: Bool = false
+        isJournalUnreadable: Bool = false,
+        isWatchOver: Bool = false
     ) async throws -> [SparkExitEarlierAddress]? {
         let store = SparkExitStore(walletIndex: walletIndex)
         let earlier = SparkExitEarlierAddressStore(walletIndex: walletIndex)
@@ -278,7 +283,9 @@ final class SparkExitFundingReleaseTests: XCTestCase {
             try? store.deleteWithCopies()
             try? earlier.delete()
         }
-        try store.save(record(.done, fundingTxid: String(repeating: "f1", count: 32)))
+        var ended = record(.done, fundingTxid: String(repeating: "f1", count: 32))
+        ended.isAddressWatchOver = isWatchOver
+        try store.save(ended)
         let journal = MemoryAttemptStore()
         if let status {
             try journal.save([attempt(status: status, walletId: OnchainSendAttemptService.walletId(index: journalWallet ?? walletIndex))])

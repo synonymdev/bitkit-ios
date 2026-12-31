@@ -1023,7 +1023,8 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             let service = OnchainSendAttemptService(store: store)
             let sender = PreparedAttemptNodeMock()
             _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
-                                       satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false, isSparkFunding: true)
+                                       satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false, isSparkFunding: true,
+                                       approvedMiningFeeSats: sender.miningFee)
             let original = try XCTUnwrap(store.snapshot().first)
             let originalTxid = try XCTUnwrap(original.txid)
             sender.txid = String(repeating: "cd", count: 32)

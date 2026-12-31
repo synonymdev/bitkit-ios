@@ -381,13 +381,13 @@ final class SparkTransferFlowTests: XCTestCase {
     /// The refresh that finds a deposit replaced or dropped reaches the flow later through a view, or fails.
     @MainActor
     func testADepositNoLongerUnclaimedIsAddedOnlyWhenTheRefreshSaysSo() async {
-        for (offers, claims, unclaimed) in [
-            ([choice(earlyFee: 900)], [SparkEarlyClaim.waiting], [false, false]),
-            ([choice(earlyFee: 900), nil], [], []),
-        ] {
+        // The claim is left to Spark, or it fails and the deposit is looked for again
+        for (offers, claimError, unclaimed) in [
+            ([choice(earlyFee: 900)], nil, [false, false]), ([choice(earlyFee: 900), nil], URLError(.timedOut), []),
+        ] as [([SparkClaimOffer.Kind?], Error?, [Bool])] {
             var answers = [false, true]
             var keptAtTheFirst: Bool?
-            let flow = pollingFlow(offers: offers, claims: claims, unclaimed: unclaimed, isClaimed: { [store] _ in
+            let flow = pollingFlow(offers: offers, claimError: claimError, unclaimed: unclaimed, isClaimed: { [store] _ in
                 if answers.count == 1 {
                     keptAtTheFirst = store.load()["txid"] != nil
                 }
@@ -842,6 +842,7 @@ final class SparkTransferFlowTests: XCTestCase {
     private func pollingFlow(
         offers: [SparkClaimOffer.Kind?],
         claims: [SparkEarlyClaim] = [],
+        claimError: Error? = nil,
         unclaimed: [Bool] = [],
         isClaimed: @escaping (String) async -> Bool = { _ in true },
         pollAttempts: Int? = nil,
@@ -859,6 +860,9 @@ final class SparkTransferFlowTests: XCTestCase {
             claimEarly: { _, ceilingSats in
                 calls.claims += 1
                 calls.ceilings.append(ceilingSats)
+                if let claimError {
+                    throw claimError
+                }
                 return claims.isEmpty ? .waiting : claims.removeFirst()
             },
             isUnclaimed: { _ in
