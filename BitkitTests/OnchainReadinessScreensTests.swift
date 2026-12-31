@@ -171,6 +171,28 @@ final class OnchainReadinessScreensTests: XCTestCase {
         ))
     }
 
+    func testTheSwipeOfReadySavingsIsNeverDimmedWhileThePaymentIsPrepared() {
+        /// As `SwipeButton` decides it
+        func isDimmed(_ state: OnchainReadiness.State, feeRate: UInt32?, isPreparing: Bool) -> Bool {
+            let isAwaitingSavings = SendConfirmationView.awaitsSavings(spendsSavings: true, state: state)
+            let isDisabled = SendConfirmationView.isSwipeDisabled(
+                walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: feeRate,
+                isPreparingOnchainSend: isPreparing, isAwaitingSavings: isAwaitingSavings
+            )
+            let isLoading = SendConfirmationView.isSwipeLoading(
+                hasStartedAutomaticPayment: false, isFeeRateMissing: feeRate == nil, feeRateLoadFailed: false,
+                isPreparingOnchainSend: isPreparing, isAwaitingSavings: isAwaitingSavings
+            )
+            return isDisabled && !isLoading
+        }
+        // The rate loads, the coins are picked and the fee is calculated, the fee is known
+        let steps: [(feeRate: UInt32?, isPreparing: Bool)] = [(nil, false), (2, true), (2, false)]
+        for step in steps {
+            XCTAssertFalse(isDimmed(.ready, feeRate: step.feeRate, isPreparing: step.isPreparing), "\(step)")
+            XCTAssertTrue(isDimmed(.catchingUp, feeRate: step.feeRate, isPreparing: step.isPreparing), "\(step)")
+        }
+    }
+
     func testTheShortNoteHasTheFirstParagraphOnly() {
         XCTAssertEqual(OnchainReadiness(state: .catchingUp).shortRefusal, t("wallet__onchain_catching_up"))
         XCTAssertNil(OnchainReadiness.ready.shortRefusal)
