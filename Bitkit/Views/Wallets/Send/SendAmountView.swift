@@ -370,6 +370,8 @@ struct SendAmountView: View {
         .modifier(SheetBackgroundModifier(base: app.paykitUsesUsdt ? .gray7 : .black, applyGradient: !app.paykitUsesUsdt))
         .preference(key: SheetBackgroundPreferenceKey.self, value: app.paykitUsesUsdt ? .gray7 : nil)
         .onAppear {
+            showSwitchedAmount()
+
             if !fundingSources.contains(selectedFundingSource), let firstSource = fundingSources.first {
                 selectFundingSource(firstSource)
             }
@@ -900,8 +902,15 @@ struct SendAmountView: View {
             wallet.sendAmountSats = draft > 0 ? draft : nil
             wallet.sendAmountDraftGeneration = app.sendStateGeneration
         }
-        Self.selectWallet(of: source, app: app)
+        Self.selectWallet(of: source, app: app, wallet: wallet)
+        showSwitchedAmount()
         updateFixedLightningAmount()
+    }
+
+    /// A code can ask for another amount from another source, also when that was picked on Confirm.
+    private func showSwitchedAmount() {
+        guard let sats = app.takeSwitchedAmount() else { return }
+        amountViewModel.updateFromSats(sats, currency: currency)
     }
 
     /// The typed bitcoin amount to keep across a funding-source switch, which can replace this view before Continue.
@@ -917,17 +926,17 @@ struct SendAmountView: View {
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
     /// routed for Spending is dropped here, as Confirm's own switch does.
-    static func selectWallet(of source: SendFundingSource, app: AppViewModel) {
+    static func selectWallet(of source: SendFundingSource, app: AppViewModel, wallet: WalletViewModel) {
         switch source {
         case .usdt:
             break
         case .spending:
-            app.selectedWalletToPayFrom = .lightning
+            app.payFromSpending(wallet)
         case .savings:
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         case .hardware:
             app.paykitRoute = SendConfirmationView.route(app.paykitRoute, afterSelecting: source)
-            app.selectedWalletToPayFrom = .onchain
+            app.payOnchain(from: wallet)
         }
     }
 
