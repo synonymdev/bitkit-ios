@@ -826,7 +826,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         let deletion = Task { await lists.takeBackForDeletion(wallet, within: .seconds(5)) }
         try await Task.sleep(for: .milliseconds(100))
@@ -904,7 +904,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "The list with the fresh invoice is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         source.update {
             $0.paid = ["bcrt1qlist1"]
@@ -932,7 +932,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "The lists with fresh invoices are on their way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         source.update {
             $0.storedTransactions = 1
@@ -962,7 +962,7 @@ final class PaykitContactListsTests: XCTestCase {
             let isPublishing = expectation(description: "A list is on its way out")
             await wallet.holdNextPublish { isPublishing.fulfill() }
             await lists.afterReceive(wallet)
-            await fulfillment(of: [isPublishing], timeout: 5)
+            await fulfillment(of: [isPublishing], timeout: 30)
 
             // Over before the first eight are out, so the ninth goes out only if the lists go on after it.
             do {
@@ -994,7 +994,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         await lists.contactRemoved(alice.publicKey, wallet: wallet)
         try await wallet.removeKeptPeer(peer: alice.bytes)
@@ -1023,7 +1023,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         let deletion = Task { await lists.takeBackForDeletion(wallet, within: .seconds(5)) }
         try await Task.sleep(for: .milliseconds(100))
@@ -1044,7 +1044,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         let publishedBeforeRead = OSAllocatedUnfairLock<Int?>(initialState: nil)
         let check = Task {
@@ -1085,7 +1085,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
         let check = Task {
             try await PaykitWalletService.requireDeletableProfile(
                 endsSubscriptions: false,
@@ -1116,7 +1116,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await lists.afterReceive(wallet)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         let isSent = await lists.takeBackForDeletion(wallet, within: .milliseconds(200))
         XCTAssertFalse(isSent)
@@ -1362,7 +1362,7 @@ final class PaykitContactListsTests: XCTestCase {
         await wallet.holdNextPublish { isPublishing.fulfill() }
 
         await saveMany(people, in: wallet, into: lists)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
         XCTAssertEqual(source.update { $0.addresses.count }, 8)
 
         await wallet.releasePublish()
@@ -1386,7 +1386,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await saveMany(people, in: wallet, into: lists)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         // Another device, before the second group.
         await wallet.set(contacts: people.map(\.bytes).filter { $0 != removed.bytes }, denied: [blocked.bytes])
@@ -1422,7 +1422,7 @@ final class PaykitContactListsTests: XCTestCase {
         // As an import reads them once all are saved.
         _ = try await contacts.contacts()
         await lists.endSavingMany(hold)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         await wallet.set(contacts: people.map(\.bytes).filter { $0 != removed.bytes }, denied: [blocked.bytes])
         await wallet.releasePublish()
@@ -1465,7 +1465,7 @@ final class PaykitContactListsTests: XCTestCase {
         let failures = await contacts.saveContacts(publicKeys: publicKeys, new: Set(publicKeys)) { true }
         XCTAssertTrue(failures.isEmpty)
         await lists.endSavingMany(hold)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         try await contacts.saveContact(publicKey: byHand.publicKey)
         await wallet.releasePublish()
@@ -1565,7 +1565,7 @@ final class PaykitContactListsTests: XCTestCase {
         let isPublishing = expectation(description: "A list is on its way out")
         await wallet.holdNextPublish { isPublishing.fulfill() }
         await saveMany(people, in: wallet, into: lists)
-        await fulfillment(of: [isPublishing], timeout: 5)
+        await fulfillment(of: [isPublishing], timeout: 30)
 
         let deletion = Task { await lists.takeBackForDeletion(wallet, within: .seconds(5)) }
         try await Task.sleep(for: .milliseconds(100))

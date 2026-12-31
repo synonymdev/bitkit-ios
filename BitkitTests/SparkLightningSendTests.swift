@@ -209,6 +209,9 @@ final class SparkLightningSendTests: XCTestCase {
     func testACodeWhoseInvoiceMayHaveBeenSentIsReviewedOverLightning() async throws {
         let cases: [(String, Bool, (Bool?) -> AppViewModel)] = [
             ("expired", false, { wasSent in self.makeRescanApp(isExpired: true, wasSent: { wasSent }) }),
+            ("expired since it was read", false, { wasSent in
+                self.makeRescanApp(isExpired: false, expirySeconds: 0, canSendLightning: true, wasSent: { wasSent })
+            }),
             ("too little to send", false, { wasSent in self.makeRescanApp(isExpired: false, wasSent: { wasSent }) }),
             ("the node is off", false, { wasSent in self.makeRescanApp(isExpired: false, isNodeRunning: false, wasSent: { wasSent }) }),
             ("Spending covers it", true, { wasSent in self.makeRescanApp(isExpired: false, canSendLightning: true, wasSent: { wasSent }) }),
@@ -359,9 +362,11 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(taps, ["fee"])
     }
 
-    /// The swipe stops where what it pays has changed, and it looks for an earlier send itself.
-    func testAnAnswerAfterASwipeLeavesTheReviewAsItWasSwiped() async throws {
-        for wasSent in [true, nil] {
+    /// The swipe stops where what it pays has changed, and it looks for an earlier send itself. Spending picked again on Amount
+    /// stays, also where the answer would let the code go to Savings.
+    func testAnAnswerAfterASwipeOrSpendingPickedAgainLeavesTheSendAsItWas() async throws {
+        for (wasSent, picksAgain) in [(true, false), (nil, false), (true, true), (nil, true), (false, true)] as [(Bool?, Bool)] {
+            let name = "\(String(describing: wasSent)), picked again: \(picksAgain)"
             var (answer, isAnswered, answers): (Bool?, Bool, Int) = (false, true, 0)
             var hasLeft = false
             let app = makeRescanApp(isExpired: false, canSendLightning: true, wasSentLimit: .seconds(60), wasSent: {
@@ -372,15 +377,20 @@ final class SparkLightningSendTests: XCTestCase {
             try await app.handleScannedData(Self.unifiedUri)
             (answer, isAnswered) = (wasSent, false)
 
-            app.leaveLightning { hasLeft = true }
-            app.stopLeavingLightning()
+            if picksAgain {
+                SendAmountView.pick(.savings, over: .spending, app: app) { hasLeft = true }
+                SendAmountView.pick(.spending, over: .spending, app: app) { XCTFail("Spending already pays") }
+            } else {
+                app.leaveLightning { hasLeft = true }
+                app.stopLeavingLightning()
+            }
             isAnswered = true
             await eventually { answers == 2 }
             try await Task.sleep(for: .milliseconds(100))
 
-            XCTAssertNotNil(app.scannedOnchainInvoice, "\(String(describing: wasSent))")
-            XCTAssertEqual(app.wasSentBefore, false, "\(String(describing: wasSent))")
-            XCTAssertFalse(hasLeft)
+            XCTAssertNotNil(app.scannedOnchainInvoice, name)
+            XCTAssertEqual(app.wasSentBefore, false, name)
+            XCTAssertFalse(hasLeft, name)
         }
     }
 

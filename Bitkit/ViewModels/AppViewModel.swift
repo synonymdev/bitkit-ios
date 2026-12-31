@@ -185,6 +185,8 @@ struct ScanPaymentOperations {
     var earlierPayment: @MainActor (_ bolt11: String, _ paymentHash: String) async -> EarlierLightningPayment? = { _, _ in .unsent }
     /// Whether a payment of this invoice was reported as gone through. That can happen while the two above are still asked.
     var wasReportedPaid: (_ paymentHash: String) -> Bool = { _ in false }
+    /// Whether the app keeps a send of this invoice, for where `earlierPayment` can't tell or one began since.
+    var keepsSend: @MainActor (_ paymentHash: String) -> Bool = { _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -217,7 +219,8 @@ struct ScanPaymentOperations {
             sparkAlonePays: lightningService.sparkAlonePays,
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
             earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
-            wasReportedPaid: lightningService.wasReportedPaid
+            wasReportedPaid: lightningService.wasReportedPaid,
+            keepsSend: { lightningService.keepsSend(paymentHash: $0) }
         )
     }
 }
@@ -322,6 +325,8 @@ class AppViewModel: ObservableObject {
     private var appLockGeneration = 0
     private(set) var isLocked = false
     private var afterUnlock: ((AppViewModel) -> Void)?
+    /// The look-up of the latest failure told for a payment QuickPay holds, nil when that one needed none.
+    private(set) var quickPayFailureCheck: Task<Void, Never>?
     /// The lock generation when QuickPay was last chosen for a request.
     private var quickPayChosenAtLockGeneration: Int?
 
@@ -1584,6 +1589,7 @@ extension AppViewModel {
                         return
                     }
 
+                    var isExpired = lightningInvoice.isExpired
                     // Before Spending pays it or another source is offered. Paykit tells a contact's payments apart itself.
                     if lnNetworkMatch, contactPaymentContext == nil {
                         let wasSent = await askWhetherSent(lightningInvoice)
@@ -1597,11 +1603,12 @@ extension AppViewModel {
                             wasSentBefore = wasSent
                             return
                         }
-                        // The node can have started meanwhile
+                        // The node can have started meanwhile, and the invoice expired
                         paymentState = scanPaymentOperations.state()
+                        isExpired = lightningInvoice.hasExpiredByNow
                     }
 
-                    if lnNetworkMatch, !lightningInvoice.isExpired,
+                    if lnNetworkMatch, !isExpired,
                        contactPaymentContext?.acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
                         let nodeIsRunning = paymentState.isNodeRunning
@@ -1932,7 +1939,8 @@ extension AppViewModel {
         return invoice
     }
 
-    /// As `askWhetherSent(_:)`, and whether it went through.
+    /// As `askWhetherSent(_:)`, and whether it went through. One the app keeps is pending: where that can't be told, and also
+    /// where it was unsent, as the look drops the ones that failed and any other began since.
     private func askForEarlierPayment(of invoice: LightningInvoice) async -> EarlierLightningPayment? {
         let paymentHash = invoice.paymentHash.hex
         if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
@@ -1940,8 +1948,11 @@ extension AppViewModel {
         }
         let earlierPayment = scanPaymentOperations.earlierPayment
         let answer = await withDeadline(scanPaymentOperations.wasSentLimit) { await earlierPayment(invoice.bolt11, paymentHash) } ?? nil
-        guard answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) else { return answer }
-        return .paid
+        guard answer == nil || answer == .unsent else { return answer }
+        if scanPaymentOperations.wasReportedPaid(paymentHash) {
+            return .paid
+        }
+        return scanPaymentOperations.keepsSend(paymentHash) ? .pending : answer
     }
 
     /// Whether a hardware wallet doesn't pay a code, which its Send then says. Where it can't be told, it does.
@@ -1973,9 +1984,12 @@ extension AppViewModel {
 
     /// What Savings or a hardware wallet pays: the address of a code can ask for another amount than its invoice.
     func onchainAmountSats(_ reviewedSats: UInt64?) -> UInt64? {
-        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else {
-            return reviewedSats
-        }
+        codeAddressSats ?? reviewedSats
+    }
+
+    /// What the address of a code asks for, while Spending pays it.
+    private var codeAddressSats: UInt64? {
+        guard unifiedInvoiceOnLightning != nil, let amountSats = scannedOnchainInvoice?.amountSatoshis, amountSats > 0 else { return nil }
         return amountSats
     }
 
@@ -2002,14 +2016,19 @@ extension AppViewModel {
             && spendingSats <= UInt64(clamping: wallet.maxSendLightningSats)
     }
 
-    /// Moves the payment to Savings or a hardware wallet, for the amount they pay. A code loses an invoice that has expired
-    /// then, as nothing can pay that anymore.
+    /// Moves the payment to Savings or a hardware wallet, for the amount they pay and at a speed they have, whose rate the caller
+    /// loads where it is missing then. A code loses an invoice that has expired then, as nothing can pay that anymore.
     func payOnchain(from wallet: WalletViewModel) {
         let hasExpiredInvoice = unifiedInvoiceOnLightning?.hasExpiredByNow == true
         if unifiedInvoiceOnLightning != nil {
             enteredSpendingSats = wallet.sendAmountSats
         }
         switchAmount(to: onchainAmountSats(wallet.sendAmountSats), in: wallet)
+        if let codeAddressSats {
+            // The wallet can hold it already while Amount shows another one, typed since its last Continue
+            switchedAmountSats = codeAddressSats
+        }
+        wallet.leaveInstantSpeed(for: SettingsViewModel.shared.defaultTransactionSpeed)
         selectedWalletToPayFrom = .onchain
         if hasExpiredInvoice {
             scannedLightningInvoice = nil
@@ -2842,6 +2861,22 @@ extension AppViewModel {
         }
     }
 
+    private func handlePaymentFailure(
+        _ outcome: QuickPayCompletionOutcome,
+        paymentId: String?,
+        paymentHash: String?,
+        reason: PaymentFailureReason?
+    ) {
+        let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
+        let isToasted = hash.map {
+            resolvePendingPayment(SendSheetPendingResolution(paymentHash: $0, success: false, failureReason: reason))
+        } ?? false
+        let isHandledByQuickPay = hash.map { isQuickPayHandling(paymentHash: $0) } ?? false
+        if isToasted || outcome.wasQuickPay, !isHandledByQuickPay {
+            toastPaymentEnd(isPaid: false)
+        }
+    }
+
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
         case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
@@ -2889,25 +2924,16 @@ extension AppViewModel {
             let isToasted = resolvePendingPayment(SendSheetPendingResolution(
                 paymentHash: hash,
                 success: true,
-                feePaidSats: outcome.wasQuickPay ? (feePaidMsat ?? 0) / 1000 : nil
+                feePaidSats: outcome.shownFeeSats(feePaidMsat: feePaidMsat)
             ))
             if isToasted || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
                 toastPaymentEnd(isPaid: true)
             }
         case let .paymentFailed(paymentId, paymentHash, reason):
-            let outcome = QuickPayPaymentCoordinator.shared.complete(
-                paymentId: paymentId,
-                paymentHash: paymentHash,
-                success: false
-            )
-            let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
-            let isToasted = hash.map {
-                resolvePendingPayment(SendSheetPendingResolution(paymentHash: $0, success: false, failureReason: reason))
-            } ?? false
-            let isHandledByQuickPay = hash.map { isQuickPayHandling(paymentHash: $0) } ?? false
-            if isToasted || outcome.wasQuickPay, !isHandledByQuickPay {
-                toastPaymentEnd(isPaid: false)
-            }
+            quickPayFailureCheck = QuickPayPaymentCoordinator.shared
+                .completeFailure(paymentId: paymentId, paymentHash: paymentHash) { [weak self] outcome in
+                    self?.handlePaymentFailure(outcome, paymentId: paymentId, paymentHash: paymentHash, reason: reason)
+                }
         case .paymentClaimable:
             break
         case .paymentForwarded:
@@ -3048,7 +3074,7 @@ extension AppViewModel {
     }
 }
 
-private extension LightningInvoice {
+extension LightningInvoice {
     /// `isExpired` says it for the moment the invoice was read.
     var hasExpiredByNow: Bool {
         isExpired || Date().timeIntervalSince1970 >= Double(timestampSeconds) + Double(expirySeconds)

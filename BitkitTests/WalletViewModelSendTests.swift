@@ -120,6 +120,25 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(wallet.selectedSpeed, .instant)
     }
 
+    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick, and the rate of the speed
+    /// before it stays.
+    func testASourceThatPaysOnchainPickedOnAmountTakesTheDefaultSpeedAndItsRate() async {
+        snapshotAppDefaultsDomain()
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        SettingsViewModel.shared.defaultTransactionSpeed = .normal
+        for source in [SendFundingSource.savings, .hardware(walletId: "trezor")] {
+            let (app, wallet) = (AppViewModel(), WalletViewModel())
+            app.selectedWalletToPayFrom = .lightning
+            wallet.selectedSpeed = .instant
+            wallet.selectedFeeRateSatsPerVByte = 10
+
+            SendAmountView.selectWallet(of: source, app: app, wallet: wallet)
+
+            XCTAssertEqual(wallet.selectedSpeed, .normal, "\(source)")
+            await eventually("the rate of the default speed is there: \(source)") { wallet.selectedFeeRateSatsPerVByte == 7 }
+        }
+    }
+
     func testUtxoSelectionDoesNotOverwriteAnExpiredSendAfterAwait() async throws {
         for isMax in [false, true] {
             let wallet = WalletViewModel()

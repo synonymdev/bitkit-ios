@@ -582,9 +582,14 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Onchain Transaction Events
 
-                case .onchainTransactionReceived, .onchainTransactionConfirmed:
+                case .onchainTransactionReceived:
                     Task {
-                        await self.refreshAndSyncState()
+                        await self.refreshAfterOnchainTransaction(isConfirmed: false)
+                    }
+
+                case .onchainTransactionConfirmed:
+                    Task {
+                        await self.refreshAfterOnchainTransaction(isConfirmed: true)
                     }
 
                 case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
@@ -2210,6 +2215,14 @@ class WalletViewModel: ObservableObject {
         }
     }
 
+    func refreshAfterOnchainTransaction(isConfirmed: Bool) async {
+        if isConfirmed {
+            // The receipt of a paid request waits for the confirmation, and the next read of the feed can be long after it.
+            readPaykitFeed()
+        }
+        await refreshAndSyncState()
+    }
+
     func refreshBip21(forceRefreshBolt11: Bool = false, reportsError: Bool = true) async throws {
         _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, reportsError: reportsError)
     }
@@ -2582,6 +2595,14 @@ class WalletViewModel: ObservableObject {
             selectedFeeRateSatsPerVByte = nil
         }
         selectedSpeed = speedBeforeChoice
+    }
+
+    /// Only Spending pays at the instant speed, which Fee and Speed selects for it. A rate still here is that of the speed
+    /// picked before Lightning, so the one of `speed` is loaded next.
+    func leaveInstantSpeed(for speed: TransactionSpeed) {
+        guard selectedSpeed == .instant else { return }
+        selectedSpeed = speed
+        selectedFeeRateSatsPerVByte = nil
     }
 
     func resetSendState(speed: TransactionSpeed) {

@@ -809,6 +809,7 @@ final class PaykitLightningRailTests: XCTestCase {
                         switch step {
                         case .quickPayEnds:
                             app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
+                            await app.quickPayFailureCheck?.value
                         case .paykitAnswers:
                             let send = PaykitSend(context: context, rails: rails)
                             let payment = PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: admitted(on: .ldk))
@@ -850,6 +851,7 @@ final class PaykitLightningRailTests: XCTestCase {
             let told = try await notices(in: app) { app, effects in
                 app.followPayment(attemptId: "attempt-1", context: self.context)
                 app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
+                await app.quickPayFailureCheck?.value
                 XCTAssertFalse(app.isPaid(attempt: "attempt-1"), "\(outcome)")
                 try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
                 // Send closes before its screen showed the end.
@@ -1114,7 +1116,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// Runs once a send passed its last check.
     var whileSubmitting: (() -> Void)?
     /// Runs as the payments are listed.
-    var whileListing: (() -> Void)?
+    var whileListing: (() async -> Void)?
     /// How often it was asked for a direct transfer, its last question about an invoice from before a restore.
     @MainActor var transferLooks = 0
 
@@ -1151,7 +1153,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningPayments() async throws -> [Bitkit.ChannelFreeRailPayment] {
-        whileListing?()
+        await whileListing?()
         return payments
     }
 
