@@ -581,12 +581,87 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         XCTAssertEqual(payments.list.map(\.txid), [two, one], "the newer one is named first")
     }
 
-    func testThatAPaymentIsReplacedIsKnownBeforeTheWalletIsOpen() async {
+    /// The app can have ended between the note and the hand-over, and only the wallet's records tell.
+    func testAReplacedPaymentCountsAsOpenWhileTheWalletIsClosed() async throws {
         source.entries = [entry(one, .dropped)]
+        source.activities = [one: activity(one, contact: alice)]
         await payments.refresh()
         payments.markReplaced(txids: [one], by: two)
+
         source.entries = nil
-        XCTAssertEqual(make().list.map(\.isReplaced), [true])
+        payments = make()
+        for isRead in [false, true] {
+            if isRead {
+                await payments.refresh()
+            }
+            let result = await payments.conflict(with: .init(contact: alice))
+            guard case let .same(open) = result else { return XCTFail("\(result)") }
+            XCTAssertEqual(open.txid, one)
+        }
+        do {
+            let result = try await payments.unattendedConflict(with: .init(contact: alice))
+            XCTFail("\(result)")
+        } catch is OnchainOpenPaymentsUnreadable {}
+
+        // The records tell that it was sent
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .accepted, at: 2)]
+        let sent = try await payments.unattendedConflict(with: .init(contact: alice))
+        XCTAssertEqual(sent, .none)
+    }
+
+    func testTheNoteOfAReplacementThatWasNeverSentIsRemoved() async throws {
+        source.entries = [entry(one, .dropped)]
+        source.activities = [one: activity(one, contact: alice)]
+        await payments.refresh()
+        payments.markReplaced(txids: [one], by: two)
+        source.attempt = attempt([two])
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.replacedBy, [two], "the journal has it")
+        source.attempt = nil
+        await payments.refresh()
+        XCTAssertEqual(payments.list.map(\.replacedBy), [[]])
+
+        // So the stored copy does for a payment that nobody sees
+        source.entries = nil
+        payments = make()
+        let result = try await payments.unattendedConflict(with: .init(contact: alice))
+        guard case let .same(open) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(open.txid, one)
+    }
+
+    /// The journal gets the newer payment and the note while a read runs that has read the journal before.
+    func testANoteMadeWhileAReadRunsStays() async {
+        source.entries = [entry(one, .dropped)]
+        await payments.refresh()
+        source.onEntries = { [self] in
+            source.attempt = attempt([two])
+            payments.markReplaced(txids: [one], by: two)
+        }
+        await payments.refresh()
+        XCTAssertEqual(payments.list.map(\.replacedBy), [[two]])
+        XCTAssertEqual(payments.list.map(\.isReplaced), [true])
+        source.onEntries = nil
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, true)
+    }
+
+    /// A retry of the newer payment at another fee need not name the transaction it stands for.
+    func testAReplacementCountsByItsRetryAlsoOnceTheSendIsClosed() async {
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2)]
+        await payments.refresh()
+        payments.markReplaced(txids: [one], by: two)
+        source.attempt = attempt([two, three])
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, true, "the retry is about to be handed over")
+
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2), entry(three, .accepted, at: 3)]
+        source.attempt = nil
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, true)
+
+        source.entries = [entry(one, .dropped, at: 1), entry(three, .dropped, at: 3)]
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, false, "both can go through again")
     }
 
     func testANoteThatAnotherPaymentWasMadeIsStoredAtOnce() async {

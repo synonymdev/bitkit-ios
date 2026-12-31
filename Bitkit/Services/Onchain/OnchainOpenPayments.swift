@@ -29,9 +29,9 @@ struct OnchainOpenPayment: Equatable, Sendable {
     var isTransfer = false
     /// The user paid somebody anew instead of waiting for this one.
     var isAnotherMade = false
-    /// The newer payment the user made with the same coins, noted before it was sent.
-    var replacedBy: String?
-    /// `replacedBy` can go through or did, so only one of the two can.
+    /// The newer payment the user made with the same coins, noted before it was sent, with its retries and fee bumps.
+    var replacedBy: [String] = []
+    /// `replacedBy` can go through or did, so only one of the two can. Only the wallet's records tell that.
     var isReplaced = false
 }
 
@@ -154,7 +154,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     private struct Stored: Codable {
         var txids: [String]
         var isAnotherMade: Bool
-        var replacedBy: String?
+        var replacedBy: [String]?
     }
 
     static let storedKey = "onchainOpenPayments"
@@ -219,7 +219,8 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     /// Reads the list again and returns when that is done. Calls made while a read runs share the one that follows it.
     ///
-    /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy.
+    /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy. A copy does
+    /// not do when it has a note of a replacement, which only the records can confirm.
     @discardableResult
     func refresh() async -> Bool {
         let task = lock.withLock {
@@ -266,7 +267,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     ///
     /// An open payment that cannot be told apart from `payment` counts as `unknown`. A payment request, an address and a
     /// contact's key tell; an amount, a note and a Lightning invoice do not. Transfers are left out, and a payment that
-    /// a newer one replaces.
+    /// a newer one replaces, as far as the wallet's records tell.
     func conflict(with payment: OnchainNewPayment) async -> OnchainPaymentConflict {
         _ = await known()
         return await (try? conflict(with: payment, isUnattended: false)) ?? .none
@@ -347,7 +348,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// Notes at the open payment with `txids` that `txid`, which is about to be sent, spends its coins.
     func markReplaced(txids: [String], by txid: String) {
         mark(txids) {
-            $0.replacedBy = txid.lowercased()
+            $0.replacedBy = [txid.lowercased()]
             $0.isReplaced = true
         }
     }
@@ -530,12 +531,19 @@ final class OnchainOpenPayments: @unchecked Sendable {
                 var payment = payment
                 let noted = current.filter { !Set($0.txids).isDisjoint(with: payment.txids) }
                 payment.isAnotherMade = payment.isAnotherMade || noted.contains(where: \.isAnotherMade)
-                payment.replacedBy = payment.replacedBy ?? noted.compactMap(\.replacedBy).first
-                payment.isReplaced = payment.replacedBy.map { Self.canGoThrough($0, entries: entries, attempt: attempt) } ?? false
+                payment.replacedBy = noted.map(\.replacedBy).first { !$0.isEmpty } ?? payment.replacedBy
+                guard listed.contains(where: { $0.replacedBy == payment.replacedBy && !Set($0.txids).isDisjoint(with: payment.txids) }) else {
+                    // Noted while this read ran, so the journal may have been read before it had the newer payment
+                    payment.isReplaced = entries != nil && !payment.replacedBy.isEmpty
+                    return payment
+                }
+                (payment.replacedBy, payment.isReplaced) = Self.replacement(payment.replacedBy, entries: entries, attempt: attempt)
                 return payment
             }
             current = payments
-            guard entries != nil else { return Self.stored(in: defaults) != nil }
+            guard entries != nil else {
+                return Self.stored(in: defaults) != nil && payments.allSatisfy(\.replacedBy.isEmpty)
+            }
             store(payments)
             return true
         }
@@ -543,20 +551,25 @@ final class OnchainOpenPayments: @unchecked Sendable {
         return isKnown
     }
 
-    /// Whether `txid` or a fee bump of it can go through or did. Without a record it was never sent, unless the journal has
-    /// it. While the wallet's records cannot be read it counts as sent.
-    private static func canGoThrough(_ txid: String, entries: [OnchainBroadcastEntry]?, attempt: OnchainSendAttempt?) -> Bool {
-        guard let entries else { return true }
-        var versions: Set<String> = [txid]
+    /// The transactions of the payment noted as `noted`, and whether one of them can go through or did. None without a
+    /// record while the journal does not have it: it was never sent, or a record of it has ended. While the wallet's
+    /// records cannot be read the note stays and says nothing.
+    private static func replacement(
+        _ noted: [String], entries: [OnchainBroadcastEntry]?, attempt: OnchainSendAttempt?
+    ) -> (txids: [String], canGoThrough: Bool) {
+        guard !noted.isEmpty, let entries else { return (noted, false) }
+        // A retry need not name the transaction it stands for, and the journal forgets both once the payment is closed
+        let candidates = attempt.map(\.orderedCandidates).flatMap { Set($0).isDisjoint(with: noted) ? nil : $0 } ?? []
+        var txids = noted + candidates.filter { !noted.contains($0) }
         var grew = true
         while grew {
-            let next = versions.union(entries.filter { $0.replacesTxid.map(versions.contains) == true }.map(\.txid))
-            grew = next != versions
-            versions = next
+            let more = entries.filter { $0.replacesTxid.map(txids.contains) == true && !txids.contains($0.txid) }.map(\.txid)
+            txids += more
+            grew = !more.isEmpty
         }
-        let own = entries.filter { versions.contains($0.txid) }
-        guard !own.isEmpty else { return attempt?.containsCandidate(txid) == true }
-        return own.contains { $0.state != .dropped }
+        let own = entries.filter { txids.contains($0.txid) }
+        guard let newest = candidates.last else { return own.isEmpty ? ([], false) : (txids, own.contains { $0.state != .dropped }) }
+        return (txids, own.contains { $0.state != .dropped } || !own.contains { $0.txid == newest })
     }
 
     /// The payments among the wallet's records, and the attempt. Records linked by the transaction they replace are
@@ -665,7 +678,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     private static func unread(_ stored: Stored) -> OnchainOpenPayment {
         OnchainOpenPayment(
             txids: stored.txids, txid: stored.txids.last ?? "", state: .unknown, source: .entry, isAnotherMade: stored.isAnotherMade,
-            replacedBy: stored.replacedBy, isReplaced: stored.replacedBy != nil
+            replacedBy: stored.replacedBy ?? []
         )
     }
 
