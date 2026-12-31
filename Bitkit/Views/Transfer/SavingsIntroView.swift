@@ -15,7 +15,7 @@ struct SavingsIntroView: View {
             buttonText: t("lightning__savings_intro__button"),
             onButtonPress: {
                 app.hasSeenTransferToSavingsIntro = true
-                navigation.navigateToTransferSavings(wallet: wallet, transfer: transfer)
+                navigation.navigateToTransferSavings(transfer: transfer)
             },
             imagePosition: .center,
             titleDescriptionSpacing: 8,

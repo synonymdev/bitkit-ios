@@ -1,6 +1,7 @@
 import Foundation
 
 enum BackupCategory: String, CaseIterable {
+    /// ldk-node kept this one itself. Only its key stays readable, for the statuses an earlier version saved.
     case lightningConnections = "LIGHTNING_CONNECTIONS"
     case activity = "ACTIVITY"
     case wallet = "WALLET"
@@ -9,6 +10,9 @@ enum BackupCategory: String, CaseIterable {
     case widgets = "WIDGETS"
     case metadata = "METADATA"
     case sparkExit = "SPARK_EXIT"
+
+    /// The categories the app backs up and lists. A new one belongs here too.
+    static let allCases: [BackupCategory] = [.activity, .wallet, .usdt, .settings, .widgets, .metadata, .sparkExit]
 }
 
 // MARK: - UI Extensions
@@ -16,8 +20,6 @@ enum BackupCategory: String, CaseIterable {
 extension BackupCategory {
     var uiIcon: String {
         switch self {
-        case .lightningConnections:
-            return "bolt-hollow"
         case .activity:
             return "transfer"
         case .wallet:
@@ -30,7 +32,7 @@ extension BackupCategory {
             return "stack"
         case .metadata:
             return "tag"
-        case .sparkExit:
+        case .sparkExit, .lightningConnections:
             return "bolt-hollow"
         }
     }
@@ -38,7 +40,7 @@ extension BackupCategory {
     var uiTitle: String {
         switch self {
         case .lightningConnections:
-            return t("settings__backup__category_connections")
+            return ""
         case .activity:
             return t("settings__backup__category_transaction_log")
         case .wallet:

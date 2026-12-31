@@ -60,7 +60,7 @@ struct ReceiveQr: View {
         let defaultTab: ReceiveTab = if tab != nil {
             tab!
         } else {
-            // We'll set this in onAppear since we need access to wallet.channelCount
+            // We'll set this in onAppear, where the wallet can be asked
             .savings
         }
         _selectedTab = State(initialValue: defaultTab)

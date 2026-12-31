@@ -18,7 +18,7 @@ struct AppStatusView: View {
                 VStack(spacing: 16) {
                     internetStatusRow
                     bitcoinNodeStatusRow
-                    channelsStatusRow
+                    lightningStatusRow
                     sparkStatusRow
                     backupStatusRow
                 }
@@ -113,10 +113,9 @@ struct AppStatusView: View {
         .accessibilityIdentifier("Status-electrum")
     }
 
-    private var channelsStatusRow: some View {
-        let status = AppStatusHelper.channelsStatus(from: wallet, network: network)
-        let isViaSpark = AppStatusHelper.isLightningViaSpark(from: wallet, network: network)
-        let description = t("settings__status__lightning_connection__\(isViaSpark ? "spark" : status.rawValue)")
+    private var lightningStatusRow: some View {
+        let status = AppStatusHelper.lightningStatus(network: network)
+        let description = t("settings__status__lightning_connection__\(status == .ready ? "spark" : status.rawValue)")
 
         return StatusRow(
             imageName: "status-lightning",

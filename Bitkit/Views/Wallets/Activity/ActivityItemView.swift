@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 import SwiftUI
 
 struct ActivityItemView: View {
@@ -311,7 +310,7 @@ struct ActivityItemView: View {
             }
             // Load the channel's order, for the fee, if this is a transfer
             if isTransfer, let channelId = transferChannelId {
-                await viewModel.loadLinkedOrder(channelId: channelId, openChannels: wallet.channels ?? [])
+                await viewModel.loadLinkedOrder(channelId: channelId)
             }
         }
     }

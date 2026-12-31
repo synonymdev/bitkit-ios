@@ -1,6 +1,5 @@
 import BitkitCore
 import Combine
-import LDKNode
 import SwiftUI
 
 enum ActivityTab: CaseIterable, CustomStringConvertible {

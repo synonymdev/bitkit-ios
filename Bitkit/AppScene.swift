@@ -1355,8 +1355,6 @@ struct AppScene: View {
                 Logger.error("Keychain not readable, the next launch checks the RN migration: \(error)", context: "AppScene")
                 return
             }
-            // A wallet the user restores or creates next decides this for itself
-            settings.pendingRestoreAddressTypePrune = false
             app.toast(
                 type: .error,
                 title: "Migration Failed",

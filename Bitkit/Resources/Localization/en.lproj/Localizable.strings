@@ -263,8 +263,6 @@
 "lightning__savings_intro__title" = "Transfer\n<accent>to savings</accent>";
 "lightning__savings_intro__text" = "Transfer your spending balance to your savings to store your Bitcoin long-term and secure your future.";
 "lightning__savings_intro__button" = "Get Started";
-"lightning__availability__title" = "Funds\n<accent>availability</accent>";
-"lightning__availability__text" = "Funds transfer to savings is usually instant, but settlement may take up to <accent>14 days</accent> under certain network conditions.";
 "lightning__savings_confirm__label" = "Transfer to savings";
 "lightning__savings_confirm__amount_too_low" = "Amount is too low to transfer to savings.";
 "lightning__savings_confirm__spark_fee" = "Spark fee";
@@ -430,8 +428,6 @@
 "lightning__spark_learn__about_text" = "Your spending balance uses Spark, operated by Lightspark, Breez and Flashnet.\n\nIts security depends on at least one operator acting honestly. Operators can pause access, and withdrawing without their cooperation requires you to initiate an on-chain exit.";
 "lightning__connection_closed__title" = "Connection Closed";
 "lightning__connection_closed__description" = "The funds on your spending balance have been transferred to your savings.";
-"lightning__channel_opened_title" = "Spending Balance Ready";
-"lightning__channel_opened_msg" = "You can now pay anyone, anywhere, instantly.";
 "lightning__funding__button_hw" = "Transfer from HW wallet";
 "lightning__order_state__open" = "Connection open";
 "lightning__transfer_unavailable__nav_title" = "Transfer Unavailable";
@@ -959,7 +955,6 @@
 "settings__backup__latest" = "latest data backups";
 "settings__backup__status_failed" = "Failed Backup: {time}";
 "settings__backup__status_success" = "Latest Backup: {time}";
-"settings__backup__category_connections" = "Connections";
 "settings__backup__category_transaction_log" = "Transaction Log";
 "settings__backup__category_wallet" = "Boosts & Transfers";
 "settings__backup__category_settings" = "Settings";
@@ -1374,7 +1369,6 @@
 "wallet__send_bitcoin" = "Send Bitcoin";
 "wallet__send_from" = "From";
 "wallet__send_sync_title" = "<accent>Connecting</accent>\nto network";
-"wallet__send_sync_description" = "Please wait for Bitkit to connect to the payment network (±10 seconds).";
 "wallet__send_sync_description_onchain" = "Please wait for Bitkit to connect to the bitcoin network (±10 seconds).";
 "wallet__send_sync_long_title" = "<accent>Connection</accent>\nissues";
 "wallet__send_sync_long_description" = "It appears you’re disconnected. Please check your connection. Bitkit will try to reconnect every few seconds.";

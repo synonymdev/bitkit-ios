@@ -236,8 +236,6 @@
 "lightning__savings_intro__title" = "تحويل\n<accent>إلى المدخرات</accent>";
 "lightning__savings_intro__text" = "حوّل رصيد إنفاقك إلى مدخراتك لتخزين Bitcoin على المدى الطويل وتأمين مستقبلك.";
 "lightning__savings_intro__button" = "ابدأ";
-"lightning__availability__title" = "توفر\n<accent>الأموال</accent>";
-"lightning__availability__text" = "عادةً ما يكون تحويل الأموال إلى المدخرات فوريًا، ولكن قد تستغرق التسوية حتى <accent>14 يومًا</accent> في ظروف شبكة معينة.";
 "lightning__savings_confirm__label" = "تحويل إلى المدخرات";
 "lightning__savings_confirm__amount_too_low" = "المبلغ منخفض جدًا للتحويل إلى المدخرات.";
 "lightning__savings_confirm__spark_fee" = "رسوم Spark";
@@ -395,8 +393,6 @@
 "lightning__spark_learn__about_text" = "يستخدم رصيد إنفاقك Spark، التي تشغّلها Lightspark وBreez وFlashnet.\n\nيعتمد أمانه على تصرّف مشغّل واحد على الأقل بأمانة. يمكن للمشغّلين إيقاف الوصول مؤقتًا، ويتطلب السحب دون تعاونهم أن تبدأ خروجًا على السلسلة (on-chain).";
 "lightning__connection_closed__title" = "تم إغلاق الاتصال";
 "lightning__connection_closed__description" = "تم تحويل الأموال في رصيد إنفاقك إلى مدخراتك.";
-"lightning__channel_opened_title" = "رصيد الإنفاق جاهز";
-"lightning__channel_opened_msg" = "يمكنك الآن الدفع لأي شخص، في أي مكان، فورًا.";
 "lightning__funding__button_hw" = "تحويل من محفظة الأجهزة";
 "lightning__order_state__open" = "الاتصال مفتوح";
 "lightning__transfer_unavailable__nav_title" = "التحويل غير متاح";
@@ -856,7 +852,6 @@
 "settings__backup__reset" = "إعادة تعيين واستعادة المحفظة";
 "settings__backup__failed_title" = "فشل النسخ الاحتياطي للبيانات";
 "settings__backup__failed_message" = "فشل Bitkit في عمل نسخة احتياطية لبيانات المحفظة. إعادة المحاولة خلال {interval, plural, zero {# دقيقة} one {دقيقة واحدة} two {دقيقتين} few {# دقائق} many {# دقيقة} other {# دقيقة}}.";
-"settings__backup__category_connections" = "الاتصالات";
 "settings__backup__category_transaction_log" = "سجل المعاملات";
 "settings__backup__category_wallet" = "التعزيزات والتحويلات";
 "settings__backup__category_settings" = "الإعدادات";
@@ -1173,7 +1168,6 @@
 "wallet__send_bitcoin" = "إرسال Bitcoin";
 "wallet__send_from" = "من";
 "wallet__send_sync_title" = "<accent>جارٍ الاتصال</accent>\nبالشبكة";
-"wallet__send_sync_description" = "يرجى الانتظار حتى يتصل Bitkit بشبكة الدفع (±10 ثوانٍ).";
 "wallet__send_sync_description_onchain" = "يرجى الانتظار حتى يتصل Bitkit بشبكة البيتكوين (±10 ثوانٍ).";
 "wallet__send_sync_long_title" = "مشاكل\n<accent>الاتصال</accent>";
 "wallet__send_sync_long_description" = "يبدو أنك غير متصل. يرجى التحقق من اتصالك. سيحاول Bitkit إعادة الاتصال كل بضع ثوانٍ.";

@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 
 struct QuickPayConversionError: Error {}
 

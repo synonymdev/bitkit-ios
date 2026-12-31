@@ -1,6 +1,5 @@
 import BitkitCore
 import Combine
-import LDKNode
 import SwiftUI
 
 @MainActor
@@ -119,26 +118,15 @@ class ActivityItemViewModel: ObservableObject {
         }
     }
 
-    /// Finds the order behind a transfer's channel, open or closed.
-    func loadLinkedOrder(channelId: String, openChannels: [ChannelDetails]) async {
+    /// Finds the order behind a transfer's closed channel.
+    func loadLinkedOrder(channelId: String) async {
         guard let orders = try? await coreService.blocktank.orders(), !orders.isEmpty else { return }
-        if let channel = openChannels.first(where: { $0.channelId == channelId }) {
-            linkedOrder = Self.linkedOrder(for: channel, orders: orders)
-            return
-        }
         do {
             let closedChannels = try await coreService.activity.closedChannels()
             linkedOrder = closedChannels.first { $0.channelId == channelId }.flatMap { Self.linkedOrder(for: $0, orders: orders) }
         } catch {
             Logger.warn("Failed to load closed channels: \(error)", context: "ActivityItemViewModel")
         }
-    }
-
-    /// Blocktank opens a channel with the order's id as its user channel id.
-    nonisolated static func linkedOrder(for channel: ChannelDetails, orders: [IBtOrder]) -> IBtOrder? {
-        orders.first { $0.id == channel.userChannelId }
-            ?? channel.shortChannelId.flatMap { scid in orders.first { $0.channel?.shortChannelId == String(scid) } }
-            ?? linkedOrder(fundingTxid: channel.fundingTxo?.txid, counterpartyNodeId: channel.counterpartyNodeId, orders: orders)
     }
 
     nonisolated static func linkedOrder(for channel: ClosedChannelDetails, orders: [IBtOrder]) -> IBtOrder? {
