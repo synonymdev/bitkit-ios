@@ -151,7 +151,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     private var isWipingServerSettings = false
 
     // Services
-    let lightningService: LightningService
     var addressTypeWork = OnchainAddressTypeWork()
     private var onchainBackend: any OnchainBackend {
         addressTypeWork.wallet()
@@ -169,7 +168,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     // MARK: - Initialization
 
     override private init() {
-        lightningService = .shared
         electrumConfigService = ElectrumConfigService()
         electrumCurrentServer = electrumConfigService.getCurrentServer()
 
