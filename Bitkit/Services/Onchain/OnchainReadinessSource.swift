@@ -51,6 +51,14 @@ final class OnchainReadinessSource: ObservableObject {
         return (t("wallet__savings__title"), refusal)
     }
 
+    /// Returns when the wallet no longer catches up, however many syncs that takes, when the last sync failed, or when the
+    /// caller's task is cancelled.
+    func waitWhileCatchingUp() async {
+        for await readiness in $current.values {
+            guard readiness.state == .catchingUp, !readiness.lastSyncFailed else { return }
+        }
+    }
+
     /// Watches the address on the receive screen until the caller's task ends. While a scan, the first sync or a long sync
     /// runs the wallet lists no payment, which can take minutes: `onReceived` then gets what arrived, once. At any other
     /// time the sync that follows announces it.
