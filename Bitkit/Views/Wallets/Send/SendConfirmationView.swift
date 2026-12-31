@@ -1431,13 +1431,15 @@ struct SendConfirmationView: View {
         let refusal: EarlierPaymentFlow.Refusal
     }
 
-    /// Opens the custom fee over the review, filled in with the rate that works.
+    /// Opens the custom fee over the review, filled in with the rate that works when it can be typed there.
     private func raiseFee(_ refusal: OnchainRefusal) {
         wallet.namedFeeRate = refusal.minFeeRate
         app.toast(
             type: .error, title: t("wallet__error_sending_title"), description: refusal.text, accessibilityIdentifier: "SendFeeRefusedToast"
         )
-        navigationPath.append(.feeCustom)
+        if let minFeeRate = refusal.minFeeRate, minFeeRate <= SendFeeCustom.highestTypedRate {
+            navigationPath.append(.feeCustom)
+        }
     }
 
     /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.

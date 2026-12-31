@@ -76,9 +76,12 @@ struct SendFeeCustom: View {
         }
     }
 
+    /// The number pad takes three digits.
+    static let highestTypedRate: UInt64 = 999
+
     /// The highest rate that can be chosen: the usual `limit`, or the rate the wallet `named` as the lowest that works.
     static func highestRate(limit: UInt32, named: UInt64?) -> UInt32 {
-        guard let named, named <= 999 else { return limit }
+        guard let named, named <= highestTypedRate else { return limit }
         return max(limit, UInt32(named))
     }
 
