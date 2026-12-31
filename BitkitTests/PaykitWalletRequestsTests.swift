@@ -4195,6 +4195,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(journalStore.saved.first?.state, .submitting, "It never reads failed")
     }
 
+    func testAPhonesClockSetBackEndsNoWaitForAContactsPaymentNorCountsItAsTold() throws {
+        let contact = try key(1)
+        let day: TimeInterval = 24 * 60 * 60
+        journalStore = PaykitMemoryJournalStore([openAttempt("old", to: contact, age: day), openAttempt("new", to: contact, age: -5)])
+        let held = host(canPayWithoutRequest: true)
+        XCTAssertEqual(held.contactHold(contact.publicKey), .open)
+
+        held.noteToldUnclear(contact: contact.publicKey)
+
+        XCTAssertEqual(held.contactHold(contact.publicKey), .open)
+        XCTAssertEqual(journalStore.saved.filter { $0.isToldUnclear == true }.map(\.attemptId), ["old"])
+
+        journalStore = PaykitMemoryJournalStore([openAttempt("new", to: contact, age: -day - 60)])
+        XCTAssertEqual(host(canPayWithoutRequest: true).contactHold(contact.publicKey), .unclear, "The clock is more than a day off")
+    }
+
     func testAnOpenPaymentOfARequestOrToNobodyNamedHoldsBackNoPaymentToTheContact() throws {
         let contact = try key(1)
         var request = openAttempt("a1", to: contact)

@@ -132,7 +132,7 @@ final class PaykitSendTests: XCTestCase {
         refused.state = .failed
         refused.failureReason = PaykitPaymentRefusal.earlierSendOpen.rawValue
         let cases: [(outcome: PaymentOutcome, end: PaymentOutcome, attempt: PaykitMethodAttempt, told: PaykitAppOutcomeEffects.Notice)] = [
-            (.pending(attemptId: "a1"), .paid(attemptId: "a1", proofMessageId: nil), attempt(.onchain), .paid),
+            (.pending(attemptId: "a1"), .paid(attemptId: "a1", proofMessageId: nil), attempt(.onchain), .contactPaid),
             (.failed(attemptId: "a1", reason: "refused"), .pending(attemptId: "a1"), refused, .contactPaymentFailed),
         ]
 

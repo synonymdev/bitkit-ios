@@ -1710,9 +1710,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             let open = try journal.open(to: payee)
             guard !open.isEmpty else { return nil }
-            let now = UInt64(now().timeIntervalSince1970 * 1000)
-            let canStillEnd = open.contains { $0.createdAtMs <= now && now - $0.createdAtMs < PaykitWalletPaymentMethod.longestCompletionMs }
-            return canStillEnd ? .open : .unclear
+            return open.contains(where: canStillEnd) ? .open : .unclear
         } catch {
             // Then no payment begins either.
             Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
@@ -1720,10 +1718,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// The phone's clock can be set back meanwhile, so an attempt can also seem to begin only later.
+    private func canStillEnd(_ attempt: PaykitMethodAttempt) -> Bool {
+        let now = UInt64(now().timeIntervalSince1970 * 1000)
+        return max(now, attempt.createdAtMs) - min(now, attempt.createdAtMs) < PaykitWalletPaymentMethod.longestCompletionMs
+    }
+
     /// The user was told of the payments behind `PaykitContactHold.unclear`, and decides whether to pay again.
     func noteToldUnclear(contact publicKey: String) {
         do {
-            for attempt in try journal.open(to: Self.peer(publicKey)) {
+            for attempt in try journal.open(to: Self.peer(publicKey)) where !canStillEnd(attempt) {
                 try journal.noteToldUnclear(attempt.attemptId)
             }
         } catch {
@@ -1739,6 +1743,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             $0.state == .submitting && $0.lightningSentOn == .ldk && !journal.pays(of: $0.attemptId).isRunning
         }
         for attempt in open {
+            guard !Task.isCancelled else { return }
             do {
                 try await effects()?.showOpen(attempt)
             } catch {
