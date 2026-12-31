@@ -56,7 +56,7 @@ final class OnchainWalletStarter: ObservableObject {
     enum Interval {
         static let sync: TimeInterval = 10
         static let addressPoll: TimeInterval = 5
-        /// How long the receive screen waits for one answer. bitkit-core puts no limit on it.
+        /// How long the receive screen waits for one answer. bitkit-core itself can wait much longer.
         static let addressAnswer: TimeInterval = 10
         /// A sync that runs for longer is too slow to be the one that tells of a payment.
         static let longSync: TimeInterval = 5
