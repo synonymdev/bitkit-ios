@@ -20,17 +20,33 @@ struct OnchainAddressTypeWork {
     var isNodeStarting: @MainActor () -> Bool = { LightningService.shared.isStarting }
     /// How long the removal of a type waits for a node that began to start during it.
     var nodeStartLimit: Duration = .seconds(30)
-    /// The wallet has found every payment from before this moment. See `OnchainReadiness.isHistoryComplete`.
+    /// The wallet has found every payment from before this moment, also at the types that were off. See
+    /// `OnchainReadiness.isHistoryComplete`.
     var isHistoryComplete: () async throws -> Bool = {
         let facts = try await OnchainWalletService.shared.facts()
-        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed
+        return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.offTypesLookOwed
     }
 
-    /// What the wallet's unconfirmed payments spend. Throws when it cannot be read.
-    var spentTypes: (any OnchainBackend) async throws -> OnchainSpentTypes = { wallet in
+    /// What the wallet's own records say its unconfirmed payments spend. Throws when it cannot be read.
+    var recordedSpentTypes: (any OnchainBackend) async throws -> OnchainSpentTypes = { wallet in
         let live = OnchainOpenPaymentsEnvironment.live
         return try await OnchainSpentTypes.read(attempt: live.attempt, entries: wallet.pendingBroadcasts, details: live.details)
     }
+
+    /// The same of every unconfirmed payment the wallet lists, whoever sent it: whether a type may be switched off. Reads
+    /// the whole list, so it is not for each sync.
+    var spentTypes: (any OnchainBackend) async throws -> OnchainSpentTypes = { wallet in
+        let live = OnchainOpenPaymentsEnvironment.live
+        let service = OnchainWalletService.shared
+        return try await OnchainSpentTypes.read(
+            listed: service.transactions, areEventsApplied: { try await !service.hasUnappliedEvents() },
+            attempt: live.attempt, entries: wallet.pendingBroadcasts, details: live.details
+        )
+    }
+
+    /// The types that are off and loaded to be looked at, and the end of that look. See `SettingsViewModel.lookAtOffTypes`.
+    var offTypesLook: () async throws -> OnchainOffTypesLook? = { try await OnchainWalletService.shared.offTypesLook() }
+    var endOffTypesLook: () async throws -> Void = { try await OnchainWalletService.shared.endOffTypesLook() }
 
     /// Somebody sees a toast now. A sync can end in the background.
     var showsToasts: @MainActor () -> Bool = {
@@ -43,6 +59,17 @@ struct OnchainAddressTypeWork {
             type: .info, title: t("settings__adv__addr_type_monitored_updated_title"),
             description: t("settings__adv__addr_type_returned_desc", variables: ["type": type.localizedTitle]),
             accessibilityIdentifier: "AddressTypeReturnedToast"
+        ))
+    }
+
+    /// The same for the types that the look after an update found in use.
+    var tellTypesFound: @MainActor ([AddressType]) -> Void = { types in
+        ToastWindowManager.shared.showToast(Toast(
+            type: .info, title: t("settings__adv__addr_type_monitored_updated_title"),
+            description: t(
+                "settings__adv__addr_types_on_look", variables: ["types": types.map(\.localizedTitle).joined(separator: ", ")]
+            ),
+            accessibilityIdentifier: "AddressTypesOnLookToast"
         ))
     }
 

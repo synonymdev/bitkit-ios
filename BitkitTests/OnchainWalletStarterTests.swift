@@ -928,6 +928,16 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(wallet.count("scan"), 2)
     }
 
+    /// An address type that is off is loaded for its look again, and had its scan before the app ended.
+    func testATypeThatWasLoadedInPlaceOfAScanIsSyncedAtOnce() async {
+        wallet.current = .starter(scanOwed: true)
+        wallet.scanRuns = false
+        wallet.onScanEnd = { [weak self] in self?.wallet.current = .starter(syncOwed: true) }
+        let starter = await startedStarter()
+        XCTAssertEqual(wallet.calls.filter { ["sync", "scan"].contains($0) }, ["sync", "scan", "sync"])
+        XCTAssertFalse(starter.readiness.syncOwed)
+    }
+
     // MARK: - Holds
 
     /// It shows an address before its scan, and money can be missing until the scan ended. A cancel holds it back still.

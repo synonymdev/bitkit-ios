@@ -974,6 +974,7 @@
 "settings__adv__addr_type_in_use" = "Um pagamento não confirmado usa moedas deste tipo. Desative-o depois de o pagamento ser confirmado ou depois de gastar as moedas dele.";
 "settings__adv__addr_type_unverified" = "Não foi possível verificar um pagamento não confirmado, por isso este tipo de endereço continua ativado por agora. Tente novamente mais tarde.";
 "settings__adv__addr_type_returned_desc" = "Os endereços {type} estão novamente ativados, porque um pagamento descartado devolveu moedas a esses endereços.";
+"settings__adv__addr_types_on_look" = "Os endereços {types} estão novamente ativados, porque esta carteira tem moedas ou um pagamento não confirmado nesses endereços.";
 "settings__adv__addr_type_applying" = "A aplicar alterações…";
 "settings__adv__addr_type_changed_title" = "Tipo de endereço alterado";
 "settings__adv__addr_type_changed_desc" = "A usar agora endereços {type}.";

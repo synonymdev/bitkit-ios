@@ -75,11 +75,14 @@ struct OnchainEarlierPayments {
         guard case let .same(earlier) = await openPayments.conflict(with: payment) else { return nil }
         // The open send stops this one and leads to Payment Pending
         guard !(earlier.source == .attempt && payment.isFromSavings) else { return nil }
-        let isSameAddress = await openPayments.recipient(of: earlier).isAt(payment.address)
-        var question = await question(earlier, payment, canPayAnyway: !(payment.isFromSavings && isSameAddress), contactName: contactName)
-        question.isReplaced = await openPayments.replaceable(by: payment).contains {
+        let isReplaced = await openPayments.replaceable(by: payment).contains {
             $0.txids.contains(earlier.txid) && $0.isReplaced(by: Set(coins.map(\.lowercased)))
         }
+        // From Savings to the same address bitkit-core takes only a payment that replaces the earlier one
+        let isAtItsAddress = await openPayments.recipient(of: earlier).isAt(payment.address)
+        let isRefused = payment.isFromSavings && isAtItsAddress && !isReplaced
+        var question = await question(earlier, payment, canPayAnyway: !isRefused, contactName: contactName)
+        question.isReplaced = isReplaced
         return question
     }
 

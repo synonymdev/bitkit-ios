@@ -1065,6 +1065,7 @@
 "settings__adv__addr_type_in_use" = "Een onbevestigde betaling gebruikt munten van dit type. Schakel het uit nadat de betaling is bevestigd of nadat je de munten ervan hebt uitgegeven.";
 "settings__adv__addr_type_unverified" = "Een onbevestigde betaling kon niet worden gecontroleerd, dus dit adrestype blijft voorlopig aan. Probeer het later opnieuw.";
 "settings__adv__addr_type_returned_desc" = "{type}-adressen staan weer aan, omdat een vervallen betaling daar munten heeft teruggegeven.";
+"settings__adv__addr_types_on_look" = "{types}-adressen staan weer aan, omdat deze wallet daar munten of een onbevestigde betaling heeft.";
 "settings__adv__addr_type_applying" = "Wijzigingen toepassen…";
 "settings__adv__addr_type_changed_title" = "Adrestype gewijzigd";
 "settings__adv__addr_type_changed_desc" = "Nu worden {type}-adressen gebruikt.";

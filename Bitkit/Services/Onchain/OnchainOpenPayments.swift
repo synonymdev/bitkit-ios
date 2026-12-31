@@ -309,12 +309,12 @@ final class OnchainOpenPayments: @unchecked Sendable {
     }
 
     /// The dropped payments to the person of `payment` that it can replace. The one that is asked about comes first; when
-    /// that one cannot be replaced there is none. bitkit-core has its own rule for a payment to the same address.
+    /// that one cannot be replaced there is none. One to the same address has to replace it, or bitkit-core refuses it.
     func replaceable(by payment: OnchainNewPayment) async -> [OnchainReplaceablePayment] {
         guard payment.isFromSavings, payment.mayReplace, case let .same(asked) = await conflict(with: payment) else { return [] }
         var found: [OnchainReplaceablePayment] = []
         for open in await dropped(toPersonOf: payment) {
-            guard await !recipient(of: open).isAt(payment.address), let coins = await coins(of: open.txid) else { continue }
+            guard let coins = await coins(of: open.txid) else { continue }
             var replaceable = OnchainReplaceablePayment(txids: open.txids, coins: coins)
             for txid in open.txids where txid != open.txid {
                 await replaceable.earlierCoins.append(self.coins(of: txid))

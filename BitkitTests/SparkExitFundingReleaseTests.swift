@@ -61,6 +61,8 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5, openPayments: []), 8, "a higher one was sent since")
         XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5000, openPayments: []), 999, "the field takes no more")
         XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil, openPayments: []), 1)
+        XCTAssertEqual(["1", "4", "999"].map(SendPendingScreen.retryRate(typed:)), [1, 4, 999], "whatever the estimates are")
+        XCTAssertEqual(["", "0", "1000", "1.5", "-1"].map(SendPendingScreen.retryRate(typed:)), [nil, nil, nil, nil, nil])
     }
 
     private func everything(isAmountFixed: Bool) -> OnchainSendAttempt {

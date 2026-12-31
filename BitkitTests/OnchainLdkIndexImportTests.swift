@@ -72,6 +72,15 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         return wallet
     }
 
+    /// The address types that are off were looked at before, so only the loaded ones are scanned.
+    private func endLook() throws {
+        try floorStore.update(walletIndex: 0) {
+            var floors = $0
+            floors?.offTypesLooked = true
+            return floors
+        }
+    }
+
     private func newAddressError(_ account: OnchainAccount? = nil) async -> Error? {
         do {
             let address = try await service.newAddress(account: account)
@@ -245,7 +254,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.ldkIndexes = []
         try await service.importLdkIndexes()
 
-        XCTAssertEqual(try record().scanned, keys(nativeSegwit))
+        XCTAssertEqual(try record().scanned, mainKeys, "with the types that are off, which nothing said are unused")
         _ = try await service.newAddress(account: nil)
         try await service.syncAndScan()
         XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
@@ -376,6 +385,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     func testAnAddressTypeThatIsNotLoadedGetsItsFloor() async throws {
         settings.ldkIndexes = [index("native_segwit", 3), index("taproot", 12), index("legacy", 7)]
         let wallet = try await openUsedSeed()
+        try endLook()
         try await service.syncAndScan()
 
         // Only the loaded type is revealed in the wallet; the others have their floor for when they load
@@ -601,7 +611,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         _ = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 5)
 
         // The account was scanned, so it hands out the address after its last
-        XCTAssertEqual(try record().scanned, keys(nativeSegwit))
+        XCTAssertEqual(try record().scanned, mainKeys)
         await assertImportPending()
         let after = try await service.newAddress(account: nil)
         XCTAssertEqual(after.index, 6)
@@ -1214,6 +1224,8 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         let handedOut = try await service.newAddress(account: nil)
         XCTAssertEqual(handedOut.index, 31)
 
+        try endLook()
+
         // The node, still running beside the wallet, went on to 35
         settings.ldkIndexes = [index("native_segwit", 35), index("taproot", 2)]
         try await service.importLdkIndexes()
@@ -1260,7 +1272,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         scanHold.release()
         _ = try await scan.value
 
-        XCTAssertEqual(try record().scanned, keys(nativeSegwit))
+        XCTAssertEqual(try record().scanned, mainKeys)
         await assertScanOwed()
         try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
@@ -1282,7 +1294,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         scanHold.release()
         _ = try await scan.value
 
-        XCTAssertEqual(try record().scanned, [], "what lies above the index is not known")
+        XCTAssertEqual(try record().scanned, keys(taproot, nestedSegwit, legacy), "what lies above the index is not known")
         try await service.sync()
         await assertScanOwed()
     }

@@ -261,13 +261,13 @@ struct SendPendingScreen: View {
             TextField(t("wallet__onchain_retry_fee"), text: $retryFeeRate).keyboardType(.numberPad)
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
-                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= Self.maxRetryFeeRate else {
+                guard let rate = Self.retryRate(typed: retryFeeRate) else {
                     app.toast(type: .warning, title: Self.invalidRetryFeeText(max: Self.maxRetryFeeRate))
                     return
                 }
                 Task { await retryOriginalPayment(feeRate: rate) }
             }
-            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= Self.maxRetryFeeRate } != true)
+            .disabled(Self.retryRate(typed: retryFeeRate) == nil)
         } message: {
             Text(onchainAttempt.map { Self.retryNote($0, isSparkExitFunding: isSparkExitFunding, raisedFeeRate: raisedFeeRate) } ?? "")
         }
@@ -571,11 +571,6 @@ struct SendPendingScreen: View {
         let mayPayLess = await !proofService.isSparkExitFunding(original)
         do {
             try OnchainSendAgain(open: original).checkOrder()
-            let maxFee = await SendFeeCustom.highestRate(limit: wallet.getFeeLimits().maxFee, named: lowestRetryRate)
-            guard feeRate > 0, feeRate <= maxFee else {
-                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: maxFee))
-                return
-            }
             let result = try await OnchainSendAgain.retry(
                 original,
                 check: { try await $0.authorize(isApproved: $1, requests: paymentRequests, proofs: proofService) },
@@ -671,6 +666,12 @@ struct SendPendingScreen: View {
 
     private static let maxRetryFeeRate: UInt32 = 999
     private static let retryRateWait: Duration = .seconds(3)
+
+    /// The rate typed for a retry, nil when it is none. Today's estimates set no limit: the payment can have paid more, and
+    /// a retry has to pay more than it did.
+    static func retryRate(typed: String) -> UInt32? {
+        UInt32(typed).flatMap { (1 ... maxRetryFeeRate).contains($0) ? $0 : nil }
+    }
 
     /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
     /// names the rate when that is not enough. A send of everything has no coins left for a higher fee, so it starts from

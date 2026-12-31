@@ -48,11 +48,12 @@ final class OnchainCoinPickerTests: XCTestCase {
     }
 
     private func pick(
-        to address: String = "bcrt1qother", contact: String? = nil, covers: @escaping ([OnchainOutpoint]?) -> Bool = { _ in true }
+        to address: String = "bcrt1qother", contact: String? = nil, mayReplace: Bool = true,
+        covers: @escaping ([OnchainOutpoint]?) -> Bool = { _ in true }
     ) async throws -> [OnchainOutpoint]? {
         var answered: [OnchainOutpoint]?
         _ = try await OnchainCoinPicker(wallet: backend, openPayments: payments)
-            .pick(for: OnchainNewPayment(address: address, contact: contact), price: { _ in 300 }) { from in
+            .pick(for: OnchainNewPayment(address: address, contact: contact, mayReplace: mayReplace), price: { _ in 300 }) { from in
                 guard covers(from) else { throw OnchainWalletError.InsufficientFunds }
                 answered = from
                 return []
@@ -80,8 +81,12 @@ final class OnchainCoinPickerTests: XCTestCase {
     /// bitkit-core refuses a payment to the address of a dropped one that spends none of its coins.
     func testNothingIsLeftOutForTheAddressOfTheDroppedPayment() async throws {
         source.drop(dropped, coins: outpoints(0, 1), to: "bcrt1qfirst")
-        let picked = try await pick(to: "BCRT1QFIRST")
-        XCTAssertNil(picked)
+        var asked: [[OnchainOutpoint]?] = []
+        _ = try await pick(to: "BCRT1QFIRST", mayReplace: false) { from in
+            asked.append(from)
+            return true
+        }
+        XCTAssertEqual(asked, [nil])
     }
 
     func testNothingIsLeftOutWithoutADroppedPaymentOrWithoutItsCoins() async throws {
@@ -139,8 +144,8 @@ final class OnchainCoinPickerTests: XCTestCase {
         XCTAssertEqual(picked, outpoints(1))
         picked = try await replace(needs: 1, mayReplace: false)
         XCTAssertNil(picked)
-        picked = try await replace(needs: 1, to: "bcrt1qfirst")
-        XCTAssertNil(picked, "bitkit-core has its own rule for the same address")
+        picked = try await replace(needs: 1, to: "BCRT1QFIRST")
+        XCTAssertEqual(picked, outpoints(1), "bitkit-core refuses other coins for the same address")
     }
 
     /// A node that still has the replaced payment refuses one with a new unconfirmed coin.

@@ -1067,6 +1067,7 @@
 "settings__adv__addr_type_in_use" = "Nepotvrzená platba používá mince tohoto typu. Vypněte ho, až se platba potvrdí, nebo až její mince utratíte.";
 "settings__adv__addr_type_unverified" = "Nepotvrzenou platbu se nepodařilo ověřit, proto tento typ adresy zatím zůstává zapnutý. Zkuste to prosím později.";
 "settings__adv__addr_type_returned_desc" = "Adresy {type} jsou znovu zapnuté, protože se na ně vrátily mince ze zahozené platby.";
+"settings__adv__addr_types_on_look" = "Adresy {types} jsou znovu zapnuté, protože na nich má tato peněženka mince nebo nepotvrzenou platbu.";
 "settings__adv__addr_type_applying" = "Použití změn…";
 "settings__adv__addr_type_changed_title" = "Typ adresy změněn";
 "settings__adv__addr_type_changed_desc" = "Nyní se používají adresy {type}.";

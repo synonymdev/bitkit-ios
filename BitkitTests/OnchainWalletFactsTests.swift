@@ -282,7 +282,7 @@ final class OnchainWalletFactsTests: XCTestCase {
         wallet.listEventsError = OnchainWalletError.Persistence(reason: "died")
         hold.release()
         _ = await sync.value
-        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+        XCTAssertEqual(try record().scanned, Set(OnchainLdkIndexImport.mainAccounts.map(\.floorKey)))
         XCTAssertTrue(try record().completeOnce)
         restartApp()
         try await open()
@@ -311,6 +311,12 @@ final class OnchainWalletFactsTests: XCTestCase {
 
     func testAnAccountAddedLaterClearsNothing() async throws {
         try await open()
+        // The look at the types that are off would scan it before
+        try floorStore.update(walletIndex: 0) {
+            var floors = $0
+            floors?.offTypesLooked = true
+            return floors
+        }
         try await service.syncAndScan()
         try await service.addMonitoredAddressType(.taproot)
         try await assertFacts(synced: true, complete: true)
