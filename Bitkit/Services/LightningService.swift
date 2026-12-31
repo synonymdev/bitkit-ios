@@ -72,13 +72,17 @@ struct ChannelFreeRailSendRefused: LocalizedError {
     var underlying: Error?
     /// A still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
     var isRestoredInvoiceUnverified = false
+    /// What Spark's operators show of a send of that invoice, sent or pending. Nil where they show none or couldn't answer.
+    var restoredSendStatus: PaymentStatus?
     /// The rail got no quote for the payment.
     var isFailedQuote = false
     /// The fee of a quote whose amount and fee the balance can't cover.
     var quotedFeeSats: UInt64?
 
-    static func restoredInvoiceUnverified() -> ChannelFreeRailSendRefused {
-        ChannelFreeRailSendRefused(reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true)
+    static func restoredInvoiceUnverified(sendStatus: PaymentStatus? = nil) -> ChannelFreeRailSendRefused {
+        ChannelFreeRailSendRefused(
+            reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true, restoredSendStatus: sendStatus
+        )
     }
 
     /// Always the user copy in `reason`; the underlying error is for logs.
@@ -2523,20 +2527,20 @@ class LightningService: NodeLifecycleService {
         Int(clamping: min(invoice.secondsSinceEpoch(), .max - invoice.expiryTimeSeconds()) + invoice.expiryTimeSeconds())
     }
 
-    /// What a send of `bolt11` asks first: the payment hash where an earlier one paid it, `DuplicatePayment` where one still
-    /// can, another error where that can't be told, nil where there is none that didn't fail. It doesn't wait for a node that
-    /// isn't running, whose kept hashes answer then. An invoice from before a restore is asked about after its expiry too, as
-    /// a code's address doesn't expire with it.
-    func earlierSend(bolt11: String) async throws -> PaymentHash? {
+    /// What a send of `bolt11` asks `rail` first: the payment hash where an earlier one paid it, `DuplicatePayment` where one
+    /// still can, another error where that can't be told, nil where there is none that didn't fail. Without `asksNode` the
+    /// node's kept hashes answer for it. An invoice from before a restore is asked about after its expiry too, as a code's
+    /// address doesn't expire with it.
+    func earlierSend(bolt11: String, over rail: LightningPaymentRail, asksNode: Bool) async throws -> PaymentHash? {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
         return try await settledEarlierAttempt(
             paymentHash: String(invoice.paymentHash()),
-            on: [.ldk, .channelFree],
+            on: [rail],
             bolt11: bolt11,
             sats: nil,
             invoiceCreatedAt: invoice.secondsSinceEpoch(),
             invoiceExpiresAt: nil,
-            asksNode: isRunning
+            asksNode: asksNode
         )
     }
 
@@ -2567,7 +2571,7 @@ class LightningService: NodeLifecycleService {
             let status = try await rail.lightningSendStatus(bolt11: bolt11)
             if let status, status != .failed {
                 Logger.warn("Refused paying '\(paymentHash)', a pre-restore invoice Spark shows as '\(status)'", context: "LightningService")
-                throw ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+                throw ChannelFreeRailSendRefused.restoredInvoiceUnverified(sendStatus: status)
             }
             if try await rail.mayPayBySparkTransfer(bolt11: bolt11, sats: sats) {
                 Logger.warn("Refused paying '\(paymentHash)', a pre-restore invoice Spark may have paid by transfer", context: "LightningService")

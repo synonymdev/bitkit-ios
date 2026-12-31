@@ -119,6 +119,10 @@
 "hardware__send_confirm_address" = "Naar adres (bevestig op apparaat)";
 "hardware__send_onchain_only_title" = "Bitcoin-adres vereist";
 "hardware__send_onchain_only_text" = "Deze hardwarewallet kan alleen naar een Bitcoin-adres versturen.";
+"hardware__send_already_paid_title" = "Al betaald";
+"hardware__send_already_paid_text" = "Deze factuur is al betaald via Lightning.";
+"hardware__send_payment_pending_title" = "Betaling in behandeling";
+"hardware__send_payment_pending_text" = "Er is nog een Lightning-betaling voor deze factuur in behandeling. Opnieuw betalen kan leiden tot een dubbele betaling.";
 "hardware__send_open_connect" = "Trezor Connect openen";
 "hardware__send_open_connect_jade" = "Ondertekenen met Jade";
 "hardware__send_sign_title" = "Ondertekenen met apparaat";

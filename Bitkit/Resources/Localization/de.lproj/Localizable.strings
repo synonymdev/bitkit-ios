@@ -119,6 +119,10 @@
 "hardware__send_confirm_address" = "An Adresse (am Gerät bestätigen)";
 "hardware__send_onchain_only_title" = "Bitcoin-Adresse erforderlich";
 "hardware__send_onchain_only_text" = "Dieses Hardware-Wallet kann nur an eine Bitcoin-Adresse senden.";
+"hardware__send_already_paid_title" = "Bereits bezahlt";
+"hardware__send_already_paid_text" = "Diese Rechnung wurde bereits über Lightning bezahlt.";
+"hardware__send_payment_pending_title" = "Zahlung ausstehend";
+"hardware__send_payment_pending_text" = "Eine Lightning-Zahlung für diese Rechnung steht noch aus. Erneutes Bezahlen könnte zu einer doppelten Zahlung führen.";
 "hardware__send_open_connect" = "Trezor Connect öffnen";
 "hardware__send_open_connect_jade" = "Mit Jade signieren";
 "hardware__send_sign_title" = "Mit Gerät signieren";

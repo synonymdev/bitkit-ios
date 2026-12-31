@@ -116,6 +116,10 @@
 "hardware__send_confirm_address" = "Προς διεύθυνση (επιβεβαίωση στη συσκευή)";
 "hardware__send_onchain_only_title" = "Απαιτείται διεύθυνση Bitcoin";
 "hardware__send_onchain_only_text" = "Αυτό το πορτοφόλι υλικού μπορεί να στείλει μόνο σε διεύθυνση Bitcoin.";
+"hardware__send_already_paid_title" = "Ήδη πληρωμένο";
+"hardware__send_already_paid_text" = "Αυτό το τιμολόγιο έχει ήδη πληρωθεί μέσω Lightning.";
+"hardware__send_payment_pending_title" = "Πληρωμή σε Εκκρεμότητα";
+"hardware__send_payment_pending_text" = "Μια πληρωμή Lightning για αυτό το τιμολόγιο εκκρεμεί ακόμα. Μια νέα πληρωμή θα μπορούσε να οδηγήσει σε διπλή πληρωμή.";
 "hardware__send_open_connect" = "Άνοιγμα Trezor Connect";
 "hardware__send_open_connect_jade" = "Υπογραφή με Jade";
 "hardware__send_sign_title" = "Υπογραφή με συσκευή";
