@@ -531,7 +531,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                         return .failed
                     }
                 } catch {
-                    Logger.error("Failed to stop monitoring \(addressType): \(error)")
+                    Logger.error("Failed to stop monitoring \(addressType): \(OnchainWalletService.redacted(error))")
+                    Logger.debug("Failed to stop monitoring \(addressType): \(error)")
                     guard isSameWallet() else { return .stopped }
                     lastAddressTypeError = error
                     return .failed
@@ -864,7 +865,11 @@ class SettingsViewModel: NSObject, ObservableObject {
                     }
                 } catch {
                     guard isSameWallet() else { return false }
-                    Logger.error("The wallet keeps address type \(type), which the node keeps or whose balance is unknown: \(error)")
+                    Logger.error(
+                        "The wallet keeps address type \(type), which the node keeps or whose balance is unknown: "
+                            + OnchainWalletService.redacted(error)
+                    )
+                    Logger.debug("The wallet keeps address type \(type): \(error)")
                     ensureMonitoring(type)
                     didReadAll = false
                     continue

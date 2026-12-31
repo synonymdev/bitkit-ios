@@ -744,8 +744,8 @@ actor PaykitPaymentProofService {
             throw PaykitPaymentRequestError.requestUnavailable
         }
         let record = try await payerRecord(requestId)
-        // A proof is marked as started before its payment goes out, so one that is not belongs to no payment. `prepare`
-        // replaces it for the same reason
+        // A proof is marked as started before its payment goes out, so one that is not belongs to no payment, except to an
+        // open attempt whose proof was not marked yet, which the check above refuses. `prepare` replaces such a proof too
         let stored = try await loadProofs().filter {
             PubkyPublicKeyFormat.matches($0.identity, payer) && $0.requestId == requestId &&
                 ($0.paymentStarted || $0.paymentIdentifier != nil || $0.proofData != nil || $0.hasUnsupportedOnchainWallet ||
