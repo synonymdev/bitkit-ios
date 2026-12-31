@@ -502,7 +502,16 @@ struct SendConfirmationView: View {
                 PaymentReviewIllustration(swipeProgress: swipeProgress)
             }
 
-            Spacer(minLength: 16)
+            if showsSavingsWait, showDetails {
+                // The details leave little room on a small phone
+                FittingSavingsNotReadyNote()
+                    .frame(minHeight: 16, maxHeight: .infinity, alignment: .bottom)
+            } else {
+                if showsSavingsWait {
+                    SavingsNotReadyNote()
+                }
+                Spacer(minLength: 16)
+            }
 
             if let feeRefusal, preparingRequest == nil, newOnchainPayment.isFromSavings {
                 BodySText(feeRefusal.text)
@@ -1826,6 +1835,24 @@ struct SendConfirmationView: View {
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom
+        )
+    }
+
+    /// Whether the swipe is dimmed because the fee waits for savings that still catch up. Not for the usual calculation of
+    /// a ready wallet, nor for one that no longer waits.
+    static func showsSavingsWait(spendsSavings: Bool, isCalculatingFee: Bool, savingsMayGrow: Bool, state: OnchainReadiness.State) -> Bool {
+        spendsSavings && isCalculatingFee && savingsMayGrow && state == .catchingUp
+    }
+
+    private var showsSavingsWait: Bool {
+        Self.showsSavingsWait(
+            spendsSavings: Self.spendsSavings(
+                walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+                isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+            ),
+            isCalculatingFee: Self.isCalculatingOnchainFee(calculationId: onchainFeeCalculationId, latestCalculationId: feeCalculationId),
+            savingsMayGrow: wallet.savingsMayGrow(to: .max),
+            state: onchain.current.state
         )
     }
 

@@ -218,7 +218,7 @@ final class TransferServiceActivityTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingResumeShowsEarlierActivityWithoutSuccessForNewUnsentAmount() async throws {
+    func testPendingResumeShowsTheEarlierPaymentAsSentAndLeavesTheNewUnsentAmount() async throws {
         let store = MemoryAttemptStore()
         let txid = String(repeating: "ab", count: 32)
         let node = AttemptNodeMock(result: .accepted(txid: txid))
@@ -270,7 +270,10 @@ final class TransferServiceActivityTests: XCTestCase {
         }
         await fulfillment(of: [resolutionReady], timeout: 5)
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(path.isEmpty, "Original local resume must not navigate to success for the new unsent payment")
+        XCTAssertEqual(
+            path, [.recoveredSuccess(paymentId: txid, walletId: Bitkit.WalletScope.default, requestId: nil, isOwnPayment: false)],
+            "Sent is the earlier payment's and says so"
+        )
         XCTAssertEqual(wallet.sendAmountSats, 9999, "Original resume overwrote the new payment's amount")
         XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
         XCTAssertEqual(node.calls, 1)
