@@ -422,10 +422,11 @@ struct ReceiveQr: View {
     }
 
     /// Whether an account may hand out an address now that could not before: a scan, an import or a sync that was owed
-    /// ended, or the wallet was opened, or a restored one is complete.
+    /// ended, the index of a backup was decided, or the wallet was opened, or a restored one is complete.
     static func mayBringAddress(from previous: OnchainReadiness, to current: OnchainReadiness) -> Bool {
         (previous.scanOwed && !current.scanOwed) || (previous.importOwed && !current.importOwed) || (previous.scanRunning && !current.scanRunning)
-            || (previous.syncOwed && !current.syncOwed) || (!previous.isOpen && current.isOpen)
+            || (previous.syncOwed && !current.syncOwed) || (previous.isAddressUndecided && !current.isAddressUndecided) ||
+            (!previous.isOpen && current.isOpen)
             || (previous.state != .ready && current.state == .ready)
     }
 

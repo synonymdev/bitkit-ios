@@ -31,6 +31,8 @@ struct OnchainReadiness: Equatable, Sendable {
     var importOwed = false
     /// An index of an account rose, and it hands out no address before the next sync.
     var syncOwed = false
+    /// See `OnchainWalletFacts.isAddressUndecided`.
+    var isAddressUndecided = false
     /// False until the first look at the opened wallet: what it owes is not known.
     var isOpen = false
     var isOffline = false

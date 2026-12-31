@@ -612,6 +612,7 @@ final class OnchainWalletStarter: ObservableObject {
         next.scanOwed = facts.scanOwed
         next.importOwed = facts.importOwed
         next.syncOwed = facts.syncOwed
+        next.isAddressUndecided = facts.isAddressUndecided
         next.isOpen = true
         isRestoredWallet = facts.isRestored
         if next != readiness {

@@ -1009,6 +1009,7 @@ actor OnchainWalletService: OnchainBackend {
             },
             importOwed: accounts.contains(where: floors.isImportOwed),
             syncOwed: accounts.contains(where: floors.isSyncOwed),
+            isAddressUndecided: accounts.contains { floors.restoredIndexes[$0.floorKey] != nil },
             isRestored: floors.isRestored,
             offTypesLookOwed: floors.owesOffTypesLook
         )
@@ -2230,6 +2231,8 @@ struct OnchainWalletFacts: Equatable, Sendable {
     let importOwed: Bool
     /// The floor of a loaded account rose, and it hands out no address before the next sync.
     let syncOwed: Bool
+    /// A loaded account hands out no address until a sync decided on the index a backup named. It asks for no sync.
+    var isAddressUndecided = false
     /// The wallet was restored from its recovery phrase on this phone.
     var isRestored = false
     /// It is not decided yet which of the address types that are off have to be on, see `OnchainWalletService.offTypesLook`.

@@ -171,6 +171,9 @@ final class OnchainRestoredIndexTests: XCTestCase {
             let next = try await nextIndex()
             XCTAssertNil(next, "sync \(sync)")
         }
+        let waiting = try await service.facts()
+        XCTAssertTrue(waiting.isAddressUndecided)
+        XCTAssertFalse(waiting.syncOwed || waiting.scanOwed)
         // A restart does not count from the start again
         try await service.stop()
         restartApp()
@@ -181,6 +184,8 @@ final class OnchainRestoredIndexTests: XCTestCase {
         try await service.sync()
         XCTAssertEqual(try record().restoredIndexes, [:])
         XCTAssertEqual(try record().undecidedSyncs, [:])
+        let decided = try await service.facts()
+        XCTAssertFalse(decided.isAddressUndecided)
         let next = try await nextIndex()
         XCTAssertEqual(next, 2001)
     }
@@ -199,6 +204,49 @@ final class OnchainRestoredIndexTests: XCTestCase {
         XCTAssertEqual(try record().restoredIndexes, [:])
         let next = try await nextIndex()
         XCTAssertEqual(next, 2001)
+    }
+
+    /// The whole way with the app's own starter: nothing but the end of the wait tells Receive to ask again.
+    @MainActor
+    func testReceiveGetsAnAddressWithoutARestartOnceTheThirdSyncDropsTheIndex() async throws {
+        try await service.wipeForUsedSeed(walletIndex: 0)
+        await service.keepRestoredIndexes(OnchainReceiveIndexes([.nativeSegwit: 2650]), walletIndex: 0)
+        let wallet = core.willOpen()
+        wallet.scanReveals = 2000
+        wallet.listedTxids = ["unread"]
+        let starter = OnchainWalletStarter(wallet: service, environment: OnchainWalletStarterEnvironment(
+            allowsWork: { true }, addressTypes: { (.nativeSegwit, [.nativeSegwit]) }, reconcileAccounts: {}, now: { Date() },
+            // No timer ends, so only the syncs below run after the one that follows the scan
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        ))
+        var seen: [OnchainReadiness] = []
+        let observer = starter.$readiness.sink { seen.append($0) }
+        defer { observer.cancel() }
+        starter.start()
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        for _ in 0 ..< 500 where !starter.readiness.isOpen || starter.readiness.scanOwed || starter.readiness.scanRunning {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The one after the scan, or the next one when that ended already
+        await starter.sync()
+        XCTAssertTrue(starter.readiness.isAddressUndecided)
+        XCTAssertEqual(starter.readiness.addressWait(), .loading)
+        var next = try await nextIndex()
+        XCTAssertNil(next)
+
+        for _ in 0 ..< 2 {
+            await starter.sync()
+        }
+        XCTAssertFalse(starter.readiness.isAddressUndecided)
+        let end = try XCTUnwrap(zip(seen, seen.dropFirst()).first { $0.isAddressUndecided && !$1.isAddressUndecided })
+        var same = end.0
+        same.isAddressUndecided = false
+        XCTAssertEqual(same, end.1, "nothing else changes with it")
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: end.0, to: end.1))
+        next = try await nextIndex()
+        XCTAssertEqual(next, 2001)
+        await starter.stop()
     }
 
     /// The import can stay pending while the scan ends.
