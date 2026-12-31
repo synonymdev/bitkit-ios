@@ -3,8 +3,8 @@ import Foundation
 import UIKit
 import UserNotifications
 
-/// Who registers for wakes. Registering links the node id, the Pubky key and the push token on the gateway, so a wallet
-/// registers only once the user has turned notifications on and iOS allows them. Widen it here.
+/// Who registers for wakes. Registering links the Pubky key and the push token on the gateway, so a wallet registers only
+/// once the user has turned notifications on and iOS allows them. Widen it here.
 enum WakeRegistrationPolicy {
     static func allowsRegistration(
         authorizationStatus: UNAuthorizationStatus,
@@ -18,7 +18,8 @@ enum WakeRegistrationPolicy {
 
 /// The app state a registration is built from. A change to any of it registers again.
 struct WakeRegistrationInputs: Hashable {
-    var isNodeReady: Bool
+    /// False while a wipe runs, which removes the device.
+    var isWalletReady: Bool
     var pushToken: String?
     var authorizationStatus: UNAuthorizationStatus
     var notificationsEnabled: Bool
@@ -26,9 +27,10 @@ struct WakeRegistrationInputs: Hashable {
 }
 
 enum WakeIdentitySelection: Equatable {
-    case lightningOnly
-    case lightningAndPubky(publicKeyZ32: String, secretKeyHex: String)
-    /// The Pubky key cannot be read right now. Registering `ln:` alone would drop `pk:` and the grants tied to it.
+    case pubky(publicKeyZ32: String, secretKeyHex: String)
+    /// Nothing can wake this wallet, and the gateway takes no device without an identity.
+    case noIdentity
+    /// The Pubky key cannot be read right now. Removing the device would drop the grants tied to it.
     case skip
 }
 
@@ -36,8 +38,8 @@ enum WakeIdentitySelection: Equatable {
 extension WakeIdentitySelection: CustomStringConvertible, CustomDebugStringConvertible {
     var description: String {
         switch self {
-        case .lightningOnly: "lightningOnly"
-        case let .lightningAndPubky(publicKeyZ32, _): "lightningAndPubky(\(publicKeyZ32))"
+        case let .pubky(publicKeyZ32, _): "pubky(\(publicKeyZ32))"
+        case .noIdentity: "noIdentity"
         case .skip: "skip"
         }
     }
@@ -48,8 +50,8 @@ extension WakeIdentitySelection: CustomStringConvertible, CustomDebugStringConve
 }
 
 enum WakeIdentityResolver {
-    /// A wallet needs no Pubky profile, so `ln:` alone is valid. `pk:` is added only with a secret that signs for the
-    /// signed-in pubky, and no key is derived for a wallet without a profile, which would register a key never published.
+    /// Registers only with a secret that signs for the signed-in pubky. No key is derived for a wallet without a profile,
+    /// which would register a key never published.
     static func select(
         profilePublicKey: String?,
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
@@ -59,27 +61,19 @@ enum WakeIdentityResolver {
         guard let profilePublicKey else {
             // A stored identity without a public key is a profile still loading.
             guard let hasIdentity = try? hasStoredIdentity() else { return .skip }
-            return hasIdentity ? .skip : .lightningOnly
+            return hasIdentity ? .skip : .noIdentity
         }
-        guard let profileKey = PubkyPublicKeyFormat.normalized(profilePublicKey) else { return .lightningOnly }
+        guard let profileKey = PubkyPublicKeyFormat.normalized(profilePublicKey) else { return .noIdentity }
         let secretKeyHex: String?
         do {
             secretKeyHex = try readSecretKeyHex()
         } catch {
             return .skip
         }
-        guard let secretKeyHex, !secretKeyHex.isEmpty else { return .lightningOnly }
+        guard let secretKeyHex, !secretKeyHex.isEmpty else { return .noIdentity }
         guard let derived = try? derivePublicKey(secretKeyHex) else { return .skip }
-        guard PubkyPublicKeyFormat.matches(derived, profileKey) else { return .lightningOnly }
-        return .lightningAndPubky(publicKeyZ32: String(profileKey.dropFirst("pubky".count)), secretKeyHex: secretKeyHex)
-    }
-
-    static func identities(nodeId: String, selection: WakeIdentitySelection) -> [String] {
-        var identities = ["ln:\(nodeId.lowercased())"]
-        if case let .lightningAndPubky(publicKeyZ32, _) = selection {
-            identities.append("pk:\(publicKeyZ32)")
-        }
-        return identities
+        guard PubkyPublicKeyFormat.matches(derived, profileKey) else { return .noIdentity }
+        return .pubky(publicKeyZ32: String(profileKey.dropFirst("pubky".count)), secretKeyHex: secretKeyHex)
     }
 
     /// Bitkit's own key, or else the adopted app's, read on demand from `pubky.shared`. Unlike
@@ -96,7 +90,8 @@ enum WakeIdentityResolver {
 enum WakeRegistrationResult: Equatable {
     case notConfigured
     case notAllowed
-    case waitingForNode
+    case waitingForWallet
+    case noIdentity
     case waitingForPushToken
     case waitingForIdentity
     case unchanged
@@ -200,6 +195,7 @@ struct WakeRegistrar {
 
     var loadRegistration: () throws -> WakeRegistrationRecord = WakeStorage.loadRegistration
     var saveRegistration: (WakeRegistrationRecord) throws -> Void = WakeStorage.saveRegistration
+    var removeDevice: () async throws -> Void = { _ = try await WakeUnregistrar().run() }
     var now: () -> UInt64 = { WakeTimestamp.now }
 
     func register(
@@ -232,7 +228,9 @@ struct WakeRegistrar {
             return .unchanged
         }
 
-        let lastTimestamp = record.lastTimestamp
+        // Earlier versions registered the node's id too, which can't sign any more.
+        let isIdentityChange = record.registeredGatewayUrl == gatewayUrl
+            && record.device.map { $0.content.identities != registeredDevice.content.identities } ?? true
         func attempt(_ timestamp: UInt64) async throws -> WakeRegistration {
             let request = try await ServiceQueue.background(.core, wrapErrors: false) {
                 try wakePrepareRegistration(
@@ -260,19 +258,44 @@ struct WakeRegistrar {
             return try await send(gatewayUrl, request, proofs)
         }
 
+        func attemptWithTheGatewaysClock() async throws -> WakeRegistration {
+            let lastTimestamp = record.lastTimestamp
+            do {
+                return try await attempt(WakeTimestamp.next(now: now(), last: lastTimestamp))
+            } catch let WakeError.GatewayRejected(401, "stale_timestamp", _, serverTime?, _)
+                where WakeTimestamp.plausibleServerTimes.contains(serverTime)
+            {
+                Logger.warn("Wake gateway clock differs from the device's, signing again with its time", context: "Wake")
+                return try await attempt(WakeTimestamp.retry(serverTime: serverTime, last: lastTimestamp))
+            }
+        }
+
         let registration: WakeRegistration
         do {
-            registration = try await attempt(WakeTimestamp.next(now: now(), last: lastTimestamp))
-        } catch let WakeError.GatewayRejected(401, "stale_timestamp", _, serverTime?, _)
-            where WakeTimestamp.plausibleServerTimes.contains(serverTime)
-        {
-            Logger.warn("Wake gateway clock differs from the device's, signing again with its time", context: "Wake")
-            registration = try await attempt(WakeTimestamp.retry(serverTime: serverTime, last: lastTimestamp))
+            registration = try await attemptWithTheGatewaysClock()
+        } catch let error where isIdentityChange && Self.isRefusal(error) {
+            Logger.warn("Wake gateway refused the change of identities, registering anew: \(error)", context: "Wake")
+            try await removeDevice()
+            record = try loadRegistration()
+            do {
+                registration = try await attemptWithTheGatewaysClock()
+            } catch let error where Self.isRefusal(error) {
+                // The gateway holds no device now, so the next registration is a first one and does not remove it again.
+                record.sentToGatewayUrl = nil
+                try saveRegistration(record)
+                throw error
+            }
         }
 
         record.device = registeredDevice
         try saveRegistration(record)
         return .registered(registration)
+    }
+
+    /// The gateway answered no to what was sent. A clock that differs or a gateway that is busy says nothing of it.
+    private static func isRefusal(_ error: Error) -> Bool {
+        guard case let WakeError.GatewayRejected(status, code, _, _, _) = error else { return false }
+        return (400 ..< 500).contains(status) && status != 429 && code != "stale_timestamp"
     }
 }
 
@@ -367,46 +390,44 @@ final class WakeManager {
                   notificationsEnabled: inputs.notificationsEnabled
               )
         else { return .notAllowed }
-        guard inputs.isNodeReady, let nodeId = LightningService.shared.nodeId else { return .waitingForNode }
+        guard inputs.isWalletReady else { return .waitingForWallet }
+        let identity: String
+        let secretKeyHex: String
+        switch WakeIdentityResolver.select(profilePublicKey: inputs.pubkyPublicKey) {
+        case let .pubky(publicKeyZ32, secret):
+            identity = "pk:\(publicKeyZ32)"
+            secretKeyHex = secret
+        case .noIdentity:
+            // Earlier versions registered every wallet by its node's id. Its record goes with the device, so this runs once
+            if try await WakeUnregistrar().run() {
+                Logger.info("Unregistered from wakes: no Pubky identity", context: "Wake")
+            }
+            return .noIdentity
+        case .skip:
+            return .waitingForIdentity
+        }
         guard let pushToken = inputs.pushToken?.lowercased(), !pushToken.isEmpty else { return .waitingForPushToken }
-        let selection = WakeIdentityResolver.select(profilePublicKey: inputs.pubkyPublicKey)
-        guard selection != .skip else { return .waitingForIdentity }
-        let identities = WakeIdentityResolver.identities(nodeId: nodeId, selection: selection)
 
         let credentials = try WakeStorage.loadOrCreateCredentials()
         let outcome = try await WakeRegistrar(gatewayUrl: gatewayUrl).register(
             credentials: credentials,
             pushToken: pushToken,
-            identities: identities,
+            identities: [identity],
             force: force,
-            sign: { request in try await Self.proofs(for: request, nodeId: nodeId, selection: selection) }
+            sign: { request in
+                let signature = try await ServiceQueue.background(.core, wrapErrors: false) {
+                    try wakeSignPubkyProof(secretKeyHex: secretKeyHex, message: request.message)
+                }
+                return [WakeIdentityProof(identity: identity, signature: signature)]
+            }
         )
         guard case let .registered(registration) = outcome else { return .unchanged }
-        Logger.info(
-            "Registered for wakes as \(registration.deviceId) with \(identities.map { $0.prefix(3) }.joined(separator: ", "))",
-            context: "Wake"
-        )
+        Logger.info("Registered for wakes as \(registration.deviceId)", context: "Wake")
         if !registration.unknownTopics.isEmpty {
             Logger.warn("Wake gateway does not know topics \(registration.unknownTopics)", context: "Wake")
         }
         refreshPresence()
         return .registered(deviceId: registration.deviceId, unknownTopics: registration.unknownTopics)
-    }
-
-    private static func proofs(
-        for request: WakeRegistrationRequest,
-        nodeId: String,
-        selection: WakeIdentitySelection
-    ) async throws -> [WakeIdentityProof] {
-        let lightningSignature = try await LightningService.shared.sign(message: request.message)
-        var proofs = [WakeIdentityProof(identity: "ln:\(nodeId.lowercased())", signature: lightningSignature)]
-        if case let .lightningAndPubky(publicKeyZ32, secretKeyHex) = selection {
-            let pubkySignature = try await ServiceQueue.background(.core, wrapErrors: false) {
-                try wakeSignPubkyProof(secretKeyHex: secretKeyHex, message: request.message)
-            }
-            proofs.append(WakeIdentityProof(identity: "pk:\(publicKeyZ32)", signature: pubkySignature))
-        }
-        return proofs
     }
 
     // MARK: - Unregistering
