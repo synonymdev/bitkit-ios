@@ -61,6 +61,8 @@ class SettingsViewModel: NSObject, ObservableObject {
     private var isSelectingAddressType = false
     /// `monitorReturnedTypes` runs.
     private var isReturningAddressTypes = false
+    /// `lookAtOffTypes` runs.
+    private var isLookingAtOffTypes = false
     /// The types that are on again while nobody was told.
     private var untoldAddressTypes: [AddressScriptType] = []
     /// The selected type changed, and the receive address is not one of it yet.
@@ -258,6 +260,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         isChangingAddressType = false
         isSelectingAddressType = false
         untoldAddressTypes = []
+        typesFoundToTell = []
         owesAddressOfSelectedType = false
         lastAddressTypeError = nil
         restoredMonitoredTypesFromBackup = false
@@ -681,7 +684,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         let returned: Set<AddressScriptType>
         do {
-            returned = try await addressTypeWork.spentTypes(onchainBackend).returned
+            returned = try await addressTypeWork.recordedSpentTypes(onchainBackend).returned
         } catch {
             Logger.warn("Could not read which address types got coins back: \(OnchainWalletService.redacted(error))")
             return
@@ -707,6 +710,87 @@ class SettingsViewModel: NSObject, ObservableObject {
         // The user can have turned one off meanwhile
         for type in types where addressTypesToMonitor.contains(type) {
             addressTypeWork.tellTypeReturned(type)
+        }
+    }
+
+    private static let typesFoundToTellKey = "addressTypesFoundToTell"
+
+    /// The types the look turned on while nobody was told. Stored before the setting changes: the look is not repeated for a
+    /// type that is on.
+    private var typesFoundToTell: [AddressScriptType] {
+        get { (defaults.stringArray(forKey: Self.typesFoundToTellKey) ?? []).compactMap(AddressScriptType.from(string:)) }
+        set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Self.typesFoundToTellKey)
+            } else {
+                defaults.set(newValue.map(\.stringValue), forKey: Self.typesFoundToTellKey)
+            }
+        }
+    }
+
+    /// Once per store of the wallet, after its first complete scan: turns on the types that were off although the wallet has
+    /// coins or an unconfirmed payment there, and lets go of the others. An earlier version of the app let them be switched
+    /// off beside an open payment. Asked after each sync, after `monitorReturnedTypes`, which has a text of its own. What is
+    /// not done here is left to the next sync. Not to be awaited by what follows a sync, as that one.
+    func lookAtOffTypes() async {
+        guard !isLookingAtOffTypes else { return }
+        isLookingAtOffTypes = true
+        defer { isLookingAtOffTypes = false }
+        tellTypesFound()
+        let isSameWallet = addressTypeWork.sameWallet()
+        let changes: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return isSameWallet() && !isChangingAddressType && !addressTypeWork.isNodeStarting()
+        }
+        do {
+            guard changes(), let look = try await addressTypeWork.offTypesLook() else { return }
+            var uses: [(type: AddressScriptType, use: OnchainTypeUse)] = []
+            if !look.types.isEmpty {
+                let spent: OnchainSpentTypes
+                do {
+                    spent = try await addressTypeWork.spentTypes(onchainBackend)
+                } catch {
+                    Logger.warn("Could not read what the open payments spend: \(OnchainWalletService.redacted(error))")
+                    spent = OnchainSpentTypes(isComplete: false)
+                }
+                for type in look.types {
+                    let sats = try? await getBalanceForAddressType(type)
+                    uses.append((type, sats.map { spent.use(of: type, totalSats: $0) } ?? .unknown))
+                }
+            }
+            let took = look.beganAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+
+            let found = uses.filter { $0.use != .none }.map(\.type)
+            guard changes() else { return }
+            typesFoundToTell += found.filter { !typesFoundToTell.contains($0) }
+            for type in found {
+                guard changes() else { return }
+                _ = await setMonitoring(type, enabled: true)
+                guard isSameWallet(), addressTypesToMonitor.contains(type) else { return }
+            }
+            guard isSameWallet() else { return }
+            try await addressTypeWork.endOffTypesLook()
+            if uses.isEmpty {
+                Logger.info("Looked at no address types")
+            } else {
+                let types = uses.map(\.type.stringValue).joined(separator: ", ")
+                let results = uses.map { "\($0.type.stringValue)=\($0.use.rawValue)" }.joined(separator: ", ")
+                Logger.info("Looked at address types '\(types)' in '\(took)' ms: '\(results)'")
+            }
+            guard isSameWallet() else { return }
+            tellTypesFound()
+        } catch {
+            Logger.warn("The look at the address types that are off is left to the next sync: \(OnchainWalletService.redacted(error))")
+        }
+    }
+
+    /// Asked after each sync until a toast can be seen. A type that is not on is told when a repeated look turns it on.
+    private func tellTypesFound() {
+        guard !typesFoundToTell.isEmpty, addressTypeWork.showsToasts() else { return }
+        let types = typesFoundToTell.filter(addressTypesToMonitor.contains)
+        typesFoundToTell = []
+        if !types.isEmpty {
+            addressTypeWork.tellTypesFound(types)
         }
     }
 
@@ -786,7 +870,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and
     /// the selected type stay, and every type while the node has a channel or money of a closed one on its way. Answers whether
-    /// it looked at every type, so that it need not run again.
+    /// it looked at every type and an open payment kept none on, so that it need not run again.
     @discardableResult
     func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
         guard !isChangingAddressType, !addressTypeWork.isNodeStarting(), addressTypeWork.isDoneWithChannels() else { return false }
@@ -824,7 +908,10 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         do {
             let spent = try await addressTypeWork.spentTypes(onchainBackend)
-            empty = empty.filter { spent.refusal(of: $0) == nil }
+            let inUse = empty.filter { $0 != selectedAddressType && spent.refusal(of: $0) != nil }
+            empty.subtract(inUse)
+            // Once their payments are settled, a later cleanup takes them
+            didReadAll = didReadAll && inUse.isEmpty
         } catch {
             Logger.warn("Address types stay for now, the unconfirmed payments could not be read: \(OnchainWalletService.redacted(error))")
             return false
@@ -861,6 +948,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                     guard isSameWallet() else { return false }
                     guard !isInUse, !addressTypesToMonitor.contains(type) else {
                         ensureMonitoring(type)
+                        didReadAll = didReadAll && !isInUse
                         continue
                     }
                 } catch {

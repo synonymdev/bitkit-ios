@@ -353,10 +353,16 @@ actor OnchainWalletService: OnchainBackend {
     /// to its end, and false when none was owed or a sync, a scan, a server change or an import was running. A
     /// scan that fails stays owed.
     ///
+    /// The address types that are off and still to be looked at are loaded first, so that this scan is theirs too.
+    ///
     /// The scan runs on when the caller is cancelled. Only a stop, a wipe or a server change ends it.
     @discardableResult
     func runOwedScan() async throws -> Bool {
         let open = try requireOpen()
+        // An import that still runs can say that a type was never used
+        if open.work.imports == 0 {
+            try await loadOffTypes(open)
+        }
         guard let stopGap = try await owedScanStopGap(open) else { return false }
         let serverUrl = try await open.wallet.status().electrumUrl
         // Nothing suspends between these checks and the flag, so of a sync and a scan only one begins
@@ -566,13 +572,8 @@ actor OnchainWalletService: OnchainBackend {
                 let loaded = try await Self.loadedAccounts(open.wallet)
                 // An owed import holds nothing back, it may never be read. It asks for a look of its own when it raises a floor
                 guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isSyncOwed($0) }) else { return }
-                // The same for an address type that handed out addresses and is switched off now: the wallet looks once
-                // the type is loaded again
-                let reserved = try environment.reservedIndexes()
-                let isUsedAndOff = OnchainLdkIndexImport.mainAccounts.contains {
-                    !loaded.contains($0) && (floors.floorOf($0) != nil || reserved[$0.addressType] != nil)
-                }
-                guard !isUsedAndOff else { return }
+                // The same for a used address type that is switched off, until it was looked at once
+                guard offTypesToLoad(floors, loaded: loaded).isEmpty else { return }
                 // The payments of a watch-only account that did not load are activities of this wallet, and it does not
                 // list them. Accounts that cannot be read are not known to be loaded.
                 let tracked = try environment.watchOnlyAccounts(open.walletIndex)
@@ -970,10 +971,14 @@ actor OnchainWalletService: OnchainBackend {
         return OnchainWalletFacts(
             syncedOnce: floors.syncedOnce,
             completeOnce: floors.completeOnce,
-            scanOwed: accounts.contains(where: floors.isScanOwed),
+            // The scan loads the address types that are still to be looked at, see `runOwedScan`
+            scanOwed: accounts.contains(where: floors.isScanOwed) || offTypesToLoad(floors, loaded: accounts).contains {
+                !isGivenUp($0.addressType)
+            },
             importOwed: accounts.contains(where: floors.isImportOwed),
             syncOwed: accounts.contains(where: floors.isSyncOwed),
-            isRestored: floors.isRestored
+            isRestored: floors.isRestored,
+            offTypesLookOwed: floors.owesOffTypesLook
         )
     }
 
@@ -1040,7 +1045,8 @@ actor OnchainWalletService: OnchainBackend {
                     let stored = entry?.storedIndexes
                     do {
                         try await applyImport(
-                            open, account, stored, isLoaded: loaded.contains(account), isWatchOnly: account.accountIndex > 0
+                            open, account, stored, isLoaded: loaded.contains(account), isWatchOnly: account.accountIndex > 0,
+                            isUnused: entry?.isUnused == true
                         )
                     } catch let error as OnchainWalletNotOpen {
                         throw error
@@ -1099,7 +1105,7 @@ actor OnchainWalletService: OnchainBackend {
     /// stored for it, and `nil` when the store has no answer. Every step is written when it is done, so an import that dies or fails
     /// half way goes on from there, and one that is repeated changes nothing.
     private func applyImport(
-        _ open: OpenedWallet, _ account: OnchainAccount, _ stored: [UInt32]?, isLoaded: Bool, isWatchOnly: Bool
+        _ open: OpenedWallet, _ account: OnchainAccount, _ stored: [UInt32]?, isLoaded: Bool, isWatchOnly: Bool, isUnused: Bool
     ) async throws {
         let floors = try floors(open)
         // No answer says nothing new about an account that was imported
@@ -1132,7 +1138,7 @@ actor OnchainWalletService: OnchainBackend {
         }
         guard let index, floors.floorOf(account).map({ index > $0 }) ?? true else {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
-            try updateFloors(open) { $0.imported(account, isIndexed: isIndexed) }
+            try updateFloors(open) { $0.imported(account, isIndexed: isIndexed, isUnused: isUnused) }
             return
         }
         // A sync that runs now does not ask for these addresses, see `recordSync`
@@ -1140,20 +1146,137 @@ actor OnchainWalletService: OnchainBackend {
         try await raiseFloor(open, account, to: index, isLoaded: isLoaded) { $0.imported(account, isIndexed: isIndexed) }
     }
 
+    // MARK: - The look at the address types that are off
+
+    /// How often one run of the app tries to load a type for the look.
+    static let maxTypeLoads = 3
+
+    /// The used address types that are switched off and not loaded, while the look at them is owed. Money of the wallet may be
+    /// there: a payment an earlier version of the app sent has no record in bitkit-core, and its coins can come back at any
+    /// time. Reserved indexes that cannot be read may be of any type.
+    private func offTypesToLoad(_ floors: OnchainWalletFloors, loaded: [OnchainAccount]) -> [OnchainAccount] {
+        guard floors.owesOffTypesLook else { return [] }
+        let decided = opened?.decidedTypes ?? []
+        let reserved = try? environment.reservedIndexes()
+        return OnchainLdkIndexImport.mainAccounts.filter {
+            let type = $0.addressType
+            guard !loaded.contains($0), !isOn(type), !decided.contains(type) else { return false }
+            return !floors.isUnused($0) || reserved?.keys.contains(type) ?? true
+        }
+    }
+
+    private func isGivenUp(_ type: AddressType) -> Bool {
+        opened?.failedTypeLoads[type, default: 0] ?? 0 >= Self.maxTypeLoads
+    }
+
+    private func isOn(_ type: AddressType) -> Bool {
+        let settings = environment.addressTypes()
+        return type == settings.selected || settings.monitored.contains(type)
+    }
+
+    /// Loads the types to look at, beside those that are on. One that did not load `maxTypeLoads` times is tried again when
+    /// the wallet is opened the next time. Until then the look stays owed, no type can be switched off and nothing unlisted is
+    /// hidden, and the wallet's view counts as complete for the types that are loaded.
+    private func loadOffTypes(_ open: OpenedWallet) async throws {
+        for account in try await offTypesToLoad(floors(open), loaded: Self.loadedAccounts(open.wallet))
+            where !isGivenUp(account.addressType)
+        {
+            do {
+                try await loadAccount(account) {
+                    guard !isOn(account.addressType) else { return }
+                    try await $0.addAddressTypeToMonitor(addressType: account.addressType.core)
+                    // Set before anything after it can fail: only this keeps the type apart from those that are on
+                    opened?.lookedTypes.append(account.addressType)
+                    opened?.lookBeganAt = opened?.lookBeganAt ?? environment.now()
+                    // A type that had its scan before the app ended may have been paid since
+                    try updateFloors(open) { $0.isScanOwed(account) ? $0 : $0.oweSync(account) }
+                }
+            } catch let error as OnchainWalletNotOpen {
+                throw error
+            } catch {
+                if opened?.wallet === open.wallet, opened?.lookedTypes.contains(account.addressType) != true {
+                    opened?.failedTypeLoads[account.addressType, default: 0] += 1
+                }
+                Logger.error("Failed to load \(account.floorKey) for a look: \(Self.redacted(error))", context: Self.context)
+            }
+        }
+    }
+
+    /// The loaded types that are off, once the wallet has looked everywhere for coins of them and its events are applied.
+    /// Nil when nothing is to be decided, or not yet. The caller turns on those in use and ends the look with
+    /// `endOffTypesLook`. An app that dies before that loads them again at the next start.
+    func offTypesLook() async throws -> OnchainOffTypesLook? {
+        let open = try requireOpen()
+        return try await storeTurn.withTurn {
+            guard let current = opened, current.wallet === open.wallet else { return nil }
+            let floors = try floors(open)
+            guard floors.owesOffTypesLook else { return nil }
+            let loaded = try await Self.loadedAccounts(open.wallet)
+            let isScanned = !loaded.contains { $0.accountIndex == 0 && (floors.isScanOwed($0) || floors.isSyncOwed($0)) }
+            let missing = offTypesToLoad(floors, loaded: loaded).map(\.addressType)
+            guard isScanned, missing.allSatisfy(isGivenUp), try await !hasUnappliedEvents() else { return nil }
+            let types = current.lookedTypes.filter { !isOn($0) }
+            // With a type that did not load the look cannot end, only the others are decided
+            guard missing.isEmpty || !types.isEmpty else { return nil }
+            return OnchainOffTypesLook(types: types, beganAt: current.lookBeganAt)
+        }
+    }
+
+    /// Unloads the looked-at types that are still off, and records that the look of this store is done, unless a type did not
+    /// load: then the next open looks at them again. Throws, with the look
+    /// still owed, when one cannot be unloaded or got money meanwhile. bitkit-core keeps the data of an unloaded type.
+    func endOffTypesLook() async throws {
+        let open = try requireOpen()
+        try await storeTurn.withTurn {
+            for type in opened?.lookedTypes ?? [] {
+                if !isOn(type), try await open.wallet.listMonitoredAddressTypes().contains(type.core) {
+                    guard try await balance(account: OnchainAccount(addressType: type)).totalSats == 0 else { throw AddressTypeInUse() }
+                    try await open.wallet.removeAddressTypeFromMonitor(addressType: type.core)
+                }
+                opened?.lookedTypes.removeAll { $0 == type }
+                opened?.decidedTypes.insert(type)
+            }
+            guard try await offTypesToLoad(floors(open), loaded: Self.loadedAccounts(open.wallet)).isEmpty else { return }
+            try updateFloors(open) {
+                var floors = $0
+                floors.offTypesLooked = true
+                return floors
+            }
+        }
+    }
+
+    /// bitkit-core stores what it found as events first, and the details of a transaction come with them.
+    func hasUnappliedEvents() async throws -> Bool {
+        try await !wallet().listPendingEvents(limit: 1).isEmpty
+    }
+
     // MARK: - Address types and accounts
 
-    /// The primary address type first.
+    /// The primary address type first, without those that are only loaded for a look.
     /// Waits for a wallet that is being opened.
     func monitoredAddressTypes() async throws -> [AddressType] {
-        try await storeTurn.withTurn { try await wallet().listMonitoredAddressTypes() }.map(AddressType.init(core:))
+        try await storeTurn.withTurn {
+            let types = try await wallet().listMonitoredAddressTypes().map(AddressType.init(core:))
+            return types.filter { !(opened?.lookedTypes.contains($0) ?? false) }
+        }
     }
 
     func setPrimaryAddressType(_ type: AddressType) async throws {
-        try await loadAccount(OnchainAccount(addressType: type)) { try await $0.setPrimaryAddressType(addressType: type.core) }
+        try await loadAccount(OnchainAccount(addressType: type)) {
+            try await $0.setPrimaryAddressType(addressType: type.core)
+            opened?.lookedTypes.removeAll { $0 == type }
+        }
     }
 
     func addMonitoredAddressType(_ type: AddressType) async throws {
-        try await loadAccount(OnchainAccount(addressType: type)) { try await $0.addAddressTypeToMonitor(addressType: type.core) }
+        try await loadAccount(OnchainAccount(addressType: type)) {
+            guard opened?.lookedTypes.contains(type) != true else {
+                // Loaded already, and from now on for good
+                opened?.lookedTypes.removeAll { $0 == type }
+                return
+            }
+            try await $0.addAddressTypeToMonitor(addressType: type.core)
+        }
     }
 
     func removeMonitoredAddressType(_ type: AddressType) async throws {
@@ -1202,6 +1325,11 @@ actor OnchainWalletService: OnchainBackend {
             wallet().listTransactions().map { ($0.txid.lowercased(), $0.isConfirmed ? $0.confirmationHeight ?? 0 : 0) },
             uniquingKeysWith: { max($0, $1) }
         )
+    }
+
+    /// The whole list as bitkit-core gives it.
+    func transactions() async throws -> [OnchainWalletTransaction] {
+        try await wallet().listTransactions()
     }
 
     // MARK: - Coins and quotes
@@ -1960,6 +2088,15 @@ struct OnchainWalletFacts: Equatable, Sendable {
     let syncOwed: Bool
     /// The wallet was restored from its recovery phrase on this phone.
     var isRestored = false
+    /// It is not decided yet which of the address types that are off have to be on, see `OnchainWalletService.offTypesLook`.
+    var offTypesLookOwed = false
+}
+
+/// What `OnchainWalletService.offTypesLook` answers.
+struct OnchainOffTypesLook: Equatable, Sendable {
+    let types: [AddressType]
+    /// Nil when no type was loaded for the look.
+    var beganAt: Date?
 }
 
 /// The index is further than `revealReceiveAddresses` takes, or the wallet did not get closer to it.
@@ -1993,6 +2130,12 @@ private struct OpenedWallet {
     var reveals: [OnchainAccount: Int] = [:]
     /// How often the floor of a main account rose. A sync or scan that runs now does not pay for the sync it then owes.
     var floorRaises: [OnchainAccount: Int] = [:]
+    /// The address types that are off and loaded only to be looked at, and when the first of them was loaded.
+    var lookedTypes: [AddressType] = []
+    var lookBeganAt: Date?
+    /// How often a type failed to load, and the types that were decided although the look cannot end for that.
+    var failedTypeLoads: [AddressType: Int] = [:]
+    var decidedTypes: Set<AddressType> = []
     /// How often an import or the reservation ledger raised a floor. A sync that runs now does not make the wallet
     /// complete.
     var importRaises = 0

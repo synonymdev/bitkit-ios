@@ -1034,6 +1034,7 @@
 "settings__adv__addr_type_in_use" = "An unconfirmed payment uses coins of this type. Turn it off after the payment confirms, or after you spend its coins.";
 "settings__adv__addr_type_unverified" = "An unconfirmed payment could not be checked, so this address type stays on for now. Please try again later.";
 "settings__adv__addr_type_returned_desc" = "{type} addresses are on again, because a dropped payment returned coins there.";
+"settings__adv__addr_types_on_look" = "{types} addresses are on again, because this wallet has coins or an unconfirmed payment there.";
 "settings__adv__addr_type_applying" = "Applying changes…";
 "settings__adv__addr_type_changed_title" = "Address Type Changed";
 "settings__adv__addr_type_changed_desc" = "Now using {type} addresses.";

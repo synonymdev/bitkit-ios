@@ -953,6 +953,7 @@
 "settings__adv__addr_type_in_use" = "تستخدم دفعة غير مؤكدة عملات من هذا النوع. أوقفه بعد تأكيد الدفعة، أو بعد أن تنفق عملاتها.";
 "settings__adv__addr_type_unverified" = "تعذّر التحقق من دفعة غير مؤكدة، لذلك يبقى نوع العنوان هذا مفعّلًا حاليًا. يرجى المحاولة مرة أخرى لاحقًا.";
 "settings__adv__addr_type_returned_desc" = "تم تفعيل عناوين {type} مجددًا، لأن دفعة أسقطتها الشبكة أعادت عملات إليها.";
+"settings__adv__addr_types_on_look" = "تم تفعيل عناوين {types} مجددًا، لأن هذه المحفظة لديها عملات أو دفعة غير مؤكدة فيها.";
 "settings__adv__addr_type_applying" = "جارٍ تطبيق التغييرات…";
 "settings__adv__addr_type_changed_title" = "تم تغيير نوع العنوان";
 "settings__adv__addr_type_changed_desc" = "يتم الآن استخدام عناوين {type}.";

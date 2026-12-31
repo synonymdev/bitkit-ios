@@ -1046,6 +1046,7 @@
 "settings__adv__addr_type_in_use" = "Un pagamento non confermato usa monete di questo tipo. Disattivalo dopo la conferma del pagamento o dopo averne speso le monete.";
 "settings__adv__addr_type_unverified" = "Non è stato possibile verificare un pagamento non confermato, quindi questo tipo di indirizzo resta attivo per ora. Riprova più tardi.";
 "settings__adv__addr_type_returned_desc" = "Gli indirizzi {type} sono di nuovo attivi, perché un pagamento scartato vi ha restituito delle monete.";
+"settings__adv__addr_types_on_look" = "Gli indirizzi {types} sono di nuovo attivi, perché questo portafoglio vi ha delle monete o un pagamento non confermato.";
 "settings__adv__addr_type_applying" = "Applicazione delle modifiche…";
 "settings__adv__addr_type_changed_title" = "Tipo di Indirizzo Cambiato";
 "settings__adv__addr_type_changed_desc" = "Ora vengono usati indirizzi {type}.";

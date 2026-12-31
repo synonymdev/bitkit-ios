@@ -18,6 +18,9 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     /// What the unconfirmed payments spend, nil when it cannot be read.
     private var spent: OnchainSpentTypes? = OnchainSpentTypes()
     private var told: [AddressScriptType] = []
+    /// What the look has loaded, nil when it is not owed or not ready, and what it told.
+    private var look: OnchainOffTypesLook?
+    private var toldFound: [[AddressScriptType]] = []
 
     override func setUp() {
         super.setUp()
@@ -33,12 +36,22 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         settings.addressTypeWork = OnchainAddressTypeWork(
             wallet: { [wallet] in wallet }, node: node, hasNode: { true }, isDoneWithChannels: { true }, isNodeStarting: { false },
             isHistoryComplete: { true },
+            recordedSpentTypes: { [weak self] _ in
+                guard let spent = self?.spent else { throw Refused() }
+                return spent
+            },
             spentTypes: { [weak self] _ in
                 guard let spent = self?.spent else { throw Refused() }
                 return spent
             },
+            offTypesLook: { [weak self] in self?.look },
+            endOffTypesLook: { [weak self] in
+                try self?.step("end look")
+                self?.look = nil
+            },
             showsToasts: { true },
             tellTypeReturned: { [weak self] in self?.told.append($0) },
+            tellTypesFound: { [weak self] in self?.toldFound.append($0) },
             accountAdded: { [weak self] in self?.steps.append("look") }
         )
         addTeardownBlock { @MainActor in
@@ -579,7 +592,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
                 XCTAssertEqual(failure.description, t(text))
             }
             let isPruned = await settings.pruneEmptyAddressTypesAfterRestore()
-            XCTAssertEqual(isPruned, spent != nil, "asked again when it could not be read")
+            XCTAssertFalse(isPruned, "asked again until the payment is settled")
             XCTAssertEqual(steps, [])
             XCTAssertEqual(saved, "nativeSegwit+taproot")
         }
@@ -600,7 +613,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
                 }
                 if isPrune {
                     let isDone = await settings.pruneEmptyAddressTypesAfterRestore()
-                    XCTAssertEqual(isDone, next != nil)
+                    XCTAssertFalse(isDone, "asked again until the payment is settled")
                 } else {
                     let change = await settings.setMonitoring(.taproot, enabled: false)
                     XCTAssertEqual(change, .failed)
@@ -696,7 +709,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testATypeOfAWalletThatIsWipedIsNotTurnedOnForTheNextOne() async {
         let isSame = OpenFlag()
         settings.addressTypeWork.sameWallet = { { isSame.value } }
-        settings.addressTypeWork.spentTypes = { _ in
+        settings.addressTypeWork.recordedSpentTypes = { _ in
             isSame.value = false
             return OnchainSpentTypes(inUse: [.taproot], returned: [.taproot])
         }
@@ -704,6 +717,151 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(steps, [])
         XCTAssertEqual(told, [])
         XCTAssertEqual(saved, "nativeSegwit")
+    }
+
+    // MARK: - The look at the types that are off
+
+    func testTheLookTurnsOnWhatIsInUseAndTellsItOnce() async {
+        look = OnchainOffTypesLook(types: [.taproot, .nestedSegwit, .legacy], beganAt: Date())
+        wallet.typeBalances = [.nativeSegwit: 0, .taproot: 0, .nestedSegwit: 5, .legacy: 0]
+        spent = OnchainSpentTypes(inUse: [.taproot])
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(steps, [
+            "wallet add taproot, nativeSegwit", "node add taproot, nativeSegwit+taproot", "look",
+            "wallet add nestedSegwit, nativeSegwit+taproot", "node add nestedSegwit, nativeSegwit+taproot+nestedSegwit", "look",
+            "end look, nativeSegwit+taproot+nestedSegwit",
+        ])
+        XCTAssertEqual(toldFound, [[.taproot, .nestedSegwit]])
+        XCTAssertEqual(told, [])
+
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(toldFound.count, 1)
+    }
+
+    func testTheLookLeavesAnUnusedTypeOffAndTellsNothing() async {
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(steps, ["end look, nativeSegwit"])
+        XCTAssertEqual(toldFound, [])
+
+        // Also when there was nothing to look at
+        look = OnchainOffTypesLook(types: [])
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(steps, ["end look, nativeSegwit", "end look, nativeSegwit"])
+    }
+
+    func testTheLookTurnsOnWhatItCannotRead() async {
+        let cases: [(OnchainSpentTypes?, UInt64?)] = [(OnchainSpentTypes(isComplete: false), 0), (nil, 0), (OnchainSpentTypes(), nil)]
+        for (index, (spent, balance)) in cases.enumerated() {
+            settings.addressTypesToMonitor = [.nativeSegwit]
+            look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+            self.spent = spent
+            wallet.typeBalances[.taproot] = balance
+            await settings.lookAtOffTypes()
+            XCTAssertEqual(saved, "nativeSegwit+taproot", "\(index)")
+            XCTAssertNil(look)
+        }
+    }
+
+    func testTheLookStaysOwedUntilEveryTypeIsOn() async {
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        wallet.typeBalances[.taproot] = 1
+        settings.isChangingAddressType = true
+        await settings.lookAtOffTypes()
+        settings.isChangingAddressType = false
+        settings.addressTypeWork.isNodeStarting = { true }
+        await settings.lookAtOffTypes()
+        settings.addressTypeWork.isNodeStarting = { false }
+        XCTAssertEqual(steps, [])
+
+        failures = ["wallet add taproot": Refused()]
+        wallet.monitored = [.nativeSegwit]
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(steps, ["wallet add taproot, nativeSegwit"])
+        XCTAssertNotNil(look)
+        XCTAssertEqual(toldFound, [])
+
+        failures = [:]
+        await settings.lookAtOffTypes()
+        XCTAssertNil(look)
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+        XCTAssertEqual(toldFound, [[.taproot]])
+    }
+
+    func testALookThatCannotEndIsRepeatedAndTellsOnce() async {
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        wallet.typeBalances[.taproot] = 1
+        failures = ["end look": Refused()]
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+        XCTAssertNotNil(look)
+
+        // The type that is on now is no longer one of the look
+        look = OnchainOffTypesLook(types: [])
+        failures = [:]
+        await settings.lookAtOffTypes()
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(toldFound, [[.taproot]])
+        XCTAssertNil(look)
+    }
+
+    func testWhatTheLookFoundIsToldOnceAToastCanBeSeenAlsoAfterARestart() async {
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        wallet.typeBalances[.taproot] = 1
+        settings.addressTypeWork.showsToasts = { false }
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(toldFound, [])
+        XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "addressTypesFoundToTell"), ["taproot"])
+
+        settings.addressTypeWork.showsToasts = { true }
+        await settings.lookAtOffTypes()
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(toldFound, [[.taproot]])
+    }
+
+    func testATypeTheLookFoundIsNotToldWhenItIsOffAgainOrTheWalletIsGone() async {
+        for isWiped in [false, true] {
+            settings.addressTypesToMonitor = [.nativeSegwit]
+            look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+            wallet.typeBalances[.taproot] = 1
+            settings.addressTypeWork.showsToasts = { false }
+            await settings.lookAtOffTypes()
+            if isWiped {
+                settings.resetToDefaults()
+                settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            } else {
+                settings.addressTypesToMonitor = [.nativeSegwit]
+            }
+            settings.addressTypeWork.showsToasts = { true }
+            await settings.lookAtOffTypes()
+            XCTAssertEqual(toldFound, [], "\(isWiped)")
+        }
+    }
+
+    /// A payment this app sent and the network dropped has its own rule and its own text.
+    func testATypeThatGotCoinsBackIsToldOnceAlsoBesideTheLook() async {
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        wallet.typeBalances[.taproot] = 1
+        spent = OnchainSpentTypes(inUse: [.taproot], returned: [.taproot])
+        await settings.monitorReturnedTypes()
+        look = OnchainOffTypesLook(types: [])
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(told, [.taproot])
+        XCTAssertEqual(toldFound, [])
+    }
+
+    func testATypeOfAWalletThatIsWipedDuringTheLookIsNotTurnedOnForTheNextOne() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        look = OnchainOffTypesLook(types: [.taproot], beganAt: Date())
+        settings.addressTypeWork.spentTypes = { _ in
+            isSame.value = false
+            return OnchainSpentTypes(inUse: [.taproot])
+        }
+        await settings.lookAtOffTypes()
+        XCTAssertEqual(steps, [])
+        XCTAssertEqual(toldFound, [])
+        XCTAssertNil(UserDefaults.standard.stringArray(forKey: "addressTypesFoundToTell"))
     }
 
     func testATypeThatGotMoneyWhileTheNodeLetGoOfItStaysOn() async {

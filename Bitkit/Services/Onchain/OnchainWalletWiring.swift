@@ -15,7 +15,12 @@ final class OnchainWalletWiring {
             starter: starter,
             source: .shared,
             tellShown: { await OnchainWalletService.shared.tellShown(address: $0, sats: $1) },
-            afterSync: { Task { await SettingsViewModel.shared.monitorReturnedTypes() } }
+            afterSync: {
+                Task {
+                    await SettingsViewModel.shared.monitorReturnedTypes()
+                    await SettingsViewModel.shared.lookAtOffTypes()
+                }
+            }
         )
     }()
 

@@ -674,6 +674,9 @@ final class OnchainWalletStarter: ObservableObject {
                     // It looked everywhere and still does not count, as for an account that cannot be revealed to its floor
                     delayNextScan()
                 }
+            } else if let facts, facts.syncOwed, !facts.scanOwed {
+                // It loaded an address type that had its scan before the app ended
+                didEnd = true
             }
         } catch {
             guard session == self.session else { return }
