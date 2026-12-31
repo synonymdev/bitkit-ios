@@ -466,9 +466,12 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         source.entries = nil
         source.activities = [one: activity(one)]
         let reads = source.entryReads
-        let result = await make().conflict(with: .init(address: address))
-        XCTAssertEqual(result, .same(OnchainOpenPayment(txids: [one], txid: one, state: .unknown, source: .entry)))
-        XCTAssertEqual(source.entryReads, reads, "the wallet is not asked")
+        let restarted = make()
+        for _ in 1 ... 2 {
+            let result = await restarted.conflict(with: .init(address: address))
+            XCTAssertEqual(result, .same(OnchainOpenPayment(txids: [one], txid: one, state: .unknown, source: .entry)))
+        }
+        XCTAssertEqual(source.entryReads, reads + 1, "the records are read before the first answer only")
     }
 
     func testAnAttemptOfTheLastRunIsKnownBeforeTheFirstRead() async {
