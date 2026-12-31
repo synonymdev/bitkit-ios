@@ -1148,16 +1148,20 @@ class ActivityService {
         }
     }
 
-    /// The node's `payments`, with each failure whose invoice an open Paykit payment pays again as pending: the node keeps that record
-    /// until it saves the later one, and says nothing of it before.
+    /// The node's `payments`, with each failure whose invoice an open Paykit payment pays again as that payment: the node keeps that
+    /// record until it saves the later one, and says nothing of it before.
     private static func withPaymentsMadeAgain(_ payments: [PaymentDetails]) -> [PaymentDetails] {
         guard payments.contains(where: { $0.status == .failed }) else { return payments }
-        let failures = failuresPaidAgain()
+        let open = paymentsMadeAgain()
         return payments.map { payment in
-            guard payment.status == .failed, failures[payment.id.lowercased()] == payment.latestUpdateTimestamp * 1000 else { return payment }
-            var open = payment
-            open.status = .pending
-            return open
+            guard payment.status == .failed, let again = open[payment.id.lowercased()],
+                  again.nodeRecordMsBefore == payment.latestUpdateTimestamp * 1000
+            else { return payment }
+            var shown = payment
+            shown.status = .pending
+            shown.amountMsat = again.msats ?? payment.amountMsat
+            shown.latestUpdateTimestamp = again.createdAtMs / 1000
+            return shown
         }
     }
 
@@ -1180,9 +1184,9 @@ class ActivityService {
     /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
     /// nil for others. Set at launch.
     nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
-    /// The earlier failures the node still has on record of invoices that open Paykit payments pay again: when it recorded each, in
-    /// milliseconds, by lowercase payment hash. Set at launch.
-    nonisolated(unsafe) static var failuresPaidAgain: () -> [String: UInt64] = { [:] }
+    /// The open Paykit payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase payment
+    /// hash. Set at launch.
+    nonisolated(unsafe) static var paymentsMadeAgain: () -> [String: PaykitMethodAttempt] = { [:] }
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }

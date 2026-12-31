@@ -103,34 +103,43 @@ final class ActivityListSyncTests: XCTestCase {
         XCTAssertEqual(replacementRows.count, 1, "Fresh replacement sync must be admitted after wipe releases")
     }
 
-    func testAnEarlierFailureShowsAsPendingOnlyWhileALaterPaymentOfItsInvoiceIsOpen() async throws {
-        let previous = Bitkit.ActivityService.failuresPaidAgain
-        defer { Bitkit.ActivityService.failuresPaidAgain = previous }
+    func testAnEarlierFailureShowsAsTheLaterPaymentOfItsInvoiceOnlyWhileThatIsOpen() async throws {
+        let previous = Bitkit.ActivityService.paymentsMadeAgain
+        defer { Bitkit.ActivityService.paymentsMadeAgain = previous }
         let activity = Bitkit.ActivityService(coreService: .shared)
         let hash = String(repeating: "a", count: 64)
-        func sync(_ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: UInt64]) async throws -> BitkitCore.PaymentState? {
-            Bitkit.ActivityService.failuresPaidAgain = { paidAgain }
+        func sync(
+            _ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: PaykitMethodAttempt]
+        ) async throws -> LightningActivity? {
+            Bitkit.ActivityService.paymentsMadeAgain = { paidAgain }
             try await activity.syncLdkNodePayments([LDKNode.PaymentDetails(
                 id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
-                amountMsat: 5_000_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: time
+                amountMsat: 1_000_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: time
             )])
             guard case let .lightning(row)? = try await activity.get(walletId: WalletScope.default).first else { return nil }
-            return row.status
+            return row
         }
-        let again = [hash: UInt64(200_000)]
+        var attempt = PaykitMethodAttempt(
+            attemptId: "again", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00005", rail: .lightning,
+            createdAtMs: 300_500
+        )
+        attempt.nodeRecordMsBefore = 200_000
+        let again = [hash: attempt]
 
         let alone = try await sync(.failed, at: 200, paidAgain: [:])
-        XCTAssertEqual(alone, .failed)
+        XCTAssertEqual(alone?.status, .failed)
         for _ in 0 ..< 2 {
             let open = try await sync(.failed, at: 200, paidAgain: again)
-            XCTAssertEqual(open, .pending, "The next sync of the same failure changes nothing")
+            XCTAssertEqual(open?.status, .pending, "The next sync of the same failure changes nothing")
+            XCTAssertEqual(open?.value, 5000, "The first try was for 1,000")
+            XCTAssertEqual(open?.timestamp, 300)
         }
-        let later = try await sync(.failed, at: 201, paidAgain: again)
-        XCTAssertEqual(later, .failed, "The later payment failed")
-        let paid = try await sync(.succeeded, at: 202, paidAgain: [:])
-        XCTAssertEqual(paid, .succeeded)
+        let later = try await sync(.failed, at: 301, paidAgain: again)
+        XCTAssertEqual(later?.status, .failed, "The later payment failed")
+        let paid = try await sync(.succeeded, at: 302, paidAgain: [:])
+        XCTAssertEqual(paid?.status, .succeeded)
         let afterwards = try await sync(.failed, at: 200, paidAgain: again)
-        XCTAssertEqual(afterwards, .succeeded, "Nothing changes a success")
+        XCTAssertEqual(afterwards?.status, .succeeded, "Nothing changes a success")
     }
 
     @MainActor
