@@ -613,6 +613,14 @@ final class SparkAlonePaymentTests: XCTestCase {
             }),
             ("a kept node send", .pending, { self.service.recordLdkAttempt(paymentHash: hash) }),
             ("node sends not all kept", nil, { self.markNeverListed() }),
+            ("node sends not all kept, paid over Spark", .paid, {
+                self.markNeverListed()
+                self.spark.payments = onSpark(.succeeded)
+            }),
+            ("node sends not all kept, pending over Spark", .pending, {
+                self.markNeverListed()
+                self.spark.payments = onSpark(.pending)
+            }),
             ("a sent activity, node sends not all kept", .paid, {
                 self.recorded = activity(.succeeded)
                 self.markNeverListed()
@@ -643,8 +651,9 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(spark.sends, 0)
     }
 
-    /// Its address doesn't expire with it, and Spark's list can lack a send from before the restore.
-    func testAnExpiredInvoiceFromBeforeARestoreWasntSentOnlyWhereSparksOperatorsShowNone() async throws {
+    /// Its address doesn't expire with it, and Spark's list can lack a send from before the restore. The node runs, and what one
+    /// of the two knows counts also where the other can't tell.
+    func testAnExpiredInvoiceFromBeforeARestoreIsToldByTheNodeAndSparksOperators() async throws {
         snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances")
         service.markSparkHistoryUnseeded()
         service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
@@ -652,24 +661,51 @@ final class SparkAlonePaymentTests: XCTestCase {
         let expired = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds()) + 1)
         service.now = { expired }
         let hash = try invoiceHash
-        let cases: [(String, Bool?, () -> Void)] = [
+        let (pending, paid) = ([nodeSend(hash, at: 0, status: .pending)], [nodeSend(hash, at: 0)])
+        let cases: [(String, EarlierLightningPayment?, () -> Void)] = [
             ("Spark isn't connected", nil, { self.service.channelFreeRail = nil }),
-            ("its operators show a send", nil, { self.spark.sendStatus = .succeeded }),
-            ("Spark lists it as paid", true, {
+            ("Spark isn't connected, pending on the node", .pending, {
+                self.service.channelFreeRail = nil
+                self.service.nodePayments = { pending }
+            }),
+            ("Spark isn't connected, paid on the node", .paid, {
+                self.service.channelFreeRail = nil
+                self.service.nodePayments = { paid }
+            }),
+            ("its operators show it as paid", .paid, { self.spark.sendStatus = .succeeded }),
+            ("its operators show it as pending", .pending, { self.spark.sendStatus = .pending }),
+            ("its operators show it as paid, the node can't tell", .paid, {
+                self.spark.sendStatus = .succeeded
+                self.service.nodePayments = { nil }
+                self.service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+            }),
+            ("its operators show it as paid, the node doesn't answer", .paid, {
+                self.spark.sendStatus = .succeeded
+                self.service.nodePayments = {
+                    try? await Task.sleep(for: .seconds(60))
+                    return nil
+                }
+            }),
+            ("Spark lists it as paid", .paid, {
                 self.spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)]
             }),
-            ("its operators show no send", false, {}),
+            ("its operators show it as failed", .unsent, { self.spark.sendStatus = .failed }),
+            ("its operators show no send", .unsent, {}),
         ]
         for (name, expected, arrange) in cases {
             service.channelFreeRail = spark
             service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.nodePayments = { [] }
             spark.payments = []
             spark.sendStatus = nil
             arrange()
 
-            let wasSent = await service.wasSent(bolt11: Self.invoice, paymentHash: hash, activity: { _ in nil })
+            let earlier = await withDeadline(.seconds(10)) { [service] in
+                await service.earlierPayment(bolt11: Self.invoice, paymentHash: hash, asksNode: true, activity: { _ in nil })
+            } ?? nil
 
-            XCTAssertEqual(wasSent, expected, name)
+            XCTAssertEqual(earlier, expected, name)
         }
     }
 
@@ -677,10 +713,12 @@ final class SparkAlonePaymentTests: XCTestCase {
         service.railAttemptsStore.removeObject(forKey: Self.listedAtKey)
     }
 
-    private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {
+    private func nodeSend(
+        _ hash: String, bolt11: String? = nil, at seconds: UInt64, status: LDKNode.PaymentStatus = .succeeded
+    ) -> LDKNode.PaymentDetails {
         LDKNode.PaymentDetails(
             id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: bolt11),
-            amountMsat: 20000, feePaidMsat: nil, direction: .outbound, status: .succeeded, latestUpdateTimestamp: seconds
+            amountMsat: 20000, feePaidMsat: nil, direction: .outbound, status: status, latestUpdateTimestamp: seconds
         )
     }
 
