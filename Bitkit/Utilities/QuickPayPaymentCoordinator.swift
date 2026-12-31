@@ -35,6 +35,8 @@ final class QuickPayPaymentCoordinator {
         var dispatched = false
         var emitted = false
         var runActive = false
+        /// A told failure that is being held against the payments list.
+        var failureCheck: Task<Void, Never>?
         var terminalSuccess: Bool?
         var feePaidSats: UInt64?
 
@@ -191,8 +193,9 @@ final class QuickPayPaymentCoordinator {
             let rows = await loadPaymentRows()
             let live = liveSubmittingHashes
             let dispatched = Set(uniqueOps.filter(\.dispatched).map(\.invoiceHash))
-            store.reconcile(rows: rows, liveSubmittingHashes: live) { record, match in
-                Self.isAttributedFailure(
+            store.reconcile(rows: rows, liveSubmittingHashes: live) { [reportedPaidFeeSats] record, match in
+                // The list can still show only an earlier attempt of a payment reported paid since it was read.
+                reportedPaidFeeSats(record.invoicePaymentHash) == nil && Self.isAttributedFailure(
                     record: record,
                     dispatched: dispatched.contains(record.invoicePaymentHash),
                     paymentId: match.paymentId,
@@ -247,6 +250,38 @@ final class QuickPayPaymentCoordinator {
             removeOp(op)
         }
         return outcome
+    }
+
+    /// A failure told for a payment. A late one of an earlier attempt can't be told from the current one's by what it carries,
+    /// so a payment held here is looked up first: one that shows as pending or succeeded isn't ended by it, and `onEnd` isn't
+    /// called. Payments that can't be read don't speak against the failure.
+    @discardableResult
+    func completeFailure(
+        paymentId: String?,
+        paymentHash: String?,
+        onEnd: @escaping @MainActor (QuickPayCompletionOutcome) -> Void
+    ) -> Task<Void, Never>? {
+        let keys = [paymentId, paymentHash].compactMap { $0 }.filter { !$0.isEmpty }
+        let record = keys.compactMap { store.record(matching: $0) }.first
+        let op = record.flatMap { operations[$0.invoicePaymentHash] ?? $0.paymentId.flatMap { operations[$0] } }
+        // Nothing to look up for a payment not held here, or while this send hasn't left yet.
+        guard let record, op?.submission?.isSet != false else {
+            onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
+            return nil
+        }
+        let check = Task {
+            let rows = await loadPaymentRows()
+            // A success can have been handled while the payments were read.
+            guard op?.terminalSuccess != true, !isUnderWay(record, in: rows) else { return }
+            // Ended otherwise meanwhile, it has nothing left to settle, and a newer reservation isn't this failure's.
+            guard store.record(matching: record.invoicePaymentHash) == record else {
+                onEnd(.none)
+                return
+            }
+            onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
+        }
+        op?.failureCheck = check
+        return check
     }
 
     func handleSettled(paymentId: String?, paymentHash: String?) {
@@ -484,6 +519,8 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
+        // A failure told while the payment was sent gets no new event, so it is waited for here.
+        await op.failureCheck?.value
         if op.terminalSuccess == false {
             emitFailure(
                 op,
@@ -510,11 +547,25 @@ final class QuickPayPaymentCoordinator {
         } catch is PaymentTimeoutError {
             emitPending(op)
         } catch {
-            emitFailure(
-                op,
-                error: error,
-                routingCacheResetAttempted: (op.presentation ?? attached).routingCacheResetAttempted
-            )
+            await op.failureCheck?.value
+            var isStillUnderWay = false
+            if op.terminalSuccess == nil, let record = store.record(matching: invoiceHash) {
+                let rows = await loadPaymentRows()
+                isStillUnderWay = isUnderWay(record, in: rows)
+            }
+            if op.terminalSuccess == true {
+                applyFee(op, app: app, wallet: wallet)
+                emitSuccess(op)
+            } else if isStillUnderWay, op.terminalSuccess == nil {
+                // A late failure of an earlier attempt: this one's own end resolves the pending screen.
+                emitPending(op)
+            } else {
+                emitFailure(
+                    op,
+                    error: error,
+                    routingCacheResetAttempted: (op.presentation ?? attached).routingCacheResetAttempted
+                )
+            }
         }
     }
 
@@ -541,7 +592,7 @@ final class QuickPayPaymentCoordinator {
             applyAmbiguousLookup(
                 record: record,
                 match: match,
-                duplicate: Self.isDuplicatePayment(error),
+                duplicate: op.refusedAsDuplicate,
                 op: op
             )
         } else {
@@ -555,7 +606,7 @@ final class QuickPayPaymentCoordinator {
         }
 
         // A success handled while the send or the look-up was under way leaves no record to look up.
-        if op.terminalSuccess == true, !Self.isDuplicatePayment(error) {
+        if op.terminalSuccess == true, !op.refusedAsDuplicate {
             applyFee(op, app: app, wallet: wallet)
             emitSuccess(op)
             return
@@ -667,6 +718,12 @@ final class QuickPayPaymentCoordinator {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
             return .failed
         }
+    }
+
+    /// Whether the payment shows as pending or succeeded, so a failure told of it is an earlier attempt's.
+    private func isUnderWay(_ record: QuickPayLedgerRecord, in rows: [QuickPayReconcileRow]?) -> Bool {
+        guard let row = settlingRow(of: record, in: rows) else { return false }
+        return row.status != .failed
     }
 
     /// Whether the invoice's record is still held as the list shows it pending, or can't be read.
