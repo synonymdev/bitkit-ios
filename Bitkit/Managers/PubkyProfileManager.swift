@@ -2967,6 +2967,8 @@ class PubkyProfileManager: ObservableObject {
         return PubkySessionBackupV1(kind: .localSeed)
     }
 
+    /// Replaces the stored credentials only. `scheduleInitializationAfterRestore` signs in with them after the restore, so a
+    /// homeserver that does not answer keeps no wallet closed.
     nonisolated static func restoreSessionBackupState(
         _ backup: PubkySessionBackupV1?,
         loadKeychainString: (KeychainEntryType) throws -> String? = {
@@ -2986,15 +2988,11 @@ class PubkyProfileManager: ObservableObject {
         },
         forgetSessionAccess: @escaping () async throws -> Void = {
             try await PubkyService.forgetSessionAccess()
-        },
-        signInWithSecretKey: @escaping (String) async throws -> String = {
-            try await PubkyService.signIn(secretKeyHex: $0)
         }
     ) async throws {
         return try await ProfileOperationAdmission.shared.withSessionTransition {
             try await beginSessionMutation()
             do {
-                let secretKeyHex: String?
                 do {
                     try await forgetSessionAccess()
                     try ProfileOperationAdmission.shared.checkCurrent()
@@ -3003,19 +3001,13 @@ class PubkyProfileManager: ObservableObject {
                     try removeOwnSharedRecords()
                     switch backup?.kind {
                     case .none:
-                        secretKeyHex = nil
+                        break
                     case .localSeed:
                         let derived = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                         try persistKeychainString(.pubkySecretKey, derived)
-                        secretKeyHex = derived
                     }
                 } catch {
                     throw ProfileSessionRestoreLocalError(underlyingError: error)
-                }
-                if let secretKeyHex {
-                    // Remote authorization stays awaited, after every required local replacement has acknowledged.
-                    _ = try await signInWithSecretKey(secretKeyHex)
-                    try ProfileOperationAdmission.shared.checkCurrent()
                 }
             } catch {
                 await endSessionMutation()

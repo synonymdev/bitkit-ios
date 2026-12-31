@@ -1336,9 +1336,7 @@ class BackupService {
             // Always reset PIN settings after restore (PIN is never backed up for security)
             await SettingsViewModel.shared.resetPinSettings()
 
-            // Other category rewrites can run during restore. Metadata remains required until the
-            // wallet restore and any imported reservation backup complete; keep restore observers suppressed.
-            await rewriteMigratedBackups(categoriesNeedingRewrite)
+            requireMigratedBackups(categoriesNeedingRewrite)
 
             return didRestoreWalletBackup
         }
@@ -2276,16 +2274,19 @@ class BackupService {
         defaults.set(true, forKey: Self.sparkExitRestorePendingKey)
         do {
             let fetchBackup = fetchBackup
-            if let data = try await restoreReadLimit.read({ try await fetchBackup(BackupCategory.sparkExit.rawValue) }) {
+            let readExit = { [restoreReadLimit] in
+                try await restoreReadLimit.read { try await fetchBackup(BackupCategory.sparkExit.rawValue) }
+            }
+            if let data = try await readExit() {
                 let backup: SparkExitBackupV1
                 do {
                     backup = try JSONDecoder().decode(SparkExitBackupV1.self, from: data)
                 } catch let error as Swift.DecodingError {
                     // A layout this app can't read never becomes readable here, so it is kept apart for an app that can.
                     Logger.warn("Unreadable '\(BackupCategory.sparkExit.rawValue)' backup: \(error)", context: "BackupService")
-                    try await setAsideRejectedSparkExit(data)
+                    try await restoreReadLimit.read { try await self.setAsideRejectedSparkExit(data) }
                     // Another device may have written a backup meanwhile; it is read before anything replaces it.
-                    guard try await fetchBackup(BackupCategory.sparkExit.rawValue) == data else { return }
+                    guard try await readExit() == data else { return }
                     defaults.removeObject(forKey: Self.sparkExitRestorePendingKey)
                     return
                 }
@@ -2346,10 +2347,10 @@ class BackupService {
         return try JSONEncoder().encode(backup)
     }
 
-    /// Re-upload the envelopes whose Core-owned fields the restore had to migrate, so later restores
-    /// read current wallet-scoped entries instead of re-running the legacy path forever. Uploads
-    /// from the rows Core just persisted, so this can only ever publish state Core accepted.
-    private func rewriteMigratedBackups(_ categories: Set<BackupCategory>) async {
+    /// The envelopes whose Core-owned fields the restore had to migrate go up again, so later restores
+    /// read current wallet-scoped entries instead of re-running the legacy path forever. They are uploaded
+    /// once the wallet started, from the rows Core just persisted: the restore waits for no upload.
+    func requireMigratedBackups(_ categories: Set<BackupCategory>) {
         guard !categories.isEmpty else { return }
 
         Logger.info(
@@ -2358,7 +2359,7 @@ class BackupService {
         )
 
         for category in categories {
-            await triggerBackup(category: category)
+            markBackupRequired(category: category, schedule: false)
         }
     }
 

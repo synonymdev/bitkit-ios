@@ -357,6 +357,21 @@ final class BackupServiceTests: XCTestCase {
         }
     }
 
+    /// The upload waits for the start of the wallet, which waits for the restore.
+    func testAMigratedBackupIsUploadedAfterTheRestore() throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var uploads: [String] = []
+        let service = BackupService(defaults: defaults, backupData: { _ in Data() }, uploadBackup: { key, _ in uploads.append(key) })
+        service.markRestoreComplete(category: .activity)
+        XCTAssertFalse(service.getBackupStatus(category: .activity).isRequired)
+        service.requireMigratedBackups([.activity])
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertTrue(service.getBackupStatus(category: .activity).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .metadata).isRequired)
+    }
+
     func testMetadataLocalFailureRetainsWalletGateAndRemoteAuthFailureCanComplete() async throws {
         for localFailure in [true, false] {
             let suite = "BackupServiceTests.\(UUID().uuidString)"
@@ -389,10 +404,7 @@ final class BackupServiceTests: XCTestCase {
                                                                                             throw KeychainError.failedToDelete
                                                                                         }
                                                                                         credentialKeys.remove(key.storageKey)
-                                                                                    }, removeOwnSharedRecords: {}, forgetSessionAccess: {},
-                                                                                    signInWithSecretKey: { _ in
-                                                                                        XCTFail("No authentication for absent profile"); return "unused"
-                                                                                    })
+                                                                                    }, removeOwnSharedRecords: {}, forgetSessionAccess: {})
                             throw PubkyServiceError.authFailed("Remote authorization unavailable after local cleanup")
                         } installOverrides: { overrides += 1 }
                     }

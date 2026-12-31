@@ -3956,11 +3956,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 store.removeValue(forKey: key.storageKey)
             },
             removeOwnSharedRecords: { didRemoveSharedRecords = true },
-            forgetSessionAccess: {},
-            signInWithSecretKey: { _ in
-                XCTFail("Missing pubky state should not sign in")
-                return "unused-session"
-            }
+            forgetSessionAccess: {}
         )
 
         XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
@@ -3996,8 +3992,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                         if failure == "forget" {
                             throw KeychainError.failedToDelete
                         }
-                    },
-                    signInWithSecretKey: { _ in XCTFail("Failed cleanup cannot authenticate"); return "unused" }
+                    }
                 )
                 XCTFail("Local cleanup failure must propagate")
             } catch let error as ProfileSessionRestoreLocalError {
@@ -4029,11 +4024,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             persistKeychainString: { store[$0.storageKey] = $1 },
             deleteKeychainValue: { store.removeValue(forKey: $0.storageKey) },
             removeOwnSharedRecords: { didRemoveSharedRecords = true },
-            forgetSessionAccess: {},
-            signInWithSecretKey: { _ in
-                XCTFail("A legacy external session should not sign in")
-                return "unused-session"
-            }
+            forgetSessionAccess: {}
         )
 
         XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
@@ -4061,50 +4052,61 @@ final class PubkyProfileManagerTests: XCTestCase {
             deleteKeychainValue: { key in
                 store.removeValue(forKey: key.storageKey)
             },
-            forgetSessionAccess: {},
-            signInWithSecretKey: { secretKey in
-                XCTAssertFalse(secretKey.isEmpty)
-                store[KeychainEntryType.pubkySecretKey.storageKey] = secretKey
-                store[KeychainEntryType.paykitSession.storageKey] = "fresh-session"
-                return "fresh-session"
-            }
+            forgetSessionAccess: {}
         )
 
-        XCTAssertEqual(store[KeychainEntryType.paykitSession.storageKey], "fresh-session")
+        XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
         XCTAssertFalse(store[KeychainEntryType.pubkySecretKey.storageKey, default: ""].isEmpty)
     }
 
-    func testRestoreSessionBackupStateForLocalSeedKeepsSecretWhenSignInFails() async throws {
+    /// The wallet starts right after the restore, so neither may wait for a homeserver that never answers.
+    @MainActor
+    func testARestoredProfileSignsInAfterTheRestoreWithoutHoldingTheWallet() async throws {
         var store = makeKeychainStore(
             mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             paykitSession: "stale-session"
         )
-
-        do {
+        var overrides = 0
+        try await BackupService.restoreProfileMetadata {
             try await PubkyProfileManager.restoreSessionBackupState(
                 PubkySessionBackupV1(kind: .localSeed),
-                loadKeychainString: { key in
-                    if case .bip39Passphrase = key {
-                        XCTFail("Pubky key derivation should not read the wallet passphrase")
-                    }
-                    return store[key.storageKey]
-                },
-                persistKeychainString: { key, value in
-                    store[key.storageKey] = value
-                },
-                deleteKeychainValue: { key in
-                    store.removeValue(forKey: key.storageKey)
-                },
-                forgetSessionAccess: {},
-                signInWithSecretKey: { _ in
-                    throw PubkyServiceError.authFailed("offline")
-                }
+                loadKeychainString: { store[$0.storageKey] },
+                persistKeychainString: { store[$0.storageKey] = $1 },
+                deleteKeychainValue: { store.removeValue(forKey: $0.storageKey) },
+                removeOwnSharedRecords: {},
+                forgetSessionAccess: {}
             )
-            XCTFail("Expected sign-in failure")
-        } catch {
-            XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
-            XCTAssertFalse(store[KeychainEntryType.pubkySecretKey.storageKey, default: ""].isEmpty)
+        } installOverrides: { overrides += 1 }
+        XCTAssertEqual(overrides, 1)
+        XCTAssertFalse(store[KeychainEntryType.pubkySecretKey.storageKey, default: ""].isEmpty)
+
+        let manager = RecoveryProfileManager()
+        let asked = expectation(description: "the homeserver is asked")
+        let (answers, homeserver) = AsyncStream<Void>.makeStream()
+        manager.scheduleInitializationAfterRestore {
+            asked.fulfill()
+            for await _ in answers {}
+            return .restored(publicKey: "restored-identity")
         }
+        await fulfillment(of: [asked], timeout: 2)
+        XCTAssertNil(manager.publicKey)
+
+        addTeardownBlock { Bitkit.LightningService.shared.clearEventCallback() }
+        let wallet = WalletViewModel(
+            onchainReader: FakeOnchainReader(),
+            transferService: Bitkit.TransferService(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            onchainReadiness: OnchainReadinessSource(),
+            openOnchainWallet: {},
+            startSpark: { _ in },
+            syncOnchainWallet: {}
+        )
+        try await wallet.start()
+        XCTAssertTrue(wallet.isStarted)
+
+        homeserver.finish()
+        await manager.initialize { .noSession }
+        XCTAssertEqual(manager.publicKey, "restored-identity")
     }
 
     // MARK: - Metadata backup payload
