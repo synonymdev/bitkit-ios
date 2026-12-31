@@ -175,7 +175,7 @@ struct ScanPaymentOperations {
     /// Whether a payment of this invoice was reported as gone through. That can happen while the two above are still asked.
     var wasReportedPaid: (_ paymentHash: String) -> Bool = { _ in false }
     /// Whether the app keeps a send of this invoice that can still go through, for where `earlierPayment` can't tell.
-    var keepsOpenSend: @MainActor (_ paymentHash: String) async -> Bool = { _ in false }
+    var keepsOpenSend: @MainActor (_ paymentHash: String) -> Bool = { _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -209,7 +209,7 @@ struct ScanPaymentOperations {
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
             earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
             wasReportedPaid: lightningService.wasReportedPaid,
-            keepsOpenSend: { await lightningService.keepsOpenSend(paymentHash: $0) }
+            keepsOpenSend: { lightningService.keepsOpenSend(paymentHash: $0) }
         )
     }
 }
@@ -1836,7 +1836,7 @@ extension AppViewModel {
         if answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) {
             return .paid
         }
-        guard answer == nil, await scanPaymentOperations.keepsOpenSend(paymentHash) else { return answer }
+        guard answer == nil, scanPaymentOperations.keepsOpenSend(paymentHash) else { return answer }
         return .pending
     }
 
