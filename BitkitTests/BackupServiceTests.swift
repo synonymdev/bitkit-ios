@@ -370,6 +370,8 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertTrue(uploads.isEmpty)
         XCTAssertTrue(service.getBackupStatus(category: .activity).isRequired)
         XCTAssertFalse(service.getBackupStatus(category: .metadata).isRequired)
+        let relaunched = BackupService(defaults: defaults)
+        XCTAssertTrue(relaunched.getBackupStatus(category: .activity).isRequired, "The app can end before the upload")
     }
 
     func testMetadataLocalFailureRetainsWalletGateAndRemoteAuthFailureCanComplete() async throws {
