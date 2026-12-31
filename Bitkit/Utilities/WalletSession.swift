@@ -102,9 +102,8 @@ final class WalletSessions: @unchecked Sendable {
     }
 
     /// Like `carried`, for a tap that starts a task: the task inherits the wallet, and stops at its next step once that is wiped.
-    @discardableResult
-    func carrying<T>(_ start: () throws -> T) rethrows -> T {
-        try WalletSession.$ofCaller.withValue(WalletSession.ofCaller ?? current, operation: start)
+    func carrying(_ start: () -> Void) {
+        WalletSession.$ofCaller.withValue(WalletSession.ofCaller ?? current, operation: start)
     }
 
     /// Starts a task bound to the wallet its caller belongs to, else to the current one. A wipe cancels it.
