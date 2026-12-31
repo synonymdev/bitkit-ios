@@ -35,8 +35,11 @@ protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
     /// `ownSatsPerVByte`, the app's own fast rate, is the target when the server has no estimate.
     func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64
 
-    /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`.
-    func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome
+    /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`. `handOn` gets the ID of the new one
+    /// right before the broadcast; when it throws, nothing is sent.
+    func bumpFeeByRbf(
+        txid: String, satsPerVByte: UInt64, handOn: @Sendable (_ txid: String) async throws -> OnchainHandedOn
+    ) async throws -> OnchainSendOutcome
     /// Spends an output of the unconfirmed `txid` to `destination`, or to a new address of the wallet, at a rate
     /// that brings both to `satsPerVByte`.
     func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome

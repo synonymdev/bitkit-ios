@@ -630,7 +630,7 @@ struct AppScene: View {
                 await pubkyProfile.retrySessionRestoration()
             }
             .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) { await pollIncomingPaykitPaymentRequests() }
-            .task(id: [scenePhase == .active, SparkExitManager.shared.needsDriving]) {
+            .task(id: [scenePhase == .active, SparkExitManager.shared.needsDriving, SparkExitManager.shared.hasLoadedRecord]) {
                 guard scenePhase == .active else { return }
                 await SparkExitManager.shared.runWhileActive()
             }

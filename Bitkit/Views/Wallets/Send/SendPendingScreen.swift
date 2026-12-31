@@ -587,7 +587,7 @@ struct SendPendingScreen: View {
                 send: { paymentDeadline, authorize in
                     try await attemptService.retrySamePayment(
                         using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
-                        mayPayLess: mayPayLess,
+                        mayPayLess: mayPayLess, handOn: OnchainPaymentFollowers.handOn,
                         approvePrepared: { prepared in
                             guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                             let message = Self.retryApprovalText(prepared, address: original.address, feeSats: fee)

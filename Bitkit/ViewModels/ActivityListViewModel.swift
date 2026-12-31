@@ -319,17 +319,26 @@ class ActivityListViewModel: ObservableObject {
 
     static func boost(
         activityId: String, feeRate: UInt32, wallet: any OnchainBackend, activities: ActivityService,
-        attempts: OnchainSendAttemptService = .shared
+        attempts: OnchainSendAttemptService = .shared, handOn: @escaping OnchainHandOn = OnchainPaymentFollowers.handOn
     ) async throws -> OnchainSendOutcome {
         let sent = OnchainBoostOutcome()
+        var address = ""
+        if case let .onchain(activity)? = try await activities.getActivity(id: activityId) {
+            address = activity.address
+        }
         do {
-            try await activities.boostOnchainTransaction(activityId: activityId) { txid, isCpfp in
+            try await activities.boostOnchainTransaction(activityId: activityId) { [address] txid, isCpfp in
                 // A transaction of the payment that has no outcome yet is raised from Send Pending only.
                 guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
                 let outcome = if isCpfp {
                     try await wallet.accelerateByCpfp(txid: txid, satsPerVByte: UInt64(feeRate), destination: nil)
                 } else {
-                    try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
+                    try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate)) { replacement in
+                        try await handOn(OnchainReplacement(
+                            txid: replacement.lowercased(), earlierTxids: [txid], address: address,
+                            walletIndex: LightningService.shared.currentWalletIndex, mayFundSpending: true
+                        ))
+                    }
                 }
                 let txidToRecord = try Self.boostToRecord(outcome, isCpfp: isCpfp)
                 sent.set(outcome)

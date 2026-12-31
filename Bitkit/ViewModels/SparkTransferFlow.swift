@@ -126,35 +126,101 @@ struct SparkSentDeposit: Codable, Equatable {
     var hasWaited = false
     /// The offer an early claim was attempted for, whose fee cap Wait clears.
     var claimedOffer: SparkClaimOffer?
+    /// Every transaction of the funding, oldest first, when there is more than one. At most one confirms. The deposit is
+    /// kept under the one that is followed.
+    var versions: [String]?
+
+    func versions(followed txid: String) -> [String] {
+        let known = versions ?? []
+        return known.contains { $0.caseInsensitiveCompare(txid) == .orderedSame } ? known : known + [txid]
+    }
+
+    func isExpired(at now: Date) -> Bool {
+        now.timeIntervalSince(sentAt) >= SparkSentDeposits.lifetime
+    }
 }
 
-/// The sent deposits kept across launches, by txid.
+/// The sent deposits kept across launches, by the txid each is followed as.
 struct SparkSentDeposits {
-    /// A deposit Spark never claimed is kept this long: a mempool drops its transaction after 2 weeks.
+    /// A deposit Spark never claimed is kept this long, and longer while the wallet still lists one of its transactions
+    /// as not confirmed (`SparkSentDepositChanges`): a mempool drops a transaction after 2 weeks.
     static let lifetime: TimeInterval = 14 * 24 * 60 * 60
     private static let key = "sparkSentDeposits"
 
     var defaults: UserDefaults = .standard
 
-    func load(now: Date = Date()) -> [String: SparkSentDeposit] {
-        guard let data = defaults.data(forKey: Self.key),
-              let saved = try? JSONDecoder().decode([String: SparkSentDeposit].self, from: data)
-        else { return [:] }
-        return saved.filter { now.timeIntervalSince($0.value.sentAt) < Self.lifetime }
+    func load() -> [String: SparkSentDeposit] {
+        (try? read()) ?? [:]
     }
 
-    /// Keeps the deposit Spark was handed in `txid` with its amount.
-    func record(txid: String, amountSats: UInt64, walletId: String? = nil) {
+    private func read() throws -> [String: SparkSentDeposit] {
+        guard let data = defaults.data(forKey: Self.key) else { return [:] }
+        return try JSONDecoder().decode([String: SparkSentDeposit].self, from: data)
+    }
+
+    /// Keeps the deposit Spark was handed in `txid` with its amount. `versions` are all transactions of its payment.
+    func record(txid: String, amountSats: UInt64, walletId: String? = nil, versions: [String] = []) {
         update(txid: txid) {
             $0.amountSats = amountSats
             $0.walletId = walletId
+            if versions.count > 1 {
+                $0.versions = versions
+            }
         }
+    }
+
+    /// The transaction the deposit with one of `txids` is followed as.
+    func followedTxid(of txids: [String]) -> String? {
+        Self.followedTxid(of: txids, in: load())
+    }
+
+    private static func followedTxid(of txids: [String], in deposits: [String: SparkSentDeposit]) -> String? {
+        deposits.first { key, deposit in
+            deposit.versions(followed: key).contains { version in txids.contains { $0.caseInsensitiveCompare(version) == .orderedSame } }
+        }?.key
+    }
+
+    /// Saves the new transaction of a sent deposit beside its earlier ones, before it goes out. The deposit is followed as
+    /// before until the wallet or Spark knows the new one. Nil when the payment is no sent deposit; throws when that cannot
+    /// be read or saved. On the main actor like every other change of the stored deposits. It waits for nothing.
+    @MainActor
+    static func handOn(_ replacement: OnchainReplacement) throws -> OnchainHandedOn? {
+        guard try SparkSentDeposits().addVersion(replacement.txid, to: replacement.earlierTxids) else { return nil }
+        return OnchainHandedOn(onNotSent: { await SparkSentDeposits.takeBack(replacement.txid) })
+    }
+
+    @MainActor
+    private static func takeBack(_ version: String) {
+        SparkSentDeposits().removeVersion(version)
+    }
+
+    /// False when none of `earlier` is a sent deposit's.
+    func addVersion(_ txid: String, to earlier: [String]) throws -> Bool {
+        var all = try read()
+        guard let key = Self.followedTxid(of: earlier, in: all), var deposit = all[key] else { return false }
+        let versions = deposit.versions(followed: key)
+        guard !versions.contains(where: { $0.caseInsensitiveCompare(txid) == .orderedSame }) else { return true }
+        deposit.versions = versions + [txid]
+        all[key] = deposit
+        try defaults.set(JSONEncoder().encode(all), forKey: Self.key)
+        return true
+    }
+
+    func removeVersion(_ txid: String) {
+        update(txid: txid, isNew: false) {
+            let versions = ($0.versions ?? []).filter { $0.caseInsensitiveCompare(txid) != .orderedSame }
+            $0.versions = versions.count > 1 ? versions : nil
+        }
+    }
+
+    func replaceAll(_ deposits: [String: SparkSentDeposit]) {
+        save(deposits)
     }
 
     /// Changes the kept deposit in `txid`. One not kept, as once Spark claimed it, is kept from now only when `isNew`.
     func update(txid: String, isNew: Bool = true, _ change: (inout SparkSentDeposit) -> Void) {
         var all = load()
-        let key = all.keys.first { $0.caseInsensitiveCompare(txid) == .orderedSame } ?? txid
+        let key = Self.followedTxid(of: [txid], in: all) ?? txid
         guard var deposit = all[key] ?? (isNew ? SparkSentDeposit(amountSats: 0, sentAt: Date()) : nil) else { return }
         change(&deposit)
         all[key] = deposit
@@ -165,7 +231,7 @@ struct SparkSentDeposits {
     func remove(txids: [String]) {
         let settled = Set(txids.map { $0.lowercased() })
         let all = load()
-        let kept = all.filter { !settled.contains($0.key.lowercased()) }
+        let kept = all.filter { key, deposit in !deposit.versions(followed: key).contains { settled.contains($0.lowercased()) } }
         guard kept.count != all.count else { return }
         save(kept)
     }
@@ -488,6 +554,63 @@ final class SparkTransferFlow {
         requestId == quoteRequestId && self.amountSats == amountSats && self.walletId == walletId
     }
 
+    // MARK: Versions
+
+    /// Follows the sent deposits as Spark's last refresh found them. Instant is looked for again within the fee the user
+    /// approved; a deposit left to 3 confirmations stays so.
+    func apply(_ changes: SparkSentDepositChanges) {
+        restoredTxids = restoredTxids.map { changes.moved[$0] ?? $0 }.filter { !changes.stopped.contains($0) }
+        for txid in changes.stopped {
+            watchTasks[txid]?.cancel()
+            watchTasks[txid] = nil
+        }
+        for (from, to) in changes.moved {
+            ceilings[to] = ceilings[to] ?? ceilings.removeValue(forKey: from)
+            claimedOffers[to] = claimedOffers[to] ?? claimedOffers.removeValue(forKey: from)
+            offers[from] = nil
+            if let kept = keptClaims.removeValue(forKey: from.lowercased()) {
+                keptClaims[to.lowercased()] = kept
+            }
+            if txid == from {
+                txid = to
+            }
+        }
+        for txid in changes.claimed where claim(of: txid) != nil {
+            watchTasks[txid]?.cancel()
+            watchTasks[txid] = nil
+            setClaim(.added, of: txid)
+        }
+        for txid in changes.dropped where isLookedFor(txid) {
+            // Saved as looking, so a relaunch looks again once the deposit is back
+            setClaim(.looking, of: txid)
+            saveClaim(of: txid)
+        }
+        for txid in changes.followed where isLookedFor(txid) {
+            setClaim(.looking, of: txid)
+            saveClaim(of: txid)
+            watch(txid: txid)
+        }
+    }
+
+    private func claim(of txid: String) -> SparkClaimState? {
+        self.txid == txid ? claimState : keptClaims[txid.lowercased()]?.state
+    }
+
+    private func setClaim(_ state: SparkClaimState, of txid: String) {
+        if self.txid == txid {
+            claimState = state
+        } else {
+            keptClaims[txid.lowercased()]?.state = state
+        }
+    }
+
+    private func isLookedFor(_ txid: String) -> Bool {
+        switch claim(of: txid) {
+        case nil, .later, .added: false
+        default: true
+        }
+    }
+
     // MARK: Claim
 
     /// Records the broadcast deposit and starts its claim for the chosen speed.
@@ -657,6 +780,8 @@ final class SparkTransferFlow {
         watchTasks[txid]?.cancel()
         watchTasks[txid] = Task { [weak self] in
             await self?.pollDeposit(txid: txid)
+            // A cancelled one may have a successor already
+            guard !Task.isCancelled else { return }
             self?.watchTasks[txid] = nil
         }
     }
@@ -786,13 +911,14 @@ enum SparkFundingRecovery {
         txid: String,
         amountSats: UInt64,
         generation: Int,
+        versions: [String] = [],
         limit: Duration = .seconds(3),
         deposits: SparkSentDeposits = SparkSentDeposits(),
         allowsWork: @MainActor () -> Bool = { WipeCoordinator.shared.allowsWalletWork },
         markTransfer: @escaping @Sendable (String) async -> Void = { await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: $0) }
     ) async {
         guard allowsWork(), generation == SparkManager.shared.walletGeneration else { return }
-        deposits.record(txid: txid, amountSats: amountSats)
+        deposits.record(txid: txid, amountSats: amountSats, versions: versions)
         await mark(txid, within: limit, markTransfer)
     }
 

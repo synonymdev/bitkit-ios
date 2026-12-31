@@ -463,7 +463,11 @@ final class SparkExitManager {
         let paidAgain: (txid: String, isAccepted: Bool)?
         do {
             paidAgain = try await Self.payRefusedAgain(refused, record: current, fundingSeenSats: fundingSeenSats) { context in
-                try await attempts.retrySamePayment(using: OnchainWallets.sending, context: context) { attempt, _ in
+                try await attempts.retrySamePayment(
+                    using: OnchainWallets.sending, context: context,
+                    // The ticks' lock is held here: a save that waits for it would wait for good
+                    handOn: { try await self.handOnUnderHeldLock($0) }
+                ) { attempt, _ in
                     guard attempt.id == refused.id, attempt.address == refused.address, attempt.status == .rejected
                     else { throw OnchainSendAttemptError.unresolved }
                     // Funding from another wallet may have reached the address while the payment was prepared.
@@ -502,6 +506,103 @@ final class SparkExitManager {
         refusedSavingsPayment = nil
         Logger.info("Paid the Spark exit funding from savings again", context: "SparkExitManager")
         Task { await tick() }
+    }
+
+    /// How long a payment waits for a tick to end before its replacement is saved. After that it is not sent.
+    nonisolated static let handOnLimit: Duration = .seconds(20)
+
+    /// Saves the replacement of a payment from savings to the exit beside its earlier transactions, before it goes out.
+    /// Nil when the payment is not the exit's funding, which is read without the ticks' lock first, so no other payment
+    /// waits for a tick. Throws when the exit cannot be read, the tick does not end in `limit` or the save fails: the
+    /// payment holds the send journal meanwhile, and a tick can wait for that.
+    func handOnFunding(_ replacement: OnchainReplacement, limit: Duration = SparkExitManager.handOnLimit) async throws -> OnchainHandedOn? {
+        let stored: SparkExitRecord?
+        do {
+            stored = try SparkExitStore(walletIndex: replacement.walletIndex).load()
+        } catch {
+            throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit could not be read")
+        }
+        guard stored?.isFunded(by: replacement) == true else { return nil }
+        try await waitForTick(limit: limit)
+        // Reads the record at once and waits for nothing
+        if !hasLoadedRecord || walletIndex != replacement.walletIndex {
+            load(walletIndex: replacement.walletIndex)
+            guard record != nil else {
+                throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit could not be read")
+            }
+        }
+        guard let previous = try saveReplacement(replacement) else { return nil }
+        return OnchainHandedOn(
+            onNotSent: { [weak self] in await self?.takeBack(replacement, previous: previous, keepsVersion: false, limit: limit) },
+            onRefused: { [weak self] in await self?.takeBack(replacement, previous: previous, keepsVersion: true, limit: limit) }
+        )
+    }
+
+    /// The save of the exit's own retry, which already holds the ticks' lock. Nothing else may use it.
+    private func handOnUnderHeldLock(_ replacement: OnchainReplacement) throws -> OnchainHandedOn {
+        guard let previous = try saveReplacement(replacement) else {
+            throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit is not paid by this payment")
+        }
+        return OnchainHandedOn(
+            onNotSent: { [weak self] in await self?.undoReplacement(replacement, previous: previous, keepsVersion: false) },
+            onRefused: { [weak self] in await self?.undoReplacement(replacement, previous: previous, keepsVersion: true) }
+        )
+    }
+
+    /// Waits until no tick runs, for `limit` at most. The caller goes on without giving up the main actor in between.
+    private func waitForTick(limit: Duration) async throws {
+        let deadline = ContinuousClock.now + limit
+        while isTicking {
+            guard ContinuousClock.now < deadline else {
+                throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit is busy")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Under the ticks' lock, in one write. The record from before, or nil when this is not the exit's payment.
+    private func saveReplacement(_ replacement: OnchainReplacement) throws -> SparkExitRecord? {
+        guard let previous = record, previous.isFunded(by: replacement) else { return nil }
+        var replaced = previous
+        replaced.replaceFundingPayment(replacement.earlierTxids, with: replacement.txid)
+        try saveRecord(replaced)
+        record = replaced
+        return previous
+    }
+
+    /// Its own task, so that a caller that was cancelled still tells the exit. Left in place the ID is one more
+    /// transaction to look for, and the next ticks show a known one.
+    private func takeBack(
+        _ replacement: OnchainReplacement, previous: SparkExitRecord, keepsVersion: Bool, limit: Duration
+    ) async {
+        await Task {
+            do {
+                try await waitForTick(limit: limit)
+                undoReplacement(replacement, previous: previous, keepsVersion: keepsVersion)
+            } catch {
+                Logger.warn("Failed to take back a Spark exit payment: \(error)", context: "SparkExitManager")
+            }
+        }.value
+    }
+
+    /// Under the ticks' lock. The exit shows the payment as before; with `keepsVersion` it still looks for the
+    /// replacement too.
+    private func undoReplacement(_ replacement: OnchainReplacement, previous: SparkExitRecord, keepsVersion: Bool) {
+        guard var undone = record, undone.createdAt == previous.createdAt else { return }
+        if undone.fundingPaymentTxid == replacement.txid {
+            undone.fundingPaymentTxid = previous.fundingPaymentTxid
+        }
+        if !keepsVersion {
+            let versions = (undone.fundingPaymentTxids ?? []).filter { $0 != replacement.txid }
+            undone.fundingPaymentTxids = versions.count > 1 ? versions : nil
+        }
+        // Kept in memory even when the save fails; a later tick saves it.
+        do {
+            try saveRecord(undone)
+        } catch {
+            Logger.warn("Failed to save a Spark exit payment taken back: \(error)", context: "SparkExitManager")
+        }
+        record = undone
     }
 
     /// A savings send to the exit's funding address went out and is unresolved or refused by a node, which its own

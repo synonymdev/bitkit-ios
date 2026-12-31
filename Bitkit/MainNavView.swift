@@ -88,6 +88,7 @@ struct MainNavView: View {
                 sparkTransfer.resumeSentDeposits()
             }
         }
+        .onReceive(SparkManager.shared.sentDepositChanges) { sparkTransfer.apply($0) }
         .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
             // The swipe's funding can resolve while another screen of the transfer shows.
             guard resolution.isSparkFunding else { return }

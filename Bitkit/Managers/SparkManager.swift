@@ -90,6 +90,10 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Deposits this app broadcast that Spark hasn't listed yet, by txid, so they show as pending at once.
     @ObservationIgnored private var broadcastDeposits: [String: UInt64] = [:]
+    /// The sent deposits the network dropped: not pending and not followed until they are seen again.
+    @ObservationIgnored private var droppedDeposits: Set<String> = []
+    /// Sends what a refresh changed in the sent deposits, for the claims that follow them.
+    @ObservationIgnored let sentDepositChanges = PassthroughSubject<SparkSentDepositChanges, Never>()
     /// Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync.
     @ObservationIgnored private var sendsRecordedWithoutFee: Set<String> = []
     /// Payments whose activity failed to save, written again at the next refresh.
@@ -645,6 +649,7 @@ final class SparkManager: ChannelFreeLightningRail {
         pendingDepositSats = 0
         deposits = []
         broadcastDeposits = [:]
+        droppedDeposits = []
         SparkSentDeposits().clear()
     }
 
@@ -2166,8 +2171,9 @@ final class SparkManager: ChannelFreeLightningRail {
             Logger.warn("A deposit of a wiped wallet is not kept", context: "SparkManager")
             return false
         }
-        broadcastDeposits[txid] = amountSats
         SparkSentDeposits().record(txid: txid, amountSats: amountSats, walletId: walletId)
+        // Kept under the transaction it is followed as, so that the payment counts once
+        broadcastDeposits[SparkSentDeposits().followedTxid(of: [txid]) ?? txid] = amountSats
         applyBroadcastDeposits()
         onStateChanged?()
         Task {
@@ -2182,22 +2188,28 @@ final class SparkManager: ChannelFreeLightningRail {
         return true
     }
 
-    /// The sent deposits Spark does not list whose funding a fee bump replaced or the mempool dropped: their wallet's
-    /// activity no longer exists, so they leave the banner and the pending amount.
-    static func replacedSentDeposits(
-        _ sent: [String: SparkSentDeposit],
-        listed: Set<String>,
-        doesExist: (String, String) async -> Bool? = { txid, walletId in
-            try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)?.doesExist
+    /// Takes over what a refresh found of the sent deposits. `deposits` is Spark's own list, read just before.
+    private func followSentDeposits(listed: [SparkDeposit], fundings: SparkDepositFundings) {
+        let store = SparkSentDeposits()
+        let changes = SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: droppedDeposits, now: Date())
+        for (from, to) in changes.moved {
+            broadcastDeposits[to] = broadcastDeposits.removeValue(forKey: from)
         }
-    ) async -> [String] {
-        var replaced: [String] = []
-        for (txid, deposit) in sent where !listed.contains(txid) {
-            if await doesExist(txid, deposit.walletId ?? WalletScope.default) == false {
-                replaced.append(txid)
-            }
+        for txid in changes.returned {
+            broadcastDeposits[txid] = changes.deposits[txid]?.amountSats
         }
-        return replaced
+        for txid in changes.dropped + changes.claimed + changes.gone {
+            broadcastDeposits[txid] = nil
+        }
+        droppedDeposits.formUnion(changes.dropped)
+        droppedDeposits.subtract(changes.moved.keys)
+        droppedDeposits.subtract(changes.returned + changes.claimed + changes.gone)
+        if !changes.gone.isEmpty {
+            Logger.info("Dropped \(changes.gone.count) Spark deposits whose funding is gone", context: "SparkManager")
+        }
+        guard changes.isAny else { return }
+        store.replaceAll(changes.deposits)
+        sentDepositChanges.send(changes)
     }
 
     private func applyBroadcastDeposits() {
@@ -2247,7 +2259,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let claimed = payments.filter { $0.method == .deposit && $0.status == .completed }
         let unclaimed = Self.unclaimedDeposits(listedUnclaimed, claimed: claimed)
         let listedDeposits = await Self.deposits(unclaimed: unclaimed, claimed: claimed)
-        let replaced = await Self.replacedSentDeposits(SparkSentDeposits().load(), listed: Set(listedDeposits.map(\.txid)))
+        let fundings = await SparkDepositFundings.read(SparkSentDeposits().load(), listed: listedDeposits)
         // A wipe while this read was in flight leaves the state it cleared.
         guard self.sdk === sdk else { return }
         let pending = unclaimed.reduce(0) { $0 + $1.amountSats }
@@ -2273,10 +2285,10 @@ final class SparkManager: ChannelFreeLightningRail {
         recoverableFundsSats = info.recoverableFundsSats
         deposits = listedDeposits
         withdrawals = Self.withdrawals(payments)
-        for txid in deposits.map(\.txid) + replaced {
+        followSentDeposits(listed: listedDeposits, fundings: fundings)
+        for txid in deposits.map(\.txid) {
             broadcastDeposits[txid] = nil
         }
-        SparkSentDeposits().remove(txids: deposits.filter(\.isClaimed).map(\.txid) + replaced)
         applyBroadcastDeposits()
         if changed {
             onStateChanged?()
