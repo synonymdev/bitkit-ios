@@ -216,6 +216,7 @@ final class QuickPayPaymentCoordinator {
             return .none
         }
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
+        var isShownUncounted = false
         // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
         if op?.submission?.isSet == false {
             guard success else {
@@ -223,8 +224,10 @@ final class QuickPayPaymentCoordinator {
                 return .none
             }
             store.releaseBound(paymentHash: record.invoicePaymentHash)
+            isShownUncounted = true
         } else if success, op?.refusedAsDuplicate == true {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
+            isShownUncounted = true
         }
         if !success, !Self.isAttributedFailure(
             record: record,
@@ -234,7 +237,8 @@ final class QuickPayPaymentCoordinator {
         ) {
             return .none
         }
-        let outcome = store.signalCompletion(paymentId: paymentId, paymentHash: paymentHash, success: success)
+        var outcome = store.signalCompletion(paymentId: paymentId, paymentHash: paymentHash, success: success)
+        outcome.isShownUncounted = isShownUncounted
         if let op {
             op.terminalSuccess = success
             if success {

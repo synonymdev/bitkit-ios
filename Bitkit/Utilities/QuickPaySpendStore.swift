@@ -95,9 +95,16 @@ struct QuickPayCompletionOutcome: Equatable {
 
     let kind: Kind
     let invoicePaymentHash: String?
+    /// QuickPay's screen shows how this payment ended, though it doesn't count against the limit.
+    var isShownUncounted = false
 
     var wasQuickPay: Bool {
         kind != .none
+    }
+
+    /// The fee that QuickPay's pending screen adds to what it shows as sent, nil for a payment it doesn't show.
+    func shownFeeSats(feePaidMsat: UInt64?) -> UInt64? {
+        wasQuickPay || isShownUncounted ? (feePaidMsat ?? 0) / 1000 : nil
     }
 
     static let none = QuickPayCompletionOutcome(kind: .none, invoicePaymentHash: nil)

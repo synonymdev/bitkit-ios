@@ -680,21 +680,32 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             guard case .pending = route else {
                 return XCTFail("Expected pending, got \(String(describing: route))")
             }
-            coordinator.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true)
+            let outcome = coordinator.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true)
             XCTAssertNil(store.record(matching: invoiceHash))
             XCTAssertEqual(store.spentCentsToday() > 0, isCounted, "\(rail)")
+            XCTAssertEqual(outcome.shownFeeSats(feePaidMsat: 12000), 12, "Sent shows it, counted or not")
         }
     }
 
-    /// Sent adds it for QuickPay's pending screen, also once a refused duplicate released the record.
-    func testThePendingScreenIsGivenTheFeeOfAPaymentThatIsntCounted() {
-        let app = AppViewModel()
-        let hash = UUID().uuidString
-        app.addPendingPaymentHash(hash)
+    /// Sent before the app was ended: nothing is sent again, and it counts once.
+    func testQuickPaysOwnSendOpenedAgainAfterARestartIsCountedOnce() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let spent = store.spentCentsToday()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                XCTFail("Nothing is sent again")
+                return invoiceHash
+            },
+            listRows: { [Self.row(invoiceHash, .pending)] }
+        )
 
-        app.handleLdkNodeEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 12000))
+        _ = await firstRoute(from: coordinator)
+        coordinator.complete(paymentId: "pid", paymentHash: invoiceHash, success: true)
 
-        XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: hash)?.feePaidSats, 12)
+        XCTAssertNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), spent)
     }
 
     func testARefusedDuplicateReportedPaidSinceIsntCountedWhenItIsOpenedAgain() async throws {
