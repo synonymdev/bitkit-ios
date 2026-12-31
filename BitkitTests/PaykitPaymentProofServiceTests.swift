@@ -440,6 +440,31 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertTrue(attempts.snapshot().isEmpty)
     }
 
+    func testTheCancelOfferFollowsTheWalletAndTheRequest() async throws {
+        for (state, later) in [(PaymentRequestLifecycleState.accepted, nil), (.canceled, OnchainCancelOffer.requestEnded)] {
+            let (service, _, _, attempt) = try await unknownRequestPayment(state: state)
+            let wallet = ReleaseWalletMock()
+            wallet.canCancelWithRest = true
+            var offer = await service.onchainCancelOffer(attempt, coinsSpentElsewhere: false, wallet: wallet)
+            XCTAssertEqual(offer, .coinMissing)
+            // The coin is back: only a request that ended still offers the cancel
+            wallet.canCancelWithRest = false
+            offer = await service.onchainCancelOffer(attempt, coinsSpentElsewhere: false, wallet: wallet)
+            XCTAssertEqual(offer, later)
+            wallet.canCancelWithRest = true
+            offer = await service.onchainCancelOffer(attempt, coinsSpentElsewhere: true, wallet: wallet)
+            XCTAssertEqual(offer, .coinsSpentElsewhere)
+        }
+    }
+
+    func testAnOfferedCancelIsReadAgainOnlyWhileSavingsAreReady() {
+        let ready = OnchainReadiness(state: .ready)
+        XCTAssertTrue(SendPendingScreen.readsOfferAgain(isOffered: true, readiness: ready))
+        XCTAssertFalse(SendPendingScreen.readsOfferAgain(isOffered: false, readiness: ready))
+        XCTAssertFalse(SendPendingScreen.readsOfferAgain(isOffered: true, readiness: OnchainReadiness(state: .catchingUp)))
+        XCTAssertFalse(SendPendingScreen.readsOfferAgain(isOffered: true, readiness: OnchainReadiness(state: .ready, scanRunning: true)))
+    }
+
     func testACancelWithRemainingCoinsKeepsTheOpenRequestsPaymentAndProofUntilItIsInABlock() async throws {
         let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: .accepted)
         let before = await proofs.snapshot()

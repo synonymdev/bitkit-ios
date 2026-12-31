@@ -71,6 +71,13 @@ enum PaykitPaymentProofSize {
     }
 }
 
+/// Why an unresolved payment can be cancelled.
+enum OnchainCancelOffer {
+    case coinsSpentElsewhere
+    case coinMissing
+    case requestEnded
+}
+
 struct PaykitOnchainPaymentResolution: Hashable {
     let identity: String
     let requestId: PaykitPaymentRequest.ID
@@ -809,6 +816,17 @@ actor PaykitPaymentProofService {
             return true
         }
         return attempt.canBeAbandoned ? await (try? onchainRequestHasEnded(attempt)) == true : false
+    }
+
+    /// Why Send Pending offers to end the unresolved payment now, or nil when it does not.
+    func onchainCancelOffer(
+        _ attempt: OnchainSendAttempt, coinsSpentElsewhere: Bool, wallet: any OnchainSendWallet
+    ) async -> OnchainCancelOffer? {
+        if !coinsSpentElsewhere, await canCancelWithRemainingCoins(attempt, wallet: wallet) {
+            return .coinMissing
+        }
+        guard await onchainCancelIsOffered(attempt, coinsSpentElsewhere: coinsSpentElsewhere) else { return nil }
+        return coinsSpentElsewhere ? .coinsSpentElsewhere : .requestEnded
     }
 
     /// Whether the request behind an unresolved payment can no longer be paid: the payee ended it, or its deadline
