@@ -10,6 +10,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
     private var settings: FakeSettings!
     private var floorStore: OnchainRevealFloorStore!
     private var service: OnchainWalletService!
+    private var activities: FakeActivityStore!
 
     private let taproot = OnchainAccount(addressType: .taproot)
 
@@ -21,6 +22,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
         settings = FakeSettings(directory: directory, log: log)
         settings.ldkIndexes = [index("native_segwit", 3), index("taproot", 2)]
         floorStore = OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") })
+        activities = FakeActivityStore(now: settings.now)
         service = makeService()
     }
 
@@ -29,7 +31,10 @@ final class OnchainOffTypesLookTests: XCTestCase {
     }
 
     private func makeService() -> OnchainWalletService {
-        OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark)
+        OnchainWalletService(
+            core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark,
+            pump: OnchainEventPump(environment: activities.environment)
+        )
     }
 
     private func index(_ suffix: String, _ receive: UInt32?) -> OnchainLdkRevealIndex {
@@ -251,7 +256,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
     func testTheLookWaitsForTheEventsOfTheScan() async throws {
         let wallet = try await openUpdated()
         wallet.acknowledgeError = OnchainWalletError.Persistence(reason: "broken")
-        wallet.fullScanEvents = [Events.received(1)]
+        wallet.fullScanEvents = [OnchainEventPumpTests.received(1)]
         try await service.syncAndScan()
         var isUnapplied = try await service.hasUnappliedEvents()
         XCTAssertTrue(isUnapplied)
