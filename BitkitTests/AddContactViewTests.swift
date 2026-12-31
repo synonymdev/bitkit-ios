@@ -8,29 +8,52 @@ final class AddContactViewTests: XCTestCase {
     override func setUp() {
         super.setUp()
         snapshotAppDefaultsDomain()
+        PaykitFeatureFlags.uiSwitch.isOn = true
     }
 
-    func testContactPreviewShowsProfileAndSaveWithoutPay() async throws {
-        let manager = PreviewContactsManager()
-        let window = try host(manager)
-        defer { close(window) }
-        await fulfillment(of: [manager.profileFetched], timeout: 3)
-        try await Task.sleep(for: .milliseconds(150))
+    func testContactPreviewShowsAtOnceAndOffersPayOnlyOnceTheContactCanBePaid() async throws {
+        let lookups: [(name: String, answer: () throws -> Bool, offersPay: Bool)] = [
+            ("payable", { true }, true),
+            ("not payable", { false }, false),
+            ("failed", { throw URLError(.notConnectedToInternet) }, false),
+        ]
+        for lookup in lookups {
+            let started = expectation(description: "\(lookup.name): the look-up starts")
+            let finished = expectation(description: "\(lookup.name): the look-up ends")
+            var pending: CheckedContinuation<Void, Never>?
+            let window = try host { _ in
+                started.fulfill()
+                await withCheckedContinuation { pending = $0 }
+                finished.fulfill()
+                return try lookup.answer()
+            }
+            defer { close(window) }
+            await fulfillment(of: [started], timeout: 3)
+            try await Task.sleep(for: .milliseconds(150))
+            let before = try renderedLabels(window, name: "\(lookup.name), before")
+            XCTAssertFalse(before.contains(t("common__pay").lowercased()), "\(lookup.name): \(before)")
 
-        let labels = try renderedLabels(window, name: "Contact preview")
-        XCTAssertTrue(labels.contains("alice"), "Missing profile: \(labels)")
-        XCTAssertTrue(labels.contains(t("common__save").lowercased()), "Missing Save: \(labels)")
-        XCTAssertFalse(labels.contains(t("common__pay").lowercased()), "Paying a contact is not offered yet: \(labels)")
+            pending?.resume()
+            await fulfillment(of: [finished], timeout: 3)
+            try await Task.sleep(for: .milliseconds(150))
+            let after = try renderedLabels(window, name: "\(lookup.name), after")
+            XCTAssertEqual(after.contains(t("common__pay").lowercased()), lookup.offersPay, "\(lookup.name): \(after)")
+
+            for labels in [before, after] {
+                XCTAssertTrue(labels.contains("alice"), "\(lookup.name), missing profile: \(labels)")
+                XCTAssertTrue(labels.contains(t("common__save").lowercased()), "\(lookup.name), missing Save: \(labels)")
+            }
+        }
     }
 
-    private func host(_ manager: PreviewContactsManager) throws -> UIWindow {
+    private func host(_ loadPayableEndpoint: @escaping (String) async throws -> Bool) throws -> UIWindow {
         let profile = PubkyProfileManager()
         profile.publicKey = "pubky" + String(repeating: "y", count: 52)
-        let view = AddContactView(publicKey: PreviewContactsManager.publicKey)
+        let view = AddContactView(publicKey: PreviewContactsManager.publicKey, loadPayableEndpoint: loadPayableEndpoint)
             .environmentObject(AppViewModel())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(NavigationViewModel())
-            .environmentObject(manager as ContactsManager)
+            .environmentObject(PreviewContactsManager() as ContactsManager)
             .environmentObject(profile)
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(SheetViewModel())
@@ -76,10 +99,8 @@ final class AddContactViewTests: XCTestCase {
 @MainActor
 private final class PreviewContactsManager: ContactsManager {
     static let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    let profileFetched = XCTestExpectation(description: "Contact profile fetched")
 
     override func fetchContactProfile(publicKey: String, includePlaceholder: Bool, retryTransient: Bool) async -> PubkyProfile? {
-        profileFetched.fulfill()
-        return PubkyProfile(publicKey: publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], status: nil)
+        PubkyProfile(publicKey: publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], status: nil)
     }
 }

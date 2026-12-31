@@ -1688,7 +1688,7 @@ extension AppViewModel {
             }
 
             // Without a Spark leg, a Pubky Swaps provider can pay it from Spending: the router weighs swaps after service legs.
-            if let context = contactPaymentContext, let route = PubkySwapsRouteService.route(
+            if let context = contactPaymentContext, scope != .onchainPayments, let route = PubkySwapsRouteService.route(
                 for: context,
                 address: invoice.address,
                 onchainBalanceSats: max(paymentState.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),

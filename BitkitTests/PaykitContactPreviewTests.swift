@@ -496,18 +496,28 @@ final class PaykitContactPreviewTests: XCTestCase {
     }
 
     func testARefusedPreviewLeavesTheReviewAndSaysWhy() async throws {
-        open([way(.onchain, address, sats: 1)])
-        let shown = app.contactPaymentContext
-        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+        let refusals: [(error: WalletError, thrown: PaykitSendRefused?, told: String)] = [
+            (
+                .RetryLater(failure: PaykitFakeFailure(code: "transport")),
+                PaykitSendRefused(reason: "transport", message: t("other__try_again")), t("other__try_again")
+            ),
+            (.Recovery(failure: PaykitFakeFailure(code: "paused")), nil, t("subscriptions__phone_paused_description")),
+        ]
+        for (refusal, thrown, told) in refusals {
+            open([way(.onchain, address, sats: 1)])
+            let shown = app.contactPaymentContext
+            host.contactAnswer = { _, _ in throw refusal }
 
-        do {
-            _ = try await preview(1500)
-            XCTFail("Nothing says where this amount goes")
-        } catch {
-            XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "transport", message: t("other__try_again")))
+            do {
+                _ = try await preview(1500)
+                XCTFail("Nothing says where this amount goes: \(refusal)")
+            } catch {
+                XCTAssertEqual(error as? PaykitSendRefused, thrown, "\(refusal)")
+                XCTAssertEqual(AppViewModel.toastDescription(for: error), told, "\(refusal)")
+            }
+            XCTAssertEqual(app.contactPaymentContext, shown, "\(refusal)")
+            XCTAssertEqual(app.scannedOnchainInvoice?.address, address, "\(refusal)")
         }
-        XCTAssertEqual(app.contactPaymentContext, shown)
-        XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
     }
 
     func testAnAnswerForASendThatWasReplacedIsDropped() async throws {

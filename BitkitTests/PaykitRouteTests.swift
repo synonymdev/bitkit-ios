@@ -477,6 +477,53 @@ final class PaykitRouteTests: XCTestCase {
         )
     }
 
+    /// A hardware wallet's own Send stays on-chain where another one pays the contact from Spending.
+    @MainActor
+    func testAContactIsOfferedASwapFromSpendingOnlyOutsideAHardwareWalletsOwnSend() async throws {
+        let key = "PUBKY_SWAPS_ROUTES"
+        let original = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let original {
+                setenv(key, original, 1)
+            } else {
+                unsetenv(key)
+            }
+        }
+        setenv(key, "true", 1)
+        let address = onchain.value
+        let sends: [(scope: ScanHandlingScope, offersSwap: Bool)] = [(.unrestricted, true), (.onchainPayments, false)]
+        for (scope, offersSwap) in sends {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(),
+                navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: {
+                        ScanPaymentState(
+                            isNodeRunning: false,
+                            spendableOnchainBalanceSats: 0,
+                            totalLightningBalanceSats: 10000,
+                            hasChannels: true,
+                            hasUsableChannels: true
+                        )
+                    },
+                    canSendLightning: { $0 <= 10000 },
+                    decodeInvoice: { _ in
+                        .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+                    },
+                    canRouteThroughSpark: { false }
+                )
+            )
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [Self.destination("btc-regtest-p2wpkh", address)])
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+
+            try await app.handleScannedData(address, claimedContactPaymentContext: context, scope: scope)
+
+            XCTAssertEqual(app.scannedOnchainInvoice?.address, address, "\(scope)")
+            XCTAssertEqual(app.paykitSwapRoute != nil, offersSwap, "\(scope)")
+            XCTAssertEqual(app.selectedWalletToPayFrom, offersSwap ? .lightning : .onchain, "\(scope)")
+        }
+    }
+
     func testALightningPayableContactRoutesDirectWithoutASparkQuote() async throws {
         let route = PaykitRouteUi(endpoints: [lightning, onchain], offersSparkLeg: true)
         var quotes = 0

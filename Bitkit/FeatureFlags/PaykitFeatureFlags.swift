@@ -45,9 +45,13 @@ enum PaykitFeatureFlags {
     /// The Dev Settings switch, on until the user turns it off.
     static let uiSwitch = PaykitUISwitch()
 
-    /// Paying a contact without a request, which stays off until its review was tried on devices.
+    /// Whether a contact can be paid without a request.
     static var canPayWithoutRequest: Bool {
-        false
+        canPayWithoutRequest(dispatchOrigin: Env.paykitDispatchOrigin, isSwitchOn: uiSwitch.isOn)
+    }
+
+    static func canPayWithoutRequest(dispatchOrigin: String?, isSwitchOn: Bool) -> Bool {
+        isUIAvailable(dispatchOrigin: dispatchOrigin) && isSwitchOn
     }
 }
 
