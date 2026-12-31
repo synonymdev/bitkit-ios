@@ -1729,11 +1729,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return max(now, attempt.createdAtMs) - min(now, attempt.createdAtMs) < PaykitWalletPaymentMethod.longestCompletionMs
     }
 
-    /// `payer` was told of their payments behind `PaykitContactHold.unclear`, and decides whether to pay again.
-    func noteToldUnclear(contact publicKey: String, by payer: Data) {
+    /// `payer` was told of their payments behind `PaykitContactHold.unclear`, and decides whether to pay again. Saved only while their
+    /// wallet is open, whose close waits for it: after that the journal can be gone, or the next wallet's.
+    func noteToldUnclear(contact publicKey: String, by payer: Data) async {
         do {
-            for attempt in try journal.open(to: Self.peer(publicKey)) where attempt.payer == payer && !canStillEnd(attempt) {
-                try journal.noteToldUnclear(attempt.attemptId, isWalletOpen: { identity == payer })
+            let wallet = try await openWallet()
+            try await whileOpen(wallet) {
+                guard try await wallet.identity() == payer else { return }
+                for attempt in try journal.open(to: Self.peer(publicKey)) where attempt.payer == payer && !canStillEnd(attempt) {
+                    try journal.update(attempt.attemptId) { $0.isToldUnclear = true }
+                }
             }
         } catch {
             Logger.warn("Not saved that an open payment was told: \(error)", context: Self.context)
@@ -1779,7 +1784,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard hold == nil else { throw refused }
             try await requireProfileStays()
             let answer = try await orderWork {
-                try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
+                try await payNow(payee, from: payer, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
             }
             isPaid = answer.result.mayHaveGoneOut
             return answer
@@ -1803,11 +1808,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func payNow(
-        _ payee: Data, publicKey: String, plan: PaykitPaymentPlan, hasBegun: @escaping (String) -> Void,
+        _ payee: Data, from payer: Data, publicKey: String, plan: PaykitPaymentPlan, hasBegun: @escaping (String) -> Void,
         isUnanswered: (_ warningKept: Task<Void, Never>) -> Void
     ) async throws -> PaykitPayment {
-        let payer = try await openContactPay()
+        let contactPay = try await openContactPay()
         let wallet = try await openWallet()
+        // Another identity's can have opened since, and the hold was asked for `payer`.
+        guard try await wallet.identity() == payer else { throw PaykitRequestsError.walletUnavailable }
         guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
         // Reviewed before an earlier payment to the contact ended, so the user looks at it again.
         guard destination.earlierPayments == lock.withLock({ contactPayments[payee, default: 0] }) else {
@@ -1828,7 +1835,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
         return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun, isUnanswered: isUnanswered) {
-            try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
+            try await contactPay.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
         }
     }
 

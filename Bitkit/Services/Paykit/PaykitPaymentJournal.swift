@@ -372,18 +372,6 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try attempts().filter { $0.state == .submitting && $0.payee == payee && $0.paysFor == nil && $0.isToldUnclear != true }
     }
 
-    /// Saves that the user was told that the attempt may have gone out. Saves nothing once its wallet closed, as in `begin`: by
-    /// then the journal can be the next wallet's.
-    func noteToldUnclear(_ attemptId: String, isWalletOpen: () -> Bool) throws {
-        try lock.withLock {
-            var attempts = try store.load()
-            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return }
-            guard isWalletOpen() else { throw PaykitRailCancellation.Stopped() }
-            attempts[index].isToldUnclear = true
-            try store.save(attempts)
-        }
-    }
-
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
     func whenPaid(_ attemptId: String, _ body: @escaping @Sendable (PaykitMethodAttempt) -> Void) {
         lock.withLock {

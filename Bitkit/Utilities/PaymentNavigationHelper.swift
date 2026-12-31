@@ -318,7 +318,7 @@ struct PaymentNavigationHelper {
             accessibilityIdentifier: "PaymentRequestContactUnclearToast"
         )) {
             guard isActive(), !app.isLocked else { return }
-            Task.detached { host.noteToldUnclear(contact: publicKey, by: payer) }
+            Task { await host.noteToldUnclear(contact: publicKey, by: payer) }
         }
     }
 
