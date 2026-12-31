@@ -1,0 +1,263 @@
+@testable import Bitkit
+import BitkitCore
+import XCTest
+
+/// The address types that are off at the first scan of a store: which are loaded beside the others, when the look at them
+/// can be decided, and what an interruption leaves.
+final class OnchainOffTypesLookTests: XCTestCase {
+    private var directory: URL!
+    private var core: FakeOnchainCore!
+    private var settings: FakeSettings!
+    private var floorStore: OnchainRevealFloorStore!
+    private var service: OnchainWalletService!
+
+    private let taproot = OnchainAccount(addressType: .taproot)
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-look-\(UUID().uuidString)")
+        let directory = try XCTUnwrap(directory)
+        let log = CallLog()
+        core = FakeOnchainCore(log: log)
+        settings = FakeSettings(directory: directory, log: log)
+        settings.ldkIndexes = [index("native_segwit", 3), index("taproot", 2)]
+        floorStore = OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") })
+        service = makeService()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeService() -> OnchainWalletService {
+        OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark)
+    }
+
+    private func index(_ suffix: String, _ receive: UInt32?) -> OnchainLdkRevealIndex {
+        OnchainLdkRevealIndex(storageSuffix: suffix, receiveIndex: receive, unidentifiedIndex: nil)
+    }
+
+    private func record() throws -> OnchainWalletFloors {
+        try XCTUnwrap(floorStore.load(walletIndex: 0))
+    }
+
+    /// The first open after an update: the seed was used before this store.
+    private func openUpdated() async throws -> FakeOnchainWallet {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        return wallet
+    }
+
+    private func loaded(_ wallet: FakeOnchainWallet) async throws -> Set<Bitkit.AddressType> {
+        try await Set(wallet.listMonitoredAddressTypes().map(Bitkit.AddressType.init(core:)))
+    }
+
+    private func scans(_ wallet: FakeOnchainWallet) -> Int {
+        wallet.calls.filter { $0.hasPrefix("fullScan") }.count
+    }
+
+    func testAUsedTypeThatIsOffIsPartOfTheOneScan() async throws {
+        let wallet = try await openUpdated()
+        try await service.sync()
+        var types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit], "the first balance does not wait for it")
+        let early = try await service.offTypesLook()
+        XCTAssertNil(early)
+
+        try await service.runOwedScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot], "a type without an index is not loaded")
+        XCTAssertEqual(scans(wallet), 1)
+        XCTAssertTrue(wallet.calls.contains("reveal taproot/0 to 2"))
+        // The rest of the app does not take it for a type that is on
+        let monitored = try await service.monitoredAddressTypes()
+        XCTAssertEqual(monitored, [.nativeSegwit])
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look, OnchainOffTypesLook(types: [.taproot], beganAt: settings.now))
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertFalse(try record().offTypesLooked)
+    }
+
+    func testATypeThatStaysOffIsUnloadedAndNotLookedAtAgain() async throws {
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        try await service.endOffTypesLook()
+        var types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit])
+        XCTAssertTrue(try record().offTypesLooked)
+        let look = try await service.offTypesLook()
+        XCTAssertNil(look)
+
+        try await service.syncAndScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit])
+        XCTAssertEqual(scans(wallet), 1)
+    }
+
+    func testATypeThatIsTurnedOnDuringTheLookStaysLoaded() async throws {
+        for isSelected in [false, true] {
+            try setUpWithError()
+            let wallet = try await openUpdated()
+            try await service.syncAndScan()
+            if isSelected {
+                try await service.setPrimaryAddressType(.taproot)
+                settings.addressTypes = (.taproot, [.nativeSegwit, .taproot])
+            } else {
+                try await service.addMonitoredAddressType(.taproot)
+                settings.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+            }
+            let monitored = try await service.monitoredAddressTypes()
+            XCTAssertEqual(Set(monitored), [.nativeSegwit, .taproot])
+            let look = try await service.offTypesLook()
+            XCTAssertEqual(look?.types, [])
+            try await service.endOffTypesLook()
+            let types = try await loaded(wallet)
+            XCTAssertEqual(types, [.nativeSegwit, .taproot], "\(isSelected)")
+        }
+    }
+
+    /// A backup can bring the setting before the wallet hears of it.
+    func testATypeTheSettingsNameByNowIsNotUnloaded() async throws {
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        settings.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        try await service.endOffTypesLook()
+        let types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot])
+        let monitored = try await service.monitoredAddressTypes()
+        XCTAssertEqual(Set(monitored), [.nativeSegwit, .taproot])
+    }
+
+    func testATypeThatGotMoneyMeanwhileOrCannotBeUnloadedLeavesTheLookOwed() async throws {
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        wallet.accountBalances["taproot/0"] = (5, 0)
+        do {
+            try await service.endOffTypesLook()
+            XCTFail("a type with money was unloaded")
+        } catch is AddressTypeInUse {}
+        wallet.accountBalances = [:]
+        wallet.removeTypeError = OnchainWalletError.Persistence(reason: "broken")
+        do {
+            try await service.endOffTypesLook()
+            XCTFail("the look ended")
+        } catch OnchainWalletError.Persistence {}
+        XCTAssertFalse(try record().offTypesLooked)
+        var look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+
+        wallet.removeTypeError = nil
+        try await service.endOffTypesLook()
+        look = try await service.offTypesLook()
+        XCTAssertNil(look)
+    }
+
+    func testEveryTypeThatIsOffIsLookedAtWhenTheIndexesCannotBeRead() async throws {
+        settings.ldkReadError = OnchainWalletError.Connection(reason: "down")
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        let types = try await loaded(wallet)
+        XCTAssertEqual(types, Set(Bitkit.AddressType.allAddressTypes))
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot, .nestedSegwit, .legacy])
+    }
+
+    func testATypeWithAChangeAddressOnlyOrAnUnreadableIndexIsLookedAt() async throws {
+        var change = index("nested_segwit", nil)
+        change.hasChangeIndex = true
+        settings.ldkIndexes = [
+            index("native_segwit", 3), index("taproot", nil), change, OnchainLdkRevealIndex(storageSuffix: "legacy", state: .unreadable(reason: "")),
+        ]
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        let types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .nestedSegwit, .legacy])
+    }
+
+    func testAScanThatFailsLeavesTheLookOwed() async throws {
+        let wallet = try await openUpdated()
+        wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
+        try? await service.syncAndScan()
+        var look = try await service.offTypesLook()
+        XCTAssertNil(look)
+        XCTAssertFalse(try record().offTypesLooked)
+
+        wallet.fullScanError = nil
+        try await service.syncAndScan()
+        look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+    }
+
+    func testAnAppThatDiedBeforeTheDecisionLoadsTheTypesAgainWithoutAnotherScan() async throws {
+        _ = try await openUpdated()
+        try await service.syncAndScan()
+
+        service = makeService()
+        let wallet = try await openUpdated()
+        var facts = try await service.facts()
+        XCTAssertTrue(facts.scanOwed, "the starter asks for the scan, which loads them")
+        try await service.syncAndScan()
+        facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertEqual(scans(wallet), 0)
+        let look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+    }
+
+    func testTheLookWaitsForTheEventsOfTheScan() async throws {
+        let wallet = try await openUpdated()
+        wallet.acknowledgeError = OnchainWalletError.Persistence(reason: "broken")
+        wallet.fullScanEvents = [Events.received(1)]
+        try await service.syncAndScan()
+        var isUnapplied = try await service.hasUnappliedEvents()
+        XCTAssertTrue(isUnapplied)
+        var look = try await service.offTypesLook()
+        XCTAssertNil(look)
+
+        wallet.acknowledgeError = nil
+        try await service.sync()
+        isUnapplied = try await service.hasUnappliedEvents()
+        XCTAssertFalse(isUnapplied)
+        look = try await service.offTypesLook()
+        XCTAssertEqual(look?.types, [.taproot])
+    }
+
+    func testALostStoreIsLookedAtAgainAndAWalletMadeHereNever() async throws {
+        _ = try await openUpdated()
+        try await service.syncAndScan()
+        try await service.endOffTypesLook()
+        try await service.stop()
+        core.storeExists = false
+        let wallet = try await openUpdated()
+        try await service.syncAndScan()
+        let types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot])
+
+        try setUpWithError()
+        try settings.markCreated()
+        let created = try await openUpdated()
+        try await service.syncAndScan()
+        let own = try await loaded(created)
+        XCTAssertEqual(own, [.nativeSegwit])
+        let look = try await service.offTypesLook()
+        XCTAssertNil(look)
+    }
+
+    func testTheRecordKeepsTheLookAndTheUnusedTypes() throws {
+        var floors = OnchainWalletFloors()
+        floors.requiredGap = 1000
+        XCTAssertTrue(floors.owesOffTypesLook)
+        floors.offTypesLooked = true
+        floors = floors.oweImport().imported(taproot, isUnused: true)
+        let stored = try JSONDecoder().decode(OnchainWalletFloors.self, from: JSONEncoder().encode(floors))
+        XCTAssertEqual(stored, floors)
+        XCTAssertTrue(stored.isUnused(taproot))
+        XCTAssertFalse(stored.owesOffTypesLook)
+        XCTAssertTrue(stored.withLostStore().owesOffTypesLook)
+        XCTAssertTrue(stored.withLostStore().isUnused(taproot))
+        XCTAssertFalse(stored.withLostRecord().isUnused(taproot))
+        XCTAssertFalse(stored.raise(taproot, to: 0).isUnused(taproot))
+        let older = try JSONDecoder().decode(OnchainWalletFloors.self, from: Data(#"{"requiredGap":1000}"#.utf8))
+        XCTAssertTrue(older.owesOffTypesLook)
+    }
+}

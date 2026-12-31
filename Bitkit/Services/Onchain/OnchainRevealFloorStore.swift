@@ -71,6 +71,11 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// A scan that owed the look of a restore is on record, and the events up to its end were not all read yet. They are
     /// from before that end, whichever drain reads them, also when the app starts again in between. A lost store clears it.
     var scanEventsUnread = false
+    /// The accounts of which ldk-node stored no index: it handed out no address of them.
+    var unused: Set<String> = []
+    /// Set once the address types that are switched off were looked at, see `OnchainWalletService.offTypesLook`. A store
+    /// that replaces a lost one does it again.
+    var offTypesLooked = false
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -184,7 +189,7 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// True from a restore until a full scan with the required gap has covered every main account that is loaded, also one
     /// that was loaded during the first scan. Until then a payment without a block can be from before the restore, whichever
     /// sync finds it. `unlistedHidden` is set after that and stays, so a scan owed later does not make this true again. It is
-    /// not set while a used address type is switched off: switching that type on makes this true until its scan ends.
+    /// not set before the used address types that are switched off were loaded for their look.
     /// A watch-only account does not count, it owes a scan again whenever it is revealed further.
     /// The look ends with the last event it stored, see `scanEventsUnread`.
     func owesRestoreLook(of accounts: [OnchainAccount]) -> Bool {
@@ -230,6 +235,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.requiredGap = Self.recoveryGap
         copy.scanned = []
         copy.unlistedHidden = false
+        copy.offTypesLooked = false
         copy.nodeIndexCurrent = false
         copy.isRestored = false
         copy.restoreTip = nil
@@ -248,7 +254,20 @@ struct OnchainWalletFloors: Codable, Equatable {
         var copy = withLostStore()
         copy.importOwed = true
         copy.imported = []
+        copy.unused = []
         return copy
+    }
+
+    /// True when no address of `account` went out, as far as the record and ldk-node's index tell. What cannot be told may
+    /// have been used.
+    func isUnused(_ account: OnchainAccount) -> Bool {
+        floorOf(account) == nil && (!importOwed || unused.contains(account.floorKey))
+    }
+
+    /// The address types that are switched off have not been looked at in this store. A wallet that never owed a scan was
+    /// created here, and nothing of it is unknown.
+    var owesOffTypesLook: Bool {
+        requiredGap != nil && !offTypesLooked
     }
 
     /// True while what ldk-node handed out of `account` is not known.
@@ -264,13 +283,16 @@ struct OnchainWalletFloors: Codable, Equatable {
     }
 
     /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes. `isIndexed` when
-    /// it is in the floors and all of it is known.
+    /// it is in the floors and all of it is known. `isUnused` when ldk-node has no index of it.
     ///
     /// After a restore only main accounts count: a watch-only one can be added when the wallet is complete, and its floor
     /// owes a scan and no sync, so nothing would make it wait for a sync.
-    func imported(_ account: OnchainAccount, isIndexed: Bool = false) -> OnchainWalletFloors {
+    func imported(_ account: OnchainAccount, isIndexed: Bool = false, isUnused: Bool = false) -> OnchainWalletFloors {
         var copy = self
         copy.imported.insert(account.floorKey)
+        if isUnused {
+            copy.unused.insert(account.floorKey)
+        }
         if isIndexed, nodeIndexCurrent || isRestored && !nodeStarted && account.accountIndex == 0 {
             copy.indexed.insert(account.floorKey)
         }
@@ -422,5 +444,7 @@ extension OnchainWalletFloors {
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
         refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
         scanEventsUnread = try container.decodeIfPresent(Bool.self, forKey: .scanEventsUnread) ?? false
+        unused = try container.decodeIfPresent(Set<String>.self, forKey: .unused) ?? []
+        offTypesLooked = try container.decodeIfPresent(Bool.self, forKey: .offTypesLooked) ?? false
     }
 }

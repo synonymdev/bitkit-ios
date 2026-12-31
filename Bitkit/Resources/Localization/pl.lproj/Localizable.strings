@@ -1063,6 +1063,7 @@
 "settings__adv__addr_type_in_use" = "Niepotwierdzona płatność używa monet tego typu. Wyłącz go, gdy płatność zostanie potwierdzona lub gdy wydasz jej monety.";
 "settings__adv__addr_type_unverified" = "Nie udało się sprawdzić niepotwierdzonej płatności, więc ten typ adresu pozostaje na razie włączony. Spróbuj ponownie później.";
 "settings__adv__addr_type_returned_desc" = "Adresy {type} są znowu włączone, ponieważ odrzucona płatność zwróciła tam monety.";
+"settings__adv__addr_types_on_look" = "Adresy {types} są znowu włączone, ponieważ ten portfel ma tam monety lub niepotwierdzoną płatność.";
 "settings__adv__addr_type_applying" = "Stosowanie zmian…";
 "settings__adv__addr_type_changed_title" = "Zmieniono typ adresu";
 "settings__adv__addr_type_changed_desc" = "Teraz używane są adresy {type}.";

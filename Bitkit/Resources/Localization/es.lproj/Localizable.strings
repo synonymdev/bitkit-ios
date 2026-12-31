@@ -1020,6 +1020,7 @@
 "settings__adv__addr_type_in_use" = "Un pago sin confirmar usa monedas de este tipo. Desactívelo cuando el pago se confirme o cuando haya gastado sus monedas.";
 "settings__adv__addr_type_unverified" = "No se ha podido comprobar un pago sin confirmar, por lo que este tipo de dirección sigue activado por ahora. Inténtelo de nuevo más tarde.";
 "settings__adv__addr_type_returned_desc" = "Las direcciones {type} están activadas de nuevo, porque un pago descartado ha devuelto monedas allí.";
+"settings__adv__addr_types_on_look" = "Las direcciones {types} están activadas de nuevo, porque este monedero tiene monedas o un pago sin confirmar allí.";
 "settings__adv__addr_type_applying" = "Aplicando cambios…";
 "settings__adv__addr_type_changed_title" = "Tipo de dirección cambiado";
 "settings__adv__addr_type_changed_desc" = "Ahora se usan direcciones {type}.";

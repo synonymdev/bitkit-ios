@@ -1061,6 +1061,7 @@
 "settings__adv__addr_type_in_use" = "Eine unbestätigte Zahlung verwendet Coins dieses Typs. Schalte ihn aus, wenn die Zahlung bestätigt ist oder du ihre Coins ausgegeben hast.";
 "settings__adv__addr_type_unverified" = "Eine unbestätigte Zahlung konnte nicht geprüft werden, daher bleibt dieser Adresstyp vorerst aktiviert. Bitte versuche es später noch einmal.";
 "settings__adv__addr_type_returned_desc" = "{type}-Adressen sind wieder aktiviert, weil eine verworfene Zahlung Coins dorthin zurückgegeben hat.";
+"settings__adv__addr_types_on_look" = "{types}-Adressen sind wieder aktiviert, weil diese Wallet dort Coins oder eine unbestätigte Zahlung hat.";
 "settings__adv__addr_type_applying" = "Änderungen werden übernommen…";
 "settings__adv__addr_type_changed_title" = "Adresstyp geändert";
 "settings__adv__addr_type_changed_desc" = "Es werden jetzt {type}-Adressen verwendet.";
