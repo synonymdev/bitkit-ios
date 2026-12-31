@@ -341,7 +341,7 @@ final class BoostFeeTests: XCTestCase {
         BoostFee(
             activity: activity(type, value: value, paid: paid, rate: rate), wallet: wallet,
             attempts: OnchainSendAttemptService(store: MemoryAttemptStore()),
-            sameWallet: { { [unowned self] in isSameWallet } },
+            sameWallet: { [unowned self] in { [unowned self] in isSameWallet } },
             now: { [unowned self] in time }, delay: { _ in }
         )
     }

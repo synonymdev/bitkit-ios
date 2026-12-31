@@ -157,8 +157,8 @@ final class OnchainBoostTests: XCTestCase {
 
     private static func prepared(
         txid: String = String(repeating: "2", count: 64), feeSats: UInt64 = 500, broadcast: @escaping () async throws -> OnchainSendOutcome
-    ) -> PreparedOnchainSend {
-        PreparedOnchainSend(txid: txid, inputs: [], recipientAmountSats: 10000, miningFeeSats: feeSats, broadcast: broadcast)
+    ) -> Bitkit.PreparedOnchainSend {
+        Bitkit.PreparedOnchainSend(txid: txid, inputs: [], recipientAmountSats: 10000, miningFeeSats: feeSats, broadcast: broadcast)
     }
 
     private func onchain(txid: String) -> OnchainActivity {

@@ -1854,20 +1854,20 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     }
 
     /// The boost of a transaction at a rate. Without it no boost can be made.
-    var onPrepareBoost: ((_ txid: String, _ rate: UInt64) async throws -> PreparedOnchainSend)?
+    var onPrepareBoost: ((_ txid: String, _ rate: UInt64) async throws -> Bitkit.PreparedOnchainSend)?
 
     /// What was asked for, as "bump 5" and "child 5".
     private(set) var boosts: [String] = []
 
-    func prepareBumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+    func prepareBumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> Bitkit.PreparedOnchainSend {
         try await prepareBoost("bump", txid, satsPerVByte)
     }
 
-    func prepareAccelerateByCpfp(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+    func prepareAccelerateByCpfp(txid: String, satsPerVByte: UInt64) async throws -> Bitkit.PreparedOnchainSend {
         try await prepareBoost("child", txid, satsPerVByte)
     }
 
-    private func prepareBoost(_ kind: String, _ txid: String, _ rate: UInt64) async throws -> PreparedOnchainSend {
+    private func prepareBoost(_ kind: String, _ txid: String, _ rate: UInt64) async throws -> Bitkit.PreparedOnchainSend {
         boosts.append("\(kind) \(rate)")
         guard let onPrepareBoost else { throw OnchainSendAttemptError.retryUnavailable }
         return try await onPrepareBoost(txid, rate)
