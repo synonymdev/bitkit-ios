@@ -883,6 +883,34 @@ final class CoreOnchainReaderTests: XCTestCase {
         }
     }
 
+    func testASendWaitsForSavingsOnceUntilTheirStateChanges() async {
+        snapshotAppDefaultsDomain()
+        struct Short: Error {}
+        let source = OnchainReadinessSource()
+        source.current.state = .catchingUp
+        var syncs = 0
+        let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) { syncs += 1 }
+        wallet.hasSyncedOnchainSinceStart = true
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.savingsWaitLimit = .milliseconds(50)
+        var send = UUID()
+        wallet.sendGeneration = { send }
+        for _ in 1 ... 2 {
+            await assertThrowsAsync {
+                try await wallet.retryingAfterSavingsSync { throw Short() }
+            }
+        }
+        XCTAssertEqual(syncs, 1, "The second step fails at once")
+
+        send = UUID()
+        _ = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(syncs, 2, "Another send")
+
+        wallet.hasSyncedOnchainSinceStart = false
+        _ = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(syncs, 3, "Another state")
+    }
+
     func testWorkIsTriedAgainOnlyWhenASyncCanBringCoins() async throws {
         snapshotAppDefaultsDomain()
         struct Short: Error {}
