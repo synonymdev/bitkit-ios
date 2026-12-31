@@ -22,6 +22,13 @@ struct OnchainSendRecoveryContext: Codable, Equatable {
     }
 }
 
+/// The attempt cannot be backed up while it is being sent or its retry waits for the user. The backup is tried again.
+struct OnchainSendInProgress: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_send_unresolved")
+    }
+}
+
 enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case unresolved
     case blocked(OnchainSendAttempt?)
@@ -520,7 +527,7 @@ actor OnchainSendAttemptService {
     func backupSnapshot(wallet: PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet,
                         proofs: [PendingPaykitPaymentProof]) throws -> PaykitPaymentStateBackup.ActiveOnchainAttempt?
     {
-        guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.unresolved }
+        guard nativeDispatchInProgress == nil else { throw OnchainSendInProgress() }
         guard let attempt = try currentAttempt(), attempt.blocksNewSend else { return nil }
         if attempt.status == .pending, attempt.txid == nil,
            attempt.recoveryContext?.inputs.isEmpty != false,
