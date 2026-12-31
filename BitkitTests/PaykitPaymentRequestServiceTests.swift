@@ -6283,6 +6283,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let settings = SettingsViewModel.shared
         settings.usdtPreference = .disabled
+        addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         let onchain = PublicPaykitService.onchainMethodId(for: address)
         for rail in ["savings", "spendingUnavailable", "lnurl", "lnurlWithSavings"] {
@@ -6355,7 +6356,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 let wallet = PaymentRequestSendWallet()
                 wallet.channelCount = 0
                 wallet.channels = []
-                wallet.nodeLifecycleState = .stopped
+                Bitkit.SparkManager.shared.isAwaitedForTests = true
                 let view = SendSheet(config: config)
                     .environment(manager)
                     .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
@@ -6380,7 +6381,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 XCTAssertTrue(config.state.didStartSetup)
                 XCTAssertFalse(config.state.isSetupPending)
                 XCTAssertGreaterThan(wallet.feeRateLoadCount, 0)
-                wallet.nodeLifecycleState = .running
+                Bitkit.SparkManager.shared.isAwaitedForTests = false
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !config.state.hasValidatedAfterSync, sheets.activeSheetConfiguration != nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
@@ -6406,7 +6407,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let sheets = SheetViewModel()
         let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
         let wallet = PaymentRequestSendWallet()
-        // A persisted channel count would wait for peers instead of exercising the no-channel fallback.
+        Bitkit.SparkManager.shared.isAwaitedForTests = true
+        addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         wallet.channelCount = 0
         wallet.channels = []
         let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [
@@ -6454,9 +6456,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
         try await waitUntil { wallet.sendAmountSats == app.paykitPaymentTerms?.amount.atomic }
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertNotNil(sheets.activeSheetConfiguration, "Confirmation must wait for wallet synchronization")
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "Confirmation must wait for Spark")
 
-        wallet.nodeLifecycleState = .running
+        Bitkit.SparkManager.shared.isAwaitedForTests = false
         try await waitUntil { sheets.activeSheetConfiguration == nil }
 
         let toast = try XCTUnwrap(ToastWindowManager.shared.currentToast)

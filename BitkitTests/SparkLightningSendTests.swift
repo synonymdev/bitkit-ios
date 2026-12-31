@@ -155,7 +155,7 @@ final class SparkLightningSendTests: XCTestCase {
     }
 
     func testAUnifiedInvoiceAReadySparkCannotPayOpensSavings() async throws {
-        let app = makeSparkApp(awaitsSpark: false)
+        let app = makeSparkApp(awaitsSpark: false, savingsSats: 50000)
 
         try await app.handleScannedData(Self.unifiedUri)
 
@@ -218,7 +218,7 @@ final class SparkLightningSendTests: XCTestCase {
     }
 
     /// Spark still connects, or is ready but holds less than the 100-sat invoice.
-    private func makeSparkApp(awaitsSpark: Bool, hasOpenQuickPay: Bool = false) -> AppViewModel {
+    private func makeSparkApp(awaitsSpark: Bool, savingsSats: UInt64 = 0, hasOpenQuickPay: Bool = false) -> AppViewModel {
         AppViewModel(
             sheetViewModel: SheetViewModel(),
             navigationViewModel: NavigationViewModel(),
@@ -226,7 +226,7 @@ final class SparkLightningSendTests: XCTestCase {
                 state: {
                     ScanPaymentState(
                         awaitsSpark: awaitsSpark,
-                        spendableOnchainBalanceSats: 0,
+                        spendableOnchainBalanceSats: savingsSats,
                         totalLightningBalanceSats: 50
                     )
                 },
