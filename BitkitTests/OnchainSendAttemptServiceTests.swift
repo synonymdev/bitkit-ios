@@ -895,6 +895,21 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(restored.snapshot().first?.blocksNewSend, true, "Failed activity persistence must remain guarded")
     }
 
+    /// The broadcast was accepted and its local work failed. No event names the payment again, and it refuses every next send.
+    func testAnAcceptedSendWhoseLocalWorkIsOpenIsTriedAgainWithoutAnEvent() async throws {
+        let store = MemoryAttemptStore()
+        let followup = CapturingWinningFeeFollowup()
+        let service = OnchainSendAttemptService(store: store, localFollowup: followup, winningFee: { _ in nil })
+        let sender = PreparedAttemptNodeMock()
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false,
+                                   followupContext: .init(feeSats: 143, feeRate: 1, tags: [], contact: nil, createdAt: 123))
+        XCTAssertNil(followup.attempt)
+        await WalletViewModel.settleOnchainSend(listed: [], attempts: service, wallet: sender, walletIndex: sender.currentWalletIndex)
+        XCTAssertEqual(followup.attempt?.txid, sender.txid)
+        XCTAssertEqual(store.snapshot().first?.blocksNewSend, true, "It stays open, as the local work failed")
+    }
+
     func testReceivedOriginalCannotWinWhileReplacementIsUnresolved() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store)
