@@ -82,7 +82,7 @@ private struct ActivityScrollModifier: ViewModifier {
             .contentMargins(.bottom, ScreenLayout.bottomPaddingWithSafeArea)
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
-                await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
+                await WalletPullRefresh.sync(wallet: wallet, activity: activity)
             }
     }
 }

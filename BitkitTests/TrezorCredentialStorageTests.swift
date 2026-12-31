@@ -18,10 +18,6 @@ final class TrezorCredentialStorageTests: XCTestCase {
     }
 
     func testTheWipeKeychainStepRemovesThePairingCredentials() throws {
-        snapshotAppDefaults(
-            WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0),
-            WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0)
-        )
         XCTAssertTrue(TrezorCredentialStorage.save(deviceId: deviceId, json: #"{"host_static_key":"00"}"#))
 
         try AppReset.wipeKeychain()

@@ -11,7 +11,7 @@ struct SendQuickpay: View {
     var replaceQuickPay: (SendRoute) -> Void
     let sessionID: QuickPayPaymentCoordinator.SessionID
     let isCurrentPresentation: () -> Bool
-    /// The Send sheet still waits for the node or a sync before this payment may start.
+    /// The Send sheet still waits for Spark or a sync before this payment may start.
     var isHeld = false
     @State private var displayedSats: UInt64?
     @State private var hasStarted = false

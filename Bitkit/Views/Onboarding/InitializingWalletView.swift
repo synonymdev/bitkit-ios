@@ -7,25 +7,21 @@ struct InitializingWalletView: View {
     @State private var timer: Timer?
     @State private var shouldStopAnimation = false
 
-    @Binding var nodeLifecycleState: NodeLifecycleState
+    let isStarted: Bool
     let onComplete: () -> Void
 
     init(
-        nodeLifecycleState: Binding<NodeLifecycleState>,
+        isStarted: Bool,
         initialPercentage: Double = 0,
         onComplete: @escaping () -> Void
     ) {
-        _nodeLifecycleState = nodeLifecycleState
+        self.isStarted = isStarted
         _percentage = State(initialValue: initialPercentage)
         self.onComplete = onComplete
     }
 
-    private var shouldFinish: Bool {
-        nodeLifecycleState == .running
-    }
-
     private func handleCompletion() {
-        guard shouldFinish, !shouldStopAnimation else { return }
+        guard isStarted, !shouldStopAnimation else { return }
         timer?.invalidate()
         shouldStopAnimation = true
         Haptics.stopHaptics()
@@ -108,10 +104,10 @@ struct InitializingWalletView: View {
                     timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
                         if percentage < 100 {
                             // Base increment speed
-                            let baseIncrement: Double = shouldFinish ? 1.2 : 0.5
+                            let baseIncrement: Double = isStarted ? 1.2 : 0.5
 
-                            // Progressive slowdown if shouldFinish is false
-                            let increment: Double = if !shouldFinish {
+                            // Progressive slowdown if isStarted is false
+                            let increment: Double = if !isStarted {
                                 if percentage >= 80 {
                                     baseIncrement * 0.125 // Halved three times (0.5 * 0.5 * 0.5)
                                 } else if percentage >= 70 {
@@ -129,14 +125,14 @@ struct InitializingWalletView: View {
                         }
                     }
                 }
-                .onChange(of: shouldFinish) { _, finish in
+                .onChange(of: isStarted) { _, finish in
                     if finish && percentage >= 99.9 {
                         percentage = 100
                         handleCompletion()
                     }
                 }
                 .onChange(of: percentage) { _, newPercentage in
-                    if newPercentage >= 99.9 && shouldFinish {
+                    if newPercentage >= 99.9 && isStarted {
                         percentage = 100
                         handleCompletion()
                     }
@@ -192,11 +188,11 @@ struct InitializingWalletView: View {
 }
 
 #Preview("Dark") {
-    InitializingWalletView(nodeLifecycleState: .constant(.initializing)) {}
+    InitializingWalletView(isStarted: false) {}
         .preferredColorScheme(.dark)
 }
 
 #Preview("Light") {
-    InitializingWalletView(nodeLifecycleState: .constant(.initializing)) {}
+    InitializingWalletView(isStarted: false) {}
         .preferredColorScheme(.light)
 }

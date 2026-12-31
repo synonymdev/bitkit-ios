@@ -148,7 +148,7 @@ struct SpendingSettingsView: View {
     }
 
     private func startSpark() async {
-        await spark.start(walletIndex: spark.walletIndex)
+        await wallet.retrySpark()
     }
 
     private func refresh() async {

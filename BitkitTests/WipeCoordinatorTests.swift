@@ -80,7 +80,7 @@ final class WipeCoordinatorTests: XCTestCase {
 
     func testWorkThatBeginsWhileAWipeRunsIsStaleToo() async {
         let executor = RecordingWipeExecutor(device: device)
-        executor.failingSteps = [.stopNode]
+        executor.failingSteps = [.removeRemoteEndpoints]
         let coordinator = makeCoordinator(executor)
         try? coordinator.begin(.userReset)
         await coordinator.waitForCurrentAttempt()
@@ -97,9 +97,21 @@ final class WipeCoordinatorTests: XCTestCase {
 
     // MARK: - Failures
 
-    func testNodeStopFailureRunsNoLaterStepKeepsTheIntentAndRetries() async {
+    /// A version with ldk-node wrote it as the last step of a wipe that this one resumes.
+    func testAWipeThatEndedAtTheStopOfTheNodeResumes() async {
+        store.intent = Data(#"{"reason":"userReset","startedAt":1,"lastStep":"stopNode"}"#.utf8)
         let executor = RecordingWipeExecutor(device: device)
-        executor.failingSteps = [.stopNode]
+        let coordinator = makeCoordinator(executor)
+        coordinator.applyPersistedIntent()
+        await coordinator.waitForCurrentAttempt()
+        XCTAssertEqual(executor.ranSteps, WipeStep.allCases)
+        XCTAssertNil(store.intent)
+        XCTAssertEqual(executor.finishedReasons, [.userReset])
+    }
+
+    func testAStepThatFailsRunsNoLaterStepKeepsTheIntentAndRetries() async {
+        let executor = RecordingWipeExecutor(device: device)
+        executor.failingSteps = [.removeRemoteEndpoints]
         let coordinator = makeCoordinator(executor)
 
         try? coordinator.begin(.userReset)
@@ -107,7 +119,7 @@ final class WipeCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(executor.ranSteps, [.quiesce])
         XCTAssertEqual(executor.localScopeEntries, 0)
-        XCTAssertEqual(coordinator.progress, .failed(.stopNode))
+        XCTAssertEqual(coordinator.progress, .failed(.removeRemoteEndpoints))
         XCTAssertEqual(coordinator.gate, .wiping)
         XCTAssertEqual(store.intentReason, .userReset)
         XCTAssertTrue(executor.finishedReasons.isEmpty)
@@ -138,7 +150,7 @@ final class WipeCoordinatorTests: XCTestCase {
 
         // Another failure has its own text
         executor.scopeError = nil
-        executor.failingSteps = [.stopNode]
+        executor.failingSteps = [.removeRemoteEndpoints]
         coordinator.retry()
         await coordinator.waitForCurrentAttempt()
         XCTAssertFalse(coordinator.isBlockedByWalletSetup)
@@ -165,7 +177,7 @@ final class WipeCoordinatorTests: XCTestCase {
             XCTAssertEqual(executor.localScopeExits, 1)
             XCTAssertTrue(executor.finishedReasons.isEmpty)
             if failsEnteringScope {
-                XCTAssertEqual(executor.ranSteps, [.quiesce, .stopNode, .removeRemoteEndpoints])
+                XCTAssertEqual(executor.ranSteps, [.quiesce, .removeRemoteEndpoints])
             }
 
             executor.failsEnteringLocalScope = false

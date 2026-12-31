@@ -403,7 +403,7 @@ final class PubkyContactLinkTests: XCTestCase {
     }
 
     @MainActor
-    func testContactLinkWaitsForUnlockAndContactsButNotLightningNodeAndUsesScannerRouting() async throws {
+    func testContactLinkWaitsForUnlockAndContactsButNotSparkAndUsesScannerRouting() async throws {
         let previous = UserDefaults.standard.object(forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         defer { UserDefaults.standard.set(previous, forKey: PaykitFeatureFlags.uiEnabledKey) }
@@ -414,15 +414,15 @@ final class PubkyContactLinkTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(key)"))
 
         app.retainDeepLink(url)
-        await app.routePendingDeepLinkIfReady(false, nodeIsRunning: false) { _ in
+        await app.routePendingDeepLinkIfReady(false, isSparkStarting: true) { _ in
             XCTFail("Must wait for wallet readiness and unlock")
         }
         XCTAssertEqual(app.pendingDeepLinkURL, url)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: true, pubkyContactsAreReady: false) { _ in
-            XCTFail("Must retain contact links until identity and contacts finish loading, even when LDK starts")
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: false, pubkyContactsAreReady: false) { _ in
+            XCTFail("Must retain contact links until identity and contacts finish loading, even when Spark is ready")
         }
         XCTAssertEqual(app.pendingDeepLinkURL, url)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { url in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { url in
             guard let publicKey = PubkyContactLink.publicKey(from: url) else {
                 return XCTFail("Expected a contact key")
             }

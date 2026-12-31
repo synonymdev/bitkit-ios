@@ -3,7 +3,6 @@ import SwiftUI
 struct AppStatus: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var network: NetworkMonitor
-    @EnvironmentObject private var wallet: WalletViewModel
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let showText: Bool
@@ -60,7 +59,7 @@ struct AppStatus: View {
     // MARK: - Computed Properties
 
     private var appStatus: HealthStatus {
-        let realStatus = AppStatusHelper.combinedAppStatus(from: wallet, network: network)
+        let realStatus = AppStatusHelper.combinedAppStatus(network: network)
 
         // During init, hide error state but show pending (sync animation).
         // Always show error when offline so the header reflects no network.

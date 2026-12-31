@@ -103,7 +103,7 @@ final class TransferServiceActivityTests: XCTestCase {
     @MainActor
     private func makeWallet(attempts: OnchainSendAttemptService, backend: any OnchainBackend = OnchainWallets.sending) -> WalletViewModel {
         WalletViewModel(
-            onchainBackend: backend, transferService: makeService(), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: makeService(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: attempts
         )
     }

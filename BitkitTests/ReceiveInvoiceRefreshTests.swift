@@ -1565,21 +1565,6 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         }
     }
 
-    func testLastChannelClosureWithdrawsPublicInvoiceWithoutForegroundRetry() async {
-        let (_, wallet) = publicationWallet(route: .lightningUnavailable)
-        wallet.stubPublicEndpoints = false
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
-        var published = ["ln-public"]
-        wallet.applyPublicEndpoints = { published = $0.map(\.value) }
-
-        await wallet.refreshAfterChannelClosed(channelId: "closed-channel", reason: nil)
-
-        XCTAssertTrue(wallet.hasCoherentReceiveInvoice)
-        XCTAssertTrue(wallet.publicPaykitBolt11.isEmpty)
-        XCTAssertTrue(published.isEmpty)
-        XCTAssertEqual(wallet.publicationRefreshModes, [false])
-    }
-
     func testQueuedReceivePublicationSurvivesWalletRecreationAndFailure() async throws {
         let (_, wallet) = publicationWallet(route: .receive)
         wallet.invoiceAmountSats = 2000
@@ -1784,10 +1769,6 @@ private final class GatedReceiveWallet: WalletViewModel {
     }
 
     override func refreshAndSyncState() async {}
-    override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
-        true
-    }
-
     override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
         true
     }

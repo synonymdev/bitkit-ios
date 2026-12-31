@@ -471,8 +471,6 @@ struct AppScene: View {
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
     @State private var showRecoveryScreen = false
-    /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
-    @State private var foregroundReturnTracker = ForegroundReturnTracker()
     @State private var paykitLifecycleTask: Task<Void, Never>?
     @State private var isPaykitSceneActive = false
     @State private var hasPendingExpiryToast = false
@@ -481,20 +479,6 @@ struct AppScene: View {
     @State private var foregroundWalletSync: Task<Void, Never>?
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
-    @State private var failedStartRetry = FailedStartRetry()
-
-    private var nodeRestarter: NodeRestarter {
-        NodeRestarter(
-            nodeState: { wallet.nodeLifecycleState },
-            isConnected: { network.isConnected },
-            walletExists: { wallet.walletExists },
-            isRecoveryShown: { showRecoveryScreen },
-            appState: { UIApplication.shared.applicationState },
-            start: { playsErrorHaptic in await startWallet(playsErrorHaptic: playsErrorHaptic) },
-            stop: { try await wallet.stopLightningNode() }
-        )
-    }
-
     /// Check if there's a critical update available
     private var hasCriticalUpdate: Bool {
         updates.availableUpdate == .required && !Env.isDebug
@@ -674,7 +658,12 @@ struct AppScene: View {
             .task { await handlePendingPaykitSubscriptionNotification() }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
-            .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
+            .onChange(of: wallet.isInitializing) { _, isInitializing in
+                if isInitializing {
+                    walletIsInitializing = true
+                }
+            }
+            .onChange(of: wallet.isStarted) { _, isStarted in handleWalletStarted(isStarted) }
             .onChange(of: SparkManager.shared.isReady) { _, isReady in handleSparkReady(isReady) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
@@ -1043,19 +1032,12 @@ struct AppScene: View {
                 onRetry: { _ = await retryWalletStart() },
                 onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
             )
-        } else if case .errorStarting = wallet.nodeLifecycleState {
-            WalletRestoreError(
-                onRetry: { _ = await retryWalletStart() },
-                onConnectionSettings: connectionRecovery.isBusy ? nil : openConnectionRecovery
-            )
         } else {
             let initializationLifecycle = connectionRecovery.lifecycleID
-            InitializingWalletView(nodeLifecycleState: $wallet.nodeLifecycleState) {
-                Logger.debug("Wallet finished initializing but node state is \(wallet.nodeLifecycleState)")
-
+            InitializingWalletView(isStarted: wallet.isStarted) {
                 if connectionRecovery.canFinishInitialization(
                     lifecycle: initializationLifecycle,
-                    isRunning: wallet.nodeLifecycleState == .running,
+                    isRunning: wallet.isStarted,
                     hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
                     didFail: didWalletBackupRestoreFail
                 ) {
@@ -1194,26 +1176,11 @@ struct AppScene: View {
             return
         }
 
-        // Savings wait neither for the network nor for the node
-        Task { await OnchainWalletStarter.shared.ensureOpen() }
-
-        // Check network before attempting to start - LDK hangs when VSS is unreachable
-        guard network.isConnected else {
-            Logger.warn("Network offline, skipping wallet start", context: "AppScene")
-            return
-        }
-
         do {
             let revision = try connectionRecovery.replay()
-            if revision != nil, wallet.nodeLifecycleState != .stopped, wallet.nodeLifecycleState != .initializing {
-                try await wallet.stopLightningNode()
-                try connectionRecovery.checkCurrentOperation()
-            }
-            try await wallet.start()
-            guard !wipeCoordinator.isGateUp else { return }
-            try connectionRecovery.checkCurrentOperation()
+            try wallet.start()
             try connectionRecovery.complete(revision: revision, hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
-                                            isRunning: wallet.nodeLifecycleState == .running)
+                                            isRunning: wallet.isStarted)
             {
                 didWalletBackupRestoreFail = false
                 connectionEditor = nil
@@ -1281,6 +1248,11 @@ struct AppScene: View {
     private func continueLaunch() async {
         wallet.isNetworkConnected = { [network] in network.isConnected }
         SparkManager.shared.isOnline = { [network] in network.isConnected }
+        SparkManager.shared.mayStart = { [wipeCoordinator, pubkyProfile] in
+            !wipeCoordinator.isGateUp && !pubkyProfile.removalRecovery.blocksWalletStartup && !showRecoveryScreen
+                && !BackupService.shared.hasPendingWalletRestore()
+        }
+        SparkManager.shared.onSynced = { [weak wallet] in await wallet?.replacePaidContactInvoices() }
         do {
             await checkAndPerformRNMigration()
             try wallet.setWalletExistsState()
@@ -1444,8 +1416,8 @@ struct AppScene: View {
             if didRestore {
                 await OnchainWalletStarter.shared.afterBackupRestored()
                 await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
-                // Otherwise the node's next start recovers them.
-                if wallet.nodeLifecycleState == .running {
+                // Otherwise the wallet's next start recovers them.
+                if wallet.isStarted {
                     restorePubkySwaps()
                 }
             } else {
@@ -1494,7 +1466,7 @@ struct AppScene: View {
     }
 
     /// Returns why a backup restore failed, or that an offline retry waits for the network, so the recovery screen
-    /// shows that rather than the node start failure.
+    /// shows that rather than the general one.
     private func retryWalletStart() async -> ConnectionRecoveryService.RetryResult {
         let lifecycle = connectionRecovery.lifecycleID
         restoreFailureMessage = nil
@@ -1511,8 +1483,6 @@ struct AppScene: View {
                     if !needsRestore {
                         _ = try connectionRecovery.replay()
                     }
-                    try await wallet.stopLightningNode()
-                    try connectionRecovery.checkCurrentOperation()
                     if needsRestore || BackupService.shared.hasPendingWalletRestore() {
                         await restoreAdmittedWalletBackupAndStart()
                     } else {
@@ -1526,7 +1496,7 @@ struct AppScene: View {
                             isOnline: network.isConnected
                         )
                     }
-                    if wallet.nodeLifecycleState == .running, !BackupService.shared.hasPendingWalletRestore(), !didWalletBackupRestoreFail {
+                    if wallet.isStarted, !BackupService.shared.hasPendingWalletRestore(), !didWalletBackupRestoreFail {
                         connectionEditor = nil
                     }
                 } catch {
@@ -1595,9 +1565,10 @@ struct AppScene: View {
         }
     }
 
-    /// Both ask Spark for its payments, which it may not have listed yet when the wallet started.
+    /// All ask Spark for its payments, which it may not have listed yet when the wallet started.
     private func handleSparkReady(_ isReady: Bool) {
-        guard isReady, wallet.nodeLifecycleState == .running else { return }
+        guard isReady, wallet.isStarted else { return }
+        QuickPayPaymentCoordinator.shared.reconcileOpenPayments()
         if didCompleteWalletBackupRestore {
             restorePubkySwaps()
         }
@@ -1605,13 +1576,10 @@ struct AppScene: View {
         Task { await paykitAllowanceManager.recoverOpenAttempts() }
     }
 
-    private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
-        failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: { WipeCoordinator.shared.isGateUp }, restarter: nodeRestarter)
-        if state == .initializing {
-            walletIsInitializing = true
-        } else if state == .running {
+    private func handleWalletStarted(_ isStarted: Bool) {
+        if isStarted {
             app.markAppStatusInit()
-            // A restore whose first wallet start failed recovered no swaps, as that needs the node; any later start does.
+            // A restore whose first wallet start failed recovered no swaps; any later start does.
             if didCompleteWalletBackupRestore {
                 restorePubkySwaps()
             }
@@ -1645,8 +1613,6 @@ struct AppScene: View {
             OnchainWalletStarter.shared.setInFront(newPhase == .active)
         }
 
-        let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
-
         if newPhase != .inactive {
             let previous = paykitLifecycleTask
             paykitLifecycleTask = Task {
@@ -1662,8 +1628,6 @@ struct AppScene: View {
         }
 
         if newPhase == .background {
-            // A failed start is never retried in the background; the return to the foreground retries it.
-            failedStartRetry.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
                 incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)
@@ -1696,29 +1660,16 @@ struct AppScene: View {
                 if retryPendingWalletRestoreIfNeeded() {
                     return
                 }
-                let foregroundRestart = nodeRestarter.retryOnForeground(returnedFromBackground: returnedFromBackground)
-                Task {
-                    if await wallet.markNodeStoppedIfItStoppedItself(), network.isConnected {
-                        nodeRestarter.restart(reason: "Node stopped itself")
-                    }
-                }
                 if deferredWalletStart == .start {
                     deferredWalletStart = nil
-                    let isNodeDown = switch wallet.nodeLifecycleState {
-                    case .stopped, .initializing, .errorStarting: true
-                    default: false
-                    }
-                    if isNodeDown, foregroundRestart == nil {
-                        nodeRestarter.restart(reason: "App opened")
-                    }
                 }
+                startOrRetryWallet()
                 let foregroundSync = Task {
                     if pubkyProfile.isInitialized {
                         await pubkyProfile.checkAdoptedSource()
                     }
                     async let sessionRecovery: Void = network.isConnected ? pubkyProfile.restoreSessionIfNeeded() : ()
                     await clearDeliveredNotifications()
-                    await LightningService.shared.reconnectPeers()
                     try? await wallet.sync()
                     await wallet.waitForPaykitPostSync()
                     await sessionRecovery
@@ -1760,7 +1711,7 @@ struct AppScene: View {
     }
 
     private var publicPaykitForegroundSession: PubkyProfileManager.SignedInSession? {
-        guard isPaykitSceneActive, wallet.walletExists == true, wallet.nodeLifecycleState == .running,
+        guard isPaykitSceneActive, wallet.walletExists == true, wallet.isStarted,
               pubkyProfile.authState == .authenticated
         else { return nil }
         return pubkyProfile.currentSession
@@ -2686,16 +2637,18 @@ struct AppScene: View {
                 await refreshIncomingPaykitPaymentRequests()
             }
 
-            // Restart node if necessary (e.g. create/restore was skipped due to offline)
-            Task {
-                await wallet.markNodeStoppedIfItStoppedItself()
-                switch wallet.nodeLifecycleState {
-                case .stopped, .initializing, .errorStarting:
-                    nodeRestarter.restart(reason: "Network restored")
-                default:
-                    break
-                }
-            }
+            startOrRetryWallet()
+        }
+    }
+
+    /// A start that was held back or failed runs now, and Spark tries again when it could not start.
+    private func startOrRetryWallet() {
+        guard wallet.walletExists == true, !showRecoveryScreen else { return }
+        OnchainWalletWiring.shared.retryFollowups()
+        if wallet.isStarted {
+            wallet.retrySparkIfItFailed()
+        } else {
+            Task { await startWallet() }
         }
     }
 
@@ -2735,14 +2688,14 @@ struct AppScene: View {
     }
 }
 
-/// A background push (`remote-notification`) can launch the app on a locked phone, where the node would start for nothing
+/// A background push (`remote-notification`) can launch the app on a locked phone, where the wallet would start for nothing
 /// and be suspended mid-start. The wallet starts once the app is opened instead.
 enum WalletLaunchPolicy {
     static func defersStart(applicationState: UIApplication.State) -> Bool {
         applicationState == .background
     }
 
-    /// A pending restore ends by starting the node, so in the background a new one waits for the app to be opened, where
+    /// A pending restore ends by starting the wallet, so in the background a new one waits for the app to be opened, where
     /// the `.active` path retries it. A restore already running is left to finish.
     static func pendingRestoreRetry(
         isRestoreRunning: Bool,
@@ -2771,6 +2724,6 @@ enum PendingRestoreRetry: Equatable {
 enum DeferredWalletStart: Equatable {
     /// A background push launched the app: the whole launch, restore included, runs once it is active.
     case launch
-    /// An automatic start came while in the background: the node starts once the app is active.
+    /// An automatic start came while in the background: the wallet starts once the app is active.
     case start
 }

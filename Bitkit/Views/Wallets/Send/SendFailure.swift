@@ -111,7 +111,7 @@ struct SendFailure: View {
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let context: SendFailureContext
-    let onRetryReady: (Bool) async -> Void
+    let onRetryReady: () async -> Void
     let onSecondaryAction: (() -> Void)?
 
     private var title: String {
@@ -197,30 +197,7 @@ struct SendFailure: View {
                 wallet.isRetryingLightningPayment = false
             }
 
-            do {
-                if context.resetRoutingCachesOnRetry {
-                    var cacheResetError: Error?
-                    do {
-                        try await wallet.resetPaymentRoutingCaches()
-                    } catch {
-                        cacheResetError = error
-                    }
-
-                    try await wallet.start()
-                    let refreshStartedAt = Date()
-
-                    if let cacheResetError {
-                        throw cacheResetError
-                    }
-
-                    try await wallet.waitForPaymentRoutingDataRefresh(startedAt: refreshStartedAt)
-                }
-
-                await onRetryReady(context.resetRoutingCachesOnRetry)
-            } catch {
-                Logger.error("Failed to reset routing caches before payment retry: \(error)", context: "SendFailure")
-                app.toast(error)
-            }
+            await onRetryReady()
         }
     }
 

@@ -1,7 +1,6 @@
 import enum BitkitCore.OnchainWalletError
 import Combine
 import Foundation
-import LDKNode
 import SwiftUI
 import UserNotifications
 
@@ -159,7 +158,9 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     let electrumConfigService: ElectrumConfigService
-    let rgsConfigService: RgsConfigService
+    private static let rgsServerKey = "rapidGossipSyncUrl"
+    /// A test replaces it, as it writes to the keychain.
+    var forgetRecoveryServer: @MainActor () -> Void = { ConnectionRecoveryService.shared.serverWasChosen() }
 
     // MARK: - Settings Keys Configuration (for backup/restore)
 
@@ -170,7 +171,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     override private init() {
         lightningService = .shared
         electrumConfigService = ElectrumConfigService()
-        rgsConfigService = RgsConfigService()
         electrumCurrentServer = electrumConfigService.getCurrentServer()
 
         super.init()
@@ -359,7 +359,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     func beginServerSettingsWipe() async {
         isWipingServerSettings = true
         invalidateServerConnections()
-        // Rust restarts are not cooperatively cancellable; drain them before wiping node storage.
+        // A change of the server is not cancellable once it began; drain it before the wallet's storage is wiped.
         let tasks = Array(serverConnectionTasks.values)
         for task in tasks {
             await task.value
@@ -460,30 +460,20 @@ class SettingsViewModel: NSObject, ObservableObject {
         return balance.totalSats
     }
 
-    /// The wallet or the node already is as asked, which is no failure: treating it as one would leave the setting out of
-    /// step with them for good.
+    /// The wallet already is as asked, which is no failure: treating it as one would leave the setting out of step with it
+    /// for good.
     static func isAlreadyInDesiredState(_ error: Error, enabled: Bool) -> Bool {
         switch error as? OnchainWalletError ?? (error as? AppError)?.underlyingError as? OnchainWalletError {
-        case .AddressTypeAlreadyMonitored: return enabled
-        case .AddressTypeNotMonitored: return !enabled
-        default: break
-        }
-        guard let nodeError = error as? NodeError ?? (error as? AppError)?.underlyingError as? NodeError else {
-            return false
-        }
-
-        switch nodeError {
         case .AddressTypeAlreadyMonitored: return enabled
         case .AddressTypeNotMonitored: return !enabled
         default: return false
         }
     }
 
-    /// Address types change in this order: the on-chain wallet adds or sets, the setting is saved, the running node
-    /// follows, the on-chain wallet removes. So it always has every type the node has, which pays closed channels to its own
-    /// addresses. An added type stays when the node refuses it: the node reads the setting at its next start.
+    /// Address types change in this order: the on-chain wallet adds or sets, the setting is saved, the on-chain wallet
+    /// removes. So it never lacks a type the setting names.
     ///
-    /// A wipe does not wait for this. Once one began nothing is stored and no wallet or node is changed any more: with one
+    /// A wipe does not wait for this. Once one began nothing is stored and no wallet is changed any more: with one
     /// type too few the next wallet would leave out the coins of that type.
     func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> AddressTypeChange {
         // Two types can be tapped before the first change begins and the screen is disabled
@@ -500,7 +490,6 @@ class SettingsViewModel: NSObject, ObservableObject {
             isChangingAddressType = true
             lastAddressTypeError = nil
             defer { endAddressTypeChange(isSameWallet) }
-            guard !refusesAddressTypeChange() else { return .failed }
 
             if enabled {
                 guard !addressTypesToMonitor.contains(addressType) else { return .done }
@@ -548,7 +537,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         guard isSameWallet() else { return .stopped }
-        wallet?.syncState()
+        wallet?.publishBalance()
         if !enabled, let wallet {
             await addressTypeWork.refreshContacts(wallet)
             guard isSameWallet() else { return .stopped }
@@ -582,14 +571,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         isSelectingAddressType = false
     }
 
-    /// A node that starts may have read the old types. It would keep one the on-chain wallet no longer has.
-    private func refusesAddressTypeChange() -> Bool {
-        guard addressTypeWork.isNodeStarting() else { return false }
-        Logger.info("Address types stay as they are while the node starts")
-        lastAddressTypeError = AddressTypeNodeStarting()
-        return true
-    }
-
     private func startMonitoring(_ addressType: AddressScriptType, _ isSameWallet: @Sendable () -> Bool) async throws {
         try await refuseClosedWallet()
         guard isSameWallet() else { throw CancellationError() }
@@ -608,12 +589,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
         guard isSameWallet() else { throw CancellationError() }
         ensureMonitoring(addressType)
-        do {
-            try await nodeFollows(enabled: true, isSameWallet) { try await $0.addMonitoredAddressType(addressType) }
-        } catch {
-            Logger.warn("The node takes \(addressType) at its next start: \(error)")
-        }
-        guard isSameWallet() else { throw CancellationError() }
         addressTypeWork.accountAdded()
     }
 
@@ -638,19 +613,16 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    /// False when money came to the type before the node let go of it. The type then stays on, and the node takes it again at
-    /// its next start.
+    /// False when money came to the type meanwhile. The type then stays on.
     private func stopMonitoring(_ addressType: AddressScriptType, _ isSameWallet: @Sendable () -> Bool) async throws -> Bool {
         addressTypesToMonitor.removeAll { $0 == addressType }
         do {
-            try await nodeFollows(enabled: false, isSameWallet) { try await $0.removeMonitoredAddressType(addressType) }
-            guard isSameWallet() else { throw CancellationError() }
             guard try await getBalanceForAddressType(addressType) == 0 else {
                 guard isSameWallet() else { throw CancellationError() }
                 ensureMonitoring(addressType)
                 return false
             }
-            // A payment can have gone out while the node let go of the type
+            // A payment can have gone out since the first look
             try await refuseTypeInUse(addressType)
         } catch {
             guard isSameWallet() else { throw error }
@@ -688,7 +660,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
         for type in AddressScriptType.allAddressTypes where returned.contains(type) && !addressTypesToMonitor.contains(type) {
             // Checked here, so that a change of the user keeps its own error
-            guard isSameWallet(), !isChangingAddressType, !addressTypeWork.isNodeStarting() else { return }
+            guard isSameWallet(), !isChangingAddressType else { return }
             let change = await setMonitoring(type, enabled: true)
             guard isSameWallet() else { return }
             // A change that failed can leave the type on, when the wallet had loaded it by then
@@ -737,7 +709,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         let isSameWallet = addressTypeWork.sameWallet()
         let changes: () -> Bool = { [weak self] in
             guard let self else { return false }
-            return isSameWallet() && !isChangingAddressType && !addressTypeWork.isNodeStarting()
+            return isSameWallet() && !isChangingAddressType
         }
         do {
             guard changes(), let look = try await addressTypeWork.offTypesLook() else { return }
@@ -799,38 +771,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         } catch {
             Logger.warn("The wallet still monitors \(addressType): \(error)")
         }
-    }
-
-    /// A node that does not run reads the setting when it starts. One that began to start during the change may have read it
-    /// before. The on-chain wallet has an added type already, so the node takes that one at its next start and nobody waits.
-    /// A type goes from the node first: that waits for the start to end, and is refused when it takes too long.
-    private func nodeFollows(
-        enabled: Bool, _ isSameWallet: @Sendable () -> Bool, _ change: (any OnchainAddressTypeWallet) async throws -> Void
-    ) async throws {
-        let deadline = ContinuousClock.now + addressTypeWork.nodeStartLimit
-        while addressTypeWork.isNodeStarting() {
-            if enabled {
-                Logger.info("The node starts, and takes the address type at its next start")
-                return
-            }
-            guard ContinuousClock.now < deadline else { throw AddressTypeNodeStarting() }
-            // In a task of its own, which a cancelled caller does not cut short
-            await Task { try? await Task.sleep(for: .milliseconds(100)) }.value
-            guard isSameWallet() else { throw CancellationError() }
-        }
-        guard addressTypeWork.hasNode() else { return }
-        do {
-            try await change(addressTypeWork.node)
-        } catch where Self.isAlreadyInDesiredState(error, enabled: enabled) || Self.isNodeNotRunning(error) {
-            Logger.info("The node needs no change of its address types: \(error)")
-        }
-    }
-
-    private static func isNodeNotRunning(_ error: Error) -> Bool {
-        if case .NotRunning = error as? NodeError ?? (error as? AppError)?.underlyingError as? NodeError {
-            return true
-        }
-        return false
     }
 
     func ensureMonitoring(_ addressType: AddressScriptType) {
@@ -902,7 +842,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         guard change == .done else { return change }
         guard isSameWallet() else { return .stopped }
 
-        wallet?.syncState()
+        wallet?.publishBalance()
         return .done
     }
 
@@ -915,8 +855,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         lastAddressTypeError = nil
         wallet?.setReceiveAddressTypeChanging(true)
         defer { endAddressTypeChange(isSameWallet) }
-        guard !refusesAddressTypeChange() else { return .failed }
-
         let previousSelectedAddressType = selectedAddressType
         let previousAddressTypesToMonitor = addressTypesToMonitor
         let previousOnchainAddress = UserDefaults.standard.string(forKey: "onchainAddress") ?? ""
@@ -938,10 +876,9 @@ class SettingsViewModel: NSObject, ObservableObject {
                 try await onchainBackend.setPrimaryAddressType(addressType)
                 guard isSameWallet() else { return .stopped }
                 selectedAddressType = addressType
-                // The old one too: the app may end before the node followed, and the next open reads the list
+                // The old one too: the app may end before the rest, and the next open reads the list
                 ensureMonitoring(previousSelectedAddressType)
                 ensureMonitoring(addressType)
-                try await nodeFollows(enabled: true, isSameWallet) { try await $0.setPrimaryAddressType(addressType) }
             } catch {
                 guard isSameWallet() else { throw error }
                 keepsNewType = await selectAgain(previousSelectedAddressType, keeping: addressType, isSameWallet)
@@ -967,7 +904,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 wallet.onchainAddress = previousOnchainAddress
                 wallet.bip21 = previousBip21
             }
-            wallet?.syncState()
+            wallet?.publishBalance()
             return .failed
         }
 
@@ -1021,46 +958,6 @@ class SettingsViewModel: NSObject, ObservableObject {
                 wallet.onchainAddress = ""
             }
         }
-    }
-
-    // MARK: - RGS URL Validation
-
-    private nonisolated static let rgsUrlRegex = try? NSRegularExpression(
-        pattern: URLValidationPattern.rgsServerUrl,
-        options: .caseInsensitive
-    )
-
-    nonisolated func isValidRgsUrl(_ url: String) -> Bool {
-        // Allow empty URL (disables RGS)
-        if url.isEmpty {
-            return true
-        }
-
-        // Check if URL is valid
-        guard let urlObj = URL(string: url) else {
-            return false
-        }
-
-        // Must be HTTPS
-        guard urlObj.scheme == "https" else {
-            return false
-        }
-
-        // Must have a host, and reject over-long hosts before running the regex
-        guard let host = urlObj.host, host.count <= URLValidationPattern.maxHostLength else {
-            return false
-        }
-
-        // Allow localhost in development mode
-        if Env.isDebug && url.contains("localhost") {
-            return true
-        }
-
-        guard let regex = Self.rgsUrlRegex else {
-            return false
-        }
-        let range = NSRange(location: 0, length: url.utf16.count)
-        return regex.firstMatch(in: url, options: [], range: range) != nil
     }
 
     // MARK: - Backup/Restore
@@ -1134,8 +1031,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             dict["electrumServer"] = customServer.fullUrl
         }
 
-        let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
-        if !rgsServerUrl.isEmpty {
+        // Nothing reads it any more. An earlier version that restores the backup does.
+        if let rgsServerUrl = defaults.string(forKey: Self.rgsServerKey), !rgsServerUrl.isEmpty {
             dict["rgsServerUrl"] = rgsServerUrl
         }
 
@@ -1274,7 +1171,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         electrumCurrentServer = electrumConfigService.getCurrentServer()
 
         if let rgsServerUrl = dict["rgsServerUrl"] as? String, !rgsServerUrl.isEmpty {
-            rgsConfigService.saveServerUrl(rgsServerUrl)
+            defaults.set(rgsServerUrl, forKey: Self.rgsServerKey)
         }
 
         syncAppStorageFromDefaults()

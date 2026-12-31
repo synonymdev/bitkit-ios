@@ -4,7 +4,7 @@ struct AppStatusView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var wallet: WalletViewModel
-    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var activity: ActivityListViewModel
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     @State private var backupTimestamp: UInt64?
@@ -36,45 +36,15 @@ struct AppStatusView: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .task {
-            await wallet.syncStateAsync()
+            await wallet.updateBalanceState()
             backupTimestamp = await BackupService.shared.getLatestBackupTime()
         }
     }
 
     private func refreshAppStatus() async {
-        await wallet.syncStateAsync()
+        await wallet.updateBalanceState()
         backupTimestamp = await BackupService.shared.getLatestBackupTime()
-        async let savings: Void = OnchainWalletStarter.shared.refresh()
-
-        if wallet.nodeLifecycleState == .running {
-            do {
-                try await wallet.sync()
-            } catch {
-                await MainActor.run {
-                    app.toast(error)
-                }
-            }
-        }
-
-        if case .errorStarting = wallet.nodeLifecycleState {
-            do {
-                try await wallet.start()
-            } catch {
-                await MainActor.run {
-                    app.toast(error)
-                }
-            }
-        } else if wallet.nodeLifecycleState == .stopped {
-            do {
-                try await wallet.start()
-            } catch {
-                await MainActor.run {
-                    app.toast(error)
-                }
-            }
-        }
-
-        await savings
+        await WalletPullRefresh.sync(wallet: wallet, activity: activity)
     }
 
     // MARK: - Status Rows
@@ -98,7 +68,7 @@ struct AppStatusView: View {
     }
 
     private var bitcoinNodeStatusRow: some View {
-        let status = AppStatusHelper.bitcoinNodeStatus(from: wallet, network: network)
+        let status = AppStatusHelper.bitcoinNodeStatus(network: network)
         let description = t("settings__status__electrum__\(status.rawValue)")
 
         return StatusRow(

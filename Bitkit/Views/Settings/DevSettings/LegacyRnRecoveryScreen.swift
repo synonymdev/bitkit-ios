@@ -358,7 +358,7 @@ struct LegacyRnRecoveryScreen: View {
                 electrumUrl: currentElectrumServerUrl()
             )
             broadcastTxid = txid
-            await wallet.syncStateAsync()
+            await wallet.updateBalanceState()
             app.toast(type: .success, title: "Sweep Broadcast", description: shortened(txid))
         } catch {
             Logger.error(error, context: "LegacyRnRecoveryScreen.broadcastSweep")

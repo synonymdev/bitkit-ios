@@ -23,7 +23,6 @@ struct SendFailureContext: Hashable {
     /// Stands under the message.
     let note: String?
     let retryRoute: SendRetryRoute
-    let resetRoutingCachesOnRetry: Bool
     let failureType: String
     let paymentRequest: String?
     let routingCacheResetAttempted: Bool
@@ -39,14 +38,11 @@ struct SendFailureContext: Hashable {
         note: String? = nil
     ) {
         self.note = note
-        let shouldResetRoutingCaches = shouldResetRoutingCachesOnRetry(for: error)
-
         isInitialSubscriptionPayment = contactPaymentContext?.isInitialSubscriptionPayment == true
         message = isInitialSubscriptionPayment
             ? t("subscriptions__first_payment_failed_description")
             : sendFailureMessage(for: error)
         self.retryRoute = retryRoute
-        resetRoutingCachesOnRetry = shouldResetRoutingCaches && !routingCacheResetAttempted
         failureType = sendFailureType(for: error)
         self.paymentRequest = paymentRequest
         self.routingCacheResetAttempted = routingCacheResetAttempted
@@ -2012,10 +2008,7 @@ struct SendSheet: View {
         case let .failure(context):
             SendFailure(
                 context: context,
-                onRetryReady: { didResetRoutingCaches in
-                    if didResetRoutingCaches {
-                        flow.routingCacheResetAttempted = true
-                    }
+                onRetryReady: {
                     if let requestId = context.incomingPaymentRequestId {
                         await retryIncomingPaymentRequest(
                             requestId,

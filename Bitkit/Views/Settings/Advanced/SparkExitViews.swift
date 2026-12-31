@@ -782,7 +782,7 @@ struct SparkExitProgressView: View {
         exit.isSavingsPaymentRefused || savingsRetryTotalSats != nil
     }
 
-    /// Prices the refused payment, again every 15 seconds after a failed price, such as before the node runs, while
+    /// Prices the refused payment, again every 15 seconds after a failed price, such as before Savings opened, while
     /// progress can still offer it.
     private func priceSavingsRetry() async {
         // No refusal to offer: an older price is never offered for a later one.

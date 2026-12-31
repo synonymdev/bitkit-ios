@@ -4112,7 +4112,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(app.claimContactPaymentContext(context))
         app.paykitUsesUsdt = true
         let wallet = PaymentRequestSendWallet()
-        wallet.nodeLifecycleState = .running
         let view = SubscriptionSheet(config: SubscriptionSheetItem(route: .payment(.amount)))
             .environment(manager)
             .environment(UsdtWalletManager(loadCredentials: { throw CancellationError() }))
@@ -6252,7 +6251,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     func testBelowMinimumOnchainRequestShowsMinimumAndRemainsRetryable() async throws {
-        for nodeIsRunning in [false, true] {
+        for isSparkReady in [false, true] {
             for amount in ["0.00000001", "0.000001", "0.00000546"] {
                 let method = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
                 let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(amount: amount, endpoints: [method.rawValue])])
@@ -6265,7 +6264,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     scanPaymentOperations: ScanPaymentOperations(
                         state: {
                             ScanPaymentState(
-                                awaitsSpark: !nodeIsRunning,
+                                awaitsSpark: !isSparkReady,
                                 spendableOnchainBalanceSats: 100_000,
                                 totalLightningBalanceSats: 0
                             )
@@ -6385,7 +6384,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 )
                 let config = try XCTUnwrap(sheets.sendSheetItem)
                 let wallet = PaymentRequestSendWallet()
-                wallet.nodeLifecycleState = .stopped
                 let view = SendSheet(config: config)
                     .environment(manager)
                     .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
@@ -6410,7 +6408,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 XCTAssertTrue(config.state.didStartSetup)
                 XCTAssertFalse(config.state.isSetupPending)
                 XCTAssertGreaterThan(wallet.feeRateLoadCount, 0)
-                wallet.nodeLifecycleState = .running
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !config.state.hasValidatedAfterSync, sheets.activeSheetConfiguration != nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
@@ -6483,7 +6480,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertNotNil(sheets.activeSheetConfiguration, "Confirmation must wait for wallet synchronization")
 
-        wallet.nodeLifecycleState = .running
         try await waitUntil { sheets.activeSheetConfiguration == nil }
 
         let toast = try XCTUnwrap(ToastWindowManager.shared.currentToast)

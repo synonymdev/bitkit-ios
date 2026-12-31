@@ -588,7 +588,7 @@ final class PublicPaykitServiceTests: XCTestCase {
     @MainActor
     func testRefreshPublishesSparkInvoiceWithoutWaitingForTheNode() async throws {
         setLightningOnlyPublication()
-        let wallet = NodeStartingWallet()
+        let wallet = SparkStartingWallet()
         wallet.isSparkReady = true
         var publications = [[PublicPaykitService.Endpoint]]()
 
@@ -597,14 +597,14 @@ final class PublicPaykitServiceTests: XCTestCase {
             applyEndpoints: { publications.append($0) }
         )
 
-        XCTAssertEqual(wallet.nodeWaits, 0)
+        XCTAssertEqual(wallet.sparkWaits, 0)
         XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
     }
 
     @MainActor
     func testRefreshWaitsForTheNodeWhenSparkCannotReceive() async {
         setLightningOnlyPublication()
-        let wallet = NodeStartingWallet()
+        let wallet = SparkStartingWallet()
 
         do {
             try await PublicPaykitService.syncPublishedEndpoints(
@@ -618,13 +618,13 @@ final class PublicPaykitServiceTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(wallet.nodeWaits, 1)
+        XCTAssertEqual(wallet.sparkWaits, 1)
     }
 
     @MainActor
     func testRefreshPublishesOnceSparkConnectsDuringTheNodeWait() async throws {
         setLightningOnlyPublication()
-        let wallet = NodeStartingWallet()
+        let wallet = SparkStartingWallet()
         wallet.sparkConnectsDuringWait = true
         var publications = [[PublicPaykitService.Endpoint]]()
 
@@ -633,7 +633,7 @@ final class PublicPaykitServiceTests: XCTestCase {
             applyEndpoints: { publications.append($0) }
         )
 
-        XCTAssertEqual(wallet.nodeWaits, 1)
+        XCTAssertEqual(wallet.sparkWaits, 1)
         XCTAssertEqual(publications.last?.map(\.methodId), [.bitcoinLightningBolt11])
     }
 
@@ -730,9 +730,9 @@ private final class EndpointPublicationWallet: WalletViewModel {
 }
 
 @MainActor
-private final class NodeStartingWallet: WalletViewModel {
+private final class SparkStartingWallet: WalletViewModel {
     var isSparkReady = false
-    private(set) var nodeWaits = 0
+    private(set) var sparkWaits = 0
 
     override var canReceiveWithSpark: Bool {
         isSparkReady
@@ -744,13 +744,8 @@ private final class NodeStartingWallet: WalletViewModel {
 
     var sparkConnectsDuringWait = false
 
-    override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
-        nodeWaits += 1
-        return false
-    }
-
     override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
-        nodeWaits += 1
+        sparkWaits += 1
         isSparkReady = sparkConnectsDuringWait
         return isSparkReady
     }

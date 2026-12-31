@@ -73,8 +73,7 @@ struct MainNavView: View {
         sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, usdtAmount: tx.amount, usdtTransferId: tx.id))
     }
 
-    // Delay constants for clipboard processing
-    private static let nodeReadyDelayNanoseconds: UInt64 = 500_000_000 // 0.5 seconds
+    /// Delay constants for clipboard processing
     private static let statePropagationDelayNanoseconds: UInt64 = 500_000_000 // 0.5 seconds
 
     private var navigationWithGeneralSheets: some View {
@@ -122,14 +121,6 @@ struct MainNavView: View {
             }
         ) {
             config in BackupSheet(config: config)
-        }
-        .appSheet(
-            sheets, item: $sheets.connectionClosedSheetItem,
-            onDismiss: {
-                sheets.hideDismissedSheet(reason: "Connection closed sheet dismissed")
-            }
-        ) {
-            config in ConnectionClosedSheet(config: config)
         }
         .appSheet(
             sheets, item: $sheets.transferUnavailableSheetItem,
@@ -444,9 +435,9 @@ struct MainNavView: View {
                 else { return }
                 await handlePendingDeepLink()
             }
-            .task(id: wallet.nodeLifecycleState == .running) {
+            .task(id: wallet.isSparkStarting) {
                 guard canHandleDeepLinks,
-                      wallet.nodeLifecycleState == .running,
+                      !wallet.isSparkStarting,
                       let url = app.pendingDeepLinkURL,
                       !PubkyContactLink.matches(url)
                 else { return }
@@ -830,9 +821,8 @@ struct MainNavView: View {
                     return
                 }
 
-                if AppViewModel.requiresLightningNode(pasted: uri) {
-                    await wallet.waitForNodeToRun()
-                    try await Task.sleep(nanoseconds: Self.nodeReadyDelayNanoseconds)
+                if AppViewModel.waitsForSpark(pasted: uri) {
+                    _ = await wallet.waitForSpark()
                 }
                 try await app.handleScannedData(
                     uri,
@@ -874,7 +864,7 @@ struct MainNavView: View {
             guard contactsReady else { return }
             await app.routePendingDeepLinkIfReady(
                 canHandleDeepLinks,
-                nodeIsRunning: wallet.nodeLifecycleState == .running,
+                isSparkStarting: wallet.isSparkStarting,
                 pubkyContactsAreReady: isContactDeepLinkReady
             ) { url in
                 await handleDeepLink(url)

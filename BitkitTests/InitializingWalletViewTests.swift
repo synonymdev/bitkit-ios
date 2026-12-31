@@ -9,7 +9,7 @@ final class InitializingWalletViewTests: XCTestCase {
         let completion = expectation(description: "Wallet initialization completes once")
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = UIHostingController(rootView: InitializingWalletView(
-            nodeLifecycleState: .constant(.running), initialPercentage: 98.75
+            isStarted: true, initialPercentage: 98.75
         ) {
             completionCount += 1
             if completionCount == 1 {
@@ -27,7 +27,7 @@ final class InitializingWalletViewTests: XCTestCase {
         XCTAssertEqual(completionCount, 1)
     }
 
-    func testSlowRetryWaitsForRunningNodeBeforeCompleting() async {
+    func testSlowRetryWaitsForTheStartBeforeCompleting() async {
         let state = InitializationTestState()
         var completionCount = 0
         let completion = expectation(description: "Wallet initialization completes")
@@ -42,13 +42,13 @@ final class InitializingWalletViewTests: XCTestCase {
             window.rootViewController = nil
         }
 
-        state.nodeLifecycleState = .errorStarting(cause: URLError(.notConnectedToInternet))
+        state.hasFailed = true
         try? await Task.sleep(for: .milliseconds(100))
-        state.nodeLifecycleState = .initializing
+        state.hasFailed = false
         try? await Task.sleep(for: .seconds(6))
         XCTAssertEqual(completionCount, 0)
 
-        state.nodeLifecycleState = .running
+        state.isStarted = true
         await fulfillment(of: [completion], timeout: 6)
         XCTAssertEqual(completionCount, 1)
     }
@@ -56,7 +56,8 @@ final class InitializingWalletViewTests: XCTestCase {
 
 @MainActor
 private final class InitializationTestState: ObservableObject {
-    @Published var nodeLifecycleState: NodeLifecycleState = .initializing
+    @Published var hasFailed = false
+    @Published var isStarted = false
 }
 
 private struct InitializationTestView: View {
@@ -64,10 +65,10 @@ private struct InitializationTestView: View {
     let onComplete: () -> Void
 
     var body: some View {
-        if case .errorStarting = state.nodeLifecycleState {
+        if state.hasFailed {
             Color.clear
         } else {
-            InitializingWalletView(nodeLifecycleState: $state.nodeLifecycleState, onComplete: onComplete)
+            InitializingWalletView(isStarted: state.isStarted, onComplete: onComplete)
         }
     }
 }

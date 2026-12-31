@@ -2173,7 +2173,6 @@ private final class ControlledSendWallet: WalletViewModel {
         self.suspendsResumedPreparation = suspendsResumedPreparation
         super.init(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )
         // These lifecycles run after the first on-chain sync; before it, Confirm defers a Savings fee failure to the sync

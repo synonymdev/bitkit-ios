@@ -172,7 +172,7 @@ struct SpendingConfirm: View {
             }
         } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
             // The savings changed since the quote, so the balance on screen is read again too.
-            await wallet.syncStateAsync()
+            await wallet.updateBalanceState()
             // The next swipe approves the fee this one was refused for.
             flow.onFundingChanged(preparedFeeSats: (error as? SparkFundingChanged)?.preparedFeeSats)
             guard let repriced = await flow.refreshQuote(wallet: wallet, feeEstimatesManager: feeEstimatesManager) else {

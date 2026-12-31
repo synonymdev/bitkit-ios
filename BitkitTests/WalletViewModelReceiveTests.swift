@@ -64,14 +64,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
         wallet.onchainAddress = ""
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
 
         let firstAddressPrepared = expectation(description: "First refresh is ready to persist metadata")
         var releaseFirstRefresh: CheckedContinuation<Void, Never>?
@@ -126,7 +124,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
@@ -134,7 +131,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = ""
         wallet.bolt11 = ""
         wallet.bip21 = "bitcoin:bcrt1qearlier"
-        wallet.nodeLifecycleState = .running
 
         let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false)
         XCTAssertTrue(published)
@@ -184,7 +180,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             let shown = OnchainShownAddresses(defaults: memory)
             source.requests.isTold = { shown.isTold($0) }
             let wallet = ReceiveWalletSpy(
-                transferService: TransferService(), sheetViewModel: SheetViewModel(),
+                transferService: TransferService(),
                 feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: reservations, onchainReadiness: source
             )
             wallet.onchainAddress = address
@@ -378,14 +374,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
         wallet.onchainAddress = "bcrt1qshown"
         wallet.bolt11 = ""
         wallet.bip21 = "bitcoin:bcrt1qshown"
-        wallet.nodeLifecycleState = .running
         setUp(wallet)
 
         await reservations.mergeBackup([:], legacyPublicAddresses: ["bcrt1qlegacy-\(UUID().uuidString)"])
@@ -430,14 +424,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         let reserved = try await reservations.currentOrRotatedPublicAddress(for: "pubky" + String(repeating: "y", count: 52))
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
         wallet.onchainAddress = reserved
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
 
         let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
         defer {
@@ -463,7 +455,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "old-address"
         wallet.bolt11 = "old-invoice"
         wallet.bip21 = previousRequest
-        wallet.nodeLifecycleState = .running
         let previousRefreshID = wallet.receiveAddressTypeRefreshID
         let hash = ReceiveGate("Old address hash lookup")
         wallet.beforeFirstHashResolution = { await hash.wait() }
@@ -508,7 +499,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "previous-address"
         wallet.bip21 = "bitcoin:previous-address?amount=0.00000123"
         wallet.bolt11 = ""
-        wallet.nodeLifecycleState = .running
         let previousRefreshID = wallet.receiveAddressTypeRefreshID
 
         wallet.setReceiveAddressTypeChanging(true)
@@ -530,14 +520,11 @@ final class WalletViewModelReceiveTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let session = SessionManager()
         func makeWallet() -> ReceiveWalletSpy {
-            let wallet = ReceiveWalletSpy(
+            return ReceiveWalletSpy(
                 transferService: TransferService(),
-                sheetViewModel: SheetViewModel(),
                 feeEstimatesManager: FeeEstimatesManager(),
                 receiveSessionIsCurrent: session.receiveSessionIsCurrent
             )
-            wallet.nodeLifecycleState = .running
-            return wallet
         }
         let oldWallet = makeWallet()
         oldWallet.onchainAddress = "same-wallet-address"
@@ -573,7 +560,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "old-address"
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
         let hash = ReceiveGate("Hash lookup before an external type change")
         wallet.beforeFirstHashResolution = { await hash.wait() }
         let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
@@ -598,7 +584,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "cached-address"
         wallet.bolt11 = ""
         wallet.bip21 = "bitcoin:cached-address"
-        wallet.nodeLifecycleState = .running
         let reset = ReceiveGate("QR tag reset reached the write boundary")
         wallet.beforeFirstMetadataTagReset = { await reset.wait() }
         let refresh = Task { try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true) }
@@ -626,7 +611,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "cached-address"
         wallet.bolt11 = "old-invoice"
         wallet.bip21 = "bitcoin:cached-address?amount=0.00000123&lightning=old-invoice"
-        wallet.nodeLifecycleState = .stopped
         wallet.offersLightningInvoice = true
 
         let published = try await wallet.refreshReceiveRequest(
@@ -645,7 +629,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "cached-address"
         wallet.bolt11 = ""
         wallet.bip21 = "bitcoin:cached-address"
-        wallet.nodeLifecycleState = .running
         let reset = ReceiveGate("QR tag reset reached the write boundary")
         wallet.beforeFirstMetadataTagReset = { await reset.wait() }
         let opening = Task { try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true) }
@@ -672,7 +655,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = "cached-address"
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
         let write = ReceiveGate("Metadata queued")
         wallet.beforeFirstMetadataPersistence = { await write.wait() }
         let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
@@ -764,14 +746,12 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
         wallet.onchainAddress = ""
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
         let older = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
         defer {
             derivation.release()
@@ -814,7 +794,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         )
         let wallet = ReceiveWalletSpy(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             receiveAddressReservations: reservations
         )
@@ -822,7 +801,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         wallet.onchainAddress = ""
         wallet.bolt11 = ""
         wallet.bip21 = ""
-        wallet.nodeLifecycleState = .running
         let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
         defer {
             derivation.release()

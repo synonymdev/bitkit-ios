@@ -4,15 +4,15 @@ import XCTest
 final class PubkyAuthURLSchemeTests: XCTestCase {
     private let grantRequester = "&cid=paykit.test&cpk=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
 
-    /// Savings pay it, and they need no Lightning node.
+    /// Savings pay it, and they need no Spark.
     @MainActor
-    func testAPastedPaymentToSavingsDoesNotWaitForTheNode() {
+    func testAPastedPaymentToSavingsDoesNotWaitForSpark() {
         for (text, waits) in [
             ("bitcoin:bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080?amount=0.001", false),
             ("BITCOIN:BCRT1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KYGT080", false), ("lnbc1invoice", false),
             ("https://bitkit.to", false), ("lnurlp:pay.example/me", true), ("", true),
         ] {
-            XCTAssertEqual(AppViewModel.requiresLightningNode(pasted: text), waits, text)
+            XCTAssertEqual(AppViewModel.waitsForSpark(pasted: text), waits, text)
         }
     }
 
@@ -156,7 +156,7 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
         let lnurlURL = try XCTUnwrap(URL(string: "lnurl:lnurl1example"))
 
         app.retainDeepLink(pubkyURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, pubkyURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
@@ -165,49 +165,49 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
                 "&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F" +
                 "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s\(grantRequester)"))
         app.retainDeepLink(signinURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, signinURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(lightningPubkyAuthURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, lightningPubkyAuthURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(lightningPubkyRingURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, lightningPubkyRingURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(httpURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, httpURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(malformedPubkyURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, malformedPubkyURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(lightningSamRockURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, lightningSamRockURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(lnurlSamRockURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, lnurlSamRockURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(bitcoinURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, bitcoinURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
@@ -215,34 +215,34 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
         let usdtURL =
             try XCTUnwrap(URL(string: "ethereum:\(PaykitUsdt.token)@42161/transfer?address=0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E&uint256=10001"))
         app.retainDeepLink(usdtURL)
-        await app.routePendingDeepLinkIfReady(false, nodeIsRunning: false) { _ in
+        await app.routePendingDeepLinkIfReady(false, isSparkStarting: true) { _ in
             XCTFail("USDT links must respect wallet startup gates")
         }
         XCTAssertEqual(app.pendingDeepLinkURL, usdtURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, usdtURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(bolt11URL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, bolt11URL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(giftURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { routedURL in
             XCTAssertEqual(routedURL, giftURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)
 
         app.retainDeepLink(lnurlURL)
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: false) { _ in
-            XCTFail("URLs that need the node must stay pending until LDK is running")
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: true) { _ in
+            XCTFail("URLs that need Spark must stay pending while it starts")
         }
         XCTAssertEqual(app.pendingDeepLinkURL, lnurlURL)
 
-        await app.routePendingDeepLinkIfReady(true, nodeIsRunning: true) { routedURL in
+        await app.routePendingDeepLinkIfReady(true, isSparkStarting: false) { routedURL in
             XCTAssertEqual(routedURL, lnurlURL)
         }
         XCTAssertNil(app.pendingDeepLinkURL)

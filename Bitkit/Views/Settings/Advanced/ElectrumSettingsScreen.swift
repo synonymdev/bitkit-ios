@@ -128,8 +128,7 @@ struct ElectrumSettingsScreen: View {
         Task {
             guard settings.isCurrentServerConnection(generation), let result = await settings.connectToElectrumServer(),
                   settings.isCurrentServerConnection(generation) else { return }
-            // Sync wallet state to update node lifecycle state for app status
-            wallet.syncState()
+            wallet.publishBalance()
             showToast(result)
         }
     }
@@ -139,8 +138,7 @@ struct ElectrumSettingsScreen: View {
         Task {
             guard settings.isCurrentServerConnection(generation), let result = await settings.resetElectrumToDefault(),
                   settings.isCurrentServerConnection(generation) else { return }
-            // Sync wallet state to update node lifecycle state for app status
-            wallet.syncState()
+            wallet.publishBalance()
             showToast(result)
         }
     }

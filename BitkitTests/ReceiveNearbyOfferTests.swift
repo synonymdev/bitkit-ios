@@ -10,8 +10,8 @@ final class ReceiveNearbyOfferTests: XCTestCase {
     }
 
     func testReceiveTakesTheFirstSourceThatCanGiveARequest() {
-        func source(node: Bool = false, spark: Bool = false, savings: Bool = false, cached: Bool = false) -> ReceiveQr.RequestSource? {
-            ReceiveQr.RequestSource(isNodeRunning: node, canReceiveWithSpark: spark, isSavingsOpen: savings, hasCachedAddress: cached)
+        func source(spark: Bool = false, savings: Bool = false, cached: Bool = false) -> ReceiveQr.RequestSource? {
+            ReceiveQr.RequestSource(canReceiveWithSpark: spark, isSavingsOpen: savings, hasCachedAddress: cached)
         }
         XCTAssertNil(source())
         XCTAssertEqual(source(cached: true), .cachedBitcoin)
@@ -19,9 +19,8 @@ final class ReceiveNearbyOfferTests: XCTestCase {
         XCTAssertEqual(source(savings: true), .savings)
         XCTAssertEqual(source(savings: true, cached: true), .savings)
         XCTAssertEqual(source(spark: true, savings: true, cached: true), .spark)
-        XCTAssertEqual(source(node: true, spark: true, savings: true, cached: true), .node)
-        for source in [ReceiveQr.RequestSource.node, .spark, .savings, .cachedBitcoin] {
-            XCTAssertEqual(source.hasLightning, source == .node || source == .spark, "\(source)")
+        for source in [ReceiveQr.RequestSource.spark, .savings, .cachedBitcoin] {
+            XCTAssertEqual(source.hasLightning, source == .spark, "\(source)")
         }
     }
 

@@ -19,18 +19,6 @@ final class AppStatusHelperTests: XCTestCase {
         XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: closed), .error)
     }
 
-    @MainActor
-    func testTheServerScreenSaysConnectedAsAppStatusDoes() {
-        var failed = OnchainReadiness.ready
-        failed.lastSyncFailed = true
-        var closed = failed
-        closed.state = .unavailable(.storage)
-        for (savings, expected) in [(OnchainReadiness.ready, true), (OnchainReadiness(), true), (failed, false), (closed, true)] {
-            XCTAssertEqual(SettingsViewModel.isElectrumConnected(isNodeRunning: true, savings: savings), expected)
-            XCTAssertFalse(SettingsViewModel.isElectrumConnected(isNodeRunning: false, savings: savings))
-        }
-    }
-
     func testTheReachedElectrumServerIsForgottenWhenTheServerChangesOrIsCleared() throws {
         let suiteName = "AppStatusHelperTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
