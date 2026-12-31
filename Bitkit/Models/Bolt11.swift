@@ -22,7 +22,10 @@ struct Bolt11: Equatable {
               ScannedPaymentRequest.isBolt11Invoice(invoice)
         else { throw InvalidBolt11() }
         let bare = invoice.lowercased()
-        guard case let .lightning(decoded) = try? await decode(invoice: bare) else { throw InvalidBolt11() }
+        guard case let .lightning(decoded) = try? await decode(invoice: bare) else {
+            try Task.checkCancellation()
+            throw InvalidBolt11()
+        }
         let network: Network = switch decoded.networkType {
         case .bitcoin: .bitcoin
         case .testnet: .testnet

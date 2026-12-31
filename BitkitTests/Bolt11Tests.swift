@@ -27,6 +27,22 @@ final class Bolt11Tests: XCTestCase {
         }
     }
 
+    func testACancelledReadIsNoInvalidInvoice() async {
+        let read = Task {
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return try await Bolt11.parse(Self.badChecksum)
+        }
+        read.cancel()
+        do {
+            _ = try await read.value
+            XCTFail("Read an invoice with a wrong checksum")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+
     func testCoreAgreesOnTheHashAndNetwork() async throws {
         let invoices: [(String, NetworkType)] = [
             (Self.mainnet2500Sats, .bitcoin), (Self.testnet, .testnet), (Self.signet, .signet), (Self.regtest1Msat, .regtest),
