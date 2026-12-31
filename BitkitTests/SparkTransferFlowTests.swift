@@ -261,19 +261,128 @@ final class SparkTransferFlowTests: XCTestCase {
         store.record(txid: "listed", amountSats: 70000)
         var walletIds: [String: String] = [:]
 
-        let replaced = await SparkManager.replacedSentDeposits(store.load(), listed: ["listed"]) { txid, walletId in
+        let listed = [deposit("listed")]
+        let fundings = await SparkDepositFundings.read(store.load(), listed: listed, pendingBroadcasts: { [] }) { txid, walletId in
             walletIds[txid] = walletId
             return txid == "pending"
         }
+        let changes = SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: [], now: Date())
 
-        XCTAssertEqual(replaced, ["replaced"])
+        XCTAssertEqual(changes.gone, ["replaced"])
+        XCTAssertEqual(Set(changes.deposits.keys), ["pending", "listed"])
         XCTAssertEqual(walletIds, ["replaced": WalletScope.default, "pending": "jade:wallet"])
     }
 
-    func testADepositSparkNeverListedIsDroppedAfterTwoWeeks() {
+    func testADepositSparkNeverListedIsDroppedAfterTwoWeeksUnlessTheWalletStillWaitsForIt() {
         store.update(txid: "txid") { $0.sentAt = Date(timeIntervalSinceNow: -15 * 24 * 60 * 60) }
 
+        XCTAssertEqual(changes(.init()).gone, ["txid"])
+        XCTAssertEqual(changes(.init(isComplete: false)).gone, [], "an unread wallet took a deposit away")
+        XCTAssertEqual(changes(.init(byTxid: ["txid": .live], pending: ["txid"])).gone, [])
+        XCTAssertEqual(changes(.init(byTxid: ["txid": .dropped], pending: ["txid"])).gone, [])
+        XCTAssertEqual(changes(.init(), listed: [deposit("txid")]).gone, [])
+    }
+
+    private func deposit(_ txid: String, isClaimed: Bool = false) -> SparkDeposit {
+        SparkDeposit(txid: txid, amountSats: 70000, isClaimed: isClaimed)
+    }
+
+    private func changes(
+        _ fundings: SparkDepositFundings, listed: [SparkDeposit] = [], dropped: Set<String> = []
+    ) -> SparkSentDepositChanges {
+        SparkSentDepositChanges(store.load(), listed: listed, fundings: fundings, dropped: dropped, now: Date())
+    }
+
+    /// A retry or a boost keeps every transaction, and the deposit is followed as the one Spark lists, else the newest one
+    /// the wallet knows.
+    func testADepositIsFollowedAsTheTransactionThatCanConfirm() throws {
+        store.record(txid: "first", amountSats: 70000)
+        XCTAssertTrue(try store.addVersion("second", to: ["FIRST"]))
+        XCTAssertFalse(try store.addVersion("third", to: ["other"]), "another payment is no deposit's")
+        XCTAssertEqual(store.load()["first"]?.versions, ["first", "second"])
+
+        XCTAssertFalse(changes(.init(byTxid: ["first": .live])).isAny, "followed as one that never went out")
+        XCTAssertEqual(changes(.init(byTxid: ["first": .gone, "second": .live])).moved, ["first": "second"])
+        store.replaceAll(changes(.init(byTxid: ["first": .live, "second": .live])).deposits)
+        XCTAssertEqual(store.load().mapValues(\.amountSats), ["second": 70000], "one payment counts once")
+        XCTAssertEqual(changes(.init(), listed: [deposit("first")]).moved, ["second": "first"])
+
+        store.removeVersion("second")
+        XCTAssertNil(store.load().values.first?.versions, "not sent")
+    }
+
+    /// Whichever transaction Spark claims ends the deposit, and every other one leaves the pending amount with it.
+    func testAClaimOfAnOlderTransactionEndsTheDeposit() throws {
+        store.record(txid: "first", amountSats: 70000)
+        _ = try store.addVersion("second", to: ["first"])
+        store.replaceAll(changes(.init(byTxid: ["second": .live])).deposits)
+
+        let claimed = changes(.init(byTxid: ["second": .live]), listed: [deposit("first", isClaimed: true)])
+
+        XCTAssertEqual(claimed.claimed, ["first", "second"])
+        XCTAssertTrue(claimed.deposits.isEmpty)
+    }
+
+    /// A dropped deposit stays saved and is named once; it is followed again once it is seen.
+    func testADroppedDepositComesBackOnceItIsSeen() {
+        store.record(txid: "txid", amountSats: 70000)
+        let dropped = changes(.init(byTxid: ["txid": .dropped], pending: ["txid"]))
+        XCTAssertEqual(dropped.dropped, ["txid"])
+        XCTAssertEqual(Set(dropped.deposits.keys), ["txid"])
+        XCTAssertFalse(changes(.init(byTxid: ["txid": .dropped], pending: ["txid"]), dropped: ["txid"]).isAny)
+
+        let live = SparkDepositFundings(byTxid: ["txid": .live], pending: ["txid"])
+        XCTAssertEqual(changes(live, dropped: ["txid"]).returned, ["txid"])
+        XCTAssertEqual(changes(.init(), listed: [deposit("txid")], dropped: ["txid"]).followed, ["txid"])
+    }
+
+    func testTheWalletsEntriesSayWhichTransactionWasDropped() async {
+        store.record(txid: "sent", amountSats: 1)
+        store.record(txid: "lost", amountSats: 1)
+        store.record(txid: "hardware", amountSats: 1, walletId: "jade:wallet")
+        let entry = { OnchainBroadcastEntry(txid: $0, state: $1, kind: .send, feeSats: 1, createdAt: 1) }
+
+        let read = await SparkDepositFundings.read(store.load(), listed: []) {
+            [entry("sent", .unknown), entry("lost", .dropped), entry("hardware", .dropped)]
+        } doesExist: { _, _ in true }
+        XCTAssertEqual(read.byTxid, ["sent": .live, "lost": .dropped, "hardware": .live])
+        XCTAssertEqual(read.pending, ["sent", "lost"])
+
+        let unread = await SparkDepositFundings.read(store.load(), listed: []) { throw URLError(.timedOut) } doesExist: { _, _ in nil }
+        XCTAssertFalse(unread.isComplete)
+    }
+
+    func testAReplacementIsNotSentOverUnreadableDeposits() throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(Data("no deposits".utf8), forKey: SparkSentDeposits.key)
+        XCTAssertThrowsError(try SparkSentDeposits(defaults: defaults).addVersion("second", to: ["first"]))
+    }
+
+    /// The approved fee goes with the deposit to its other transaction; one left to 3 confirmations stays so.
+    @MainActor
+    func testAnInstantClaimGoesOnWithinTheApprovedFeeWhenTheDepositMoves() async throws {
+        let calls = PollCalls()
+        let flow = pollingFlow(offers: [choice(earlyFee: 5000), choice(earlyFee: 900)], claims: [.claimed], calls: calls)
+        flow.onBroadcast(txid: "first", ceilingSats: 1000)
+        await flow.waitForClaim()
+        XCTAssertEqual(flow.claimState, .repriced(feeSats: 5000))
+        _ = try store.addVersion("second", to: ["first"])
+        let moved = changes(.init(byTxid: ["second": .live]))
+        store.replaceAll(moved.deposits)
+
+        flow.apply(moved)
+        XCTAssertEqual(flow.txid, "second")
+        await flow.waitForClaim()
+        XCTAssertEqual(flow.claimState, .added)
         XCTAssertTrue(store.load().isEmpty)
+
+        store.record(txid: "third", amountSats: 1)
+        let later = SparkTransferFlow(amountSats: 1, speed: .later, quote: quote, sentDeposits: store)
+        later.onBroadcast(txid: "third")
+        _ = try store.addVersion("fourth", to: ["third"])
+        later.apply(changes(.init(byTxid: ["fourth": .live])))
+        XCTAssertEqual(later.claimState, .later)
+        XCTAssertEqual(later.txid, "fourth")
     }
 
     @MainActor

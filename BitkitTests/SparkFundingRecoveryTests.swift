@@ -11,7 +11,7 @@ final class SparkFundingRecoveryTests: XCTestCase {
     /// Published to nobody: the app that hosts the tests follows a resolution, and would keep the deposit for later runs.
     private func resolvedSend(isSparkFunding: Bool, txid: String) async throws -> OnchainSendLocalResolution {
         let service = OnchainSendAttemptService(
-            store: MemoryAttemptStore(), keepSparkFunding: { _, _, _ in }, publishResolution: { _ in }
+            store: MemoryAttemptStore(), keepSparkFunding: { _, _, _, _ in }, publishResolution: { _ in }
         )
         let id = try await service.admit(
             walletId: walletId, requestId: nil, orderId: nil, address: "bcrt1qspark-deposit", amountSats: 30000, isMaxAmount: false,
@@ -41,7 +41,7 @@ final class SparkFundingRecoveryTests: XCTestCase {
         for isSparkFunding in [true, false] {
             let store = MemoryAttemptStore()
             let txid = String(repeating: isSparkFunding ? "9e" : "af", count: 32)
-            let first = OnchainSendAttemptService(store: store, keepSparkFunding: { _, _, _ in }, publishResolution: { _ in })
+            let first = OnchainSendAttemptService(store: store, keepSparkFunding: { _, _, _, _ in }, publishResolution: { _ in })
             let id = try await first.admit(
                 walletId: walletId, requestId: nil, orderId: nil, address: "bcrt1qspark-deposit", amountSats: 30000, isMaxAmount: false,
                 followupContext: OnchainSendFollowupContext(feeSats: 200, feeRate: 2, tags: [], contact: nil, createdAt: 100),
@@ -50,7 +50,7 @@ final class SparkFundingRecoveryTests: XCTestCase {
             try await first.record(.accepted(txid: txid), attemptId: id)
 
             let kept = OSAllocatedUnfairLock<[String]>(initialState: [])
-            let relaunched = OnchainSendAttemptService(store: store, keepSparkFunding: { txid, sats, _ in
+            let relaunched = OnchainSendAttemptService(store: store, keepSparkFunding: { txid, sats, _, _ in
                 let isComplete = store.snapshot().first?.localFollowupComplete == true
                 kept.withLock { $0.append("\(txid) \(sats) \(isComplete)") }
             }, publishResolution: { _ in })
@@ -109,7 +109,7 @@ final class SparkFundingRecoveryTests: XCTestCase {
         let txid = String(repeating: "3c", count: 32)
         let service = OnchainSendAttemptService(
             store: MemoryAttemptStore(), localFollowup: FollowupDuringAWipe { generation.withLock { $0 = 2 } },
-            keepSparkFunding: { _, _, kept in named.withLock { $0.append(kept) } },
+            keepSparkFunding: { _, _, kept, _ in named.withLock { $0.append(kept) } },
             walletGeneration: { generation.withLock { $0 } }, publishResolution: { _ in }
         )
         let id = try await service.admit(

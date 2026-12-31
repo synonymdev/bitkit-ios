@@ -145,7 +145,7 @@ struct SparkSentDeposits {
     /// A deposit Spark never claimed is kept this long, and longer while the wallet still lists one of its transactions
     /// as not confirmed (`SparkSentDepositChanges`): a mempool drops a transaction after 2 weeks.
     static let lifetime: TimeInterval = 14 * 24 * 60 * 60
-    private static let key = "sparkSentDeposits"
+    static let key = "sparkSentDeposits"
 
     var defaults: UserDefaults = .standard
 
@@ -561,13 +561,13 @@ final class SparkTransferFlow {
     func apply(_ changes: SparkSentDepositChanges) {
         restoredTxids = restoredTxids.map { changes.moved[$0] ?? $0 }.filter { !changes.stopped.contains($0) }
         for txid in changes.stopped {
+            offers[txid] = nil
             watchTasks[txid]?.cancel()
             watchTasks[txid] = nil
         }
         for (from, to) in changes.moved {
             ceilings[to] = ceilings[to] ?? ceilings.removeValue(forKey: from)
             claimedOffers[to] = claimedOffers[to] ?? claimedOffers.removeValue(forKey: from)
-            offers[from] = nil
             if let kept = keptClaims.removeValue(forKey: from.lowercased()) {
                 keptClaims[to.lowercased()] = kept
             }
@@ -840,6 +840,8 @@ final class SparkTransferFlow {
                     let isUnclaimed = try await operations.isUnclaimed(txid)
                     guard !Task.isCancelled else { return }
                     if !isUnclaimed {
+                        // The refresh ends this watch when another transaction took the deposit's place
+                        await operations.refresh()
                         setClaimState(.added, for: txid)
                         return
                     }
@@ -850,7 +852,9 @@ final class SparkTransferFlow {
                 let found = try await operations.offer(txid)
                 guard !Task.isCancelled else { return }
                 if found == nil, offers[txid] != nil {
-                    // Listed before and no longer unclaimed: the early claim went through.
+                    // Listed before and no longer unclaimed: the early claim went through, unless the refresh finds that
+                    // the deposit was replaced or dropped and ends this watch.
+                    await operations.refresh()
                     setClaimState(.added, for: txid)
                     return
                 }

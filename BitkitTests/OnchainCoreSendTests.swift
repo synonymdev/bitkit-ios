@@ -1,6 +1,10 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
+
+/// Nothing follows the payment.
+private let notFollowed: @Sendable (String) async throws -> OnchainHandedOn = { _ in OnchainHandedOn() }
 
 /// Sending through bitkit-core's wallet on a stand-in for it: when "nothing was sent" is said, what the wallet's
 /// records mean for a payment, and what a retry, a cancel and a boost build.
@@ -263,7 +267,7 @@ final class OnchainCoreSendTests: XCTestCase {
     func testABoostReportsAcceptedAndUnknown() async throws {
         let bump = FakePreparedSend()
         wallet.onPrepare = { _ in bump }
-        let accepted = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4)
+        let accepted = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: notFollowed)
         XCTAssertEqual(accepted, .accepted(txid: bump.id))
 
         let child = FakePreparedSend()
@@ -283,7 +287,7 @@ final class OnchainCoreSendTests: XCTestCase {
             wallet.listedTransactions = []
             wallet.broadcastRecords = leavesRecord ? [row(bump.id, .unknown, kind: .feeBump, replaces: original)] : []
             wallet.listBroadcastsError = leavesRecord ? nil : OnchainWalletError.Internal(reason: "store")
-            let outcome = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4)
+            let outcome = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: notFollowed)
             XCTAssertEqual(outcome, .unknown(txid: bump.id))
             XCTAssertEqual(bump.cancels, 0, "A boost that may be out keeps its coins")
         }
@@ -298,11 +302,51 @@ final class OnchainCoreSendTests: XCTestCase {
         for (index, built) in [refused, failed].enumerated() {
             wallet.onPrepare = { _ in built }
             await assertNotSent {
-                index == 0 ? try await self.send.bumpFeeByRbf(txid: self.original, satsPerVByte: 4)
+                index == 0 ? try await self.send.bumpFeeByRbf(txid: self.original, satsPerVByte: 4, handOn: notFollowed)
                     : try await self.send.accelerateByCpfp(txid: self.original, satsPerVByte: 4, destination: "bcrt1qdest")
             }
             XCTAssertEqual(built.cancels, 1)
         }
+    }
+
+    /// The new ID is saved before the broadcast. When that fails nothing is sent, and what was saved is told how a
+    /// broadcast that did not go out ended.
+    func testABoostHandsItsTransactionOnBeforeItIsSent() async throws {
+        let told = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let bump = FakePreparedSend()
+        bump.onBroadcast = { told.withLock { $0.append("sent") } }
+        wallet.onPrepare = { _ in bump }
+        let handOn: @Sendable (String) async throws -> OnchainHandedOn = { txid in
+            told.withLock { $0.append(txid) }
+            return OnchainHandedOn(
+                onNotSent: { told.withLock { $0.append("not sent") } }, onRefused: { told.withLock { $0.append("refused") } }
+            )
+        }
+        _ = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: handOn)
+        XCTAssertEqual(told.withLock { $0 }, [bump.id, "sent"])
+
+        let refused = FakePreparedSend()
+        refused.result = .rejected(txid: refused.id, reason: .conflict)
+        let failed = FakePreparedSend()
+        failed.broadcastError = OnchainWalletError.Connection(reason: "refused")
+        wallet.listedTransactions = []
+        for (built, end) in [(refused, "refused"), (failed, "not sent")] {
+            told.withLock { $0 = [] }
+            wallet.onPrepare = { _ in built }
+            await assertNotSent { try await self.send.bumpFeeByRbf(txid: self.original, satsPerVByte: 4, handOn: handOn) }
+            XCTAssertEqual(told.withLock { $0 }, [built.id, end])
+        }
+
+        let unsaved = FakePreparedSend()
+        wallet.onPrepare = { _ in unsaved }
+        do {
+            _ = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4) { _ in throw CocoaError(.fileWriteUnknown) }
+            XCTFail("A boost nothing follows was sent")
+        } catch {
+            XCTAssertTrue(error is CocoaError, "\(error)")
+        }
+        XCTAssertEqual(unsaved.broadcasts, 0)
+        XCTAssertEqual(unsaved.cancels, 1)
     }
 
     // MARK: - Status
@@ -1651,7 +1695,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
             ("sendAll", { _ = try await self.service.prepareSendAll(address: "bcrt1qto", satsPerVByte: 1, utxos: nil, deadline: nil) }),
             ("retry", { _ = try await self.service.prepareRetry(self.attempt(), satsPerVByte: 3, deadline: nil) }),
             ("cancel", { _ = try await self.service.prepareCancel(self.attempt()) }),
-            ("bump", { _ = try await self.service.bumpFeeByRbf(txid: self.txid, satsPerVByte: 3) }),
+            ("bump", { _ = try await self.service.bumpFeeByRbf(txid: self.txid, satsPerVByte: 3, handOn: notFollowed) }),
             ("child", { _ = try await self.service.accelerateByCpfp(txid: self.txid, satsPerVByte: 3, destination: nil) }),
         ]
         for (name, call) in calls {

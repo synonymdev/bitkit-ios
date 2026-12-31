@@ -76,7 +76,7 @@ struct SparkSentDepositChanges {
 
     /// Those whose claim is looked for again.
     var followed: [String] {
-        returned.filter { moved[$0] == nil } + moved.values
+        Array(Set(returned).union(moved.values))
     }
 
     /// Those whose claim is not followed any more.

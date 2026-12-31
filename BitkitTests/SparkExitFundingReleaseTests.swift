@@ -227,9 +227,14 @@ final class SparkExitFundingReleaseTests: XCTestCase {
                       "A send to no exit's address is not refused")
     }
 
-    func testAnEndedExitsAddressStaysListedWhileASavingsSendToItIsUnresolved() throws {
+    func testAnEndedExitsAddressStaysListedUntilItsReadsAreOverOrASavingsSendToItIsSettled() throws {
         let send = attempt()
-        let ended = record(.done, fundingTxid: String(repeating: "f1", count: 32))
+        var ended = record(.done, fundingTxid: String(repeating: "f1", count: 32))
+        for other in [nil, "bcrt1qordinary"] {
+            let read = SparkExitManager.endedExitAddress(stored: ended, unresolvedSendAddress: other, at: Date())
+            XCTAssertEqual(read?.isHiddenWhileEmpty, true, "an empty address of a replaced exit is no row")
+        }
+        ended.isAddressWatchOver = true
         XCTAssertNil(SparkExitManager.endedExitAddress(stored: ended, unresolvedSendAddress: nil, at: Date()))
         XCTAssertNil(SparkExitManager.endedExitAddress(stored: ended, unresolvedSendAddress: "bcrt1qordinary", at: Date()))
         XCTAssertNil(SparkExitManager.endedExitAddress(stored: record(.awaitingFunding(requiredSats: 5000)),

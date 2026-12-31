@@ -137,7 +137,11 @@ final class FakeSparkExitChain: SparkExitChain, @unchecked Sendable {
         return tip
     }
 
+    /// Holds every read of an address, as a slow host does.
+    var beforeUtxos: (() async -> Void)?
+
     func utxos(address: String) async throws -> [EsploraUtxo] {
+        await beforeUtxos?()
         if isUtxosUnreadable {
             throw URLError(.timedOut)
         }
