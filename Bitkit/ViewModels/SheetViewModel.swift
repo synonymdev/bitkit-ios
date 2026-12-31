@@ -81,6 +81,21 @@ class SheetViewModel: ObservableObject {
 
     var onSendRequested: ((SendPresentationState, UUID) -> Void)?
 
+    /// A Send that ended while its alert was still in front.
+    @Published private var sendUnderAlert: SendSheetItem?
+
+    /// Closes the sheet of an ended Send only once its alert is gone, as closing both at once can leave the sheet up, and the
+    /// next one can't open then. It waits half a second at most, which is less than `replacementDelaySeconds`.
+    func keepSheet(of send: SendSheetItem, whileCovered isCovered: @escaping @MainActor () -> Bool) {
+        sendUnderAlert = send
+        Task { @MainActor [weak self] in
+            for _ in 0 ..< 50 where isCovered() {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            self?.sendUnderAlert = nil
+        }
+    }
+
     /// Whether Delete Profile checks, asks or deletes. No payment request, proposal or received payment opens beside its questions.
     @Published var isProfileDeletionOpen = false {
         didSet {
@@ -665,7 +680,8 @@ class SheetViewModel: ObservableObject {
 
     var sendSheetItem: SendSheetItem? {
         get {
-            guard let config = activeSheetConfiguration, config.id == .send else { return nil }
+            guard let config = activeSheetConfiguration else { return sendUnderAlert }
+            guard config.id == .send else { return nil }
             let sendConfig = config.data as? SendConfig
             let initialRoute = sendConfig?.initialRoute ?? .options
             return SendSheetItem(

@@ -543,18 +543,22 @@ final class SendSheetLifecycleTests: XCTestCase {
         let (app, sheets) = (send.app, send.sheets)
         defer { close(sheets, send.window) }
         try await send.scan(Self.hardwareCode)
-        await eventually("the alert") { send.alert != nil }
+        await eventually("the alert has opened") { send.alert?.isBeingPresented == false }
 
         // As a link does, which first takes over what the app sends and then opens its own Send
         app.resetSendState()
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qlink", amountSatoshis: 7, label: nil, message: nil, params: nil)
         XCTAssertNotNil(app.hardwareCodeRefusal, "The link leaves it to its Send")
         sheets.showSheet(.send, data: SendConfig(view: .amount))
+        XCTAssertNil(app.hardwareCodeRefusal)
+        XCTAssertTrue(sheets.sendSheetItem?.state === send.flow, "Its sheet stays until the alert is gone")
+        await eventually("the sheet closes") { sheets.sendSheetItem == nil }
+        XCTAssertNil(send.alert, "The alert went first")
         await eventually("the link's Send") { sheets.sendSheetItem.map { $0.state !== send.flow && $0.state.didStartSetup } == true }
-        await eventually("the refusal is over") { app.hardwareCodeRefusal == nil }
         try await Task.sleep(for: .milliseconds(300))
 
         XCTAssertNil(send.alert)
+        XCTAssertNil(app.hardwareCodeRefusal)
         XCTAssertEqual(app.scannedOnchainInvoice?.address, "bcrt1qlink")
     }
 
