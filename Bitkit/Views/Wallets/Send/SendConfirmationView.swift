@@ -245,8 +245,8 @@ struct SendConfirmationView: View {
         return sources
     }
 
-    /// The source a tap on From goes on to. For a code, one that holds less than its address asks for is passed over while
-    /// another one can pay, and so is Savings after it failed.
+    /// The source a tap on From goes on to. For a code, one that holds less than it would pay is passed over while another one
+    /// can pay, and so is Savings after it failed.
     static func nextFundingSource(
         after current: SendFundingSource,
         in sources: [SendFundingSource],
@@ -268,7 +268,9 @@ struct SendConfirmationView: View {
                     && (!wallet.hasSyncedOnchainSinceStart || amountSats <= UInt64(clamping: wallet.spendableOnchainBalanceSats))
             case let .hardware(walletId):
                 amountSats <= hardwareBalanceSats(walletId)
-            case .spending, .usdt:
+            case .spending:
+                app.spendingAmountSats(wallet.sendAmountSats).map { $0 <= UInt64(clamping: wallet.maxSendLightningSats) } ?? true
+            case .usdt:
                 true
             }
         }
@@ -751,6 +753,9 @@ struct SendConfirmationView: View {
             .onChange(of: hwSend.walletId) {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
+                if app.selectedWalletToPayFrom == .onchain {
+                    leaveInstantSpeed()
+                }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
                 // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
                 // can find none with nothing else to load it, also when it ended the load of a switch made just before.
@@ -2545,6 +2550,14 @@ struct SendConfirmationView: View {
         walletSwitchRun = WalletSwitchRun(id: runID, context: context, task: task)
     }
 
+    /// Only Spending pays at the instant speed, which Fee and Speed selects for it.
+    private func leaveInstantSpeed() {
+        guard wallet.selectedSpeed == .instant else { return }
+        wallet.selectedSpeed = settings.defaultTransactionSpeed
+        // A rate still here is that of the speed picked before Lightning, so the default's is loaded next
+        wallet.selectedFeeRateSatsPerVByte = nil
+    }
+
     @MainActor
     private func onSwitchToOnchainWallet(context: ConfirmationContext) async {
         func isCurrentSend() -> Bool {
@@ -2565,11 +2578,7 @@ struct SendConfirmationView: View {
             }
         }
 
-        if wallet.selectedSpeed == .instant {
-            wallet.selectedSpeed = settings.defaultTransactionSpeed
-            // A rate still here is that of the speed picked before Lightning, so the default's is loaded below
-            wallet.selectedFeeRateSatsPerVByte = nil
-        }
+        leaveInstantSpeed()
 
         if wallet.selectedFeeRateSatsPerVByte == nil {
             do {

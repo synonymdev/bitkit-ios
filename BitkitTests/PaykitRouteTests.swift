@@ -1574,12 +1574,15 @@ final class PaykitRouteTests: XCTestCase {
             )
         }
         wallet.hasSyncedOnchainSinceStart = true
+        wallet.maxSendLightningSats = 3000
 
         XCTAssertEqual(next(savings: 30000), .savings)
         XCTAssertEqual(next(savings: 5000), large)
         XCTAssertEqual(next(savings: 20000, hasSavingsFailed: true), large, "Savings holds the amount, but could not be prepared")
         XCTAssertEqual(next(after: .savings, savings: 30000), large)
-        XCTAssertEqual(next(after: large, savings: 5000), .spending)
+        XCTAssertEqual(next(after: large, savings: 30000), .spending)
+        wallet.maxSendLightningSats = 2999
+        XCTAssertEqual(next(after: large, savings: 30000), .savings, "Spending holds less than the invoice asks for")
 
         wallet.hasSyncedOnchainSinceStart = false
         XCTAssertEqual(next(savings: 5000), .savings, "A deposit can still show up")

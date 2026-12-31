@@ -851,6 +851,33 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.feeRateSpeeds, [SettingsViewModel.shared.defaultTransactionSpeed])
     }
 
+    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick.
+    func testSwitchingFromLightningStraightToAHardwareWalletPaysAtAnOnchainSpeed() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let wallet = ControlledSendWallet(operation: .selection)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 6007
+        wallet.selectedSpeed = .instant
+        wallet.selectedFeeRateSatsPerVByte = 10
+        let hwSend = HwSendCoordinator(retainedSends: .inMemory())
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]), hwSend: hwSend)
+        defer { close(window) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
+        app.payOnchain(from: wallet)
+
+        // What the test wallet loads
+        await waitUntil { wallet.selectedFeeRateSatsPerVByte == 2 }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+        XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed)
+    }
+
     /// The switch to a hardware wallet ends the load the switch to Savings started, and its review loads none of its own.
     func testSwitchingOnToAHardwareWalletWhileTheSavingsRateLoadsStillLoadsARate() async throws {
         snapshotAppDefaultsDomain()

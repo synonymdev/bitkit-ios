@@ -806,8 +806,7 @@ struct SendAmountView: View {
             isDisabled: hwSend.isFundingSourceLoading
         ) { source in
             showingFundingSources = false
-            guard source != selectedFundingSource else { return }
-            app.leaveLightning {
+            Self.pick(source, over: selectedFundingSource, app: app) {
                 // Not once Continue took the amount on.
                 if !continuing.isRunning, navigationPath.last == nil || navigationPath.last == .amount {
                     selectFundingSource(source)
@@ -851,6 +850,13 @@ struct SendAmountView: View {
         case let .hardware(walletId): hwWalletManager.fundingBalance(walletId: walletId)
         case .usdt: 0
         }
+    }
+
+    /// The last pick counts, so the source already selected ends a switch that still waits.
+    static func pick(_ source: SendFundingSource, over selected: SendFundingSource, app: AppViewModel, switchSource: @escaping () -> Void) {
+        app.stopLeavingLightning()
+        guard source != selected else { return }
+        app.leaveLightning(switchSource)
     }
 
     private func selectFundingSource(_ source: SendFundingSource) {

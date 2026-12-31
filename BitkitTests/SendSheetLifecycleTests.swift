@@ -6,6 +6,9 @@ import Paykit
 import SwiftUI
 import XCTest
 
+/// Seconds an invoice stays valid that isn't to expire in a test.
+private let notExpiring: UInt64 = 4_000_000_000
+
 @MainActor
 final class SendSheetLifecycleTests: XCTestCase {
     func testScannerReplacementPreservesLnurlConfirmation() async throws {
@@ -1376,25 +1379,57 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
     }
 
-    /// A channel that covers the amount doesn't pay an expired invoice, so it doesn't end the wait for Savings either.
+    /// A channel that covers the amount doesn't pay an expired invoice, so it doesn't end the wait for Savings either. The invoice
+    /// can also have expired since it was read.
     func testAnExpiredCodeWaitsForSavingsAndIsAskedAboutOnce() async throws {
-        var asked = 0
-        var operations = NodeStub().operations()
-        operations.wasSent = { _, _ in
-            asked += 1
-            return false
-        }
-        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
-        defer { close(sheets, window) }
-        wallet.channels = [.mock(isChannelReady: true)]
-        let flow = try await openCode(app: app, sheets: sheets, wallet: wallet, isExpired: true)
-        wallet.nodeLifecycleState = .running
-        try await waitUntil { flow.fallbackAwaitsSavings }
-        try await Task.sleep(for: .milliseconds(200))
+        for (isExpired, expirySeconds) in [(true, notExpiring), (false, 3600)] {
+            let name = "expired when read: \(isExpired)"
+            var asked = 0
+            var operations = NodeStub().operations()
+            operations.wasSent = { _, _ in
+                asked += 1
+                return false
+            }
+            let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
+            defer { close(sheets, window) }
+            wallet.channels = [.mock(isChannelReady: true)]
+            let flow = try await openCode(app: app, sheets: sheets, wallet: wallet, isExpired: isExpired, expirySeconds: expirySeconds)
+            wallet.nodeLifecycleState = .running
+            try await waitUntil { flow.fallbackAwaitsSavings }
+            try await Task.sleep(for: .milliseconds(200))
 
-        XCTAssertTrue(flow.fallbackAwaitsSavings)
-        XCTAssertNil(flow.earlierSendQuestion)
-        XCTAssertEqual(asked, 1)
+            XCTAssertTrue(flow.fallbackAwaitsSavings, name)
+            XCTAssertNil(flow.earlierSendQuestion, name)
+            XCTAssertEqual(asked, 1, name)
+        }
+    }
+
+    /// Amount keeps its number field while the overlay covers it, with what was typed for Spending.
+    func testACodeThatFallsBackToSavingsPaysAndShowsWhatItsAddressAsksFor() async throws {
+        var operations = NodeStub().operations()
+        operations.wasSent = { _, _ in false }
+        let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
+        defer { close(sheets, window) }
+        wallet.nodeLifecycleState = .starting
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 0)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 2000, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        sheets.showSheet(.send, data: SendConfig(view: .amount))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil }
+        let input = flow.amountInput(for: app.sendStateGeneration)
+        input.isSeeded = true
+        input.updateFromSats(8000, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        wallet.sendAmountSats = 8000
+
+        wallet.nodeLifecycleState = .running
+        try await waitUntil { app.selectedWalletToPayFrom == .onchain && input.amountSats != 8000 }
+
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertEqual(wallet.sendAmountSats, 2000)
+        XCTAssertTrue(flow.draftAmountInput === input)
+        XCTAssertEqual(input.amountSats, 2000)
     }
 
     /// The fallback then still waits for the first Savings sync, which nothing else ends.
@@ -1524,18 +1559,18 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     /// Opens the review of a code with an address and an invoice, which Spending can't pay, while the node starts.
     private func openCode(
-        app: AppViewModel, sheets: SheetViewModel, wallet: WalletViewModel, isExpired: Bool = false
+        app: AppViewModel, sheets: SheetViewModel, wallet: WalletViewModel, isExpired: Bool = false, expirySeconds: UInt64 = notExpiring
     ) async throws -> SendPresentationState {
         wallet.nodeLifecycleState = .starting
-        showCode(in: app, isExpired: isExpired)
+        showCode(in: app, isExpired: isExpired, expirySeconds: expirySeconds)
         sheets.showSheet(.send, data: SendConfig(view: .confirm))
         let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
         try await waitUntil { flow.setupTask != nil }
         return flow
     }
 
-    private func showCode(in app: AppViewModel, isExpired: Bool = false) {
-        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500, isExpired: isExpired)
+    private func showCode(in app: AppViewModel, isExpired: Bool = false, expirySeconds: UInt64 = notExpiring) {
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500, isExpired: isExpired, expirySeconds: expirySeconds)
         app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.selectedWalletToPayFrom = .lightning
     }
@@ -1947,10 +1982,10 @@ final class SendSheetLifecycleTests: XCTestCase {
         .lightning(invoice: lightningInvoice(sats: sats))
     }
 
-    private static func lightningInvoice(sats: UInt64, isExpired: Bool = false) -> LightningInvoice {
+    private static func lightningInvoice(sats: UInt64, isExpired: Bool = false, expirySeconds: UInt64 = notExpiring) -> LightningInvoice {
         LightningInvoice(
-            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: sats, timestampSeconds: 1, expirySeconds: 3600, isExpired: isExpired,
-            description: nil, networkType: .regtest, payeeNodeId: nil
+            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: sats, timestampSeconds: 1, expirySeconds: expirySeconds,
+            isExpired: isExpired, description: nil, networkType: .regtest, payeeNodeId: nil
         )
     }
 

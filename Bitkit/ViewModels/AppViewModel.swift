@@ -1471,6 +1471,7 @@ extension AppViewModel {
                         return
                     }
 
+                    var isExpired = lightningInvoice.isExpired
                     // Before Spending pays it or another source is offered. Paykit tells a contact's payments apart itself.
                     if lnNetworkMatch, contactPaymentContext == nil {
                         let wasSent = await askWhetherSent(lightningInvoice)
@@ -1484,11 +1485,12 @@ extension AppViewModel {
                             wasSentBefore = wasSent
                             return
                         }
-                        // The node can have started meanwhile
+                        // The node can have started meanwhile, and the invoice expired
                         paymentState = scanPaymentOperations.state()
+                        isExpired = lightningInvoice.hasExpiredByNow
                     }
 
-                    if lnNetworkMatch, !lightningInvoice.isExpired,
+                    if lnNetworkMatch, !isExpired,
                        contactPaymentContext?.acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
                         let nodeIsRunning = paymentState.isNodeRunning
@@ -2930,7 +2932,7 @@ extension AppViewModel {
     }
 }
 
-private extension LightningInvoice {
+extension LightningInvoice {
     /// `isExpired` says it for the moment the invoice was read.
     var hasExpiredByNow: Bool {
         isExpired || Date().timeIntervalSince1970 >= Double(timestampSeconds) + Double(expirySeconds)

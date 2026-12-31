@@ -980,9 +980,11 @@ struct SendSheet: View {
         return app.sparkAlonePays(bolt11: bolt11, amountSats: context.requestedSats(.bolt11))
     }
 
-    /// A code whose invoice expired is only on Lightning while it can't be told whether that was sent, so Spending can't pay it.
+    /// Spending can't pay a code whose invoice expired, also while the code waited, such as for a channel. A review that was
+    /// checked, or is being swiped, no longer changes for that.
     private var isExpiredCode: Bool {
-        app.unifiedInvoiceOnLightning?.isExpired == true
+        guard let invoice = app.unifiedInvoiceOnLightning else { return false }
+        return invoice.isExpired || !flow.hasValidatedAfterSync && !flow.swipeHoldsSource && invoice.hasExpiredByNow
     }
 
     /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
@@ -1977,8 +1979,8 @@ struct SendSheet: View {
                         return .waiting
                     }
 
-                    // Switch to onchain wallet type
-                    app.selectedWalletToPayFrom = .onchain
+                    // Switch to onchain wallet type, for the amount the address of a code asks for
+                    app.payOnchain(from: wallet)
                     app.scannedOnchainInvoice = onchainInvoice
                     app.scannedLightningInvoice = nil
 
