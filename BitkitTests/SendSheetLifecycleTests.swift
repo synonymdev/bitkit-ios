@@ -608,7 +608,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
     }
 
-    private func openHardwareSend(_ name: String = "", earlier: @escaping () -> EarlierLightningPayment) async throws -> HardwareSend {
+    private func openHardwareSend(
+        _ name: String = "", feeRatesAfter rates: Gate? = nil, earlier: @escaping () -> EarlierLightningPayment
+    ) async throws -> HardwareSend {
         var operations = NodeStub().operations()
         operations.decodeInvoice = { text in
             guard text != "unreadable" else { throw BitkitCore.DecodingError.InvalidFormat }
@@ -620,7 +622,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
         operations.earlierPayment = { _, _ in earlier() }
         let (hardware, tags) = try (fundedHardware(sats: 50000), TagManager())
-        let rates = Gate()
+        let rates = rates ?? Gate()
         rates.open()
         let (app, sheets, _, window, wallet) = makeHost(
             scanPaymentOperations: operations, hardware: hardware, tags: tags, feeRatesAfter: rates
@@ -1206,6 +1208,32 @@ final class SendSheetLifecycleTests: XCTestCase {
 
         try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+    }
+
+    /// The scan ends the load Amount started for the code before.
+    func testACodeScannedWhileTheRateOfAHardwareWalletPickedOnAmountLoadsCanBePaid() async throws {
+        let rates = Gate()
+        let send = try await openHardwareSend(feeRatesAfter: rates) { .unsent }
+        let (app, wallet, flow) = (send.app, send.wallet, send.flow)
+        defer {
+            rates.open()
+            close(send.sheets, send.window)
+        }
+        // What Amount does as the hardware wallet is picked for a payment from Spending
+        app.selectedWalletToPayFrom = .lightning
+        wallet.selectedSpeed = .instant
+        rates.close()
+        SendAmountView.selectWallet(of: .hardware(walletId: send.walletId), app: app, wallet: wallet)
+        await eventually("the rate loads") { rates.isWaitedOn }
+
+        try await send.scan(Self.hardwareCode)
+        wallet.prepareFixedAmountOnchainSend(amountSats: 1500)
+        flow.navigationPath = [.confirm]
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+        rates.open()
+
+        await eventually("the review can be confirmed") { flow.hwSend?.previewFeeSats == 141 }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, HardwareSend.normalRate)
     }
 
     func testAFeeRateLoadThatOutlivesItsSendFillsAndMarksNothing() async throws {

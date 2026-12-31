@@ -1174,6 +1174,11 @@ struct SendSheet: View {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
                 adoptSendState()
+                // The scan ends the load Amount started for the code before. Savings' Confirm asks for a missing rate itself,
+                // a hardware wallet's doesn't.
+                if hwSend.isActive, !wallet.feeRateLoadFailed {
+                    loadMissingFeeRate()
+                }
             }
         }
         .task(id: config.preparation?.resolvedRoute) {
