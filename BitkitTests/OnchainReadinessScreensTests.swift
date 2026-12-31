@@ -88,21 +88,25 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(spends(routed: true))
     }
 
-    func testConfirmSaysWhyTheSwipeWaitsOnlyWhileSavingsCatchUp() {
-        func shows(
-            spendsSavings: Bool = true, isCalculatingFee: Bool = true, mayGrow: Bool = true, _ state: OnchainReadiness.State = .catchingUp
-        ) -> Bool {
-            SendConfirmationView.showsSavingsWait(
-                spendsSavings: spendsSavings, isCalculatingFee: isCalculatingFee, savingsMayGrow: mayGrow, state: state
-            )
+    func testConfirmHoldsTheSwipeAndSaysWhyUntilSavingsCanSend() {
+        func waits(_ state: OnchainReadiness.State, spendsSavings: Bool = true) -> [Bool] {
+            [
+                SendConfirmationView.awaitsSavings(spendsSavings: spendsSavings, state: state),
+                SendConfirmationView.showsSavingsWait(spendsSavings: spendsSavings, state: state),
+            ]
         }
-        XCTAssertTrue(shows())
-        XCTAssertFalse(shows(.ready), "the usual fee calculation")
-        XCTAssertFalse(shows(.opening))
-        XCTAssertFalse(shows(.unavailable(.storage)))
-        XCTAssertFalse(shows(spendsSavings: false))
-        XCTAssertFalse(shows(isCalculatingFee: false), "the swipe is not dimmed")
-        XCTAssertFalse(shows(mayGrow: false), "the wait reached its limit")
+        XCTAssertEqual(waits(.catchingUp), [true, true])
+        XCTAssertEqual(waits(.opening), [true, false], "no screen says anything in that moment")
+        XCTAssertEqual(waits(.ready), [false, false], "also during the usual fee calculation")
+        XCTAssertEqual(waits(.unavailable(.storage)), [false, false], "the swipe says it")
+        XCTAssertEqual(waits(.catchingUp, spendsSavings: false), [false, false])
+        XCTAssertEqual(waits(.opening, spendsSavings: false), [false, false])
+        for isAwaitingSavings in [true, false] {
+            XCTAssertEqual(SendConfirmationView.isSwipeDisabled(
+                walletType: .onchain, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2,
+                isAwaitingSavings: isAwaitingSavings
+            ), isAwaitingSavings)
+        }
     }
 
     func testTheShortNoteHasTheFirstParagraphOnly() {

@@ -87,9 +87,15 @@ extension OnchainReadiness {
     var sendRefusal: String? {
         switch state {
         case .ready: nil
-        case .opening, .catchingUp: Self.catchingUpText
+        case .opening, .catchingUp: hasFailedToCatchUp ? t("wallet__onchain_abandon_sync") : Self.catchingUpText
         case .unavailable: unavailableText
         }
+    }
+
+    /// The last try failed or the phone is offline, and no scan runs. The next try comes by itself, and the first one that
+    /// succeeds ends this.
+    var hasFailedToCatchUp: Bool {
+        state == .catchingUp && !scanRunning && (isOffline || lastSyncFailed || lastScanFailed)
     }
 
     /// `sendRefusal` for a screen that says it without a try. Nil in the moment in which the wallet opens.
@@ -99,7 +105,7 @@ extension OnchainReadiness {
 
     /// `shownRefusal` for a screen with little room.
     var shortRefusal: String? {
-        state == .catchingUp ? t("wallet__onchain_catching_up") : shownRefusal
+        state == .catchingUp && !hasFailedToCatchUp ? t("wallet__onchain_catching_up") : shownRefusal
     }
 
     /// Why a send cannot be cancelled now. A cancel needs a sync, and none runs beside a scan.

@@ -37,6 +37,18 @@ final class OnchainReadinessSourceTests: XCTestCase {
         XCTAssertFalse(readiness(.ready, scanOwed: true, scanRunning: true).keepsScreenAwake)
     }
 
+    func testAFailedTryIsNotCalledSyncing() {
+        let failed = t("wallet__onchain_abandon_sync")
+        var offline = readiness(.catchingUp)
+        offline.isOffline = true
+        for tried in [readiness(.catchingUp, syncFailed: true), readiness(.catchingUp, scanFailed: true), offline] {
+            XCTAssertTrue(tried.hasFailedToCatchUp)
+            XCTAssertEqual([tried.sendRefusal, tried.shownRefusal, tried.shortRefusal], [failed, failed, failed])
+        }
+        XCTAssertEqual(readiness(.catchingUp, scanRunning: true, syncFailed: true).shownRefusal, catchingUp, "a scan goes on")
+        XCTAssertNil(readiness(.ready, syncFailed: true).shownRefusal, "a wallet that was complete once can send")
+    }
+
     func testAWalletThatOpensRefusesASendAndSaysNothingByItself() {
         let opening = OnchainReadiness()
         XCTAssertEqual(opening.state, .opening)
