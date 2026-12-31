@@ -427,8 +427,8 @@ final class WalletSeedWriterTests: XCTestCase {
             while let first = rest.first {
                 let run = switch first {
                 case "wipe": 1
-                case "stop": 5
-                default: rest.dropFirst(2).first == "save passphrase" ? 4 : 3
+                case "stop": 6
+                default: rest.dropFirst(3).first == "save passphrase" ? 5 : 4
                 }
                 XCTAssertEqual(run == 1 ? "save seed" : rest.prefix(run).last, "save seed", "\(phone.steps)")
                 rest = rest.dropFirst(run)
