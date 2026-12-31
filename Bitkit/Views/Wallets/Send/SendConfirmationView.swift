@@ -105,6 +105,8 @@ struct SendConfirmationView: View {
     @StateObject private var earlierPayments = EarlierPaymentFlow()
     /// Why an allowance left the request under review to the user.
     @State private var heldRequestNote: String?
+    /// Why no fee is shown at the selected rate, with the rate that works.
+    @State private var feeRefusal: OnchainRefusal?
 
     private struct WalletSwitchRun {
         let id: UUID
@@ -500,6 +502,13 @@ struct SendConfirmationView: View {
             }
 
             Spacer(minLength: 16)
+
+            if let feeRefusal, preparingRequest == nil, newOnchainPayment.isFromSavings {
+                BodySText(feeRefusal.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("SendFeeRefusal")
+                    .padding(.bottom, 16)
+            }
 
             if let heldRequestNote, preparingRequest == nil {
                 BodySText(heldRequestNote)
@@ -1228,6 +1237,11 @@ struct SendConfirmationView: View {
             return
         }
 
+        if let feeRefusal, newOnchainPayment.isFromSavings {
+            raiseFee(feeRefusal)
+            throw CancellationError()
+        }
+
         if isAutomatic, await earlierPayments.hasQuestion(before: newOnchainPayment) {
             showManualConfirmation(reason: "an earlier payment can still go through")
             return
@@ -1308,8 +1322,36 @@ struct SendConfirmationView: View {
         } else if !app.paykitUsesUsdt, let leg = app.paykitRoute?.serviceLeg {
             await performServiceRoutedPayment(leg)
         } else {
-            try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
+            let payment = newOnchainPayment
+            do {
+                try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
+            } catch let refused as RefusedOnReview {
+                // Asked only now, as nothing on the review can be changed while a payment is submitted
+                if isAutomatic {
+                    showManualConfirmation(reason: "the wallet refused the payment")
+                    return
+                }
+                try await earlierPayments.show(
+                    refused.refusal, of: payment, request: app.contactPaymentContext?.incomingPaymentRequest,
+                    review: earlierPaymentReview(of: reviewedGeneration)
+                )
+                throw CancellationError()
+            }
         }
+    }
+
+    /// bitkit-core refused the payment and nothing was sent. The request behind it is ready for another swipe.
+    private struct RefusedOnReview: Error {
+        let refusal: EarlierPaymentFlow.Refusal
+    }
+
+    /// Opens the custom fee over the review, filled in with the rate that works.
+    private func raiseFee(_ refusal: OnchainRefusal) {
+        wallet.namedFeeRate = refusal.minFeeRate
+        app.toast(
+            type: .error, title: t("wallet__error_sending_title"), description: refusal.text, accessibilityIdentifier: "SendFeeRefusedToast"
+        )
+        navigationPath.append(.feeCustom)
     }
 
     /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
@@ -1362,7 +1404,8 @@ struct SendConfirmationView: View {
                 navigation.navigate(.activityDetail(.onchain(activity)))
                 sheets.hideSheet()
             },
-            close: { sheets.hideSheet() }
+            close: { sheets.hideSheet() },
+            raiseFee: { raiseFee($0) }
         )
     }
 
@@ -2615,6 +2658,16 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             }
 
+            if let onchainSend, let refusal = await earlierPayments.refusal(
+                of: error, for: newOnchainPayment, contactName: { contactsManager.name(ofAny: $0) }
+            ) {
+                guard await Self.restoreRequestForAnotherSwipe(
+                    contactPaymentContext, app: app, manager: paykitPaymentRequestManager,
+                    isCurrentSend: { isCurrentRefusedSend(address: onchainSend.address) }
+                ) else { return }
+                throw RefusedOnReview(refusal: refusal)
+            }
+
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .confirm,
@@ -3186,6 +3239,7 @@ struct SendConfirmationView: View {
 
         func apply(_ fee: UInt64) {
             guard isCurrentSend() else { return }
+            feeRefusal = nil
             transactionFee = Int(fee)
         }
 
@@ -3311,6 +3365,12 @@ struct SendConfirmationView: View {
             guard isCurrentSend(), !(error is CancellationError) else { return }
             Logger.error("Failed to calculate actual fee: \(error)")
             transactionFee = 0
+            feeRefusal = nil
+            if !hwSend.isActive, let refusal = OnchainError.of(error)?.refusalOnSend, let minFeeRate = refusal.minFeeRate {
+                wallet.namedFeeRate = minFeeRate
+                feeRefusal = refusal
+                return
+            }
             if hwSend.isActive, app.contactPaymentContext == nil {
                 let balanceSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) } ?? 0
                 if Self.isSavingsFallbackShortOfFee(

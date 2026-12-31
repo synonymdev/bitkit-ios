@@ -69,6 +69,37 @@ struct OnchainEarlierPayments {
         return await question(earlier, payment, canPayAnyway: !(payment.isFromSavings && isSameAddress), contactName: contactName)
     }
 
+    /// What to ask after bitkit-core refused `payment` because of the payment `txid`. Nil when that is not open any more,
+    /// or when a coin of it is gone and it cannot be sent again before the payment that took the coin is settled.
+    func question(afterRefusalFor txid: String, of payment: OnchainNewPayment, contactName: ([String]) -> String?) async -> EarlierPaymentQuestion? {
+        await openPayments.refresh()
+        guard let earlier = openPayments.list.first(where: { $0.txids.contains(txid.lowercased()) }) else { return nil }
+        if earlier.state == .dropped, earlier.source == .entry, await hasLostCoin(earlier.txid) {
+            return nil
+        }
+        return await question(earlier, payment, canPayAnyway: false, contactName: contactName)
+    }
+
+    /// Whether a coin of the dropped payment `txid` was spent or is held by another one. False when that cannot be told:
+    /// a coin of an address type that is off is missing in the list too.
+    private func hasLostCoin(_ txid: String) async -> Bool {
+        // A payment kept for its new fee can hold the coins of this one
+        await attempts.discardHeldCandidate()
+        do {
+            let spendable = try await Set(wallet.spendableOutputs()
+                .map { OnchainOutpoint(txid: $0.outpoint.txid.lowercased(), vout: $0.outpoint.vout) })
+            let typesOn = try await wallet.monitoredAddressTypes()
+            for coin in await openPayments.coins(of: txid) ?? [] where !spendable.contains(coin) {
+                if let type = await openPayments.type(of: coin), typesOn.contains(type) {
+                    return true
+                }
+            }
+        } catch {
+            Logger.warn("Failed to read the coins of an earlier payment: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        return false
+    }
+
     private func question(
         _ earlier: OnchainOpenPayment, _ payment: OnchainNewPayment, canPayAnyway: Bool, contactName: ([String]) -> String?
     ) async -> EarlierPaymentQuestion {

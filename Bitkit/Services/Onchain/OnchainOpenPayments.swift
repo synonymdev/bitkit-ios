@@ -197,6 +197,11 @@ final class OnchainOpenPayments: @unchecked Sendable {
         return Set(inputs.map { OnchainOutpoint(txid: $0.txid.lowercased(), vout: $0.vout) })
     }
 
+    /// The address type of a coin, nil when the transaction it came from does not tell it.
+    func type(of coin: OnchainOutpoint) async -> AddressType? {
+        await OnchainSpentTypes.type(of: coin, details: environment.details)
+    }
+
     /// Reads the list again and returns when that is done. Calls made while a read runs share the one that follows it.
     ///
     /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy.

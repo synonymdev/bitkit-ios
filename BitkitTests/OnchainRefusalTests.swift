@@ -40,6 +40,12 @@ final class OnchainRefusalTests: XCTestCase {
         }
     }
 
+    func testTheFailureScreenNamesTheReasonOfAPaymentThatWasNotHandedOver() {
+        let reason = Bitkit.OnchainError(.tooManyUnconfirmed)
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(reason)), t("wallet__send_error_unconfirmed_chain"))
+        XCTAssertEqual(sendFailureMessage(for: reason), t("wallet__payment_failed_description"))
+    }
+
     func testTheNamedRateIsInTheText() throws {
         let refusal = try XCTUnwrap(Bitkit.OnchainError(.replacementFeeTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001)).refusalOnSend)
         XCTAssertEqual(refusal.minFeeRate, 13)
@@ -82,5 +88,7 @@ final class OnchainRefusalTests: XCTestCase {
         XCTAssertEqual(SendFeeCustom.highestRate(limit: 30, named: 13), 30)
         XCTAssertEqual(SendFeeCustom.highestRate(limit: 30, named: 47), 47)
         XCTAssertEqual(SendFeeCustom.highestRate(limit: 30, named: 1000), 30)
+        XCTAssertEqual(SendFeeCustom.firstRate(5, named: 13), 13)
+        XCTAssertEqual(SendFeeCustom.firstRate(20, named: 13), 20)
     }
 }

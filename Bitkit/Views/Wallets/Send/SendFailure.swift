@@ -26,6 +26,11 @@ func sendFailureMessage(for error: Error) -> String {
         return requestError.localizedDescription
     }
 
+    // Only what stopped a payment from Savings before it was handed over has these texts
+    if case OnchainSendAttemptError.preDispatch = error, let refusal = OnchainError.of(error)?.refusalOnSend {
+        return refusal.text
+    }
+
     return fallbackMessage
 }
 

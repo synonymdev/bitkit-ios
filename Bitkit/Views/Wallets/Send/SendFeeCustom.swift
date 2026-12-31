@@ -82,10 +82,15 @@ struct SendFeeCustom: View {
         return max(limit, UInt32(named))
     }
 
+    /// The rate the screen opens with: the `chosen` one, or the one the wallet `named` when that is higher.
+    static func firstRate(_ chosen: UInt32, named: UInt64?) -> UInt32 {
+        highestRate(limit: chosen, named: named)
+    }
+
     private func loadFeeLimits() async {
         let limits = await wallet.getFeeLimits()
         minFee = limits.minFee
-        maxFee = limits.maxFee
+        maxFee = Self.highestRate(limit: limits.maxFee, named: wallet.namedFeeRate)
     }
 
     private func initializeFee() async {
@@ -98,6 +103,7 @@ struct SendFeeCustom: View {
         } else {
             feeRate = 1
         }
+        feeRate = Self.firstRate(feeRate, named: wallet.namedFeeRate)
         isPresetSelected = feeRate > 0
 
         // Calculate the initial fee

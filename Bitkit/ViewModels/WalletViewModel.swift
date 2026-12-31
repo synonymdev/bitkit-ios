@@ -90,6 +90,8 @@ class WalletViewModel: ObservableObject {
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
+    /// The lowest rate in sat/vB the wallet named for this send, which the custom fee starts from.
+    var namedFeeRate: UInt64?
     private var feeRateChoice: UUID?
     @Published var selectedUtxos: [OnchainUtxo]? {
         didSet {
@@ -2950,6 +2952,7 @@ class WalletViewModel: ObservableObject {
         sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
+        namedFeeRate = nil
         selectedUtxos = nil
         availableUtxos = []
         selectedSpeed = speed

@@ -112,6 +112,15 @@ final class EarlierPaymentFlow: ObservableObject {
         /// Closes the review and opens the activity.
         var showActivity: (OnchainActivity) -> Void
         var close: () -> Void
+        /// Tells that the fee is too low and opens the custom fee. Only a payment from Savings needs it.
+        var raiseFee: (OnchainRefusal) -> Void = { _ in }
+    }
+
+    /// Why bitkit-core refused the payment under review, where the user can act on it. Nothing was sent.
+    enum Refusal {
+        case earlierPayment(EarlierPaymentQuestion)
+        case parentDropped(OnchainRefusal, txid: String)
+        case fee(OnchainRefusal)
     }
 
     let alert = EarlierPaymentAlert()
@@ -135,6 +144,30 @@ final class EarlierPaymentFlow: ObservableObject {
             "amount": amountText(earlier.value),
             "date": DateFormatterHelpers.formatMonthDay(earlier.timestamp),
         ])
+    }
+
+    /// What the review shows for `error`, nil for a reason that it can do nothing about.
+    func refusal(of error: Error, for payment: OnchainNewPayment, contactName: ([String]) -> String?) async -> Refusal? {
+        guard payment.isFromSavings, case OnchainSendAttemptError.preDispatch = error,
+              let reason = OnchainError.of(error), let refusal = reason.refusalOnSend else { return nil }
+        switch reason.kind {
+        case let .unsettledPayment(txid), let .droppedPayment(txid):
+            return await earlierPayments.question(afterRefusalFor: txid, of: payment, contactName: contactName).map { .earlierPayment($0) }
+        case let .parentDropped(txid):
+            return .parentDropped(refusal, txid: txid)
+        default:
+            return refusal.minFeeRate == nil ? nil : .fee(refusal)
+        }
+    }
+
+    /// Shows `refusal` once the refused payment has ended, and does what the user answers. The review stays for another swipe.
+    func show(_ refusal: Refusal, of payment: OnchainNewPayment, request: PaykitPaymentRequest?, review: Review) async throws {
+        try review.ensureIsCurrent()
+        switch refusal {
+        case let .earlierPayment(question): try await ask(question, before: payment, request: request, review: review)
+        case let .parentDropped(refusal, txid): try await show(refusal, of: txid, review: review)
+        case let .fee(refusal): review.raiseFee(refusal)
+        }
     }
 
     /// Returns when `payment` may go on. Throws `CancellationError` when it does not, so that its swipe resets.

@@ -23,6 +23,7 @@ final class EarlierPaymentFlowTests: XCTestCase {
     private var paidBy: (id: PaykitPaymentRequest.ID, payer: String)?
     private var authorizeError: Error?
     private var isCurrent = true
+    private var raisedFee: OnchainRefusal?
 
     private var earlierPayments: OnchainEarlierPayments {
         OnchainEarlierPayments(
@@ -56,7 +57,8 @@ final class EarlierPaymentFlowTests: XCTestCase {
             },
             showPending: { [unowned self] txid, _ in steps.append("pending \(txid)") },
             showActivity: { [unowned self] in steps.append("activity \($0.txId)") },
-            close: { [unowned self] in steps.append("close") }
+            close: { [unowned self] in steps.append("close") },
+            raiseFee: { [unowned self] in raisedFee = $0 }
         )
     }
 
@@ -303,6 +305,64 @@ final class EarlierPaymentFlowTests: XCTestCase {
         XCTAssertEqual(asked?.requestId, paidBy?.id)
         XCTAssertEqual(asked?.recoveryContext?.paymentIdentity, bob)
         XCTAssertEqual(asked?.candidateTxids, [one, two])
+    }
+
+    // MARK: - Refused by the wallet
+
+    private func refusal(_ kind: Bitkit.OnchainError.Kind, isFromSavings: Bool = true) async -> EarlierPaymentFlow.Refusal? {
+        await flow.refusal(
+            of: OnchainSendAttemptError.preDispatch(Bitkit.OnchainError(kind)),
+            for: toAlice(address: "bcrt1qfirst", isFromSavings: isFromSavings), contactName: { _ in nil }
+        )
+    }
+
+    /// The wallet learned of the dropped payment only when it prepared this one.
+    func testARefusalBecauseOfAnEarlierPaymentAsksAboutThatOneWithoutPayAnyway() async {
+        _ = await payments.known()
+        for state in [OnchainBroadcastEntry.State.dropped, .unknown] {
+            source.entries = []
+            source.drop(one, coins: [coin], to: "bcrt1qfirst", state: state)
+            let kind: Bitkit.OnchainError.Kind = state == .dropped ? .droppedPayment(txid: one.uppercased()) : .unsettledPayment(txid: one)
+            guard case let .earlierPayment(question) = await refusal(kind) else { return XCTFail("not asked, \(state)") }
+            XCTAssertEqual(question.prompt(amountText: { "\($0)" }).answers, state == .dropped ? [.sendAgain] : [.view])
+        }
+        let ofAnother = await refusal(.droppedPayment(txid: two))
+        XCTAssertNil(ofAnother, "it is settled by now")
+        let fromElsewhere = await refusal(.droppedPayment(txid: one), isFromSavings: false)
+        XCTAssertNil(fromElsewhere)
+    }
+
+    /// It cannot be sent again, so the question would lead nowhere. A coin of a type that is off is not lost.
+    func testARefusalBecauseOfAPaymentThatLostACoinAsksNothing() async {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst")
+        source.drop(coin.txid, coins: [], to: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080")
+        source.entries?.removeLast()
+        backend.monitored = [.taproot]
+        var refused = await refusal(.droppedPayment(txid: one))
+        XCTAssertNotNil(refused)
+
+        backend.monitored = [.nativeSegwit]
+        refused = await refusal(.droppedPayment(txid: one))
+        XCTAssertNil(refused)
+
+        backend.outputs = [OnchainUtxo(outpoint: coin, valueSats: 50300)]
+        refused = await refusal(.droppedPayment(txid: one))
+        XCTAssertNotNil(refused)
+    }
+
+    func testARefusedRateIsShownWithTheOneThatWorks() async throws {
+        let refused = await refusal(.feeRateTooLow(minSatsPerVByte: 4, minSatPerKwu: 1000))
+        let shown = try XCTUnwrap(refused)
+        try await flow.show(shown, of: toAlice(), request: nil, review: review)
+        XCTAssertEqual(raisedFee?.minFeeRate, 4)
+        for kind in [Bitkit.OnchainError.Kind.insufficientFunds, .coinsNotWorthFee, .tooManyUnconfirmed] {
+            let other = await refusal(kind)
+            XCTAssertNil(other, "\(kind)")
+        }
+        let handedOver = await flow.refusal(
+            of: Bitkit.OnchainError(.feeRateTooLow(minSatsPerVByte: 4, minSatPerKwu: 1000)), for: toAlice(), contactName: { _ in nil }
+        )
+        XCTAssertNil(handedOver, "only what was not handed over can be swiped again")
     }
 
     // MARK: - Transfers
