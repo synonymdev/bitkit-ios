@@ -177,14 +177,6 @@ struct OnchainEventPumpEnvironment: Sendable {
     /// A time that only goes forward, also while the device sleeps, for "a day of the same launch". Not the wall
     /// clock, which the user can set, and not the system's uptime, which stands still during sleep.
     var elapsedTime: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
-    /// Asks the node for what `sweepChannels` answers from. Nobody waits for it.
-    var refreshSweeps: @Sendable () -> Void = {}
-
-    static func channelFundings(
-        closed: [OnchainOutpoint: String], known: [(channelId: String, txid: String, vout: UInt32)]
-    ) -> [OnchainOutpoint: String] {
-        closed.merging(known.map { (OnchainOutpoint(txid: $0.txid, vout: $0.vout), $0.channelId) }) { closed, _ in closed }
-    }
 
     static let live = OnchainEventPumpEnvironment(
         walletId: { WalletScope.default },
@@ -199,15 +191,8 @@ struct OnchainEventPumpEnvironment: Sendable {
                 )
             }
         },
-        sweepChannels: {
-            let transfers = (try? TransferStorage.shared.getAll()) ?? []
-            let pending = await MainActor.run { LightningService.shared.balances?.pendingBalancesFromChannelClosures }
-            return BalanceManager.sweepChannels(transfers: transfers, pendingSweeps: pending ?? [])
-        },
-        closedChannelFundings: {
-            let known = await MainActor.run { LightningService.shared.knownFundingOutputs }
-            return await OnchainEventPumpEnvironment.channelFundings(closed: CoreService.shared.activity.closedChannelFundings(), known: known)
-        },
+        sweepChannels: { TransferService.savedSweeps(in: (try? TransferStorage.shared.getAll()) ?? []) },
+        closedChannelFundings: { await CoreService.shared.activity.closedChannelFundings() },
         sparkWithdrawalTxids: { await MainActor.run { SparkManager.shared.withdrawalTxids } },
         sparkDepositTxids: { Set(SparkSentDeposits().load().flatMap { $0.value.versions(followed: $0.key) }) },
         markTransfer: { txid, channelId in
@@ -224,23 +209,8 @@ struct OnchainEventPumpEnvironment: Sendable {
         tell: { OnchainShownAddresses.shared.tell(address: $0, sats: $1, listed: $2) },
         paidTo: { try await CoreService.shared.activity.onchainPayments(to: $1, walletId: $0) },
         loadFailures: { OnchainEventFailureFile.load(OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
-        saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
-        refreshSweeps: {
-            // Its queue is held for long while the node starts: one question is enough
-            guard isAskingNode.withLock({ isAsking in
-                defer { isAsking = true }
-                return !isAsking
-            }) else { return }
-            Task {
-                defer { isAskingNode.withLock { $0 = false } }
-                let transfers = (try? TransferStorage.shared.getAll()) ?? []
-                guard transfers.contains(where: { $0.type == .forceClose && !$0.isSettled }) else { return }
-                await LightningService.shared.refreshCache()
-            }
-        }
+        saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) }
     )
-
-    private static let isAskingNode = OSAllocatedUnfairLock(initialState: false)
 }
 
 /// Turns the events of the bitkit-core wallet into activities and notices. The only code that reads, applies and
@@ -290,12 +260,6 @@ actor OnchainEventPump {
 
     init(environment: OnchainEventPumpEnvironment = .live) {
         self.environment = environment
-    }
-
-    /// A sync or a scan begins, which can bring a sweep the app does not know yet. The answer is there when its events are
-    /// applied, or `TransferService` marks the activity later.
-    nonisolated func refreshSweeps() {
-        environment.refreshSweeps()
     }
 
     func setEffects(_ effects: OnchainEventEffects) {

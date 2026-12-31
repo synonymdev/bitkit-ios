@@ -61,7 +61,7 @@ struct HwWallet: Identifiable {
     }
 }
 
-/// Per-device balance snapshot folded into the headline total via `BalanceState`.
+/// Per-device balance snapshot folded into the headline total.
 struct HwWalletBalance: Codable, Equatable, Identifiable {
     let id: String
     let sats: UInt64

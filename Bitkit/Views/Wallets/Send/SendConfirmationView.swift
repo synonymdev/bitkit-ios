@@ -3084,7 +3084,7 @@ struct SendConfirmationView: View {
 
         // Check if amount > 50% of balance
         if app.selectedWalletToPayFrom == .lightning {
-            let lightningBalance = wallet.totalLightningSats
+            let lightningBalance = SparkManager.shared.balanceSats
             if amount > lightningBalance / 2 {
                 warnings.append(.balance)
             }

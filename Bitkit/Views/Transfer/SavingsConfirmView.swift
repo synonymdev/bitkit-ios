@@ -1,4 +1,3 @@
-import LDKNode
 import SwiftUI
 
 struct SavingsConfirmView: View {
@@ -10,29 +9,17 @@ struct SavingsConfirmView: View {
 
     @State private var swipe = SavingsConfirmSwipe()
 
-    private var readyChannels: [ChannelDetails] {
-        wallet.channels?.filter(\.isChannelReady) ?? []
-    }
-
     private var sparkSats: UInt64 {
         SparkManager.shared.isExiting ? 0 : SparkManager.shared.balanceSats
     }
 
     private var state: SavingsConfirmState {
-        swipe.shown(transfer.savingsConfirmState(
-            readyChannelIds: readyChannels.map(\.channelId),
-            channelsSats: readyChannels.reduce(0) { $0 + $1.balanceOnCloseSats },
-            sparkSats: sparkSats
-        ))
+        swipe.shown(transfer.savingsConfirmState(sparkSats: sparkSats))
     }
 
     /// Spark is priced while it holds a balance, also once too small to move, so a receive can bring it back in.
     private var pricesSpark: Bool {
         sparkSats > 0
-    }
-
-    private func channels(in selection: SavingsSelection) -> [ChannelDetails] {
-        readyChannels.filter { selection.channelIds.contains($0.channelId) }
     }
 
     var body: some View {
@@ -67,13 +54,13 @@ struct SavingsConfirmView: View {
                 isLoading: shown.isSwipeLoading
             ) {
                 try await swipe.accept(shown) {
-                    try await confirmSwipe(shown.selection)
+                    try await confirmSwipe()
                 } openProgress: {
                     navigation.navigate(.savingsProgress)
                 }
             }
             .disabled(!shown.canSwipe)
-            .id(shown.swipeId)
+            .id(shown.withdrawsSpark)
             .id(swipe.visit)
         }
         .navigationBarHidden(true)
@@ -91,8 +78,8 @@ struct SavingsConfirmView: View {
             swipe.thaw(hasTransfer: progress != nil)
         }
         .task {
-            // Pull the latest node balances so a just-received payment is reflected.
-            await wallet.syncStateAsync()
+            // So that a payment received a moment ago is in the amount
+            await wallet.updateBalanceState()
         }
         .onChange(of: pricesSpark ? sparkSats : nil, initial: true) { _, balanceSats in
             guard let balanceSats else { return }
@@ -100,8 +87,7 @@ struct SavingsConfirmView: View {
         }
     }
 
-    /// Spark's withdrawal fee, or why it could not be priced, below the headline, and that Spark's balance
-    /// stays when only the channels move.
+    /// Spark's withdrawal fee, or why it could not be priced, below the headline.
     @ViewBuilder
     private var sparkSection: some View {
         if state.showsSparkFee {
@@ -116,17 +102,10 @@ struct SavingsConfirmView: View {
             sparkFeeError
                 .padding(.top, 16)
         }
-
-        if let sparkStaysKey = state.sparkStaysKey {
-            BodyMText(t(sparkStaysKey))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 16)
-                .accessibilityIdentifier("SavingsSparkStays")
-        }
     }
 
-    /// Spark's withdrawal fee could not be priced, so it can be retried here. Meanwhile the swipe moves only the channels,
-    /// or waits when there are none. A balance too small to move after its fee has nothing to retry.
+    /// Spark's withdrawal fee could not be priced, so it can be retried here, and the swipe waits. A balance too small
+    /// to move after its fee has nothing to retry.
     @ViewBuilder
     private var sparkFeeError: some View {
         if state.isSparkTooSmall {
@@ -152,9 +131,9 @@ struct SavingsConfirmView: View {
 
     /// Commits the swipe. Asks for another swipe when Spark's withdrawal fee rose since it was shown, or is being priced
     /// again for a new balance, which the swipe shows as loading.
-    private func confirmSwipe(_ shown: SavingsSelection) async throws {
+    private func confirmSwipe() async throws {
         do {
-            try await transfer.confirmSavingsSwipe(channels: channels(in: shown), withdrawsSpark: shown.withdrawsSpark)
+            try await transfer.confirmSavingsSwipe()
         } catch is SavingsCommitRefused {
             throw SavingsCommitRefused()
         } catch let increase as SparkWithdrawalFeeIncreased {

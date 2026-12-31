@@ -6,7 +6,6 @@ enum SheetID: String, CaseIterable {
     case backup
     case boost
     case connectionClosed
-    case forceTransfer
     case forgotPin
     case highBalance
     case lnurlAuth
@@ -617,18 +616,6 @@ class SheetViewModel: ObservableObject {
         set {
             if newValue == nil {
                 hideSheet(reason: "Send sheet dismissed")
-            }
-        }
-    }
-
-    var forceTransferSheetItem: ForceTransferSheetItem? {
-        get {
-            guard let config = activeSheetConfiguration, config.id == .forceTransfer else { return nil }
-            return ForceTransferSheetItem()
-        }
-        set {
-            if newValue == nil {
-                activeSheetConfiguration = nil
             }
         }
     }

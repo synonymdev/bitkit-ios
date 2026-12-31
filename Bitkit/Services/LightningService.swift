@@ -1787,44 +1787,6 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { railSendsInFlight.contains(paymentHash.lowercased()) }
     }
 
-    func closeChannel(userChannelId: ChannelId, counterpartyNodeId: PublicKey, force: Bool = false, forceCloseReason: String? = nil) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotStarted)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            Logger.debug("Initiating channel close (force=\(force)): userChannelId=\(userChannelId)", context: "LightningService")
-
-            if force {
-                try node.forceCloseChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId,
-                    reason: forceCloseReason ?? ""
-                )
-            } else {
-                try node.closeChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId
-                )
-            }
-        }
-    }
-
-    func closeChannel(_ channel: ChannelDetails, force: Bool = false, forceCloseReason: String? = nil) async throws {
-        guard node != nil else {
-            throw AppError(serviceError: .nodeNotStarted)
-        }
-
-        Logger.debug("closeChannel called to channel=\(channel), force=\(force)", context: "LightningService")
-
-        return try await closeChannel(
-            userChannelId: channel.userChannelId,
-            counterpartyNodeId: channel.counterpartyNodeId,
-            force: force,
-            forceCloseReason: forceCloseReason
-        )
-    }
-
     func sign(message: String) async throws -> String {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -2036,13 +1998,6 @@ extension LightningService {
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
         }
         return (selectedType, monitoredTypes)
-    }
-
-    /// The funding outputs of the channels the node had since it started. A closed one stays until its record is written.
-    @MainActor var knownFundingOutputs: [(channelId: String, txid: String, vout: UInt32)] {
-        channelCache.values.compactMap { channel in
-            channel.fundingTxo.map { (channel.channelId.description, $0.txid.description, $0.vout) }
-        }
     }
 
     @MainActor var channelCacheCount: Int {

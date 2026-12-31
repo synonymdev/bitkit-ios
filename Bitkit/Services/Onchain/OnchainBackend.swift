@@ -364,11 +364,6 @@ enum OnchainWallets {
 
     /// Where the numbers come from that the app reads without a call to the wallet.
     static var reading: any OnchainReader {
-        reading(node: .shared)
-    }
-
-    /// `node` is the caller's ldk-node service, which tests replace.
-    static func reading(node: LightningService) -> any OnchainReader {
-        CoreOnchainReader(lightning: node)
+        CoreOnchainReader()
     }
 }

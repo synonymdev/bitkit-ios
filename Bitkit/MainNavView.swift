@@ -275,14 +275,6 @@ struct MainNavView: View {
                 config in SendSheet(config: config)
             }
             .appSheet(
-                sheets, item: $sheets.forceTransferSheetItem,
-                onDismiss: {
-                    sheets.hideDismissedSheet(reason: "Force transfer sheet dismissed")
-                }
-            ) {
-                config in ForceTransferSheet(config: config)
-            }
-            .appSheet(
                 sheets, item: $sheets.widgetsSheetItem,
                 onDismiss: {
                     sheets.hideDismissedSheet(reason: "Widgets sheet dismissed")

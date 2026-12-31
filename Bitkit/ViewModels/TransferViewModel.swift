@@ -1,5 +1,4 @@
 import Combine
-import LDKNode
 import SwiftUI
 
 @MainActor
@@ -9,32 +8,21 @@ class TransferViewModel: ObservableObject {
     @Published var isPricingSparkWithdrawal = false
     /// Spark's balance would leave less than the dust limit after its withdrawal fee, so it can't move to savings.
     @Published private(set) var isSparkWithdrawTooSmall = false
-    /// Spark's withdrawal fee could not be priced, so open channels can move without Spark's balance.
-    @Published private(set) var hasSparkQuoteFailed = false
     /// While the swipe prices Spark's withdrawal again, nothing else may commit the transfer.
     @Published private(set) var isRecheckingSparkFee = false
     /// The transfer to savings that runs since its commit, or its result until a screen showed it; nil for none.
     @Published private(set) var savingsProgress: SavingsTransferProgress?
     /// Why the last transfer's Spark withdrawal failed, so the progress screen shows it instead of success.
     @Published private(set) var sparkWithdrawError: String?
-    @Published var channelsToClose: [ChannelDetails] = []
 
     private let lightningService: LightningService
-    private let transferService: TransferService
-    private let sheetViewModel: SheetViewModel
     private let onBalanceRefresh: (() async -> Void)?
 
-    /// Whether the progress screen is open, and shows that the closes are retried.
+    /// Whether the progress screen is open.
     var isSavingsProgressOpen = false
     /// Told once, as the transfer ends, with why it failed.
     var onSavingsFailure: ((String) -> Void)?
 
-    private let retryInterval: TimeInterval = 60 // 1 min
-    private let giveUpInterval: TimeInterval = 30 * 60 // 30 min
-    private var coopCloseRetryTask: Task<Void, Never>?
-
-    /// Whether the committed transfer withdraws Spark's balance to savings.
-    private var withdrawsSpark = false
     /// Prices Spark's withdrawal for the confirm screen; tests replace it.
     var priceSparkWithdrawal: @Sendable (String) async throws -> UInt64 = { try await SparkManager.shared.withdrawAllFeeSats(to: $0) }
     var sparkBalanceSats: @MainActor () -> UInt64 = { SparkManager.shared.balanceSats }
@@ -57,63 +45,23 @@ class TransferViewModel: ObservableObject {
     /// reuses the quote the fee came from.
     private var sparkWithdrawAddress: String?
 
-    init(
-        lightningService: LightningService = .shared,
-        transferService: TransferService,
-        sheetViewModel: SheetViewModel,
-        onBalanceRefresh: (() async -> Void)? = nil
-    ) {
+    init(lightningService: LightningService = .shared, onBalanceRefresh: (() async -> Void)? = nil) {
         self.lightningService = lightningService
-        self.transferService = transferService
-        self.sheetViewModel = sheetViewModel
         self.onBalanceRefresh = onBalanceRefresh
     }
 
-    /// Convenience initializer for testing and previews. Leave `transferDefaults` nil to persist through
-    /// `TransferStorage.shared`, whose change notifications drive backups; tests pass an isolated suite
-    /// so mock transfers never reach the app's own store.
-    convenience init(
-        lightningService: LightningService = .shared,
-        sheetViewModel: SheetViewModel = SheetViewModel(),
-        transferDefaults: UserDefaults? = nil
-    ) {
-        let transferService = TransferService(
-            storage: transferDefaults.map { TransferStorage(defaults: $0) } ?? .shared,
-            lightningService: lightningService
-        )
-        self.init(
-            lightningService: lightningService,
-            transferService: transferService,
-            sheetViewModel: sheetViewModel
-        )
-    }
-
     // MARK: - Savings Transfer Methods
-
-    /// What Transfer to Savings moves: every ready channel and Spark's balance, or the channels alone until Spark's
-    /// withdrawal is priced.
-    func savingsSelection(readyChannelIds: [String], sparkSats: UInt64) -> SavingsSelection {
-        SavingsSelection.resolve(
-            readyChannelIds: readyChannelIds,
-            sparkSats: sparkSats,
-            isSparkTooSmall: isSparkWithdrawTooSmall,
-            isSparkPriced: sparkWithdrawFeeSats != nil
-        )
-    }
 
     var isSavingsTransferRunning: Bool {
         savingsProgress == .running
     }
 
     /// What the confirm screen shows, and whether it can be swiped, as Spark is priced now.
-    func savingsConfirmState(readyChannelIds: [String], channelsSats: UInt64, sparkSats: UInt64) -> SavingsConfirmState {
+    func savingsConfirmState(sparkSats: UInt64) -> SavingsConfirmState {
         SavingsConfirmState(
-            selection: savingsSelection(readyChannelIds: readyChannelIds, sparkSats: sparkSats),
-            channelsSats: channelsSats,
             sparkSats: sparkSats,
             sparkFeeSats: sparkWithdrawFeeSats,
             isPricingSpark: isPricingSparkWithdrawal,
-            hasSparkQuoteFailed: hasSparkQuoteFailed,
             isSparkTooSmall: isSparkWithdrawTooSmall
         )
     }
@@ -131,14 +79,12 @@ class TransferViewModel: ObservableObject {
         sparkFeeBalanceSats = balanceSats
         sparkWithdrawFeeSats = nil
         isSparkWithdrawTooSmall = false
-        hasSparkQuoteFailed = false
         isPricingSparkWithdrawal = false
         if sparkWithdrawAddress == nil, !savingsAddress.isEmpty {
             sparkWithdrawAddress = savingsAddress
         }
         guard balanceSats > 0, let address = sparkWithdrawAddress else {
             sparkFeeBalanceSats = nil
-            hasSparkQuoteFailed = balanceSats > 0
             return
         }
 
@@ -172,15 +118,9 @@ class TransferViewModel: ObservableObject {
                 sparkWithdrawFeeSats = fee
             } else {
                 sparkFeeBalanceSats = nil
-                hasSparkQuoteFailed = true
                 Logger.warn("Spark withdrawal fee not priced within \(timeout)s or failed", context: "TransferViewModel")
             }
         }
-    }
-
-    /// Whether the swipe may commit: a transfer that withdraws Spark waits until its fee is shown.
-    func isSparkWithdrawalPriced(withdrawsSpark: Bool) -> Bool {
-        !withdrawsSpark || sparkWithdrawFeeSats != nil
     }
 
     /// Prices the withdrawal again at swipe time and returns the fee it approved. Throws `SparkWithdrawalFeeIncreased`
@@ -199,7 +139,6 @@ class TransferViewModel: ObservableObject {
             guard sparkFeeGeneration == generation else { throw SavingsCommitRefused() }
             sparkWithdrawFeeSats = nil
             sparkFeeBalanceSats = nil
-            hasSparkQuoteFailed = true
             throw AppError(message: "lightning__spending_confirm__error_quote", debugMessage: "Spark withdrawal re-quote failed")
         }
         guard sparkFeeGeneration == generation else { throw SavingsCommitRefused() }
@@ -242,78 +181,47 @@ class TransferViewModel: ObservableObject {
         }
     }
 
-    /// The swipe: prices a Spark withdrawal again, then commits the transfer. Throws `SavingsCommitRefused` when the
-    /// commit is refused, as while another transfer runs or its result was not shown yet, or when Spark's balance changed
-    /// during the recheck, so the swipe resets instead of opening progress.
-    func confirmSavingsSwipe(channels: [ChannelDetails], withdrawsSpark: Bool) async throws {
+    /// The swipe: prices the withdrawal again, then commits the transfer. Throws `SavingsCommitRefused` when the commit is
+    /// refused, as while another transfer runs or its result was not shown yet, or when Spark's balance changed during the
+    /// recheck, so the swipe resets instead of opening progress.
+    func confirmSavingsSwipe() async throws {
         guard savingsProgress == nil else { throw SavingsCommitRefused() }
-        var approvedSparkFeeSats: UInt64?
-        if withdrawsSpark {
-            approvedSparkFeeSats = try await recheckSparkWithdrawFee()
-        }
-        guard onTransferToSavingsConfirm(channels: channels, withdrawsSpark: withdrawsSpark, approvedSparkFeeSats: approvedSparkFeeSats) else {
+        let approvedSparkFeeSats = try await recheckSparkWithdrawFee()
+        guard onTransferToSavingsConfirm(approvedSparkFeeSats: approvedSparkFeeSats) else {
             throw SavingsCommitRefused()
         }
     }
 
-    /// Commits and starts the transfer, unless one still runs or its result was not shown yet. A Spark withdrawal commits
-    /// only at a fee shown and not being priced again, returning false otherwise, and pays at most `approvedSparkFeeSats`
-    /// when the swipe rechecked one.
+    /// Commits and starts the withdrawal, unless one still runs or its result was not shown yet. It commits only at a fee
+    /// shown and not being priced again, returning false otherwise, and pays at most `approvedSparkFeeSats` when the swipe
+    /// rechecked one.
     @discardableResult
-    func onTransferToSavingsConfirm(
-        channels: [ChannelDetails],
-        withdrawsSpark: Bool,
-        approvedSparkFeeSats: UInt64? = nil
-    ) -> Bool {
-        guard savingsProgress == nil,
-              !withdrawsSpark || (isSparkWithdrawalPriced(withdrawsSpark: true) && !isRecheckingSparkFee)
-        else { return false }
+    func onTransferToSavingsConfirm(approvedSparkFeeSats: UInt64? = nil) -> Bool {
+        guard savingsProgress == nil, let shownFeeSats = sparkWithdrawFeeSats, !isRecheckingSparkFee else { return false }
         savingsProgress = .running
         // Progress opens next, and shows how the transfer ends.
         isSavingsProgressOpen = true
-        channelsToClose = channels
-        self.withdrawsSpark = withdrawsSpark
         // Spark withdraws at the fee shown now, even if the screen prices it again before the withdrawal runs.
-        confirmedSparkFeeSats = withdrawsSpark ? approvedSparkFeeSats ?? sparkWithdrawFeeSats : nil
-        Task { await runSavingsTransfer(channels: channels) }
+        confirmedSparkFeeSats = approvedSparkFeeSats ?? shownFeeSats
+        Task { await runSavingsTransfer() }
         return true
     }
 
-    /// Withdraws Spark's balance when it moves, then closes the channels, and sets the result. A failed withdrawal doesn't
-    /// stop the closes; it is kept in `sparkWithdrawError` for the progress screen. Runs apart from the screens, so leaving
-    /// them neither stops nor repeats it.
-    private func runSavingsTransfer(channels: [ChannelDetails]) async {
-        if !channels.isEmpty {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-        }
-        await withdrawSelectedSpark()
-        var failedChannels = channels
+    /// Withdraws Spark's balance and sets the result. Runs apart from the screens, so leaving them neither stops nor
+    /// repeats it.
+    private func runSavingsTransfer() async {
+        sparkWithdrawError = nil
         do {
-            failedChannels = try await closeChannels(channels: channels)
+            try await withdrawSparkToSavings()
         } catch {
-            Logger.error("Failed to close channels: \(error)", context: "TransferViewModel")
+            Logger.error("Failed to withdraw Spark to savings: \(error)", context: "TransferViewModel")
+            sparkWithdrawError = SparkErrorCopy.message(for: error, fallback: t("lightning__savings_spark_failed__text"))
         }
-        let outcome = SavingsTransferOutcome.resolve(
-            sparkFailed: sparkWithdrawError != nil,
-            movedChannels: !channels.isEmpty,
-            channelsFailedToClose: !failedChannels.isEmpty
-        )
-        savingsProgress = .ended(outcome)
-        if let message = failureMessage(for: outcome) {
-            onSavingsFailure?(message)
+        await onBalanceRefresh?()
+        savingsProgress = .ended(sparkWithdrawError == nil ? .success : .sparkFailed)
+        if let sparkWithdrawError {
+            onSavingsFailure?(sparkWithdrawError)
         }
-        if !failedChannels.isEmpty {
-            startCoopCloseRetries(channels: failedChannels)
-        }
-    }
-
-    /// Why Spark's balance didn't move, and that the closes are retried unless the open progress screen says so.
-    private func failureMessage(for outcome: SavingsTransferOutcome) -> String? {
-        let interrupted = outcome == .channelsInterrupted && !isSavingsProgressOpen
-            ? DisplayAutoSize.stripAccentTags(from: t("lightning__savings_interrupted__text"))
-            : nil
-        let messages = [interrupted, sparkWithdrawError].compactMap { $0 }
-        return messages.isEmpty ? nil : messages.joined(separator: " ")
     }
 
     /// The transfer's result for the progress screen to show, once: afterwards Transfer to Savings opens for another one.
@@ -321,17 +229,6 @@ class TransferViewModel: ObservableObject {
         guard case let .ended(outcome) = savingsProgress else { return nil }
         savingsProgress = nil
         return outcome
-    }
-
-    private func withdrawSelectedSpark() async {
-        sparkWithdrawError = nil
-        guard withdrawsSpark else { return }
-        do {
-            try await withdrawSparkToSavings()
-        } catch {
-            Logger.error("Failed to withdraw Spark to savings: \(error)", context: "TransferViewModel")
-            sparkWithdrawError = SparkErrorCopy.message(for: error, fallback: t("lightning__savings_spark_failed__text"))
-        }
     }
 
     private func withdrawSparkToSavings() async throws {
@@ -396,193 +293,6 @@ class TransferViewModel: ObservableObject {
             throw SparkFundingUnresolved(txid: txid)
         }
     }
-
-    func closeChannels(channels: [ChannelDetails]) async throws -> [ChannelDetails] {
-        var failedChannels: [ChannelDetails] = []
-        var successfulChannels: [ChannelDetails] = []
-
-        // Close channels in parallel and track which ones succeeded
-        try await withThrowingTaskGroup(of: ChannelDetails?.self) { group in
-            for channel in channels {
-                group.addTask {
-                    do {
-                        Logger.info("Closing channel: \(channel.channelId)")
-                        try await self.lightningService.closeChannel(channel)
-                        return nil
-                    } catch {
-                        Logger.error("Error closing channel: \(channel.channelId)", context: error.localizedDescription)
-                        return channel
-                    }
-                }
-            }
-
-            for try await result in group {
-                if let failedChannel = result {
-                    failedChannels.append(failedChannel)
-                }
-            }
-        }
-
-        // Determine which channels closed successfully
-        successfulChannels = channels.filter { channel in
-            !failedChannels.contains { $0.channelId == channel.channelId }
-        }
-
-        // Create transfer tracking records only for successfully closed channels
-        for channel in successfulChannels {
-            do {
-                let transferId = try await transferService.createTransfer(
-                    type: .toSavings,
-                    amountSats: channel.amountOnClose,
-                    channelId: channel.channelId.description
-                )
-                Logger.info("Created transfer tracking record for channel closure: \(transferId)", context: "TransferViewModel")
-            } catch {
-                Logger.error("Failed to create transfer tracking record for channel: \(channel.channelId)", context: error.localizedDescription)
-                // Don't fail the entire operation - the channel is already closed
-            }
-        }
-
-        // Sync transfer states after attempting closures
-        try? await transferService.syncTransferStates()
-
-        await onBalanceRefresh?()
-
-        return failedChannels
-    }
-
-    func startCoopCloseRetries(channels: [ChannelDetails], startTime: Date = Date()) {
-        channelsToClose = channels
-        coopCloseRetryTask?.cancel()
-
-        coopCloseRetryTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-
-            let giveUpTime = startTime.addingTimeInterval(giveUpInterval)
-
-            while !Task.isCancelled && Date() < giveUpTime {
-                Logger.info("Trying coop close...")
-                do {
-                    let channelsFailedToCoopClose = try await closeChannels(channels: channelsToClose)
-
-                    if channelsFailedToCoopClose.isEmpty {
-                        channelsToClose = []
-                        Logger.info("Coop close success.")
-
-                        // Final sync after successful closure
-                        try? await transferService.syncTransferStates()
-                        await onBalanceRefresh?()
-
-                        return
-                    } else {
-                        channelsToClose = channelsFailedToCoopClose
-                        Logger.info("Coop close failed: \(channelsFailedToCoopClose.map(\.channelId))")
-                    }
-                } catch {
-                    Logger.error("Error during coop close retry", context: error.localizedDescription)
-                }
-
-                try? await Task.sleep(nanoseconds: UInt64(retryInterval * 1_000_000_000))
-            }
-
-            Logger.info("Giving up on coop close.")
-            sheetViewModel.showSheet(.forceTransfer)
-        }
-    }
-
-    /// Force close all channels that failed to cooperatively close
-    func forceCloseChannel() async throws {
-        guard !channelsToClose.isEmpty else {
-            Logger.warn("No channels to force close")
-            return
-        }
-
-        let channels = channelsToClose
-        Logger.info("Force closing \(channels.count) channel(s)")
-
-        var errors: [(channelId: String, error: Error)] = []
-        var successfulChannels: [ChannelDetails] = []
-
-        for channel in channels {
-            do {
-                // Force close the channel first
-                try await lightningService.closeChannel(
-                    channel,
-                    force: true,
-                    forceCloseReason: "User requested force close after cooperative close failed"
-                )
-                Logger.info("Successfully initiated force close for channel: \(channel.channelId)")
-                successfulChannels.append(channel)
-
-                // Only create transfer tracking record if force close succeeded
-                do {
-                    let transferId = try await transferService.createTransfer(
-                        type: .toSavings,
-                        amountSats: channel.amountOnClose,
-                        channelId: channel.channelId.description
-                    )
-                    Logger.info("Created transfer tracking record for force channel closure: \(transferId)", context: "TransferViewModel")
-                } catch {
-                    Logger.error(
-                        "Failed to create transfer tracking record for force-closed channel: \(channel.channelId)",
-                        context: error.localizedDescription
-                    )
-                    // Don't fail the entire operation - the channel is already force-closed
-                }
-            } catch {
-                Logger.error("Failed to force close channel: \(channel.channelId)", context: error.localizedDescription)
-                errors.append((channelId: channel.channelId, error: error))
-            }
-        }
-
-        channelsToClose.removeAll { channel in
-            successfulChannels.contains { $0.channelId == channel.channelId }
-        }
-
-        try? await transferService.syncTransferStates()
-
-        await onBalanceRefresh?()
-
-        // If any errors occurred, throw an aggregated error
-        if !errors.isEmpty {
-            let errorMessages = errors.map { "\($0.channelId): \($0.error.localizedDescription)" }.joined(separator: ", ")
-            throw AppError(
-                message: "Failed to force close \(errors.count) of \(errors.count + successfulChannels.count) channel(s)",
-                debugMessage: errorMessages
-            )
-        }
-    }
-}
-
-/// What Transfer to Savings moves: the channels to close and whether Spark's balance is withdrawn.
-struct SavingsSelection: Equatable {
-    let channelIds: [String]
-    let withdrawsSpark: Bool
-
-    var isEmpty: Bool {
-        channelIds.isEmpty && !withdrawsSpark
-    }
-
-    /// The channels move without the balance Spark holds.
-    func leavesSpark(sparkSats: UInt64) -> Bool {
-        sparkSats > 0 && !withdrawsSpark && !channelIds.isEmpty
-    }
-
-    /// Every ready channel moves. Spark moves when it holds a balance its withdrawal fee leaves something of, so one too
-    /// small to move, or whose fee is not priced, never holds the channels back. Its balance is 0 during an emergency
-    /// exit.
-    static func resolve(
-        readyChannelIds: [String],
-        sparkSats: UInt64,
-        isSparkTooSmall: Bool = false,
-        isSparkPriced: Bool
-    ) -> SavingsSelection {
-        let staysOnSpark = isSparkTooSmall || !isSparkPriced && !readyChannelIds.isEmpty
-        return SavingsSelection(
-            channelIds: readyChannelIds,
-            withdrawsSpark: sparkSats > 0 && !staysOnSpark
-        )
-    }
 }
 
 /// The confirm screen's swipe. Once it is accepted the screen keeps what it showed, so a quote or a balance that lands
@@ -616,49 +326,35 @@ final class SavingsConfirmSwipe {
 
 /// One moment of the Transfer to Savings confirm screen.
 struct SavingsConfirmState: Equatable {
-    let selection: SavingsSelection
-    let channelsSats: UInt64
     let sparkSats: UInt64
     let sparkFeeSats: UInt64?
     let isPricingSpark: Bool
-    let hasSparkQuoteFailed: Bool
     let isSparkTooSmall: Bool
 
+    /// Spark moves when it holds a balance its withdrawal fee leaves something of. Its balance is 0 during an emergency
+    /// exit.
+    var withdrawsSpark: Bool {
+        sparkSats > 0 && !isSparkTooSmall
+    }
+
     var headlineSats: UInt64 {
-        channelsSats + movedSparkSats
+        withdrawsSpark ? sparkSats : 0
     }
 
-    var movedSparkSats: UInt64 {
-        selection.withdrawsSpark ? sparkSats : 0
-    }
-
-    /// Only a transfer that includes Spark waits for its fee.
     var isSwipeLoading: Bool {
-        selection.withdrawsSpark && isPricingSpark
+        withdrawsSpark && isPricingSpark
     }
 
     var canSwipe: Bool {
-        !selection.isEmpty && (!selection.withdrawsSpark || sparkFeeSats != nil)
-    }
-
-    /// A swipe under way when Spark joins or leaves the transfer starts over, so it approves what is shown.
-    var swipeId: Bool {
-        selection.withdrawsSpark
+        withdrawsSpark && sparkFeeSats != nil
     }
 
     var showsSparkFee: Bool {
-        selection.withdrawsSpark && (sparkFeeSats != nil || isPricingSpark)
+        withdrawsSpark && (sparkFeeSats != nil || isPricingSpark)
     }
 
     var showsSparkFeeError: Bool {
-        guard sparkSats > 0, !showsSparkFee else { return false }
-        return selection.withdrawsSpark || hasSparkQuoteFailed || selection.isEmpty && isSparkTooSmall
-    }
-
-    /// Why Spark's balance stays while the channels move, or nil when it moves or there is none.
-    var sparkStaysKey: String? {
-        guard selection.leavesSpark(sparkSats: sparkSats) else { return nil }
-        return hasSparkQuoteFailed || isSparkTooSmall ? "lightning__savings_spark_failed__text" : "lightning__savings_confirm__spark_pending"
+        sparkSats > 0 && !showsSparkFee
     }
 }
 
@@ -671,20 +367,7 @@ enum SavingsTransferProgress: Equatable {
 /// What the progress screen shows once a transfer to savings ran.
 enum SavingsTransferOutcome: Equatable {
     case success
-    /// Channels failed to close cooperatively and are retried.
-    case channelsInterrupted
-    /// Spark's withdrawal failed; `channelsMoved` when the channels still moved.
-    case sparkFailed(channelsMoved: Bool)
-
-    static func resolve(sparkFailed: Bool, movedChannels: Bool, channelsFailedToClose: Bool) -> SavingsTransferOutcome {
-        if channelsFailedToClose {
-            return .channelsInterrupted
-        }
-        if sparkFailed {
-            return .sparkFailed(channelsMoved: movedChannels)
-        }
-        return .success
-    }
+    case sparkFailed
 }
 
 /// The swipe's commit was refused, as Spark's withdrawal fee is being priced again; nothing was committed.

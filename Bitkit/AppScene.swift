@@ -432,7 +432,6 @@ struct AppScene: View {
     @StateObject private var settings = SettingsViewModel.shared
     @StateObject private var suggestionsManager = SuggestionsManager()
     @StateObject private var tagManager = TagManager()
-    @StateObject private var transferTracking: TransferTrackingManager
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @ObservedObject private var onchain = OnchainReadinessSource.shared
     @StateObject private var languageManager = LanguageManager.shared
@@ -504,9 +503,7 @@ struct AppScene: View {
     init(sessionManager: SessionManager) {
         let sheetViewModel = SheetViewModel()
         let navigationViewModel = NavigationViewModel()
-        let transferService = TransferService(
-            lightningService: LightningService.shared
-        )
+        let transferService = TransferService()
 
         // Run app data migrations before any feature code loads migrated state
         AppDataMigrations.run()
@@ -543,16 +540,12 @@ struct AppScene: View {
         let hwWalletManager = HwWalletManager(trezorSession: trezorManager, jadeSession: jadeManager)
 
         let transferVm = TransferViewModel(
-            transferService: transferService,
-            sheetViewModel: sheetViewModel,
             onBalanceRefresh: { await walletVm.updateBalanceState() }
         )
         transferVm.onSavingsFailure = { appVm.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: $0) }
         _transfer = StateObject(wrappedValue: transferVm)
         _widgets = StateObject(wrappedValue: WidgetsViewModel())
         _settings = StateObject(wrappedValue: SettingsViewModel.shared)
-
-        _transferTracking = StateObject(wrappedValue: TransferTrackingManager(service: transferService))
 
         let trezorViewModel = TrezorViewModel(connection: trezorManager)
         _trezorManager = State(initialValue: trezorManager)
@@ -726,7 +719,6 @@ struct AppScene: View {
             .environmentObject(settings)
             .environmentObject(suggestionsManager)
             .environmentObject(tagManager)
-            .environmentObject(transferTracking)
             .environmentObject(pubkyProfile)
             .environmentObject(contactsManager)
             .environment(keyboardManager)

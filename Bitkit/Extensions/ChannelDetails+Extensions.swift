@@ -2,14 +2,6 @@ import BitkitCore
 import Foundation
 import LDKNode
 
-extension ChannelDetails {
-    /// Returns the total local balance in satoshis that we would receive on channel close.
-    /// Formula: outbound_capacity + our_reserve
-    var balanceOnCloseSats: UInt64 {
-        return outboundCapacityMsat / 1000 + (unspendablePunishmentReserve ?? 0)
-    }
-}
-
 extension ClosedChannelDetails {
     /// What the closed channel returned to us: outbound_capacity + our_reserve
     var balanceOnCloseSats: UInt64 {

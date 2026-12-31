@@ -1019,7 +1019,7 @@ final class SparkExitManager {
             }
             self.record = record
             if let transferId = record.transferId {
-                try? await TransferService(lightningService: .shared).markSettled(id: transferId)
+                try? await TransferService().markSettled(id: transferId)
             }
             await reattachSpark(isCancel: true)
             Logger.info("Cancelled the Spark exit after funding arrived; sweeping it back to savings", context: "SparkExitManager")
@@ -1046,7 +1046,7 @@ final class SparkExitManager {
         // The counter rides the metadata backup, which its dynamic key does not mark by itself.
         SettingsViewModel.shared.notifyAppStateChanged()
         if let transferId = record.transferId {
-            try? await TransferService(lightningService: .shared).markSettled(id: transferId)
+            try? await TransferService().markSettled(id: transferId)
         }
         await reattachSpark(isCancel: true)
         Logger.info("Cancelled the Spark exit before it was funded", context: "SparkExitManager")
@@ -1193,7 +1193,7 @@ final class SparkExitManager {
             isSweepSeen = true
         }
         guard Self.isTransferFinished(record, isSweepSeen: isSweepSeen), !transfer.isSettled else { return }
-        try? await TransferService(lightningService: .shared).markSettled(id: transferId)
+        try? await TransferService().markSettled(id: transferId)
     }
 
     /// The exit's transfer ends once the exit ended, or once its sweep reached savings and no leaf is outstanding (a
@@ -1208,7 +1208,7 @@ final class SparkExitManager {
         guard let active = try? TransferStorage.shared.getActiveTransfers() else { return }
         for id in SparkExitMath.orphanedTransferIds(active, record: record) {
             Logger.warn("Settling Spark exit transfer \(id) with no running exit", context: "SparkExitManager")
-            try? await TransferService(lightningService: .shared).markSettled(id: id)
+            try? await TransferService().markSettled(id: id)
         }
     }
 
@@ -1555,7 +1555,7 @@ final class SparkExitManager {
         record.fundingStrategy = SparkExitRecord.perNodeStrategy
         record.outsideSats = SparkExitMath.outsideSats(sparkBalanceSats: SparkManager.shared.balanceSats, quote: quote)
         record.leafSats = quote.leafSats
-        let transfers = TransferService(lightningService: .shared)
+        let transfers = TransferService()
         let store = store
         record = try await Self.writeStart(
             record,
@@ -1601,7 +1601,7 @@ final class SparkExitManager {
            ),
            let requoted = Self.requoted(started, fresh: fresh, sparkBalanceSats: SparkManager.shared.balanceSats)
         {
-            let transfers = TransferService(lightningService: .shared)
+            let transfers = TransferService()
             let store = store
             let written = await Self.writeRequote(
                 requoted,

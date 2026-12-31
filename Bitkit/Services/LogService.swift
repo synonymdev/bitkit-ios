@@ -32,7 +32,7 @@ class LogService {
             dateFormatter.timeZone = TimeZone(abbreviation: "UTC")
             let timestamp = dateFormatter.string(from: Date())
             let fileName = "bitkit_logs_\(timestamp)"
-            let filesToZip = logFiles.map { FileToZip.existingFile($0) } + skippedEvents()
+            let filesToZip = logFiles.map { FileToZip.existingFile($0) } + skippedEvents() + nodeRemovalRecord()
             return try zipService.createZipAtTmp(zipFilename: fileName, filesToZip: filesToZip)
 
         } catch {
@@ -100,7 +100,7 @@ class LogService {
             let timestamp = dateFormatter.string(from: Date())
             let fileName = "bitkit_support_logs_\(timestamp)"
 
-            let zipInputs = filesToZip.map { FileToZip.existingFile($0) } + skippedEvents()
+            let zipInputs = filesToZip.map { FileToZip.existingFile($0) } + skippedEvents() + nodeRemovalRecord()
             let zipData = try zipService.getZipData(zipFilename: fileName, filesToZip: zipInputs)
             let base64Logs = zipData.base64EncodedString()
             let finalFileName = "\(fileName).zip"
@@ -121,6 +121,11 @@ class LogService {
     {
         guard !failures.skipped.isEmpty else { return [] }
         return [.data(Data("Skipped on-chain events: \(failures.skipped.count)\n".utf8), filename: "onchain_skipped_events.txt")]
+    }
+
+    func nodeRemovalRecord(_ recorder: NodeRemovalRecorder = .shared) -> [FileToZip] {
+        guard let record = recorder.record else { return [] }
+        return [.data(Data(record.supportText.utf8), filename: "node_record.txt")]
     }
 
     /// Gets file modification date for sorting

@@ -2131,6 +2131,12 @@ class BlocktankService {
         }
     }
 
+    func cjitEntries() async throws -> [IcJitEntry] {
+        try await ServiceQueue.background(.core) {
+            try await getCjitEntries(entryIds: nil, filter: nil)
+        }
+    }
+
     func upsertOrdersList(_ orders: [IBtOrder]) async throws {
         try await ServiceQueue.background(.core) {
             try await upsertOrders(orders: orders)

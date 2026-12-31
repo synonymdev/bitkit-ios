@@ -25,9 +25,9 @@ struct ActivityLatest: View {
         }
     }
 
-    /// Calculate remaining duration for force close transfers
+    /// How long a running Spark exit still takes until its money can move
     private var remainingDuration: String? {
-        guard let claimableAtHeight = wallet.forceCloseClaimableAtHeight,
+        guard let claimableAtHeight = wallet.exitClaimableAtHeight,
               wallet.currentBlockHeight > 0
         else {
             return nil
