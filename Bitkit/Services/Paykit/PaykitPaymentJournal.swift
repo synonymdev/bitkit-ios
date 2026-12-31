@@ -27,6 +27,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var paysFor: String?
     /// Who is paid; nil in one an older version began.
     var payee: Data?
+    /// The identity that pays; nil in one an older version began.
+    var payer: Data?
     /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
     var allowance: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
@@ -192,6 +194,21 @@ final class PaykitMethodJournal: @unchecked Sendable {
         let senders = (try? attempts())?.filter { Self.isSameHash($0.paymentHash, paymentHash) } ?? []
         let attempt = senders.last { $0.state != .failed } ?? senders.last
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The open payments that left on the node, without those still being sent: the node can refuse one, and then tells how it ended.
+    func openNodePayments() throws -> [PaykitMethodAttempt] {
+        try attempts().filter { $0.state == .submitting && $0.lightningSentOn == .ldk && !pays(of: $0.attemptId).isRunning }
+    }
+
+    /// The earlier failures the node still has on record of invoices that open payments pay again: when it recorded each, in
+    /// milliseconds, by lowercase payment hash. It replaces a record only after sending the invoice.
+    func failuresPaidAgain() -> [String: UInt64] {
+        let failures = ((try? openNodePayments()) ?? []).compactMap { attempt -> (String, UInt64)? in
+            guard let paymentHash = attempt.paymentHash?.lowercased(), let recordedMs = attempt.nodeRecordMsBefore, recordedMs > 0 else { return nil }
+            return (paymentHash, recordedMs)
+        }
+        return Dictionary(failures, uniquingKeysWith: { $1 })
     }
 
     /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what

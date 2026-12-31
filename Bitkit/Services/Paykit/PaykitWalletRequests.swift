@@ -1705,7 +1705,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard let payee = try? Self.peer(publicKey) else { return nil }
         guard !lock.withLock({ contactsBeingPaid[payee] != nil }) else { return .open }
         do {
-            return try holdOfOpenPayments(to: payee)
+            return try holdOfOpenPayments(to: payee, from: identity)
         } catch {
             // Paying asks again, and refuses while the journal can't be read.
             Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)
@@ -1713,23 +1713,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func holdOfOpenPayments(to payee: Data) throws -> PaykitContactHold? {
-        let open = try journal.open(to: payee)
-        guard !open.isEmpty else { return nil }
-        return open.contains(where: canStillEnd) ? .open : .unclear
+    /// One that names no payer can be the user's own, as can any while no `payer` is known, so it holds back for as long as it can still
+    /// end. Only one known to be theirs is told, as no other can be noted as told.
+    private func holdOfOpenPayments(to payee: Data, from payer: Data?) throws -> PaykitContactHold? {
+        let open = try journal.open(to: payee).filter { payer == nil || $0.payer == nil || $0.payer == payer }
+        if open.contains(where: canStillEnd) {
+            return .open
+        }
+        return payer != nil && open.contains { $0.payer == payer } ? .unclear : nil
     }
 
     /// The phone's clock can be set back meanwhile, so an attempt can also seem to begin in the future.
     private func canStillEnd(_ attempt: PaykitMethodAttempt) -> Bool {
-        let now = UInt64(now().timeIntervalSince1970 * 1000)
+        let now = UInt64(max(0, now().timeIntervalSince1970 * 1000))
         return max(now, attempt.createdAtMs) - min(now, attempt.createdAtMs) < PaykitWalletPaymentMethod.longestCompletionMs
     }
 
-    /// The user was told of the payments behind `PaykitContactHold.unclear`, and decides whether to pay again.
-    func noteToldUnclear(contact publicKey: String) {
+    /// `payer` was told of their payments behind `PaykitContactHold.unclear`, and decides whether to pay again.
+    func noteToldUnclear(contact publicKey: String, by payer: Data) {
         do {
-            for attempt in try journal.open(to: Self.peer(publicKey)) where !canStillEnd(attempt) {
-                try journal.noteToldUnclear(attempt.attemptId, isWalletOpen: { openIdentity() != nil })
+            for attempt in try journal.open(to: Self.peer(publicKey)) where attempt.payer == payer && !canStillEnd(attempt) {
+                try journal.noteToldUnclear(attempt.attemptId, isWalletOpen: { identity == payer })
             }
         } catch {
             Logger.warn("Not saved that an open payment was told: \(error)", context: Self.context)
@@ -1739,11 +1743,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Shows the open payments that left on the node in the activity. The node saves one only after sending it, so it may lack one
     /// the app ended with.
     func showOpenPayments() async {
-        // One still being sent can be refused by the node, which then tells how it ended.
-        let open = ((try? journal.attempts()) ?? []).filter {
-            $0.state == .submitting && $0.lightningSentOn == .ldk && !journal.pays(of: $0.attemptId).isRunning
-        }
-        for attempt in open {
+        for attempt in (try? journal.openNodePayments()) ?? [] {
             guard !Task.isCancelled else { return }
             do {
                 try await effects()?.showOpen(attempt)
@@ -1767,9 +1767,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
+            guard let payer = identity else { throw PaykitRequestsError.walletUnavailable }
             let hold: PaykitContactHold?
             do {
-                hold = try holdOfOpenPayments(to: payee)
+                hold = try holdOfOpenPayments(to: payee, from: payer)
             } catch {
                 // Refused like a payment whose attempt can't be saved.
                 Logger.warn("The open payments to a contact not read: \(error)", context: Self.context)

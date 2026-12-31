@@ -1630,7 +1630,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual([rails.lightningSends.count, rails.onchainSends.count, usdt.sent.count], [0, 0, 0])
     }
 
-    func testTheJournalNamesWhoIsPaidFromEveryBalance() async throws {
+    func testTheJournalNamesWhoPaysAndWhoIsPaidFromEveryBalance() async throws {
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
         rails.setHash(preimageHash, for: "lnbcrt1")
         // Another payment took each plan, so nothing goes out.
@@ -1654,6 +1654,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         XCTAssertEqual(store.saved.map(\.payee), Array(repeating: PaykitTestIdentity.payee, count: 3))
+        XCTAssertEqual(store.saved.map(\.payer), Array(repeating: PaykitTestIdentity.payer, count: 3))
     }
 
     func testTheReviewedRequestsPaymentAtAnotherAmountSendsNothing() async throws {

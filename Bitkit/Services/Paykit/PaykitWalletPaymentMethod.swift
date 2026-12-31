@@ -732,6 +732,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
         fresh.payee = payment.payee
+        fresh.payer = payment.payer
         fresh.allowance = plan?.allowance
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
@@ -931,6 +932,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         fresh.paysFor = plan?.paysFor
         fresh.payee = payment.payee
+        fresh.payer = payment.payer
         let begun = try begin(fresh)
         guard begun.isNew else { return nil }
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
