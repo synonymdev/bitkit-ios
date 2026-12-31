@@ -200,7 +200,7 @@ struct SendPendingScreen: View {
             if pendingHardwareWalletId == nil,
                Self.offersRetry(
                    onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
-                   refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
+                   coinsSpentElsewhere: coinsSpentElsewhere, refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
                ),
                !ordinarySendResolved, !onchainStateUnavailable, cancelWaiting == nil
             {
@@ -493,11 +493,13 @@ struct SendPendingScreen: View {
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
     /// exit no longer needing it shows the release in its place. The retry itself checks the exit again before dispatch.
-    /// Nor after a `refusal` for another payment, which has to be dealt with first.
+    /// Nor beside the removal of a payment that can never confirm, because its coins were spent elsewhere or are gone,
+    /// nor after a `refusal` for another payment, which has to be dealt with first.
     static func offersRetry(
-        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, refusal: OnchainRefusal? = nil
+        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, coinsSpentElsewhere: Bool = false,
+        refusal: OnchainRefusal? = nil
     ) -> Bool {
-        guard refusal?.earlierTxid == nil else { return false }
+        guard refusal?.earlierTxid == nil, !(coinsSpentElsewhere && releaseOffered) else { return false }
         return attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
     }
 
@@ -871,6 +873,12 @@ struct SendPendingScreen: View {
                 return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)
             }
             app.toast(error)
+            // After a reorg the coins can be back: the wallet is asked again, and then the retry is back too
+            if coinsSpentElsewhere {
+                coinsSpentElsewhere = false
+                abandonableAttempt = nil
+                offerRound += 1
+            }
         }
     }
 

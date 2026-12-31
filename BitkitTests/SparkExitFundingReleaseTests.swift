@@ -34,6 +34,14 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         EsploraUtxo(txid: txid, vout: 0, value: value, status: EsploraTxStatus(confirmed: false))
     }
 
+    func testSendPendingOffersNoRetryBesideTheRemovalOfAPaymentThatCanNeverConfirm() {
+        let send = attempt()
+        XCTAssertFalse(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true, coinsSpentElsewhere: true))
+        XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true), "It can still confirm")
+        XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: false, coinsSpentElsewhere: true),
+                      "Without the removal the payment keeps a way out")
+    }
+
     func testSendPendingRetriesAnExitFundingUntilItsReleaseIsOffered() {
         let send = attempt()
         XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: false))
