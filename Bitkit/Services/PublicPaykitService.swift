@@ -792,7 +792,7 @@ enum PublicPaykitService {
         if refreshIfNeeded, includeOnchain || includeLightning {
             // Spark that receives needs no wait
             let isSparkReady = includeLightning && wallet.canReceiveWithSpark
-            async let isLightningReady = includeLightning && !isSparkReady ? wallet.waitForNodeOrSpark() : isSparkReady
+            async let isLightningReady = includeLightning && !isSparkReady ? wallet.waitForSpark() : isSparkReady
             async let isOnchainReady = includeOnchain ? wallet.waitForSavings() : false
             guard await (isLightningReady, isOnchainReady) != (false, false) else {
                 throw PublicPaykitError.walletNotReady

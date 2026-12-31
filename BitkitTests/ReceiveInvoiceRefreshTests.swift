@@ -1788,7 +1788,7 @@ private final class GatedReceiveWallet: WalletViewModel {
         true
     }
 
-    override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+    override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
         true
     }
 
@@ -1914,8 +1914,7 @@ private final class GatedReceiveWallet: WalletViewModel {
     override func createInvoice(
         amountSats: UInt64? = nil,
         note: String,
-        expirySecs: UInt32? = nil,
-        isPaykitEndpoint: Bool = false
+        expirySecs: UInt32? = nil
     ) async throws -> String {
         if let invoiceCreation {
             return try await invoiceCreation()
@@ -2011,8 +2010,7 @@ private final class TaggedReceiveWallet: WalletViewModel {
     override func createInvoice(
         amountSats: UInt64? = nil,
         note: String,
-        expirySecs: UInt32? = nil,
-        isPaykitEndpoint: Bool = false
+        expirySecs: UInt32? = nil
     ) async throws -> String {
         invoiceCount += 1
         return invoiceCount == 1 ? "ln-first" : "ln-second"

@@ -125,7 +125,7 @@ extension PrivatePaykitService {
 
     @MainActor
     func createVariableInvoice(_ wallet: WalletViewModel) async throws -> String {
-        try await wallet.createInvoice(amountSats: nil, note: "", isPaykitEndpoint: true)
+        try await wallet.createInvoice(amountSats: nil, note: "")
     }
 
     func settledPrivateInvoicePaymentHashes() async -> [String] {
