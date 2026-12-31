@@ -836,7 +836,7 @@ class WalletViewModel: ObservableObject {
 
         isSyncingWallet = false
         syncState()
-        QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
+        QuickPayPaymentCoordinator.shared.reconcileOpenPayments()
         schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)
     }
 

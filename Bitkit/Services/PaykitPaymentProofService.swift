@@ -2,6 +2,7 @@ import BitkitCore
 import Combine
 import CryptoKit
 import Foundation
+import LDKNode
 import Paykit
 
 enum PaykitPaymentProofKind: String, Codable {
