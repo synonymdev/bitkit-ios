@@ -541,6 +541,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                                             isInitialSubscriptionPayment: true, endpoints: [endpoint])
         XCTAssertEqual(context.initialUsdtSubscriptionPayment() != nil, automatic)
         let manager = manager ?? UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
+        let app = AppViewModel()
+        app.contactPaymentContext = context
         func view() -> some View {
             UsdtSendView(session: session, onDetails: { _ in }, initialRecipient: endpoint.value, initialAmount: "1", embedded: true,
                          paymentContext: context, quotePayment: quotePayment, authenticatePayment: authenticatePayment, sendPayment: sendPayment)
@@ -576,7 +578,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
         .environment(manager)
         .environment(PaykitPaymentRequestManager())
-        .environmentObject(AppViewModel())
+        .environmentObject(app)
         .environmentObject(ContactsManager())
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
         .environmentObject(settings)

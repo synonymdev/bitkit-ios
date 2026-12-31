@@ -940,6 +940,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
             store: harness.store,
             payer: harness.payer,
             lightningLookup: harness.lookup,
+            openPayments: harness.notes,
             now: { PaykitAllowanceFixtures.now }
         )
         let pausedAfterRelaunch = try await relaunched.autoPay(
