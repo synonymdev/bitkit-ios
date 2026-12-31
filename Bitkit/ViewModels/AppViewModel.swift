@@ -174,8 +174,8 @@ struct ScanPaymentOperations {
     var earlierPayment: @MainActor (_ bolt11: String, _ paymentHash: String) async -> EarlierLightningPayment? = { _, _ in .unsent }
     /// Whether a payment of this invoice was reported as gone through. That can happen while the two above are still asked.
     var wasReportedPaid: (_ paymentHash: String) -> Bool = { _ in false }
-    /// Whether the app keeps a send of this invoice that can still go through, for where `earlierPayment` can't tell.
-    var keepsOpenSend: @MainActor (_ paymentHash: String) -> Bool = { _ in false }
+    /// Whether the app keeps a send of this invoice, for where `earlierPayment` can't tell.
+    var keepsSend: @MainActor (_ paymentHash: String) -> Bool = { _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -209,7 +209,7 @@ struct ScanPaymentOperations {
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
             earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
             wasReportedPaid: lightningService.wasReportedPaid,
-            keepsOpenSend: { lightningService.keepsOpenSend(paymentHash: $0) }
+            keepsSend: { lightningService.keepsSend(paymentHash: $0) }
         )
     }
 }
@@ -1825,7 +1825,7 @@ extension AppViewModel {
         return invoice
     }
 
-    /// As `askWhetherSent(_:)`, and whether it went through. Where that can't be told, a send the app keeps as open is pending.
+    /// As `askWhetherSent(_:)`, and whether it went through. Where that can't be told, one the app keeps is pending.
     private func askForEarlierPayment(of invoice: LightningInvoice) async -> EarlierLightningPayment? {
         let paymentHash = invoice.paymentHash.hex
         if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
@@ -1836,7 +1836,7 @@ extension AppViewModel {
         if answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) {
             return .paid
         }
-        guard answer == nil, scanPaymentOperations.keepsOpenSend(paymentHash) else { return answer }
+        guard answer == nil, scanPaymentOperations.keepsSend(paymentHash) else { return answer }
         return .pending
     }
 

@@ -934,7 +934,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     /// By the hashes kept of its sends, while the node runs.
-    func testAHardwareWalletDoesntPayACodeWhoseSendIsKeptAsOpen() async throws {
+    func testAHardwareWalletDoesntPayACodeWhoseSendIsKept() async throws {
         let hash = try invoiceHash
         let failedOnNode = [nodeSend(hash, at: 0, status: .failed)]
         let silence: () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
@@ -975,6 +975,12 @@ final class SparkAlonePaymentTests: XCTestCase {
                 silenceNode()
                 self.spark.whileListing = silence
             }),
+            ("the node told of a failure, maybe an earlier one's, and is silent", .pending, {
+                self.service.recordLdkAttempt(paymentHash: hash)
+                self.service.noteAttempt(on: .ldk, paymentHash: hash)
+                self.service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
+                silenceNode()
+            }),
         ]
         for (name, refusal, arrange) in cases {
             service.forgetRailAttempts()
@@ -1005,22 +1011,6 @@ final class SparkAlonePaymentTests: XCTestCase {
             XCTAssertNil(app.wasSentBefore, name)
             XCTAssertNotNil(app.scannedOnchainInvoice, name)
         }
-    }
-
-    /// The node's failed sends stay kept until its list shows them, which the node can tell before.
-    func testAKeptNodeSendIsOpenUntilTheNodeTellsItFailed() {
-        let hash = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
-        XCTAssertFalse(service.keepsOpenSend(paymentHash: hash))
-
-        service.recordLdkAttempt(paymentHash: hash)
-        XCTAssertTrue(service.keepsOpenSend(paymentHash: hash), "Kept from before a restart")
-
-        service.noteAttempt(on: .ldk, paymentHash: hash)
-        service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
-        XCTAssertFalse(service.keepsOpenSend(paymentHash: hash))
-
-        service.noteAttempt(on: .ldk, paymentHash: hash)
-        XCTAssertTrue(service.keepsOpenSend(paymentHash: hash), "Tried again")
     }
 
     private static func decodedInvoice(_ hash: String) -> BitkitCore.LightningInvoice {
