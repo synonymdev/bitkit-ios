@@ -43,7 +43,7 @@ struct OnchainCoinPicker {
         guard let asked = replaceable.first, let all = try? await wallet.spendableOutputs() else { return nil }
         let spendable = Set(all.map(\.outpoint.lowercased))
         guard asked.isReplaced(by: spendable) else { return nil }
-        let named = replaceable.filter { $0.isReplaced(by: spendable) }.reduce(into: Set()) { $0.formUnion($1.coins) }
+        let named = replaceable.filter { $0.isReplaced(by: spendable) }.reduce(into: Set<OnchainOutpoint>()) { $0.formUnion($1.coins) }
 
         var coins = all.filter { named.contains($0.outpoint.lowercased) }
         let others = all.filter { !named.contains($0.outpoint.lowercased) }.sorted { $0.valueSats > $1.valueSats }
