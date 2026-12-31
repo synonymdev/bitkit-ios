@@ -1474,7 +1474,7 @@ extension PaykitSubscription {
     }
 
     func statusLabel(at now: Date) -> String {
-        if isProposalVisible(at: now) || deliveryStatus == .neverSent {
+        if isProposalVisible(at: now) || deliveryStatus == .neverSent || isCancelUnrecorded {
             return failureText ?? t("subscriptions__pending")
         }
         if isUnavailable, !isExpired(at: now) {
@@ -1510,6 +1510,9 @@ extension PaykitSubscription {
         }
         if isProposalVisible(at: now) || !recurrence.unit.isSupported {
             return SubscriptionFrequency.title(recurrence)
+        }
+        if isCancelUnrecorded {
+            return t("subscriptions__pending")
         }
         if let paidThrough = canceledPaidThroughDate(at: now) {
             let date = paidThrough.formatted(.dateTime.month(.wide).day())
