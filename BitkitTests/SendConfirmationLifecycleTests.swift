@@ -772,7 +772,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     }
 
     /// A code whose invoice names no amount and whose address asks for 6,007 sats. 3,000 are entered, Savings is picked on
-    /// Amount, and Confirm goes back to Spending before Back.
+    /// Amount, and Confirm goes back to Spending before Back. Then Send moves it to Savings itself while another amount is typed.
     func testBackFromConfirmAmountShowsWhatTheSourcePickedTherePays() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -820,6 +820,14 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
         XCTAssertEqual(keypad.amountSats, 3000)
         XCTAssertEqual(wallet.sendAmountSats, 3000)
+
+        wallet.sendAmountSats = 6007
+        keypad.updateFromSats(8000, currency: currency)
+        app.payOnchain(from: wallet)
+
+        await waitUntil { keypad.amountSats == 6007 }
+        XCTAssertEqual(keypad.amountSats, 6007)
+        XCTAssertEqual(wallet.sendAmountSats, 6007)
     }
 
     func testSwitchingFromLightningBackToSavingsLoadsTheRateOfTheSpeedItNames() async throws {
@@ -849,6 +857,51 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         // What the test wallet loads
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
         XCTAssertEqual(wallet.feeRateSpeeds, [SettingsViewModel.shared.defaultTransactionSpeed])
+    }
+
+    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick. The rate loads after the
+    /// switch, and a device that can't pay the fee at it leaves the review open for another source.
+    func testSwitchingFromLightningStraightToAHardwareWalletPaysAtAnOnchainSpeed() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let wallet = ControlledSendWallet(operation: .fee)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 6007
+        wallet.selectedSpeed = .instant
+        wallet.selectedFeeRateSatsPerVByte = 10
+        let funding = MockHwFunding()
+        funding.composeError = MockHwFunding.TestError()
+        let hwSend = HwSendCoordinator(signerFactory: { _, address, rate in
+            HwFundingSigner(funding: funding, connecting: MockHwConnecting(), feeRateProvider: { rate },
+                            addressProvider: { address }, timeouts: (5, 5, 5))
+        }, retainedSends: .inMemory())
+        ToastWindowManager.shared.hideToast()
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]), hwSend: hwSend)
+        defer {
+            wallet.resume()
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
+        app.payOnchain(from: wallet)
+        try await waitFor(wallet.started)
+        try await Task.sleep(for: .milliseconds(100))
+        wallet.resume()
+
+        // What the test wallet loads
+        await waitUntil { wallet.selectedFeeRateSatsPerVByte == 2 }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+        XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed)
+        await waitUntil { ToastWindowManager.shared.currentToast != nil }
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("other__try_again"))
+        XCTAssertEqual(funding.estimateCalls.map(\.satsPerVByte), [2])
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "Another source can still be picked")
     }
 
     /// The switch to a hardware wallet ends the load the switch to Savings started, and its review loads none of its own.

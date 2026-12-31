@@ -71,6 +71,8 @@ struct SendConfirmationView: View {
     @State private var isReviewPrepared = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
+    /// Whether the source was switched here and no hardware wallet's fee has come since. The rate can load after the switch.
+    @State private var awaitsFeeAfterSwitch = false
     /// Whether Savings could not be prepared and the review went back, so the next tap on From tries a hardware wallet first.
     @State private var hasSavingsFailed = false
     @State private var onchainFeeCalculationId: Int?
@@ -245,8 +247,8 @@ struct SendConfirmationView: View {
         return sources
     }
 
-    /// The source a tap on From goes on to. For a code, one that holds less than its address asks for is passed over while
-    /// another one can pay, and so is Savings after it failed.
+    /// The source a tap on From goes on to. For a code, one that holds less than it would pay is passed over while another one
+    /// can pay, and so is Savings after it failed.
     static func nextFundingSource(
         after current: SendFundingSource,
         in sources: [SendFundingSource],
@@ -268,7 +270,9 @@ struct SendConfirmationView: View {
                     && (!wallet.hasSyncedOnchainSinceStart || amountSats <= UInt64(clamping: wallet.spendableOnchainBalanceSats))
             case let .hardware(walletId):
                 amountSats <= hardwareBalanceSats(walletId)
-            case .spending, .usdt:
+            case .spending:
+                app.spendingAmountSats(wallet.sendAmountSats).map { $0 <= UInt64(clamping: wallet.maxSendLightningSats) } ?? true
+            case .usdt:
                 true
             }
         }
@@ -751,7 +755,8 @@ struct SendConfirmationView: View {
             .onChange(of: hwSend.walletId) {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
-                Task { await calculateTransactionFee(afterFundingSwitch: true) }
+                awaitsFeeAfterSwitch = true
+                Task { await calculateTransactionFee() }
                 // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
                 // can find none with nothing else to load it, also when it ended the load of a switch made just before.
                 if !isSetupPending, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil,
@@ -2565,11 +2570,7 @@ struct SendConfirmationView: View {
             }
         }
 
-        if wallet.selectedSpeed == .instant {
-            wallet.selectedSpeed = settings.defaultTransactionSpeed
-            // A rate still here is that of the speed picked before Lightning, so the default's is loaded below
-            wallet.selectedFeeRateSatsPerVByte = nil
-        }
+        wallet.leaveInstantSpeed(for: settings.defaultTransactionSpeed)
 
         if wallet.selectedFeeRateSatsPerVByte == nil {
             do {
@@ -2687,7 +2688,7 @@ struct SendConfirmationView: View {
     }
 
     @MainActor
-    private func calculateTransactionFee(afterFundingSwitch: Bool = false) async {
+    private func calculateTransactionFee() async {
         guard !Task.isCancelled, let context = confirmationContext else { return }
         feeCalculationId += 1
         let requestId = feeCalculationId
@@ -2759,6 +2760,7 @@ struct SendConfirmationView: View {
                 ) else { return }
                 apply(fee)
                 savingsFallbackWalletId = nil
+                awaitsFeeAfterSwitch = false
                 return
             }
 
@@ -2823,7 +2825,7 @@ struct SendConfirmationView: View {
                 if Self.leavesConfirmAfterFeeFailure(
                     isHardwarePayment: true,
                     isContactPayment: false,
-                    afterFundingSwitch: afterFundingSwitch
+                    afterFundingSwitch: awaitsFeeAfterSwitch
                 ) {
                     leaveAfterPreparationFailure()
                 }

@@ -439,6 +439,8 @@ struct SendAmountView: View {
         .onChange(of: usdtAmount) { continuing.endQuote(app) }
         .onChange(of: hwSend.isActive) { availableTapSats = nil }
         .onChange(of: app.selectedWalletToPayFrom) { _, newValue in
+            // Send can move a code to Savings by itself
+            showSwitchedAmount()
             availableTapSats = nil
             // Recalculate max sendable amount when switching wallet types
             if hwSend.isActive || newValue == .onchain {
@@ -532,6 +534,11 @@ struct SendAmountView: View {
                     await hwSend.retainedSendStatus(address: address, sats: amountSats).retrySignedTx
                 } else {
                     nil
+                }
+                if retainedSignedTx == nil {
+                    // The rate can still be loading after a switch, and the device's review loads none
+                    await wallet.loadMissingFeeRate(isCurrentSend: { app.sendStateGeneration == generation })
+                    guard ownsVisit() else { return }
                 }
                 guard let address = app.scannedOnchainInvoice?.address,
                       let feeRate = SendConfirmationView.confirmationFeeRate(
@@ -806,8 +813,7 @@ struct SendAmountView: View {
             isDisabled: hwSend.isFundingSourceLoading
         ) { source in
             showingFundingSources = false
-            guard source != selectedFundingSource else { return }
-            app.leaveLightning {
+            Self.pick(source, over: selectedFundingSource, app: app) {
                 // Not once Continue took the amount on.
                 if !continuing.isRunning, navigationPath.last == nil || navigationPath.last == .amount {
                     selectFundingSource(source)
@@ -851,6 +857,13 @@ struct SendAmountView: View {
         case let .hardware(walletId): hwWalletManager.fundingBalance(walletId: walletId)
         case .usdt: 0
         }
+    }
+
+    /// The last pick counts, so the source already selected ends a switch that still waits.
+    static func pick(_ source: SendFundingSource, over selected: SendFundingSource, app: AppViewModel, switchSource: @escaping () -> Void) {
+        app.stopLeavingLightning()
+        guard source != selected else { return }
+        app.leaveLightning(switchSource)
     }
 
     private func selectFundingSource(_ source: SendFundingSource) {
@@ -909,7 +922,7 @@ struct SendAmountView: View {
 
     /// A code can ask for another amount from another source, also when that was picked on Confirm.
     private func showSwitchedAmount() {
-        guard let sats = app.takeSwitchedAmount() else { return }
+        guard let sats = app.takeSwitchedAmount(), sats != amountSats else { return }
         amountViewModel.updateFromSats(sats, currency: currency)
     }
 
@@ -925,8 +938,10 @@ struct SendAmountView: View {
     }
 
     /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
-    /// routed for Spending is dropped here, as Confirm's own switch does.
+    /// routed for Spending is dropped here, as Confirm's own switch does. The instant speed is left with Spending, and the
+    /// rate that is missing then loads.
     static func selectWallet(of source: SendFundingSource, app: AppViewModel, wallet: WalletViewModel) {
+        let paidInstantly = wallet.selectedSpeed == .instant
         switch source {
         case .usdt:
             break
@@ -938,6 +953,9 @@ struct SendAmountView: View {
             app.paykitRoute = SendConfirmationView.route(app.paykitRoute, afterSelecting: source)
             app.payOnchain(from: wallet)
         }
+        guard paidInstantly, wallet.selectedSpeed != .instant else { return }
+        let generation = app.sendStateGeneration
+        Task { await wallet.loadMissingFeeRate(isCurrentSend: { app.sendStateGeneration == generation }) }
     }
 
     private func updateFixedLightningAmount() {

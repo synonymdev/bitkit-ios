@@ -486,6 +486,10 @@ struct SendSheet: View {
         }
         // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever. A link that can't be
         // read leaves this sheet open with the app's Send no longer its own, and the next code needs the rate then too.
+        loadMissingFeeRate()
+    }
+
+    private func loadMissingFeeRate() {
         flow.feeRateReloadTask = Task {
             await wallet.loadMissingFeeRate(isCurrentSend: { isCurrentPresentation && !flow.didFinish && !flow.isSubmittingPayment })
         }
@@ -980,9 +984,11 @@ struct SendSheet: View {
         return app.sparkAlonePays(bolt11: bolt11, amountSats: context.requestedSats(.bolt11))
     }
 
-    /// A code whose invoice expired is only on Lightning while it can't be told whether that was sent, so Spending can't pay it.
+    /// Spending can't pay a code whose invoice expired, also while the code waited, such as for a channel. A review that was
+    /// checked, or is being swiped, no longer changes for that.
     private var isExpiredCode: Bool {
-        app.unifiedInvoiceOnLightning?.isExpired == true
+        guard let invoice = app.unifiedInvoiceOnLightning else { return false }
+        return invoice.isExpired || !flow.hasValidatedAfterSync && !flow.swipeHoldsSource && invoice.hasExpiredByNow
     }
 
     /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
@@ -1133,6 +1139,11 @@ struct SendSheet: View {
                newPath.count < oldPath.count || newPath.last == .feeCustom
             {
                 wallet.dropPendingFeeRateChoice()
+                // The rate of the speed that is back can have come during the pick and was dropped. Savings' Confirm asks for
+                // it again, a hardware wallet's doesn't.
+                if hwSend.isActive {
+                    loadMissingFeeRate()
+                }
             }
             // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it.
             // This comes before the checks below, which stop where there is no payment.
@@ -1163,6 +1174,11 @@ struct SendSheet: View {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
                 adoptSendState()
+                // The scan ends the load Amount started for the code before. Savings' Confirm asks for a missing rate itself,
+                // a hardware wallet's doesn't.
+                if hwSend.isActive, !wallet.feeRateLoadFailed {
+                    loadMissingFeeRate()
+                }
             }
         }
         .task(id: config.preparation?.resolvedRoute) {
@@ -1977,8 +1993,12 @@ struct SendSheet: View {
                         return .waiting
                     }
 
-                    // Switch to onchain wallet type
-                    app.selectedWalletToPayFrom = .onchain
+                    // Switch to onchain wallet type, for the amount the address of a code asks for
+                    let paidInstantly = wallet.selectedSpeed == .instant
+                    app.payOnchain(from: wallet)
+                    if paidInstantly {
+                        loadMissingFeeRate()
+                    }
                     app.scannedOnchainInvoice = onchainInvoice
                     app.scannedLightningInvoice = nil
 
@@ -2156,6 +2176,7 @@ struct SendSheet: View {
         guard app.selectedWalletToPayFrom == .onchain else { return true }
         // A payment that was to be paid from Spending didn't wait for the rate
         await flow.setupFeeRateTask?.value
+        await flow.feeRateReloadTask?.value
         guard isCurrentIncomingRequest(requestId) else { return false }
         guard app.selectedWalletToPayFrom == .onchain,
               let invoice = app.scannedOnchainInvoice,
