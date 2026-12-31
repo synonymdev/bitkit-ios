@@ -1402,9 +1402,11 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     /// Sending the earlier payment again needs no higher fee, so it must not wait for one.
     func testTheQuestionAboutAnEarlierPaymentComesBeforeAFeeThatIsTooLow() async throws {
         for rate in [UInt64(13), 1200] {
-            let review = savingsReview(afterEarlierPayment: true)
+            let review = savingsReview(
+                afterEarlierPayment: true,
+                feeError: Bitkit.OnchainError(.replacementFeeTooLow(minSatsPerVByte: rate, minSatPerKwu: rate * 250))
+            )
             defer { close(review.window) }
-            review.wallet.feeError = Bitkit.OnchainError(.replacementFeeTooLow(minSatsPerVByte: rate, minSatPerKwu: rate * 250))
             await eventually("the wallet names the rate") { review.wallet.namedFeeRate == rate && review.fullSwipe != nil }
 
             let first = try await review.swipe(answer: .payAnyway)
@@ -1532,7 +1534,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
-    private func savingsReview(request: PaykitPaymentRequest? = nil, afterEarlierPayment: Bool = false) -> SavingsReview {
+    /// The review prices the fee as soon as it is shown, so `feeError` is set before.
+    private func savingsReview(
+        request: PaykitPaymentRequest? = nil, afterEarlierPayment: Bool = false, feeError: Error? = nil
+    ) -> SavingsReview {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let settings = SettingsViewModel.shared
@@ -1548,6 +1553,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         let review = SavingsReview()
         SwipeButton.onAppearForTests = { [weak review] in review?.fullSwipe = $0 }
         let (app, wallet) = (review.app, review.wallet)
+        wallet.feeError = feeError
         review.sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
         app.scannedOnchainInvoice = invoice
         app.selectedWalletToPayFrom = .onchain
