@@ -185,6 +185,22 @@ final class OnchainRestoredIndexTests: XCTestCase {
         XCTAssertEqual(next, 2001)
     }
 
+    func testADecisionThatKeepsFailingEndsAtTheThirdSyncToo() async throws {
+        let wallet = try await restore([.nativeSegwit: 2650])
+        pay(2000, in: wallet)
+        wallet.listTransactionsError = OnchainWalletError.Connection(reason: "")
+        try await service.syncAndScan()
+        for sync in 1 ... 2 {
+            try await service.sync()
+            let next = try await nextIndex()
+            XCTAssertNil(next, "sync \(sync)")
+        }
+        try await service.sync()
+        XCTAssertEqual(try record().restoredIndexes, [:])
+        let next = try await nextIndex()
+        XCTAssertEqual(next, 2001)
+    }
+
     /// The import can stay pending while the scan ends.
     func testAnIndexIsDecidedAfterTheScanWithoutTheNodesIndexes() async throws {
         try setUpWithError()

@@ -1183,42 +1183,51 @@ actor OnchainWalletService: OnchainBackend {
 
     /// Decides on the indexes a backup named that were too far above the import, once the account had its scan: one that is
     /// at most as far above a paid address or the floor as the scan looked becomes the floor, and any other is dropped for
-    /// good. While the details of a payment are missing it may be the one near an index, so the next syncs try again, for a
-    /// few times.
+    /// good. Each sync that leaves one undecided counts, for whatever reason, and the last one drops it.
     private func settleRestoredIndexes(_ open: OpenedWallet, isAnotherSync: Bool) async {
         do {
-            guard try await !accountsToSettle(open).isEmpty else { return }
-            let paid = try await paidAddresses(open)
-            let isRead = try await open.wallet.listTransactions().allSatisfy { opened?.readForLookAhead.contains($0.txid) ?? false }
-            guard try await !hasUnappliedEvents(), isRead else {
-                Logger.warn("The backup's address indexes are not decided: a payment cannot be read", context: Self.context)
-                guard isAnotherSync else { return }
-                return try await storeTurn.withTurn {
-                    for account in try await accountsToSettle(open) {
-                        if try updateFloors(open, { $0.leftUndecided(account) }).restoredIndexes[account.floorKey] == nil {
-                            Logger.warn("Dropped the backup's address index of \(account.floorKey): undecided too long", context: Self.context)
-                        }
-                    }
-                }
-            }
+            try await decideRestoredIndexes(open)
+        } catch {
+            Logger.warn("The backup's address indexes are not decided: \(Self.redacted(error))", context: Self.context)
+        }
+        guard isAnotherSync else { return }
+        do {
             try await storeTurn.withTurn {
                 for account in try await accountsToSettle(open) {
-                    let floors = try floors(open)
-                    guard let index = floors.restoredIndexes[account.floorKey] else { continue }
-                    var isTaken = floors.plausibleRestoredIndex(account, above: nil) != nil && index <= Self.maxRevealIndex
-                    if !isTaken {
-                        isTaken = try await isNearPaidAddress(index, of: account, in: open.wallet, paid: paid)
-                    }
-                    if isTaken {
-                        try await raiseFloor(open, account, to: index, isLoaded: true) { $0.withoutRestoredIndex(account) }
-                    } else {
-                        Logger.warn("Dropped the backup's address index of \(account.floorKey): no payment near it", context: Self.context)
-                        try updateFloors(open) { $0.withoutRestoredIndex(account) }
+                    if try updateFloors(open, { $0.leftUndecided(account) }).restoredIndexes[account.floorKey] == nil {
+                        Logger.warn("Dropped the backup's address index of \(account.floorKey): undecided too long", context: Self.context)
                     }
                 }
             }
         } catch {
-            Logger.warn("The backup's address indexes are left to the next sync: \(Self.redacted(error))", context: Self.context)
+            Logger.warn("Failed to count an undecided address index: \(Self.redacted(error))", context: Self.context)
+        }
+    }
+
+    private func decideRestoredIndexes(_ open: OpenedWallet) async throws {
+        guard try await !accountsToSettle(open).isEmpty else { return }
+        let paid = try await paidAddresses(open)
+        let isRead = try await open.wallet.listTransactions().allSatisfy { opened?.readForLookAhead.contains($0.txid) ?? false }
+        guard try await !hasUnappliedEvents(), isRead else {
+            // It may be the payment near an index
+            Logger.warn("The backup's address indexes are not decided: a payment cannot be read", context: Self.context)
+            return
+        }
+        try await storeTurn.withTurn {
+            for account in try await accountsToSettle(open) {
+                let floors = try floors(open)
+                guard let index = floors.restoredIndexes[account.floorKey] else { continue }
+                var isTaken = floors.plausibleRestoredIndex(account, above: nil) != nil && index <= Self.maxRevealIndex
+                if !isTaken {
+                    isTaken = try await isNearPaidAddress(index, of: account, in: open.wallet, paid: paid)
+                }
+                if isTaken {
+                    try await raiseFloor(open, account, to: index, isLoaded: true) { $0.withoutRestoredIndex(account) }
+                } else {
+                    Logger.warn("Dropped the backup's address index of \(account.floorKey): no payment near it", context: Self.context)
+                    try updateFloors(open) { $0.withoutRestoredIndex(account) }
+                }
+            }
         }
     }
 
