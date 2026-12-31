@@ -3128,6 +3128,7 @@ class WalletViewModel: ObservableObject {
         totalOnchainSats = 0
         spendableOnchainBalanceSats = 0
         hasSyncedOnchainSinceStart = false
+        expiredSavingsWait = nil
         totalLightningSats = 0
         maxSendLightningSats = 0
         maxSendChannelSats = -1
