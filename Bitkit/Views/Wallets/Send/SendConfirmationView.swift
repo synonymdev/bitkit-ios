@@ -3537,8 +3537,6 @@ struct SendConfirmationView: View {
             apply(normalFee)
         } catch {
             guard isCurrentSend(), !(error is CancellationError) else { return }
-            Logger.error("Failed to calculate actual fee: \(OnchainWalletService.redacted(error))")
-            Logger.debug("Failed to calculate actual fee: \(error)")
             transactionFee = 0
             feeRefusal = nil
             if !hwSend.isActive, let refusal = OnchainError.of(error)?.refusalOnSend, let minFeeRate = refusal.minFeeRate {
@@ -3546,6 +3544,8 @@ struct SendConfirmationView: View {
                 feeRefusal = refusal
                 return
             }
+            Logger.error("Failed to calculate actual fee: \(OnchainWalletService.redacted(error))")
+            Logger.debug("Failed to calculate actual fee: \(error)")
             if hwSend.isActive, app.contactPaymentContext == nil {
                 let balanceSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) } ?? 0
                 if Self.isSavingsFallbackShortOfFee(
