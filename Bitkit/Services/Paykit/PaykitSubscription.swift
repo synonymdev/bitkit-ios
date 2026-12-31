@@ -39,6 +39,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     let isUnavailable: Bool
     let metadata: PaykitSubscriptionMetadata
     let wasAccepted: Bool
+    /// The user canceled it and Paykit's server hasn't recorded that yet, so another wallet of the user can still pay it.
+    let isCancelUnrecorded: Bool
     /// How far the proposal of a subscription the user created got; nil for one the user pays.
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
@@ -67,6 +69,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         isUnavailable = request.isUnavailable
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
         wasAccepted = request.wasAccepted
+        isCancelUnrecorded = request.isCancelUnrecorded
         deliveryStatus = nil
         lifecycleState = state
         isListedEnded = request.status == .ended
@@ -94,6 +97,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
+        isCancelUnrecorded = false
         // Paykit has no record of one that never went out, also of one it gave a request hash and the server then refused.
         let isUnsent = request.status == .failed && request.record == nil
         deliveryStatus = switch request.status {
@@ -233,9 +237,9 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     /// The detail's timing cell needs a date to show: active, or an end date from the terms or a paid period. One that is
-    /// unavailable neither renews nor ended.
+    /// unavailable neither renews nor ended, and one whose cancel isn't recorded has no end yet.
     func showsTiming(at date: Date) -> Bool {
-        isActive(at: date) || (isExpired(at: date) || !isUnavailable) && subscriptionEndDate(subscription: self) != nil
+        isActive(at: date) || !isCancelUnrecorded && (isExpired(at: date) || !isUnavailable) && subscriptionEndDate(subscription: self) != nil
     }
 
     /// Expired or unavailable, and so not running; a canceled subscription is not lapsed before its paid-through date.

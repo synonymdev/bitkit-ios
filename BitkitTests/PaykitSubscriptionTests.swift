@@ -66,11 +66,14 @@ final class PaykitSubscriptionTests: XCTestCase {
         amount: Amount = PaykitBitcoin.amount(sats: 1200),
         recurrence: Recurrence? = nil,
         paid: [BillingPeriod] = [],
-        proposalExpiresAt: String? = nil
+        proposalExpiresAt: String? = nil,
+        canceledBy: StoppedBy? = .payer
     ) throws -> PaykitSubscription {
-        try XCTUnwrap(PaykitSubscription(recurringRequest(
+        var request = try recurringRequest(
             status, hash: hash, amount: amount, recurrence: recurrence, paid: paid, proposalExpiresAt: proposalExpiresAt
-        ), payee: "pubkypayee"))
+        )
+        request.stoppedBy = status == .cancelled ? canceledBy : nil
+        return try XCTUnwrap(PaykitSubscription(request, payee: "pubkypayee"))
     }
 
     /// A monthly subscription the user created.
@@ -405,6 +408,16 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertEqual(canceled.statusLabel(at: paidThrough), t("subscriptions__expired"))
         XCTAssertEqual(canceled.rowSubtitle(at: paidThrough), t("subscriptions__expired"))
         XCTAssertEqual(canceled.timingTitle(at: paidThrough), t("subscriptions__expired"))
+    }
+
+    func testASubscriptionWhoseCancelIsNotRecordedReadsPendingAlsoOnceItsPaidPeriodEnded() throws {
+        let canceled = try paid(.cancelled, paid: [period(january, february)], canceledBy: nil)
+
+        for day in try [date("2027-01-15T08:00:00Z"), date(february)] {
+            XCTAssertEqual(canceled.statusLabel(at: day), t("subscriptions__pending"), "\(day)")
+            XCTAssertEqual(canceled.rowSubtitle(at: day), t("subscriptions__pending"), "\(day)")
+            XCTAssertFalse(canceled.showsTiming(at: day), "\(day)")
+        }
     }
 
     func testCanceledSubscriptionMovesFromActiveToExpiredSectionAtThePaidThroughDate() throws {
