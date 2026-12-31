@@ -31,6 +31,9 @@ class WalletViewModel: ObservableObject {
         }
     }
 
+    /// Savings and Spending as last read, also while the totals wait for the node after money moved. Unknown until an update.
+    private var liveSats: (savings: Int, spending: Int)?
+
     /// Money moves between Savings and Spark. What the node last reported besides Spark's may then hold what Spark's
     /// balance holds too, or miss what left it, so it is forgotten and the last totals stay until the node reports again.
     nonisolated static func forgetSatsWithoutSpark() {
@@ -1861,6 +1864,7 @@ class WalletViewModel: ObservableObject {
                 outsideExitSats: outsideExitSats
             )
 
+            liveSats = (Int(state.totalOnchainSats), Int(state.totalLightningSats + sparkBalanceSats))
             // Update display values with adjusted balances
             if isCurrent {
                 // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report.
@@ -1930,9 +1934,15 @@ class WalletViewModel: ObservableObject {
         // Before Spark listed its payments in this run it can still read 0
         guard let sparkSats = SparkManager.shared.listedBalanceSats, let satsWithoutSpark else { return }
         let pendingSats = Int(SparkManager.shared.pendingDepositSats)
+        liveSats = nil
         totalLightningSats = satsWithoutSpark.lightning + Int(sparkSats)
         totalBalanceSats = satsWithoutSpark.all + Int(sparkSats) + pendingSats
         balanceInTransferToSpending = satsWithoutSpark.toSpending + pendingSats
+    }
+
+    /// The Savings a payment is compared with, as the shown total can still wait for the node.
+    var savingsSats: UInt64 {
+        UInt64(clamping: liveSats?.savings ?? totalOnchainSats)
     }
 
     /// The balance a payment of `amountSats` from Spending is compared with. Where Spark alone pays it while the node isn't
@@ -1943,7 +1953,7 @@ class WalletViewModel: ObservableObject {
         {
             return sparkSats
         }
-        return UInt64(clamping: totalLightningSats)
+        return UInt64(clamping: liveSats?.spending ?? totalLightningSats)
     }
 
     /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
@@ -2702,6 +2712,7 @@ class WalletViewModel: ObservableObject {
         maxSendLightningSats = 0
         maxSendChannelSats = -1
         satsWithoutSpark = nil
+        liveSats = nil
         // Unknown until the node runs, since a restored wallet may have channels
         UserDefaults.standard.removeObject(forKey: "channelCount")
 

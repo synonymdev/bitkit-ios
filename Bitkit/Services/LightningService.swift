@@ -72,13 +72,17 @@ struct ChannelFreeRailSendRefused: LocalizedError {
     var underlying: Error?
     /// A still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
     var isRestoredInvoiceUnverified = false
+    /// What Spark's operators show of a send of that invoice, sent or pending. Nil where they show none or couldn't answer.
+    var restoredSendStatus: PaymentStatus?
     /// The rail got no quote for the payment.
     var isFailedQuote = false
     /// The fee of a quote whose amount and fee the balance can't cover.
     var quotedFeeSats: UInt64?
 
-    static func restoredInvoiceUnverified() -> ChannelFreeRailSendRefused {
-        ChannelFreeRailSendRefused(reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true)
+    static func restoredInvoiceUnverified(sendStatus: PaymentStatus? = nil) -> ChannelFreeRailSendRefused {
+        ChannelFreeRailSendRefused(
+            reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true, restoredSendStatus: sendStatus
+        )
     }
 
     /// Always the user copy in `reason`; the underlying error is for logs.
@@ -341,7 +345,7 @@ class LightningService: NodeLifecycleService {
         UserDefaults.standard.string(forKey: Self.lastSparkMoveKey)
     }
 
-    /// What `lastSparkMove` was before a running node's balances were last read.
+    /// What `lastSparkMove` was before a running node's balances were last read, once those hold what it moved.
     @MainActor private(set) var sparkMoveBeforeBalances: String? {
         get { UserDefaults.standard.string(forKey: Self.sparkMoveBeforeBalancesKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.sparkMoveBeforeBalancesKey) }
@@ -350,6 +354,29 @@ class LightningService: NodeLifecycleService {
     /// The balances read until now are then from before the move.
     func noteSparkMove() {
         UserDefaults.standard.set(UUID().uuidString, forKey: Self.lastSparkMoveKey)
+    }
+
+    /// When the node's on-chain wallet last ended a sync, as seen since `move`, and whether one has ended since. In memory only,
+    /// so the next launch counts its own.
+    @MainActor private var syncSinceSparkMove: (move: String, lastEnd: UInt64, hasOneEnded: Bool)?
+
+    /// Whether the balances of a running node that last synced at `syncedAt` hold what `move` moved. The first sync to end after
+    /// it can have begun before, so the second one counts. The node syncs by itself, and only the total shown waits for that.
+    @MainActor
+    private func hasSynced(since move: String?, syncedAt: UInt64?) -> Bool {
+        guard let move, move != sparkMoveBeforeBalances else { return true }
+        guard let syncedAt else { return false }
+        guard let seen = syncSinceSparkMove, seen.move == move else {
+            syncSinceSparkMove = (move, syncedAt, false)
+            return false
+        }
+        guard syncedAt != seen.lastEnd else { return false }
+        guard seen.hasOneEnded else {
+            syncSinceSparkMove = (move, syncedAt, true)
+            return false
+        }
+        syncSinceSparkMove = nil
+        return true
     }
 
     /// How many moves between Savings and Spark are under way. In memory only, as the app takes none up again.
@@ -2500,20 +2527,20 @@ class LightningService: NodeLifecycleService {
         Int(clamping: min(invoice.secondsSinceEpoch(), .max - invoice.expiryTimeSeconds()) + invoice.expiryTimeSeconds())
     }
 
-    /// What a send of `bolt11` asks first: the payment hash where an earlier one paid it, `DuplicatePayment` where one still
-    /// can, another error where that can't be told, nil where there is none that didn't fail. It doesn't wait for a node that
-    /// isn't running, whose kept hashes answer then. An invoice from before a restore is asked about after its expiry too, as
-    /// a code's address doesn't expire with it.
-    func earlierSend(bolt11: String) async throws -> PaymentHash? {
+    /// What a send of `bolt11` asks `rail` first: the payment hash where an earlier one paid it, `DuplicatePayment` where one
+    /// still can, another error where that can't be told, nil where there is none that didn't fail. Without `asksNode` the
+    /// node's kept hashes answer for it. An invoice from before a restore is asked about after its expiry too, as a code's
+    /// address doesn't expire with it.
+    func earlierSend(bolt11: String, over rail: LightningPaymentRail, asksNode: Bool) async throws -> PaymentHash? {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
         return try await settledEarlierAttempt(
             paymentHash: String(invoice.paymentHash()),
-            on: [.ldk, .channelFree],
+            on: [rail],
             bolt11: bolt11,
             sats: nil,
             invoiceCreatedAt: invoice.secondsSinceEpoch(),
             invoiceExpiresAt: nil,
-            asksNode: isRunning
+            asksNode: asksNode
         )
     }
 
@@ -2544,7 +2571,7 @@ class LightningService: NodeLifecycleService {
             let status = try await rail.lightningSendStatus(bolt11: bolt11)
             if let status, status != .failed {
                 Logger.warn("Refused paying '\(paymentHash)', a pre-restore invoice Spark shows as '\(status)'", context: "LightningService")
-                throw ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+                throw ChannelFreeRailSendRefused.restoredInvoiceUnverified(sendStatus: status)
             }
             if try await rail.mayPayBySparkTransfer(bolt11: bolt11, sats: sats) {
                 Logger.warn("Refused paying '\(paymentHash)', a pre-restore invoice Spark may have paid by transfer", context: "LightningService")
@@ -3307,11 +3334,12 @@ extension LightningService {
                 cachedStatus = newStatus
                 let isCurrent = !isMoving && move == lastSparkMove
                 // One from before or during a move can get here after a later one, which then stays
-                if readAt >= balancesReadAt {
+                let isLatest = readAt >= balancesReadAt
+                if isLatest {
                     (cachedBalances, balancesReadAt) = (newBalances, readAt)
                 }
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if isCurrent, newStatus.isRunning {
+                if isCurrent, isLatest, newStatus.isRunning, hasSynced(since: move, syncedAt: newStatus.latestOnchainWalletSyncTimestamp) {
                     sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers

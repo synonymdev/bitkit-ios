@@ -108,6 +108,10 @@
 "hardware__send_confirm_address" = "إلى العنوان (أكّد على الجهاز)";
 "hardware__send_onchain_only_title" = "مطلوب عنوان Bitcoin";
 "hardware__send_onchain_only_text" = "يمكن لمحفظة الأجهزة هذه الإرسال إلى عنوان Bitcoin فقط.";
+"hardware__send_already_paid_title" = "مدفوعة بالفعل";
+"hardware__send_already_paid_text" = "تم دفع هذه الفاتورة بالفعل عبر Lightning.";
+"hardware__send_payment_pending_title" = "الدفعة معلقة";
+"hardware__send_payment_pending_text" = "لا تزال هناك دفعة Lightning معلقة لهذه الفاتورة. قد يؤدي الدفع مرة أخرى إلى دفعة مزدوجة.";
 "hardware__send_open_connect" = "فتح Trezor Connect";
 "hardware__send_open_connect_jade" = "التوقيع باستخدام Jade";
 "hardware__send_sign_title" = "التوقيع بالجهاز";

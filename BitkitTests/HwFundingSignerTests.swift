@@ -683,6 +683,58 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    func testWhatRunsBeforeSigningCanEndTheSendBeforeEachSignatureAndIsSkippedByARetry() async throws {
+        let service = HwRetainedSendService.inMemory()
+        var looks = 0
+        func send(_ coordinator: HwSendCoordinator, endingAtLook ending: Int? = nil) async throws {
+            looks = 0
+            _ = try await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                beforeSigning: {
+                    looks += 1
+                    if looks == ending {
+                        throw CancellationError()
+                    }
+                }
+            )
+        }
+        let endings = [
+            (look: 1, connects: 0, signatures: 0, name: "before the device is contacted"),
+            (look: 2, connects: 1, signatures: 0, name: "once it is connected"),
+            (look: 3, connects: 2, signatures: 1, name: "once it is connected again, as its session was gone"),
+        ]
+        for ending in endings {
+            let (funding, connecting) = (MockHwFunding(), MockHwConnecting())
+            funding.signErrors = [Bitkit.AppError(error: JadeError.DeviceDisconnected)]
+            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: service)
+
+            await assertThrowsAsync { try await send(coordinator, endingAtLook: ending.look) } _: {
+                XCTAssertTrue($0 is CancellationError, ending.name)
+            }
+
+            XCTAssertEqual(looks, ending.look, ending.name)
+            XCTAssertEqual(connecting.ensureCalls, ending.connects, ending.name)
+            XCTAssertEqual(funding.signCalls, ending.signatures, ending.name)
+            XCTAssertEqual(funding.broadcastCalls, 0, ending.name)
+            XCTAssertFalse(coordinator.isSigning, ending.name)
+            XCTAssertFalse(coordinator.hasPendingBroadcast, ending.name)
+            XCTAssertTrue(coordinator.canLeave, ending.name)
+            let kept = try await service.record(walletId: "jade:wallet")
+            XCTAssertNil(kept, ending.name)
+        }
+
+        let funding = MockHwFunding()
+        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
+        funding.broadcastError = Failure.unknown
+        await assertThrowsAsync { try await send(coordinator) }
+        XCTAssertEqual(looks, 2)
+
+        funding.broadcastError = nil
+        try await send(coordinator)
+        XCTAssertEqual(looks, 0, "A retry asks for no signature")
+        assertSingleSignature(funding, broadcasts: 2)
+    }
+
     func testBroadcastTimeoutThenLeavingRebroadcastsOriginalBytes() async throws {
         let funding = MockHwFunding()
         funding.broadcastDelay = 0.4

@@ -118,6 +118,10 @@
 "hardware__send_confirm_address" = "На адрес (подтвердите на устройстве)";
 "hardware__send_onchain_only_title" = "Нужен Bitcoin-адрес";
 "hardware__send_onchain_only_text" = "Этот аппаратный кошелёк может отправлять только на Bitcoin-адрес.";
+"hardware__send_already_paid_title" = "Уже оплачено";
+"hardware__send_already_paid_text" = "Этот счёт уже оплачен через Lightning.";
+"hardware__send_payment_pending_title" = "Платёж в ожидании";
+"hardware__send_payment_pending_text" = "Платёж Lightning по этому счёту всё ещё в ожидании. Повторная оплата может привести к двойному платежу.";
 "hardware__send_open_connect" = "Открыть Trezor Connect";
 "hardware__send_open_connect_jade" = "Подписать на Jade";
 "hardware__send_sign_title" = "Подписать на Устройстве";

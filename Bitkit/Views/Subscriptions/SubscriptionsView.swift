@@ -1508,11 +1508,14 @@ extension PaykitSubscription {
                 return t(key, variables: ["count": "\(paidPeriods.count)"])
             }
         }
-        if isProposalVisible(at: now) || !recurrence.unit.isSupported {
+        if isProposalVisible(at: now) {
             return SubscriptionFrequency.title(recurrence)
         }
         if isCancelUnrecorded {
             return t("subscriptions__pending")
+        }
+        if !recurrence.unit.isSupported {
+            return SubscriptionFrequency.title(recurrence)
         }
         if let paidThrough = canceledPaidThroughDate(at: now) {
             let date = paidThrough.formatted(.dateTime.month(.wide).day())

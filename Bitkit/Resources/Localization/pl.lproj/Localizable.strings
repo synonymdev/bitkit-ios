@@ -119,6 +119,10 @@
 "hardware__send_confirm_address" = "Na adres (potwierdź na urządzeniu)";
 "hardware__send_onchain_only_title" = "Wymagany adres Bitcoin";
 "hardware__send_onchain_only_text" = "Ten portfel sprzętowy może wysyłać tylko na adres Bitcoin.";
+"hardware__send_already_paid_title" = "Już opłacona";
+"hardware__send_already_paid_text" = "Ta faktura została już opłacona przez Lightning.";
+"hardware__send_payment_pending_title" = "Płatność w toku";
+"hardware__send_payment_pending_text" = "Płatność Lightning za tę fakturę jest nadal w toku. Ponowna zapłata może spowodować podwójną płatność.";
 "hardware__send_open_connect" = "Otwórz Trezor Connect";
 "hardware__send_open_connect_jade" = "Podpisz za pomocą Jade";
 "hardware__send_sign_title" = "Podpisz urządzeniem";
