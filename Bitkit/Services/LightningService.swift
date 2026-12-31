@@ -764,6 +764,8 @@ class LightningService: NodeLifecycleService {
         }
 
         let directory = Env.ldkStorage(walletIndex: walletIndex)
+        // Before the directory, which a wallet made without the node does not have
+        forgetNodeSends()
         guard FileManager.default.fileExists(atPath: directory.path) else {
             Logger.warn("No directory found to wipe: \(directory.path)")
             return
@@ -771,7 +773,6 @@ class LightningService: NodeLifecycleService {
 
         Logger.warn("Wiping on lighting wallet...")
         try FileManager.default.removeItem(at: directory)
-        forgetNodeSends()
 
         await MainActor.run {
             clearCache()
@@ -1050,6 +1051,8 @@ class LightningService: NodeLifecycleService {
         if await isOwnInvoice(bolt11) {
             throw ChannelFreeRailSendRefused(reason: t("other__pay_self_invoice_description"))
         }
+        // Without its hash no check can tell whether an earlier send paid it
+        guard invoice != nil else { throw Self.pendingDuplicate(paymentHash: nil) }
         // Read before the checks, so another send of the invoice admitted after them refuses this one at submission.
         let mark = attemptMark
         if let paid = try await settledEarlierAttempt(
@@ -1755,7 +1758,7 @@ class LightningService: NodeLifecycleService {
     /// The outcome of the Spark send of `paymentHash` recorded since `mark` that refused this one at admission: its hash
     /// once Spark lists it paid, the failure once it lists it failed with no send of the invoice live before or after
     /// the listing is read and none recorded while it is, otherwise nil, as it may still pay.
-    private func settledRecordedRailSend(paymentHash: String, since mark: AttemptMark) async throws -> PaymentHash? {
+    func settledRecordedRailSend(paymentHash: String, since mark: AttemptMark) async throws -> PaymentHash? {
         let hash = paymentHash.lowercased()
         // Read before the liveness check, so a send recorded right after that check still counts as recorded meanwhile.
         let listingMark = attemptMark
