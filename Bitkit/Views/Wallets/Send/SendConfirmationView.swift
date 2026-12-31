@@ -35,6 +35,7 @@ struct SendConfirmationView: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// False once a link took Send over from this review.
     var ownsSend: () -> Bool = { true }
+    @StateObject var earlierPayments = EarlierPaymentFlow()
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -102,7 +103,6 @@ struct SendConfirmationView: View {
 
     @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
-    @StateObject private var earlierPayments = EarlierPaymentFlow()
     /// Why an allowance left the request under review to the user.
     @State private var heldRequestNote: String?
     /// Why no fee is shown at the selected rate, with the rate that works.
@@ -1255,14 +1255,14 @@ struct SendConfirmationView: View {
             throw CancellationError()
         }
 
+        // The fee this swipe approves; an estimate that finishes while a question or a warning is open must not stand in for it.
+        let reviewedFeeSats = UInt64(max(0, transactionFee))
+
         if isAutomatic, await earlierPayments.hasQuestion(before: newOnchainPayment) {
             showManualConfirmation(reason: "an earlier payment can still go through")
             return
         }
         try await checkEarlierPayment(of: reviewedGeneration)
-
-        // The fee the warnings and this approval are for; an estimate finishing later must not stand in for it.
-        let reviewedFeeSats = UInt64(max(0, transactionFee))
 
         // Validate payment and show warnings if needed
         let warnings = await validatePayment()

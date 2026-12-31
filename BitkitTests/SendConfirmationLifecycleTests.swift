@@ -1343,6 +1343,62 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.payments, ["bcrt1qexample 6007"])
     }
 
+    /// The fee rises while the question about an earlier payment is open. The answer to it is no swipe for that fee.
+    func testAnAnswerAboutAnEarlierPaymentApprovesTheFeeOfTheSwipe() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in
+            settings.pinEnabled = pinEnabled
+            SwipeButton.onAppearForTests = nil
+        }
+        (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics) = (true, true, false)
+        settings.coinSelectionMethod = .autopilot
+        var swipe: (() async throws -> Void)?
+        SwipeButton.onAppearForTests = { swipe = $0 }
+
+        let (app, wallet, sheets) = (AppViewModel(), ControlledSendWallet(operation: .fee), SheetViewModel())
+        let setup = SendConfirmationTestSetup()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+        (wallet.totalOnchainSats, wallet.spendableOnchainBalanceSats) = (1_000_000, 1_000_000)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)
+        (wallet.coins, wallet.selectedUtxos) = ([coin], [coin])
+        (setup.isPending, setup.pays, setup.answerPin) = (false, true, { true })
+
+        let alice = String(repeating: "y", count: 52)
+        app.contactPaymentContext = ContactPaymentContext(publicKey: alice, incomingPaymentRequest: nil)
+        let source = OpenPaymentsSource()
+        source.drop(
+            String(repeating: "a1", count: 32), coins: [OnchainOutpoint(txid: String(repeating: "c3", count: 32), vout: 0)],
+            to: "bcrt1qearlier", contact: alice
+        )
+        let flow = EarlierPaymentFlow(earlierPayments: OnchainEarlierPayments(
+            openPayments: OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+        ))
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets, path: .constant([]), setup: setup, earlierPayments: flow
+        )
+        defer { close(window) }
+        await eventually("the fee is priced") { wallet.feeUtxos != nil && swipe != nil }
+        try await Task.sleep(for: .milliseconds(300))
+
+        let fullSwipe = try XCTUnwrap(swipe)
+        let run = Task { try? await fullSwipe() }
+        await eventually("the question is open") { flow.alert.prompt != nil }
+        (wallet.feeSats, wallet.feeUtxos) = (99, nil)
+        wallet.selectedFeeRateSatsPerVByte = 13
+        await eventually("the new rate is priced") { wallet.feeUtxos != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        flow.alert.answer(.payAnyway)
+        await run.value
+        XCTAssertEqual(wallet.payments, ["bcrt1qexample 6007"])
+        XCTAssertEqual(wallet.reviewedFees, [10], "The send stops at a higher fee and asks for a swipe")
+    }
+
     func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1483,7 +1539,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         confirmationIsRoot: Bool = false,
         includesAmountScreen: Bool = false,
         isSubmittingPayment: Binding<Bool> = .constant(false),
-        hwSend: HwSendCoordinator? = nil
+        hwSend: HwSendCoordinator? = nil,
+        earlierPayments: EarlierPaymentFlow? = nil
     ) -> UIWindow {
         let hwSend = hwSend ?? HwSendCoordinator(retainedSends: .inMemory())
         if confirmationIsRoot {
@@ -1519,7 +1576,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                         setup?.endedRuns += 1
                     }
                 },
-                ownsSend: { setup?.ownsSend() != false }
+                ownsSend: { setup?.ownsSend() != false },
+                earlierPayments: earlierPayments ?? EarlierPaymentFlow()
             )
         }
         let confirmation = SetupObservingConfirmation(setup: setup, makeConfirmation: makeConfirmation)
@@ -1782,6 +1840,8 @@ private final class ControlledSendWallet: WalletViewModel {
     private let fails: Bool
     var failsFeeCalculation: Bool
     var feeError: Error?
+    var feeSats: UInt64 = 10
+    var reviewedFees: [UInt64?] = []
     var coins: [OnchainUtxo] = []
     /// The coins a payment needs at a rate, picked as the app picks them.
     var coinsAtRate: ((UInt32) throws -> [OnchainUtxo])?
@@ -1872,7 +1932,7 @@ private final class ControlledSendWallet: WalletViewModel {
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }
-        return 10
+        return feeSats
     }
 
     override func refreshRoutingFeeEstimate(bolt11: String, amountSats: UInt64?) async {
@@ -1913,6 +1973,7 @@ private final class ControlledSendWallet: WalletViewModel {
         approvePrepared: (Bitkit.PreparedOnchainSend) async throws -> Void = { _ in }
     ) async throws -> OnchainSendOutcome {
         payments.append("\(address) \(sats)")
+        reviewedFees.append(reviewedMiningFeeSats)
         throw CancellationError()
     }
 
