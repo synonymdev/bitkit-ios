@@ -29,6 +29,40 @@ struct OnchainOpenPayment: Equatable, Sendable {
     var isTransfer = false
     /// The user paid somebody anew instead of waiting for this one.
     var isAnotherMade = false
+    /// The newer payment the user made with the same coins, noted before it was sent.
+    var replacedBy: String?
+    /// `replacedBy` can go through or did, so only one of the two can.
+    var isReplaced = false
+}
+
+/// Whom an open payment goes to, as far as this phone knows.
+struct OnchainOpenPaymentRecipient: Equatable, Sendable {
+    var requestIds: Set<PaykitPaymentRequest.ID> = []
+    var addresses: [String] = []
+    /// The public keys of contacts.
+    var contacts: [String] = []
+
+    func isAt(_ address: String?) -> Bool {
+        guard let address = address.map(OnchainSpender.comparable) else { return false }
+        return addresses.map(OnchainSpender.comparable).contains(address)
+    }
+}
+
+/// The records that tell which payments are open could not be read.
+struct OnchainOpenPaymentsUnreadable: Error {}
+
+/// A payment request that an allowance left to the user, because the payment `txid` was open. On this phone only.
+struct OnchainHeldRequest: Codable, Equatable {
+    var requestId: PaykitPaymentRequest.ID
+    var txid: String
+}
+
+/// A payment request whose payment `txids` the user replaced by `byTxid`, so that its proof can name a transaction that
+/// never confirms. On this phone only.
+struct OnchainReplacedRequest: Codable, Equatable {
+    var requestId: PaykitPaymentRequest.ID
+    var txids: [String]
+    var byTxid: String
 }
 
 /// A payment about to be made, to compare with the open ones.
@@ -96,9 +130,12 @@ final class OnchainOpenPayments: @unchecked Sendable {
     private struct Stored: Codable {
         var txids: [String]
         var isAnotherMade: Bool
+        var replacedBy: String?
     }
 
     static let storedKey = "onchainOpenPayments"
+    static let heldRequestsKey = "onchainHeldRequests"
+    static let replacedRequestsKey = "onchainReplacedRequests"
     private static let context = "OnchainOpenPayments"
 
     private let environment: OnchainOpenPaymentsEnvironment
@@ -113,13 +150,14 @@ final class OnchainOpenPayments: @unchecked Sendable {
     private let sending = NSRecursiveLock()
     /// Counts the calls of `clear`, so that a read that began before one stores nothing after it.
     private var clears = 0
-    private var running: Task<Void, Never>?
-    private var next: Task<Void, Never>?
+    private var running: Task<Bool, Never>?
+    private var next: Task<Bool, Never>?
+    private var hasRead = false
 
     init(environment: OnchainOpenPaymentsEnvironment = .live, defaults: UserDefaults = .standard) {
         self.environment = environment
         self.defaults = defaults
-        current = Self.stored(in: defaults).map(Self.unread)
+        current = (Self.stored(in: defaults) ?? []).map(Self.unread)
         subject = CurrentValueSubject(current)
     }
 
@@ -132,31 +170,36 @@ final class OnchainOpenPayments: @unchecked Sendable {
     }
 
     /// Reads the list again and returns when that is done. Calls made while a read runs share the one that follows it.
-    func refresh() async {
+    ///
+    /// Returns whether the list is known: the journal was read, and the wallet's records or their stored copy.
+    @discardableResult
+    func refresh() async -> Bool {
         let task = lock.withLock {
             if let next {
                 return next
             }
             let before = running
             let task = Task {
-                await before?.value
+                _ = await before?.value
                 self.lock.withLock {
                     self.running = self.next
                     self.next = nil
                 }
-                await self.read()
+                return await self.read()
             }
             next = task
             return task
         }
-        await task.value
+        return await task.value
     }
 
     /// For another wallet, and when this one is wiped.
     func clear() {
         lock.withLock {
             clears += 1
-            defaults.removeObject(forKey: Self.storedKey)
+            for key in [Self.storedKey, Self.heldRequestsKey, Self.replacedRequestsKey] {
+                defaults.removeObject(forKey: key)
+            }
             current = []
         }
         publish()
@@ -174,13 +217,28 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// Whether `payment` may pay what an open payment still can. Reads only what the phone has stored.
     ///
     /// An open payment that cannot be told apart from `payment` counts as `unknown`. A payment request, an address and a
-    /// contact's key tell; an amount, a note and a Lightning invoice do not. Transfers are left out.
+    /// contact's key tell; an amount, a note and a Lightning invoice do not. Transfers are left out, and a payment that
+    /// a newer one replaces.
     func conflict(with payment: OnchainNewPayment) async -> OnchainPaymentConflict {
-        let attempt = try? await environment.attempt()
+        if !lock.withLock({ hasRead }) {
+            await refresh()
+        }
+        return await (try? conflict(with: payment, isUnattended: false)) ?? .none
+    }
+
+    /// `conflict` for a payment that nobody sees, from records read now. Throws when something it asks cannot be read:
+    /// that never counts as nothing open.
+    func unattendedConflict(with payment: OnchainNewPayment) async throws -> OnchainPaymentConflict {
+        guard await refresh() else { throw OnchainOpenPaymentsUnreadable() }
+        return try await conflict(with: payment, isUnattended: true)
+    }
+
+    private func conflict(with payment: OnchainNewPayment, isUnattended: Bool) async throws -> OnchainPaymentConflict {
+        let attempt = try await Self.read(isUnattended, or: nil) { try await environment.attempt() }
         var unknown: OnchainOpenPayment?
         var isOther = false
-        for open in list where !open.isTransfer {
-            switch await compare(payment, with: open, attempt: attempt.flatMap { Self.isAttempt($0, open) ? $0 : nil }) {
+        for open in list where !open.isTransfer && !open.isReplaced {
+            switch try await compare(payment, with: recipient(of: open, attempt: attempt, isUnattended: isUnattended)) {
             case .same: return .same(open)
             case .unknown: unknown = unknown ?? open
             case .other: isOther = true
@@ -189,39 +247,171 @@ final class OnchainOpenPayments: @unchecked Sendable {
         return unknown.map { .unknown($0) } ?? (isOther ? .other : .none)
     }
 
+    /// The dropped payments to the person of `payment` whose send is closed and that no newer one replaces, newest first.
+    func dropped(toPersonOf payment: OnchainNewPayment) async -> [OnchainOpenPayment] {
+        var found: [OnchainOpenPayment] = []
+        for open in list where open.state == .dropped && open.source == .entry && !open.isTransfer && !open.isReplaced {
+            if await compare(payment, with: recipient(of: open)) == .same {
+                found.append(open)
+            }
+        }
+        return found
+    }
+
+    /// The newest open transfer to Spending. The funding of a Spark exit is none.
+    func openTransfer() async -> OnchainOpenPayment? {
+        if !lock.withLock({ hasRead }) {
+            await refresh()
+        }
+        let attempt = try? await environment.attempt()
+        for open in list where open.isTransfer {
+            if let attempt, Self.isAttempt(attempt, open), attempt.orderId != nil || attempt.isSparkFunding {
+                return open
+            }
+            for txid in open.txids {
+                if let activity = try? await environment.activity(txid), activity.isTransfer {
+                    return open
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Notes
+
+    /// Notes at the open payment with `txids` that the user made another payment instead.
+    func markAnotherMade(txids: [String]) {
+        mark(txids) { $0.isAnotherMade = true }
+    }
+
+    /// Notes at the open payment with `txids` that `txid`, which is about to be sent, spends its coins.
+    func markReplaced(txids: [String], by txid: String) {
+        mark(txids) {
+            $0.replacedBy = txid.lowercased()
+            $0.isReplaced = true
+        }
+    }
+
+    private func mark(_ txids: [String], _ change: (inout OnchainOpenPayment) -> Void) {
+        lock.withLock {
+            let indices = current.indices.filter { !Set(current[$0].txids).isDisjoint(with: txids) }
+            guard !indices.isEmpty else { return }
+            for index in indices {
+                change(&current[index])
+            }
+            store(current)
+        }
+        publish()
+    }
+
+    /// Notes that an allowance left the request to the user because `payment` was open. The latest note counts.
+    func noteHeldRequest(_ requestId: PaykitPaymentRequest.ID, for payment: OnchainOpenPayment) {
+        changeNotes(Self.heldRequestsKey) { (notes: inout [OnchainHeldRequest]) in
+            notes.removeAll { $0.requestId == requestId }
+            notes.append(OnchainHeldRequest(requestId: requestId, txid: payment.txid))
+        }
+    }
+
+    /// The payment that was open when an allowance left the request to the user.
+    func heldRequestTxid(_ requestId: PaykitPaymentRequest.ID) -> String? {
+        lock.withLock { (notes(Self.heldRequestsKey) as [OnchainHeldRequest]).first { $0.requestId == requestId }?.txid }
+    }
+
+    /// Forgets the notes of held requests that are not `pending` any more: paid, expired or rejected.
+    func keepHeldRequests(_ pending: Set<PaykitPaymentRequest.ID>) {
+        changeNotes(Self.heldRequestsKey) { (notes: inout [OnchainHeldRequest]) in
+            notes.removeAll { !pending.contains($0.requestId) }
+        }
+    }
+
+    /// Notes that the payment `txids` of the request is replaced by `txid`. The latest note of a request counts.
+    func noteReplacedRequest(_ requestId: PaykitPaymentRequest.ID, txids: [String], by txid: String) {
+        changeNotes(Self.replacedRequestsKey) { (notes: inout [OnchainReplacedRequest]) in
+            notes.removeAll { $0.requestId == requestId }
+            notes.append(OnchainReplacedRequest(requestId: requestId, txids: txids, byTxid: txid.lowercased()))
+        }
+    }
+
+    private func notes<Note: Decodable>(_ key: String) -> [Note] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Note].self, from: $0) } ?? []
+    }
+
+    private func changeNotes<Note: Codable & Equatable>(_ key: String, _ change: (inout [Note]) -> Void) {
+        lock.withLock {
+            let before: [Note] = notes(key)
+            var after = before
+            change(&after)
+            guard after != before else { return }
+            do {
+                try defaults.set(JSONEncoder().encode(after), forKey: key)
+            } catch {
+                Logger.error("Failed to store a note of a request: \(OnchainWalletService.redacted(error))", context: Self.context)
+            }
+        }
+    }
+
     // MARK: - Comparing
 
     private enum Comparison {
         case same, unknown, other
     }
 
-    private func compare(_ payment: OnchainNewPayment, with open: OnchainOpenPayment, attempt: OnchainSendAttempt?) async -> Comparison {
-        var requestIds = await (try? environment.requestIds(Set(open.txids))) ?? []
+    func recipient(of open: OnchainOpenPayment) async -> OnchainOpenPaymentRecipient {
+        await (try? recipient(of: open, attempt: try? environment.attempt(), isUnattended: false)) ?? OnchainOpenPaymentRecipient()
+    }
+
+    private func recipient(
+        of open: OnchainOpenPayment, attempt: OnchainSendAttempt?, isUnattended: Bool
+    ) async throws -> OnchainOpenPaymentRecipient {
+        let attempt = attempt.flatMap { Self.isAttempt($0, open) ? $0 : nil }
+        var recipient = OnchainOpenPaymentRecipient()
+        recipient.requestIds = try await Self.read(isUnattended, or: []) { try await environment.requestIds(Set(open.txids)) }
         if let requestId = attempt?.requestId {
-            requestIds.insert(requestId)
-        }
-        if let requestId = payment.requestId, requestIds.contains(requestId) {
-            return .same
+            recipient.requestIds.insert(requestId)
         }
         // The address, the contact and the proof can hang on any version of the payment
-        var addresses = [attempt?.address].compactMap { $0 }
-        var contacts = [attempt?.followupContext?.contact].compactMap { $0 } + requestIds.map(\.counterparty)
+        recipient.addresses = [attempt?.address].compactMap { $0 }
+        recipient.contacts = [attempt?.followupContext?.contact].compactMap { $0 } + recipient.requestIds.map(\.counterparty)
         for txid in open.txids {
-            guard let activity = try? await environment.activity(txid) else { continue }
-            addresses.append(activity.address)
-            contacts += [activity.contact].compactMap { $0 }
+            guard let activity = try await Self.read(isUnattended, or: nil, { try await environment.activity(txid) }) else { continue }
+            recipient.addresses.append(activity.address)
+            recipient.contacts += [activity.contact].compactMap { $0 }
         }
-        if let address = payment.address.map(OnchainSpender.comparable), addresses.map(OnchainSpender.comparable).contains(address) {
+        return recipient
+    }
+
+    private func compare(_ payment: OnchainNewPayment, with recipient: OnchainOpenPaymentRecipient) -> Comparison {
+        if let requestId = payment.requestId, recipient.requestIds.contains(requestId) {
             return .same
         }
-        guard let contact = payment.contact, !contacts.isEmpty else { return .unknown }
-        return contacts.contains { PubkyPublicKeyFormat.matches($0, contact) } ? .same : .other
+        if recipient.isAt(payment.address) {
+            return .same
+        }
+        guard let contact = payment.contact, !recipient.contacts.isEmpty else { return .unknown }
+        return recipient.contacts.contains { PubkyPublicKeyFormat.matches($0, contact) } ? .same : .other
+    }
+
+    /// What cannot be read counts as `fallback`, but for a payment that nobody sees.
+    private static func read<Value>(
+        _ isUnattended: Bool, or fallback: Value, _ body: () async throws -> Value
+    ) async throws -> Value {
+        do {
+            return try await body()
+        } catch {
+            if isUnattended {
+                throw error
+            }
+            return fallback
+        }
     }
 
     // MARK: - Reading
 
-    private func read() async {
-        let (began, listed) = lock.withLock { (clears, current) }
+    private func read() async -> Bool {
+        let (began, listed) = lock.withLock {
+            hasRead = true
+            return (clears, current)
+        }
         let isSameWallet = await environment.sameWallet()
         let attempt: OnchainSendAttempt?
         do {
@@ -230,7 +420,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
             Logger.warn(
                 "Kept the open payments, the send journal could not be read: \(OnchainWalletService.redacted(error))", context: Self.context
             )
-            return
+            return false
         }
         let entries: [OnchainBroadcastEntry]?
         do {
@@ -258,20 +448,39 @@ final class OnchainOpenPayments: @unchecked Sendable {
             }
         }
         let found = payments
-        lock.withLock {
-            guard clears == began, isSameWallet() else { return }
-            let another = Set(current.filter(\.isAnotherMade).flatMap(\.txids))
+        let isKnown = lock.withLock {
+            guard clears == began, isSameWallet() else { return false }
             let payments = found.map { payment in
                 var payment = payment
-                payment.isAnotherMade = payment.isAnotherMade || !another.isDisjoint(with: payment.txids)
+                let noted = current.filter { !Set($0.txids).isDisjoint(with: payment.txids) }
+                payment.isAnotherMade = payment.isAnotherMade || noted.contains(where: \.isAnotherMade)
+                payment.replacedBy = payment.replacedBy ?? noted.compactMap(\.replacedBy).first
+                payment.isReplaced = payment.replacedBy.map { Self.canGoThrough($0, entries: entries, attempt: attempt) } ?? false
                 return payment
             }
-            if entries != nil {
-                store(payments)
-            }
             current = payments
+            guard entries != nil else { return Self.stored(in: defaults) != nil }
+            store(payments)
+            return true
         }
         publish()
+        return isKnown
+    }
+
+    /// Whether `txid` or a fee bump of it can go through or did. Without a record it was never sent, unless the journal has
+    /// it. While the wallet's records cannot be read it counts as sent.
+    private static func canGoThrough(_ txid: String, entries: [OnchainBroadcastEntry]?, attempt: OnchainSendAttempt?) -> Bool {
+        guard let entries else { return true }
+        var versions: Set<String> = [txid]
+        var grew = true
+        while grew {
+            let next = versions.union(entries.filter { $0.replacesTxid.map(versions.contains) == true }.map(\.txid))
+            grew = next != versions
+            versions = next
+        }
+        let own = entries.filter { versions.contains($0.txid) }
+        guard !own.isEmpty else { return attempt?.containsCandidate(txid) == true }
+        return own.contains { $0.state != .dropped }
     }
 
     /// The payments among the wallet's records, and the attempt. Records linked by the transaction they replace are
@@ -379,7 +588,8 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     private static func unread(_ stored: Stored) -> OnchainOpenPayment {
         OnchainOpenPayment(
-            txids: stored.txids, txid: stored.txids.last ?? "", state: .unknown, source: .entry, isAnotherMade: stored.isAnotherMade
+            txids: stored.txids, txid: stored.txids.last ?? "", state: .unknown, source: .entry, isAnotherMade: stored.isAnotherMade,
+            replacedBy: stored.replacedBy, isReplaced: stored.replacedBy != nil
         )
     }
 
@@ -413,9 +623,10 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     // MARK: - Stored copy
 
-    private static func stored(in defaults: UserDefaults) -> [Stored] {
-        let stored = defaults.data(forKey: storedKey).flatMap { try? JSONDecoder().decode([Stored].self, from: $0) } ?? []
-        return stored.filter { !$0.txids.isEmpty }
+    /// Nil when there is a copy that does not decode.
+    private static func stored(in defaults: UserDefaults) -> [Stored]? {
+        guard let data = defaults.data(forKey: storedKey) else { return [] }
+        return (try? JSONDecoder().decode([Stored].self, from: data))?.filter { !$0.txids.isEmpty }
     }
 
     private func store(_ payments: [OnchainOpenPayment]) {
@@ -423,7 +634,10 @@ final class OnchainOpenPayments: @unchecked Sendable {
         do {
             // The newest tracked version last, which is the one the list names until the wallet is open
             let stored = payments.map { payment in
-                Stored(txids: payment.txids.filter { $0 != payment.txid } + [payment.txid], isAnotherMade: payment.isAnotherMade)
+                Stored(
+                    txids: payment.txids.filter { $0 != payment.txid } + [payment.txid], isAnotherMade: payment.isAnotherMade,
+                    replacedBy: payment.replacedBy
+                )
             }
             try defaults.set(JSONEncoder().encode(stored), forKey: Self.storedKey)
         } catch {

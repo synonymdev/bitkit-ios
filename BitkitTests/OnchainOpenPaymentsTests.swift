@@ -12,12 +12,12 @@ final class OnchainOpenPaymentsTests: XCTestCase {
     private let alice = String(repeating: "y", count: 52)
     private let bob = String(repeating: "o", count: 52)
 
-    private var source: Source!
+    private var source: OpenPaymentsSource!
     private var defaults: MemoryDefaults!
     private var payments: OnchainOpenPayments!
 
     override func setUp() {
-        source = Source()
+        source = OpenPaymentsSource()
         defaults = MemoryDefaults()
         payments = make()
     }
@@ -470,10 +470,166 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         XCTAssertEqual(result, .same(OnchainOpenPayment(txids: [one], txid: one, state: .unknown, source: .entry)))
         XCTAssertEqual(source.entryReads, reads, "the wallet is not asked")
     }
+
+    func testAnAttemptOfTheLastRunIsKnownBeforeTheFirstRead() async {
+        source.entries = nil
+        source.attempt = attempt([one])
+        let result = await payments.conflict(with: .init(address: address))
+        XCTAssertEqual(result, .same(OnchainOpenPayment(txids: [one], txid: one, state: .unknown, source: .attempt)))
+    }
+
+    // MARK: - A payment that nobody sees
+
+    func testAPaymentThatNobodySeesIsComparedWithWhatIsReadNow() async throws {
+        source.entries = []
+        await payments.refresh()
+        source.entries = [entry(one, .dropped)]
+        source.activities = [one: activity(one, contact: alice)]
+        let result = try await payments.unattendedConflict(with: .init(contact: alice))
+        XCTAssertEqual(result, .same(open))
+        let other = try await payments.unattendedConflict(with: .init(contact: bob))
+        XCTAssertEqual(other, .other)
+    }
+
+    func testAPaymentThatNobodySeesFailsWhenARecordCannotBeRead() async {
+        struct Unreadable: Error {}
+        source.entries = [entry(one, .dropped)]
+        let payment = OnchainNewPayment(contact: alice)
+
+        func assertThrows(_ what: String) async {
+            do {
+                let result = try await payments.unattendedConflict(with: payment)
+                XCTFail("\(what): \(result)")
+            } catch {}
+        }
+
+        source.attemptError = Unreadable()
+        await assertThrows("the journal")
+        source.attemptError = nil
+        source.requestsError = Unreadable()
+        await assertThrows("the proofs")
+        source.requestsError = nil
+        source.activityError = Unreadable()
+        await assertThrows("the activity")
+        source.activityError = nil
+
+        source.entries = nil
+        defaults.set(Data("no".utf8), forKey: OnchainOpenPayments.storedKey)
+        payments = make()
+        await assertThrows("the wallet and its copy")
+        source.isSameWallet = false
+        await assertThrows("a wipe that runs")
+    }
+
+    func testAClosedWalletWithoutACopyHasNothingOpen() async throws {
+        source.entries = nil
+        let result = try await payments.unattendedConflict(with: .init(contact: alice))
+        XCTAssertEqual(result, .none)
+    }
+
+    // MARK: - Notes
+
+    func testAReplacedPaymentDoesNotCountWhileTheNewOneCanGoThrough() async {
+        source.activities = [one: activity(one, contact: alice)]
+        for state in [OnchainBroadcastEntry.State.unknown, .accepted] {
+            source.entries = [entry(one, .dropped, at: 1)]
+            payments = make()
+            await payments.refresh()
+            payments.markReplaced(txids: [one], by: two.uppercased())
+            source.entries = [entry(one, .dropped, at: 1), entry(two, state, at: 2)]
+            source.activities[two] = activity(two, address: "bcrt1qelsewhere", contact: bob)
+            await payments.refresh()
+            let replaced = payments.list.first { $0.txid == one }
+            XCTAssertEqual(replaced?.isReplaced, true, "\(state)")
+            let result = await payments.conflict(with: .init(contact: alice))
+            XCTAssertNotEqual(result, replaced.map { .same($0) }, "\(state)")
+            let dropped = await payments.dropped(toPersonOf: .init(contact: alice))
+            XCTAssertEqual(dropped, [], "\(state)")
+        }
+    }
+
+    /// The new payment's hand-over failed, or the app ended before it.
+    func testTheNoteOfAReplacementThatWasNeverSentDoesNothing() async {
+        source.entries = [entry(one, .dropped)]
+        source.activities = [one: activity(one, contact: alice)]
+        await payments.refresh()
+        payments.markReplaced(txids: [one], by: two)
+        XCTAssertEqual(payments.list.first?.isReplaced, true)
+
+        source.attempt = attempt([two], address: "bcrt1qelsewhere")
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, true, "the journal has it")
+
+        source.attempt = nil
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first?.isReplaced, false)
+        let result = await payments.conflict(with: .init(contact: alice))
+        guard case let .same(open) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(open.txid, one)
+    }
+
+    func testAReplacementCountsByItsFeeBumpAndNoLongerOnceItIsDropped() async {
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2), entry(three, .accepted, .feeBump, replaces: two, at: 3)]
+        await payments.refresh()
+        payments.markReplaced(txids: [one], by: two)
+        await payments.refresh()
+        XCTAssertEqual(payments.list.first { $0.txid == one }?.isReplaced, true)
+
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2)]
+        await payments.refresh()
+        XCTAssertEqual(payments.list.map(\.isReplaced), [false, false])
+        XCTAssertEqual(payments.list.map(\.txid), [two, one], "the newer one is named first")
+    }
+
+    func testThatAPaymentIsReplacedIsKnownBeforeTheWalletIsOpen() async {
+        source.entries = [entry(one, .dropped)]
+        await payments.refresh()
+        payments.markReplaced(txids: [one], by: two)
+        source.entries = nil
+        XCTAssertEqual(make().list.map(\.isReplaced), [true])
+    }
+
+    func testANoteThatAnotherPaymentWasMadeIsStoredAtOnce() async {
+        source.entries = [entry(one, .dropped)]
+        await payments.refresh()
+        payments.markAnotherMade(txids: [one])
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [true])
+        XCTAssertEqual(make().list.map(\.isAnotherMade), [true])
+        payments.markAnotherMade(txids: [two])
+        XCTAssertEqual(payments.list.count, 1)
+    }
+
+    func testTheNoteOfAHeldRequestIsTheLatestAndEndsWithTheRequestOrTheWallet() {
+        payments.noteHeldRequest(requestId("r1"), for: OnchainOpenPayment(txids: [one], txid: one, state: .dropped, source: .entry))
+        payments.noteHeldRequest(requestId("r1"), for: OnchainOpenPayment(txids: [two], txid: two, state: .dropped, source: .entry))
+        payments.noteHeldRequest(requestId("r2"), for: OnchainOpenPayment(txids: [one], txid: one, state: .dropped, source: .entry))
+        XCTAssertEqual(make().heldRequestTxid(requestId("r1")), two)
+        payments.keepHeldRequests([requestId("r2")])
+        XCTAssertNil(payments.heldRequestTxid(requestId("r1")))
+        XCTAssertEqual(payments.heldRequestTxid(requestId("r2")), one)
+
+        payments.noteReplacedRequest(requestId("r1"), txids: [one], by: two)
+        XCTAssertNotNil(defaults.data(forKey: OnchainOpenPayments.replacedRequestsKey))
+        payments.clear()
+        XCTAssertNil(payments.heldRequestTxid(requestId("r2")))
+        XCTAssertNil(defaults.data(forKey: OnchainOpenPayments.replacedRequestsKey))
+    }
+
+    func testTheOpenTransferIsOneToSpendingAndNoExitFunding() async {
+        source.exitAddresses = ["bcrt1qexit"]
+        source.entries = [entry(one, .dropped, at: 1), entry(two, .dropped, at: 2)]
+        source.activities = [one: activity(one, isTransfer: true), two: activity(two, address: "bcrt1qexit")]
+        let transfer = await payments.openTransfer()
+        XCTAssertEqual(transfer?.txid, one)
+        source.activities[one] = nil
+        await payments.refresh()
+        let none = await payments.openTransfer()
+        XCTAssertNil(none)
+    }
 }
 
 /// What the open payments are read from, set by the test between two reads.
-private final class Source: @unchecked Sendable {
+final class OpenPaymentsSource: @unchecked Sendable {
     /// Nil while the wallet is closed.
     var entries: [OnchainBroadcastEntry]? = []
     var onEntries: (() -> Void)?
@@ -484,6 +640,8 @@ private final class Source: @unchecked Sendable {
     var details: [String: BitkitCore.TransactionDetails] = [:]
     var exitAddresses: Set<String> = []
     var requests: [String: Set<PaykitPaymentRequest.ID>] = [:]
+    var requestsError: Error?
+    var activityError: Error?
     var isSameWallet = true
 
     var environment: OnchainOpenPaymentsEnvironment {
@@ -500,10 +658,20 @@ private final class Source: @unchecked Sendable {
                 }
                 return self.attempt
             },
-            activity: { self.activities[$0] },
+            activity: {
+                if let error = self.activityError {
+                    throw error
+                }
+                return self.activities[$0]
+            },
             details: { self.details[$0] },
             exitAddresses: { self.exitAddresses },
-            requestIds: { txids in txids.reduce(into: []) { $0.formUnion(self.requests[$1] ?? []) } },
+            requestIds: { txids in
+                if let error = self.requestsError {
+                    throw error
+                }
+                return txids.reduce(into: []) { $0.formUnion(self.requests[$1] ?? []) }
+            },
             sameWallet: { { self.isSameWallet } }
         )
     }
