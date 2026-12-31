@@ -129,7 +129,7 @@ struct SendPendingScreen: View {
         if let sparkWithdrawal {
             return sparkWithdrawal.amountSats
         }
-        return pendingHardwareWalletId == nil ? onchainAttempt?.amountSats ?? pendingOnchainProof?.onchainAmountSats ?? wallet
+        return pendingHardwareWalletId == nil ? onchainAttempt?.settledAmountSats ?? pendingOnchainProof?.onchainAmountSats ?? wallet
             .sendAmountSats : pendingOnchainProof?.onchainAmountSats
     }
 

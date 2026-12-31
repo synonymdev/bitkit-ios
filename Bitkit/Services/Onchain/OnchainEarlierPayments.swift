@@ -130,7 +130,7 @@ struct OnchainEarlierPayments {
             .none
         }
         return EarlierPaymentQuestion(
-            txid: earlier.txid, txids: earlier.txids, isDropped: isDropped, amountSats: activity?.value ?? attempt?.amountSats,
+            txid: earlier.txid, txids: earlier.txids, isDropped: isDropped, amountSats: activity?.value ?? attempt?.settledAmountSats,
             recipient: name ?? key?.ellipsis(maxLength: Self.shortLength) ?? "", wayOut: wayOut, canPayAnyway: canPayAnyway, activity: activity
         )
     }
@@ -142,7 +142,7 @@ struct OnchainEarlierPayments {
         guard !(isPending && isFromSavings) else { return nil }
         let activity = await openPayments.activity(ofAny: earlier.txids)
         let attempt = await openPayments.attempt(of: earlier)
-        guard let amountSats = activity?.value ?? attempt?.amountSats else { return nil }
+        guard let amountSats = activity?.value ?? attempt?.settledAmountSats else { return nil }
         return EarlierTransfer(txid: earlier.txid, amountSats: amountSats, isPending: isPending, activity: activity)
     }
 
