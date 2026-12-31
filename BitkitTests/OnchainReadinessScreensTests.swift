@@ -1,4 +1,5 @@
 @testable import Bitkit
+import SwiftUI
 import XCTest
 
 /// The rules of the screens that read `OnchainReadiness`.
@@ -85,6 +86,51 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(spends(hardware: true))
         XCTAssertFalse(spends(usdt: true))
         XCTAssertFalse(spends(routed: true))
+    }
+
+    func testConfirmSaysWhyTheSwipeWaitsOnlyWhileSavingsCatchUp() {
+        func shows(
+            spendsSavings: Bool = true, isCalculatingFee: Bool = true, mayGrow: Bool = true, _ state: OnchainReadiness.State = .catchingUp
+        ) -> Bool {
+            SendConfirmationView.showsSavingsWait(
+                spendsSavings: spendsSavings, isCalculatingFee: isCalculatingFee, savingsMayGrow: mayGrow, state: state
+            )
+        }
+        XCTAssertTrue(shows())
+        XCTAssertFalse(shows(.ready), "the usual fee calculation")
+        XCTAssertFalse(shows(.opening))
+        XCTAssertFalse(shows(.unavailable(.storage)))
+        XCTAssertFalse(shows(spendsSavings: false))
+        XCTAssertFalse(shows(isCalculatingFee: false), "the swipe is not dimmed")
+        XCTAssertFalse(shows(mayGrow: false), "the wait reached its limit")
+    }
+
+    func testTheShortNoteHasTheFirstParagraphOnly() {
+        XCTAssertEqual(OnchainReadiness(state: .catchingUp).shortRefusal, t("wallet__onchain_catching_up"))
+        XCTAssertNil(OnchainReadiness.ready.shortRefusal)
+        XCTAssertNil(OnchainReadiness().shortRefusal)
+        let unavailable = OnchainReadiness(state: .unavailable(.storage))
+        XCTAssertEqual(unavailable.shortRefusal, unavailable.shownRefusal)
+    }
+
+    /// 343 points is the width of the text on the smallest iPhone.
+    func testTheNoteOfConfirmNeverTakesMoreThanTheRoomLeft() {
+        let source = OnchainReadinessSource.shared
+        let before = source.current
+        defer { source.current = before }
+        source.current = OnchainReadiness(state: .catchingUp)
+        func height(_ view: some View, in room: CGFloat = 10000) -> CGFloat {
+            UIHostingController(rootView: view.frame(width: 343)).sizeThatFits(in: CGSize(width: 343, height: room)).height
+        }
+        let whole = height(SavingsNotReadyNote())
+        let short = height(SavingsNotReadyNote(isShort: true))
+        XCTAssertGreaterThan(short, 0)
+        XCTAssertGreaterThan(whole, short)
+        XCTAssertEqual(height(FittingSavingsNotReadyNote(), in: whole + 17), whole + 16, accuracy: 1)
+        XCTAssertEqual(height(FittingSavingsNotReadyNote(), in: whole + 10), short + 16, accuracy: 1, "the first paragraph")
+        XCTAssertEqual(height(FittingSavingsNotReadyNote(), in: short + 10), 0, accuracy: 1, "nothing")
+        source.current = .ready
+        XCTAssertEqual(height(SavingsNotReadyNote()), 0, accuracy: 1, "it goes by itself")
     }
 
     func testTheMaximumIsCalculatedAgainWhenSavingsAreReady() {
