@@ -100,6 +100,16 @@ final class OnchainOffTypesLookTests: XCTestCase {
         types = try await loaded(wallet)
         XCTAssertEqual(types, [.nativeSegwit])
         XCTAssertEqual(scans(wallet), 1)
+
+        // Turned on later it needs a sync and no scan of its own: bitkit-core kept what the first one found
+        let syncs = wallet.calls.filter { $0 == "sync" }.count
+        try await service.addMonitoredAddressType(.taproot)
+        settings.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        try await service.syncAndScan()
+        types = try await loaded(wallet)
+        XCTAssertEqual(types, [.nativeSegwit, .taproot])
+        XCTAssertEqual(scans(wallet), 1)
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, syncs + 1)
     }
 
     func testATypeThatIsTurnedOnDuringTheLookStaysLoaded() async throws {
