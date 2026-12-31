@@ -16,6 +16,21 @@ final class ContactsManagerTests: XCTestCase {
 
     // MARK: - Loading
 
+    func testSavingTheContactOfAUsdtTransferRedrawsViewsThatNameContacts() async throws {
+        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ContactsManager()
+        let redrawn = expectation(description: "Told to redraw")
+        redrawn.assertForOverFulfill = false
+        let change = manager.objectWillChange.sink { redrawn.fulfill() }
+        defer { change.cancel() }
+
+        try PaykitUsdtContacts(defaults: defaults, identity: { Data([4]) }).set("pk", forTransfer: "quote-1")
+
+        await fulfillment(of: [redrawn], timeout: 2)
+    }
+
     func testLoadPublishesSavedContactsBeforeTheirProfilesResolve() async throws {
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])

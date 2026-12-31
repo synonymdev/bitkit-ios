@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 import Paykit
@@ -446,6 +447,8 @@ struct PaykitUsdtContacts: @unchecked Sendable {
     static let key = "paykitUsdtContacts"
     /// Held from the read to the write, as payments, a restore and an import can save at the same time.
     private static let lock = NSLock()
+    /// Sent after a save that changed something, from the thread that saved: rows name their contact from here.
+    static let changed = PassthroughSubject<Void, Never>()
 
     static var live: PaykitUsdtContacts {
         PaykitUsdtContacts(defaults: .standard)
@@ -484,7 +487,7 @@ struct PaykitUsdtContacts: @unchecked Sendable {
     /// Returns whether `change` changed anything, which alone is saved.
     @discardableResult
     private func update(_ change: (inout [String: [String: String]]) -> Void) -> Bool {
-        Self.lock.withLock {
+        let isChanged = Self.lock.withLock {
             let saved = all()
             var contacts = saved
             change(&contacts)
@@ -492,5 +495,9 @@ struct PaykitUsdtContacts: @unchecked Sendable {
             defaults.set(contacts, forKey: Self.key)
             return true
         }
+        if isChanged {
+            Self.changed.send()
+        }
+        return isChanged
     }
 }
