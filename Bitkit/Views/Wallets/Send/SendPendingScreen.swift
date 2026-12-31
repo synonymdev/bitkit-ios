@@ -135,7 +135,7 @@ struct SendPendingScreen: View {
             SheetHeader(title: t("wallet__send_pending"), showBackButton: false)
 
             if let sendAmountSats = pendingAmountSats {
-                if onchainAttempt?.requestId == nil, onchainAttempt != nil {
+                if onchainAttempt?.requestId == nil, onchainAttempt != nil, ordinaryPendingContext?.isOwnPayment != true {
                     BodySSBText(t("wallet__onchain_earlier_payment"))
                         .accessibilityIdentifier("EarlierOnchainPayment")
                 }
@@ -761,9 +761,15 @@ struct SendPendingScreen: View {
             if SparkFundingRecovery.pendingScreenGoesHome(confirmScreenOpen: SparkFundingRecovery.confirmScreenOpen) {
                 navigation.reset()
             }
-        } else if onchainAttempt?.orderId == nil {
-            // A transfer stays here and reads as sent: it is no payment to somebody
-            navigationPath.append(.recoveredSuccess(paymentId: resolution.activity.txId, walletId: resolution.activity.walletId, requestId: nil))
+        } else if onchainAttempt?.orderId != nil {
+            // A transfer goes on by itself. It is no payment to somebody, so no Sent screen follows
+            sheets.hideSheet(reason: "Recovered transfer to spending")
+            navigation.reset()
+        } else {
+            navigationPath.append(.recoveredSuccess(
+                paymentId: resolution.activity.txId, walletId: resolution.activity.walletId, requestId: nil,
+                isOwnPayment: ordinaryPendingContext?.isOwnPayment == true
+            ))
         }
     }
 

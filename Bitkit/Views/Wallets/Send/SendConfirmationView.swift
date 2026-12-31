@@ -400,7 +400,8 @@ struct SendConfirmationView: View {
         txid: String? = nil, requestId: PaykitPaymentRequest.ID?,
         using attempts: OnchainSendAttemptService = .shared
     ) async -> SendRoute {
-        if let context = try? await attempts.pendingContext(requestId: requestId, txid: txid) {
+        if var context = try? await attempts.pendingContext(requestId: requestId, txid: txid) {
+            context.isOwnPayment = txid != nil
             return requestId == nil ? .onchainPending(context) : .onchainOperationPending(context, requestId: requestId)
         }
         if let retained = try? await attempts.blockingAttempt() {

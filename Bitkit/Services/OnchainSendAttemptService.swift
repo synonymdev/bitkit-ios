@@ -396,6 +396,8 @@ struct OnchainSendPendingContext: Hashable {
     let attemptId: UUID
     let walletId: String
     let txid: String?
+    /// The sheet that shows it has just sent it. Otherwise it is an earlier payment.
+    var isOwnPayment = false
 }
 
 actor OnchainSendAttemptService {
