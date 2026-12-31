@@ -1155,7 +1155,7 @@ class ActivityService {
         let open = paymentsMadeAgain()
         return payments.map { payment in
             guard payment.status == .failed, let again = open[payment.id.lowercased()],
-                  again.nodeRecordMsBefore == payment.latestUpdateTimestamp * 1000
+                  again.earlierRecordMs == payment.latestUpdateTimestamp * 1000
             else { return payment }
             var shown = payment
             shown.status = .pending
@@ -1184,9 +1184,17 @@ class ActivityService {
     /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
     /// nil for others. Set at launch.
     nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
+
+    /// An open Paykit payment of an invoice whose earlier failure the node recorded at `earlierRecordMs`.
+    struct PaymentMadeAgain {
+        let earlierRecordMs: UInt64
+        let msats: UInt64?
+        let createdAtMs: UInt64
+    }
+
     /// The open Paykit payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase payment
     /// hash. Set at launch.
-    nonisolated(unsafe) static var paymentsMadeAgain: () -> [String: PaykitMethodAttempt] = { [:] }
+    nonisolated(unsafe) static var paymentsMadeAgain: () -> [String: PaymentMadeAgain] = { [:] }
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }

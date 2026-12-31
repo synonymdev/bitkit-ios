@@ -109,7 +109,7 @@ final class ActivityListSyncTests: XCTestCase {
         let activity = Bitkit.ActivityService(coreService: .shared)
         let hash = String(repeating: "a", count: 64)
         func sync(
-            _ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: PaykitMethodAttempt]
+            _ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: Bitkit.ActivityService.PaymentMadeAgain]
         ) async throws -> LightningActivity? {
             Bitkit.ActivityService.paymentsMadeAgain = { paidAgain }
             try await activity.syncLdkNodePayments([LDKNode.PaymentDetails(
@@ -119,12 +119,7 @@ final class ActivityListSyncTests: XCTestCase {
             guard case let .lightning(row)? = try await activity.get(walletId: WalletScope.default).first else { return nil }
             return row
         }
-        var attempt = PaykitMethodAttempt(
-            attemptId: "again", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00005", rail: .lightning,
-            createdAtMs: 300_500
-        )
-        attempt.nodeRecordMsBefore = 200_000
-        let again = [hash: attempt]
+        let again = [hash: Bitkit.ActivityService.PaymentMadeAgain(earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500)]
 
         let alone = try await sync(.failed, at: 200, paidAgain: [:])
         XCTAssertEqual(alone?.status, .failed)
