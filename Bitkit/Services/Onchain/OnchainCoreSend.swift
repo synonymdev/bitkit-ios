@@ -527,9 +527,11 @@ struct OnchainCoreSend: Sendable {
         for parent in Set(missing.map(\.txid)) where !isGone {
             isGone = await hasLostACoin(parent, view: view, versions: versions, tip: tip.tipHeight)
         }
+        guard isGone else { return false }
         // The heights are compared with the tip they were read with, or not at all
-        guard isGone, try await wallet.status().tipHash == tip.tipHash else { return false }
-        return await isOpen()
+        guard try await wallet.status().tipHash == tip.tipHash else { throw OnchainSendAbandonError.syncUnavailable }
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
+        return true
     }
 
     /// Whether a transaction that is none of the versions spent a coin of `parent`, and is deep enough below the tip.

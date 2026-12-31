@@ -1280,7 +1280,12 @@ final class OnchainCoreSendTests: XCTestCase {
         wallet.broadcastRecords = [row(original, .dropped)]
         try await assertGone(true, "a dropped one cannot come back either")
         open.value = false
-        try await assertGone(false, "the wallet was closed")
+        do {
+            _ = try await send.isCoinGone(attempt())
+            XCTFail("the wallet was closed")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletNotOpen, "\(error)")
+        }
     }
 
     func testAChainThatMovedDuringTheReadProvesNothing() async throws {
@@ -1290,7 +1295,12 @@ final class OnchainCoreSendTests: XCTestCase {
             reads += 1
             return "\(reads)"
         }
-        try await assertGone(false, "another tip")
+        do {
+            _ = try await send.isCoinGone(attempt())
+            XCTFail("another tip")
+        } catch {
+            XCTAssertEqual(error as? OnchainSendAbandonError, .syncUnavailable)
+        }
     }
 
     func testEveryVersionHasToSpendTheCoinThatIsGone() async throws {

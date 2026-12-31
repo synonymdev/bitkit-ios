@@ -842,6 +842,7 @@ struct SendPendingScreen: View {
         return true
     }
 
+    @MainActor
     private func abandonExpiredPayment() async {
         guard !abandoningOnchain, let attempt = abandonableAttempt else { return }
         if let refusal = onchain.current.cancelRefusal {
