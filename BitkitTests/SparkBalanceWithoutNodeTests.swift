@@ -979,13 +979,14 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
     // MARK: Question for more than half
 
-    private func asks(_ wallet: WalletViewModel, sats: UInt64) -> Bool {
+    private func asks(_ wallet: WalletViewModel, sats: UInt64, fromSavings: Bool = false) -> Bool {
         let app = AppViewModel()
         app.scannedLightningInvoice = LightningInvoice(
             bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: sats, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
             description: nil, networkType: .regtest, payeeNodeId: nil
         )
-        app.selectedWalletToPayFrom = .lightning
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1q-shop", amountSatoshis: sats, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = fromSavings ? .onchain : .lightning
         return SendConfirmationView.amountWarnings(
             app: app, wallet: wallet, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), hardwareBalanceSats: nil,
             transactionFee: 0, warnsOver100: false
@@ -1032,6 +1033,34 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         sparkPaysAlone()
         wallet.nodeLifecycleState = .running
         XCTAssertFalse(asks(wallet, sats: 9000), "The node runs")
+    }
+
+    /// The shown total waits for the node after a transfer. The question doesn't, whichever side the money left.
+    func testAPaymentAfterATransferIsComparedWithWhatItsSideHoldsNow() async throws {
+        sparkPaysAlone(channelCount: 1)
+        let wallet = try openWallet()
+        nodeReports(savings: 50000, channels: 10000)
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        await wallet.updateBalanceState()
+        await assertShows(wallet, spending: 50000)
+
+        WalletViewModel.forgetSatsWithoutSpark()
+        sdk.balanceSats = 2000
+        await spark.refreshState()
+        await assertStays(wallet, spending: 50000)
+        XCTAssertFalse(asks(wallet, sats: 6000), "Half of Spending")
+        XCTAssertTrue(asks(wallet, sats: 6001), "More than half of Spending")
+
+        nodeReports(savings: 50000, channels: 10000)
+        await wallet.updateBalanceState()
+        await assertShows(wallet, spending: 12000)
+        WalletViewModel.forgetSatsWithoutSpark()
+        await readNode(isRunning: true, savings: 10000, syncedAt: 1)
+        wallet.syncState()
+        await assertStays(wallet, spending: 12000)
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
     }
 }
 
