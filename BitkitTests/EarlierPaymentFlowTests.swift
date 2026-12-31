@@ -64,7 +64,8 @@ final class EarlierPaymentFlowTests: XCTestCase {
 
     /// Runs the check of a swipe, with an answer for each question, and returns whether the payment goes on.
     private func swipe(
-        _ payment: OnchainNewPayment, request: PaykitPaymentRequest? = nil, answers: [EarlierPaymentAlert.Answer]
+        _ payment: OnchainNewPayment, spending coins: [OnchainOutpoint] = [], request: PaykitPaymentRequest? = nil,
+        answers: [EarlierPaymentAlert.Answer]
     ) async throws -> (goesOn: Bool, prompts: [EarlierPaymentAlert.Prompt]) {
         var prompts: [EarlierPaymentAlert.Prompt] = []
         var answers = answers
@@ -75,7 +76,7 @@ final class EarlierPaymentFlowTests: XCTestCase {
         }
         defer { asked.cancel() }
         do {
-            try await flow.check(payment, request: request, review: review)
+            try await flow.check(payment, spending: coins, request: request, review: review)
             XCTAssertTrue(answers.isEmpty, "not asked: \(answers)")
             return (true, prompts)
         } catch is CancellationError {
@@ -363,6 +364,68 @@ final class EarlierPaymentFlowTests: XCTestCase {
             of: Bitkit.OnchainError(.feeRateTooLow(minSatsPerVByte: 4, minSatPerKwu: 1000)), for: toAlice(), contactName: { _ in nil }
         )
         XCTAssertNil(handedOver, "only what was not handed over can be swiped again")
+    }
+
+    // MARK: - Replace
+
+    private func prepared(_ coins: [OnchainOutpoint]) -> Bitkit.PreparedOnchainSend {
+        Bitkit.PreparedOnchainSend(txid: two, inputs: coins, recipientAmountSats: 50000) { .unknown(txid: "") }
+    }
+
+    func testAPaymentWithTheSameCoinsReplacesTheEarlierOneAndNotesItBeforeItIsHandedOver() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        paidBy = (PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: alice), bob)
+        let (goesOn, prompts) = try await swipe(toAlice(), spending: [coin], answers: [.replace])
+        XCTAssertTrue(goesOn)
+        XCTAssertEqual(prompts, [EarlierPaymentAlert.Prompt(
+            text: t("wallet__send_replace_prompt_text", variables: ["amount": "50000 sats", "recipient": "Alice"]), answers: [.sendAgain, .replace]
+        )])
+        await flow.notePaidAnyway(toAlice(), request: nil)
+        XCTAssertEqual(payments.list.map(\.isReplaced), [false], "it is not prepared yet")
+        try await flow.onPrepared(prepared([coin]), for: toAlice())
+        XCTAssertEqual(payments.list.map(\.isReplaced), [true])
+        XCTAssertEqual(payments.list.map(\.isAnotherMade), [false], "only one of the two can go through")
+    }
+
+    /// The user agreed that only one of the two goes through.
+    func testAPaymentThatDoesNotReplaceTheEarlierOneIsNotSent() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let other = OnchainOutpoint(txid: String(repeating: "d4", count: 32), vout: 1)
+        for isLast in [false, true] {
+            _ = try await swipe(toAlice(), spending: [coin], answers: [.replace])
+            do {
+                try await flow.onPrepared(prepared([other]), for: toAlice())
+                XCTFail("sent")
+            } catch is EarlierPaymentNotReplaced {}
+            XCTAssertEqual(payments.list.map(\.isReplaced), [false])
+            XCTAssertEqual(flow.triesToReplaceAgain(isMaxAmount: false), !isLast)
+        }
+
+        var payment = toAlice()
+        payment.mayReplace = false
+        let prompts = try await swipe(payment, spending: [coin], answers: [.payAnyway]).prompts
+        XCTAssertEqual(prompts.first?.answers, [.sendAgain, .payAnyway])
+        try await flow.onPrepared(prepared([other]), for: payment)
+    }
+
+    func testASendOfEverythingHasNoOtherCoinsToTry() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        _ = try await swipe(toAlice(), spending: [coin], answers: [.replace])
+        XCTAssertFalse(flow.triesToReplaceAgain(isMaxAmount: true))
+    }
+
+    /// The two answers promise different things.
+    func testAnAnswerCountsOnlyWhileThePaymentReplacesAsItSaid() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        _ = try await swipe(toAlice(), answers: [.payAnyway])
+        let prompts = try await swipe(toAlice(), spending: [coin], answers: [.replace]).prompts
+        XCTAssertEqual(prompts.count, 1)
+    }
+
+    func testAPaymentFromElsewhereReplacesNothing() async throws {
+        source.drop(one, coins: [coin], to: "bcrt1qfirst", contact: alice)
+        let prompts = try await swipe(toAlice(isFromSavings: false), spending: [coin], answers: [.payAnyway]).prompts
+        XCTAssertEqual(prompts.first?.answers, [.sendAgain, .payAnyway])
     }
 
     // MARK: - Transfers

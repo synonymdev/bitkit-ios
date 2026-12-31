@@ -904,7 +904,8 @@ class WalletViewModel: ObservableObject {
         reapprovedCandidateTxid: String? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
-        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
+        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed },
+        approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in }
     ) async throws -> OnchainSendOutcome {
         guard let selectedFeeRateSatsPerVByte else {
             throw AppError(message: "Fee rate not set", debugMessage: "Please set a fee rate before selecting UTXOs.")
@@ -930,7 +931,8 @@ class WalletViewModel: ObservableObject {
             reapprovedCandidateTxid: reapprovedCandidateTxid,
             paymentDeadline: paymentDeadline,
             beforeBroadcastAttempt: beforeBroadcastAttempt,
-            onPreDispatchFailure: onPreDispatchFailure
+            onPreDispatchFailure: onPreDispatchFailure,
+            approvePrepared: approvePrepared
         )
 
         if case .accepted = result {
@@ -1088,6 +1090,10 @@ class WalletViewModel: ObservableObject {
         for payment: OnchainNewPayment, amountSats: UInt64, satsPerVByte: UInt32, algorithm: OnchainCoinSelection
     ) async throws -> [OnchainUtxo] {
         try await OnchainCoinPicker(wallet: onchainBackend, openPayments: openPayments).pick(for: payment) { coins in
+            try await onchainBackend.totalFee(
+                address: payment.address ?? "", amountSats: amountSats, satsPerVByte: UInt64(satsPerVByte), utxos: coins
+            )
+        } select: { coins in
             try await onchainBackend.selectUtxos(
                 targetSats: amountSats, satsPerVByte: UInt64(satsPerVByte), algorithm: algorithm, from: coins
             )

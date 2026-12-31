@@ -150,11 +150,26 @@ struct OnchainAddress: Equatable, Sendable {
 struct OnchainOutpoint: Codable, Hashable, Sendable {
     let txid: String
     let vout: UInt32
+
+    /// To compare coins of different sources.
+    var lowercased: OnchainOutpoint {
+        OnchainOutpoint(txid: txid.lowercased(), vout: vout)
+    }
 }
 
 struct OnchainUtxo: Hashable, Sendable {
     let outpoint: OnchainOutpoint
     let valueSats: UInt64
+    var isConfirmed = false
+
+    /// The same coin before and after its confirmation: a review keeps what was approved for it.
+    static func == (one: OnchainUtxo, other: OnchainUtxo) -> Bool {
+        one.outpoint == other.outpoint && one.valueSats == other.valueSats
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(outpoint)
+    }
 }
 
 enum OnchainCoinSelection: Hashable, Sendable {

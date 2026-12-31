@@ -25,6 +25,8 @@ struct EarlierPaymentQuestion: Equatable {
     var wayOut: WayOut
     /// False where bitkit-core refuses the new payment.
     var canPayAnyway: Bool
+    /// The new payment spends the coins of the earlier one, so only one of the two can go through.
+    var isReplaced = false
     var activity: OnchainActivity?
 }
 
@@ -37,6 +39,9 @@ struct EarlierTransfer: Equatable {
     var activity: OnchainActivity?
 }
 
+/// A payment that was to replace an earlier one spends none of its coins. Nothing was sent.
+struct EarlierPaymentNotReplaced: Error {}
+
 /// The question before a payment to a person whom an earlier payment from Savings may still reach, and its answers.
 struct OnchainEarlierPayments {
     /// The records of the earlier payment do not tell enough to send it again.
@@ -44,6 +49,7 @@ struct OnchainEarlierPayments {
 
     private static let context = "OnchainEarlierPayments"
     private static let shortLength = 17
+    private static let requestTimeout = Duration.seconds(3)
 
     var openPayments = OnchainOpenPayments.shared
     var wallet: any OnchainBackend = OnchainWallets.sending
@@ -60,13 +66,21 @@ struct OnchainEarlierPayments {
     /// What to ask before `payment`, nil for nothing: only a payment to the same person is asked about. It asks no server
     /// and waits for no wallet.
     ///
-    /// - Parameter contactName: The name of the saved contact with one of these public keys.
-    func question(before payment: OnchainNewPayment, contactName: ([String]) -> String?) async -> EarlierPaymentQuestion? {
+    /// - Parameters:
+    ///   - coins: Those the payment is about to spend.
+    ///   - contactName: The name of the saved contact with one of these public keys.
+    func question(
+        before payment: OnchainNewPayment, spending coins: [OnchainOutpoint] = [], contactName: ([String]) -> String?
+    ) async -> EarlierPaymentQuestion? {
         guard case let .same(earlier) = await openPayments.conflict(with: payment) else { return nil }
         // The open send stops this one and leads to Payment Pending
         guard !(earlier.source == .attempt && payment.isFromSavings) else { return nil }
         let isSameAddress = await openPayments.recipient(of: earlier).isAt(payment.address)
-        return await question(earlier, payment, canPayAnyway: !(payment.isFromSavings && isSameAddress), contactName: contactName)
+        var question = await question(earlier, payment, canPayAnyway: !(payment.isFromSavings && isSameAddress), contactName: contactName)
+        question.isReplaced = await openPayments.replaceable(by: payment).contains {
+            $0.txids.contains(earlier.txid) && $0.isReplaced(by: Set(coins.map(\.lowercased)))
+        }
+        return question
     }
 
     /// What to ask after bitkit-core refused `payment` because of the payment `txid`. Nil when that is not open any more,
@@ -86,8 +100,7 @@ struct OnchainEarlierPayments {
         // A payment kept for its new fee can hold the coins of this one
         await attempts.discardHeldCandidate()
         do {
-            let spendable = try await Set(wallet.spendableOutputs()
-                .map { OnchainOutpoint(txid: $0.outpoint.txid.lowercased(), vout: $0.outpoint.vout) })
+            let spendable = try await Set(wallet.spendableOutputs().map(\.outpoint.lowercased))
             let typesOn = try await wallet.monitoredAddressTypes()
             for coin in await openPayments.coins(of: txid) ?? [] where !spendable.contains(coin) {
                 if let type = await openPayments.type(of: coin), typesOn.contains(type) {
@@ -173,13 +186,49 @@ struct OnchainEarlierPayments {
     /// To be called once the user approved the payment under review instead, right before it is handed over: an app that
     /// ends in between keeps a note too many and never a payment without its note. Nothing here stops the payment.
     func payAnyway(_ question: EarlierPaymentQuestion, request: PaykitPaymentRequest?) async {
-        Logger.info("Paying although an earlier payment can still go through", context: Self.context)
-        openPayments.markAnotherMade(txids: question.txids)
+        // A payment that replaces the earlier one is noted once it is prepared, see `onPrepared`
+        if !question.isReplaced {
+            Logger.info("Paying although an earlier payment can still go through", context: Self.context)
+            openPayments.markAnotherMade(txids: question.txids)
+        }
         guard let request else { return }
         do {
             try await markManualOnly(request)
         } catch {
             Logger.warn("Failed to leave a request to the user: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+    }
+
+    /// To be called with the prepared transaction of `payment`, right before it is handed over. Notes it at each payment it
+    /// replaces. Throws when the user agreed to replace the one of `question` and it does not.
+    func onPrepared(_ prepared: PreparedOnchainSend, for payment: OnchainNewPayment, question: EarlierPaymentQuestion?) async throws {
+        let inputs = Set(prepared.inputs.map(\.lowercased))
+        // Also what it replaces without being asked to
+        var payment = payment
+        payment.mayReplace = true
+        let replaced = await openPayments.replaceable(by: payment).filter { $0.isReplaced(by: inputs) }
+        if let question, question.isReplaced {
+            guard replaced.contains(where: { $0.txids.contains(question.txid) }) else { throw EarlierPaymentNotReplaced() }
+            Logger.info("Replaced an earlier payment on purpose", context: Self.context)
+        }
+        for earlier in replaced {
+            openPayments.markReplaced(txids: earlier.txids, by: prepared.txid)
+            await noteReplacedRequest(of: earlier.txids, by: prepared.txid)
+        }
+    }
+
+    private func noteReplacedRequest(of txids: [String], by txid: String) async {
+        // The prepared payment waits for this, so Paykit gets a moment and no more
+        let request = await withDeadline(Self.requestTimeout) { () -> PaykitPaymentRequest.ID? in
+            do {
+                return try await requestOfPayment(txids)?.id
+            } catch {
+                Logger.warn("Failed to read the request of a replaced payment: \(OnchainWalletService.redacted(error))", context: Self.context)
+                return nil
+            }
+        }
+        if let request = request ?? nil {
+            openPayments.noteReplacedRequest(request, txids: txids, by: txid)
         }
     }
 

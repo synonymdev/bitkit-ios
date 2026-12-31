@@ -5,13 +5,14 @@ import SwiftUI
 @MainActor
 final class EarlierPaymentAlert: ObservableObject {
     enum Answer: String {
-        case sendAgain, view, payAnyway, transferAnyway, cancel
+        case sendAgain, view, payAnyway, replace, transferAnyway, cancel
 
         var title: String {
             switch self {
             case .sendAgain: t("wallet__send_dropped_prompt_again")
             case .view: t("wallet__send_dropped_prompt_view")
             case .payAnyway: t("wallet__send_dropped_prompt_continue")
+            case .replace: t("wallet__send_replace_prompt_continue")
             case .transferAnyway: t("lightning__transfer_earlier_continue")
             case .cancel: t("common__dialog_cancel")
             }
@@ -71,7 +72,11 @@ private struct EarlierPaymentAlertModifier: ViewModifier {
 
 extension EarlierPaymentQuestion {
     var textKey: String {
-        let key = isDropped ? "wallet__send_dropped_prompt_text" : "wallet__send_unknown_prompt_text"
+        let key = if isReplaced {
+            "wallet__send_replace_prompt_text"
+        } else {
+            isDropped ? "wallet__send_dropped_prompt_text" : "wallet__send_unknown_prompt_text"
+        }
         return amountSats == nil ? key + "_no_amount" : key
     }
 
@@ -82,7 +87,7 @@ extension EarlierPaymentQuestion {
         case .none: []
         }
         if canPayAnyway {
-            answers.append(.payAnyway)
+            answers.append(isReplaced ? .replace : .payAnyway)
         }
         let text = t(textKey, variables: ["amount": amountSats.map(amountText) ?? "", "recipient": recipient])
         return EarlierPaymentAlert.Prompt(text: text, answers: answers)
@@ -127,6 +132,8 @@ final class EarlierPaymentFlow: ObservableObject {
     private let earlierPayments: OnchainEarlierPayments
     /// The payment the user goes on with although an earlier one can still go through.
     private var paidAnyway: (payment: OnchainNewPayment, question: EarlierPaymentQuestion)?
+    /// The earlier payment that the payment under review did not replace although the user agreed to it.
+    private var notReplacedTxid: String?
 
     init(earlierPayments: OnchainEarlierPayments = OnchainEarlierPayments()) {
         self.earlierPayments = earlierPayments
@@ -171,14 +178,20 @@ final class EarlierPaymentFlow: ObservableObject {
     }
 
     /// Returns when `payment` may go on. Throws `CancellationError` when it does not, so that its swipe resets.
-    func check(_ payment: OnchainNewPayment, request: PaykitPaymentRequest?, review: Review) async throws {
-        let question = await earlierPayments.question(before: payment, contactName: review.contactName)
+    ///
+    /// - Parameter coins: Those the payment is about to spend.
+    func check(
+        _ payment: OnchainNewPayment, spending coins: [OnchainOutpoint] = [], request: PaykitPaymentRequest?, review: Review
+    ) async throws {
+        let question = await earlierPayments.question(before: payment, spending: coins, contactName: review.contactName)
         try review.ensureIsCurrent()
         guard let question else {
             paidAnyway = nil
             return
         }
-        if let paidAnyway, paidAnyway.payment.isSame(as: payment), paidAnyway.question.txid == question.txid {
+        if let paidAnyway, paidAnyway.payment.isSame(as: payment), paidAnyway.question.txid == question.txid,
+           paidAnyway.question.isReplaced == question.isReplaced
+        {
             return
         }
         Logger.info("Asking about an earlier payment to the same recipient", context: "EarlierPaymentFlow")
@@ -193,7 +206,7 @@ final class EarlierPaymentFlow: ObservableObject {
         let answer = await alert.ask(question.prompt(amountText: review.amountText))
         try review.ensureIsCurrent()
         switch answer {
-        case .payAnyway where question.canPayAnyway:
+        case .payAnyway where question.canPayAnyway, .replace where question.canPayAnyway:
             paidAnyway = (payment, question)
             return
         case .sendAgain:
@@ -214,6 +227,22 @@ final class EarlierPaymentFlow: ObservableObject {
     func notePaidAnyway(_ payment: OnchainNewPayment, request: PaykitPaymentRequest?) async {
         guard let paidAnyway, paidAnyway.payment.isSame(as: payment) else { return }
         await earlierPayments.payAnyway(paidAnyway.question, request: request)
+    }
+
+    /// To be called with the prepared transaction of `payment`, right before it is handed over. Throws when it does not
+    /// replace the earlier payment although the user agreed to that.
+    func onPrepared(_ prepared: PreparedOnchainSend, for payment: OnchainNewPayment) async throws {
+        let question = paidAnyway.flatMap { $0.payment.isSame(as: payment) ? $0.question : nil }
+        try await earlierPayments.onPrepared(prepared, for: payment, question: question)
+    }
+
+    /// Whether other coins may still replace the earlier payment after `EarlierPaymentNotReplaced`: they are picked once
+    /// more, and a send of everything has no others.
+    func triesToReplaceAgain(isMaxAmount: Bool) -> Bool {
+        let txid = paidAnyway?.question.txid
+        paidAnyway = nil
+        defer { notReplacedTxid = txid }
+        return !isMaxAmount && txid != nil && txid != notReplacedTxid
     }
 
     private func sendAgain(_ question: EarlierPaymentQuestion, insteadOf request: PaykitPaymentRequest?, review: Review) async throws {

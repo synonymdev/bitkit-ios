@@ -52,7 +52,7 @@ final class OnchainCoinPickerTests: XCTestCase {
     ) async throws -> [OnchainOutpoint]? {
         var answered: [OnchainOutpoint]?
         _ = try await OnchainCoinPicker(wallet: backend, openPayments: payments)
-            .pick(for: OnchainNewPayment(address: address, contact: contact)) { from in
+            .pick(for: OnchainNewPayment(address: address, contact: contact), price: { _ in 300 }) { from in
                 guard covers(from) else { throw OnchainWalletError.InsufficientFunds }
                 answered = from
                 return []
@@ -103,7 +103,7 @@ final class OnchainCoinPickerTests: XCTestCase {
     func testACancelledChoiceIsNotMadeAmongAllCoins() async {
         source.drop(dropped, coins: outpoints(0, 1), to: "bcrt1qfirst")
         do {
-            _ = try await OnchainCoinPicker(wallet: backend, openPayments: payments).pick(for: OnchainNewPayment()) { from in
+            _ = try await OnchainCoinPicker(wallet: backend, openPayments: payments).pick(for: OnchainNewPayment(), price: { _ in 300 }) { from in
                 XCTAssertNotNil(from)
                 throw CancellationError()
             }
@@ -111,6 +111,88 @@ final class OnchainCoinPickerTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
+    }
+
+    // MARK: - Replacing
+
+    /// The coins picked for a payment to the person of a dropped one, that `needs` so many coins. Nil when the wallet's own
+    /// choice was asked for.
+    private func replace(
+        needs: Int, to address: String = "bcrt1qnew", mayReplace: Bool = true, refusal: OnchainWalletError = .InsufficientFunds
+    ) async throws -> [OnchainOutpoint]? {
+        var isOwnChoice = false
+        let payment = OnchainNewPayment(address: address, contact: alice, mayReplace: mayReplace)
+        let picked = try await OnchainCoinPicker(wallet: backend, openPayments: payments).pick(for: payment) { coins in
+            guard coins.count >= needs else { throw refusal }
+            return 300
+        } select: { _ in
+            isOwnChoice = true
+            return []
+        }
+        return isOwnChoice ? nil : picked.map(\.outpoint)
+    }
+
+    /// Otherwise both payments could go through.
+    func testAPaymentToTheSamePersonSpendsTheCoinsOfTheDroppedOneFirst() async throws {
+        source.drop(dropped, coins: outpoints(1), to: "bcrt1qfirst", contact: alice)
+        var picked = try await replace(needs: 1)
+        XCTAssertEqual(picked, outpoints(1))
+        picked = try await replace(needs: 1, mayReplace: false)
+        XCTAssertNil(picked)
+        picked = try await replace(needs: 1, to: "bcrt1qfirst")
+        XCTAssertNil(picked, "bitkit-core has its own rule for the same address")
+    }
+
+    /// A node that still has the replaced payment refuses one with a new unconfirmed coin.
+    func testMoreCoinsAreConfirmedOnesFirstAndTheLargestOfThem() async throws {
+        source.drop(dropped, coins: outpoints(1), to: "bcrt1qfirst", contact: alice)
+        backend.outputs = [
+            OnchainUtxo(outpoint: coins[0].outpoint, valueSats: 90000), coins[1],
+            OnchainUtxo(outpoint: coins[2].outpoint, valueSats: 1000, isConfirmed: true),
+            OnchainUtxo(outpoint: coins[3].outpoint, valueSats: 2000, isConfirmed: true),
+        ]
+        var picked = try await replace(needs: 2)
+        XCTAssertEqual(picked, outpoints(1, 3))
+        picked = try await replace(needs: 4)
+        XCTAssertEqual(picked, outpoints(1, 3, 2, 0))
+        picked = try await replace(needs: 5)
+        XCTAssertNil(picked, "all coins do not reach")
+    }
+
+    /// The rate can be raised; other coins would not change that.
+    func testARateThatIsTooLowKeepsTheCoinsOfTheDroppedPayment() async throws {
+        source.drop(dropped, coins: outpoints(1), to: "bcrt1qfirst", contact: alice)
+        let picked = try await replace(needs: 4, refusal: .ReplacementFeeTooLow(minSatPerKwu: 3000))
+        XCTAssertEqual(picked, outpoints(1))
+    }
+
+    /// It would replace nothing: the coin that is left lets the older version of the payment go through.
+    func testAPaymentWithALostCoinIsReplacedOnlyWhereEveryVersionSharesTheOther() async throws {
+        let bumped = String(repeating: "b2", count: 32)
+        let gone = OnchainOutpoint(txid: String(repeating: "d4", count: 32), vout: 0)
+        source.drop(dropped, coins: [gone], to: "bcrt1qfirst", contact: alice)
+        source.drop(bumped, coins: [gone] + outpoints(1), to: "bcrt1qfirst", contact: alice, replaces: dropped, at: 2)
+        var picked = try await replace(needs: 1)
+        XCTAssertNil(picked)
+
+        source.details[dropped] = nil
+        picked = try await replace(needs: 1)
+        XCTAssertNil(picked, "its coins are not known")
+
+        source.entries = []
+        source.drop(dropped, coins: outpoints(1), to: "bcrt1qfirst", contact: alice)
+        source.drop(bumped, coins: [gone] + outpoints(1), to: "bcrt1qfirst", contact: alice, replaces: dropped, at: 2)
+        await payments.refresh()
+        picked = try await replace(needs: 1)
+        XCTAssertEqual(picked, outpoints(1))
+    }
+
+    func testEveryDroppedPaymentToThePersonIsReplacedAtOnce() async throws {
+        let second = String(repeating: "b2", count: 32)
+        source.drop(dropped, coins: outpoints(0), to: "bcrt1qfirst", contact: alice)
+        source.drop(second, coins: outpoints(2), to: "bcrt1qsecond", contact: alice, at: 2)
+        let picked = try await replace(needs: 1)
+        XCTAssertEqual(picked, outpoints(0, 2))
     }
 
     /// Without this every swipe would prepare the same coins and be refused again.

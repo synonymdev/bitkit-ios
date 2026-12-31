@@ -1222,8 +1222,13 @@ struct SendConfirmationView: View {
             try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
         }
 
+        let hasNewCoins = try await replaceOutdatedCoins(of: reviewedGeneration)
         if isAutomatic {
             await settleTransactionFee()
+        } else if hasNewCoins {
+            await calculateTransactionFee()
+            // Other coins have another fee, so that gets its own swipe
+            throw CancellationError()
         }
         // A link opened meanwhile isn't a failure of this payment. It has its own review, so no step of this swipe shows or
         // approves anything for it.
@@ -1246,9 +1251,7 @@ struct SendConfirmationView: View {
             showManualConfirmation(reason: "an earlier payment can still go through")
             return
         }
-        try await earlierPayments.check(
-            newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
-        )
+        try await checkEarlierPayment(of: reviewedGeneration)
 
         // The fee the warnings and this approval are for; an estimate finishing later must not stand in for it.
         let reviewedFeeSats = UInt64(max(0, transactionFee))
@@ -1336,8 +1339,53 @@ struct SendConfirmationView: View {
                     review: earlierPaymentReview(of: reviewedGeneration)
                 )
                 throw CancellationError()
+            } catch is EarlierPaymentNotReplaced {
+                try app.ensurePaysReviewed(of: reviewedGeneration)
+                try await askAgainToReplace(of: reviewedGeneration)
+                // Other coins have another fee, so that gets its own swipe
+                throw CancellationError()
             }
         }
+    }
+
+    private func checkEarlierPayment(of reviewedGeneration: UUID) async throws {
+        try await earlierPayments.check(
+            newOnchainPayment, spending: wallet.selectedUtxos?.map(\.outpoint) ?? [],
+            request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
+        )
+    }
+
+    /// Nothing was sent, as the prepared payment did not replace the earlier one. Asks again with what it can do: with
+    /// coins that are picked again, and after a second time for the same earlier payment without replacing it.
+    private func askAgainToReplace(of reviewedGeneration: UUID) async throws {
+        Logger.info("Asking again, the payment does not replace the earlier one", context: "SendConfirmation")
+        if !earlierPayments.triesToReplaceAgain(isMaxAmount: wallet.isMaxAmountSend) {
+            app.cannotReplaceGeneration = reviewedGeneration
+        }
+        if wallet.automaticCoinsRate != nil {
+            try await pickCoinsAgain(of: reviewedGeneration)
+        }
+        try await checkEarlierPayment(of: reviewedGeneration)
+    }
+
+    /// Picks the coins again when a payment was dropped, or settled, since they were picked. Returns whether they are others.
+    private func replaceOutdatedCoins(of reviewedGeneration: UUID) async throws -> Bool {
+        guard newOnchainPayment.isFromSavings, wallet.hasOutdatedCoins else { return false }
+        let before = wallet.selectedUtxos
+        try await wallet.pickAutomaticCoinsForNewRate(
+            algorithm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment,
+            isCurrentSend: { app.sendStateGeneration == reviewedGeneration }
+        )
+        return wallet.selectedUtxos != before
+    }
+
+    private func pickCoinsAgain(of reviewedGeneration: UUID) async throws {
+        try await wallet.setUtxoSelection(
+            coinSelectionAlgorythm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment,
+            isCurrentSend: { app.sendStateGeneration == reviewedGeneration }
+        )
+        await calculateTransactionFee()
+        try app.ensurePaysReviewed(of: reviewedGeneration)
     }
 
     /// bitkit-core refused the payment and nothing was sent. The request behind it is ready for another swipe.
@@ -2404,6 +2452,7 @@ struct SendConfirmationView: View {
                     await shouldUseMaxOnchainSend(address: invoice.address, amountSats: amount)
                 }
                 let requestedSats = reapproval?.requestedSats ?? amount
+                let payment = newOnchainPayment
                 onchainSend = (invoice.address, requestedSats, useMaxAmount)
                 let result = try await Self.sendOnchainPayment(
                     request: incomingPaymentRequest,
@@ -2457,7 +2506,8 @@ struct SendConfirmationView: View {
                                 guard await PaykitPaymentProofService.shared.failOnchainPayment(
                                     incomingPaymentRequest, paymentIdentity: originalPaymentIdentity
                                 ) else { throw OnchainSendAttemptError.preDispatchCleanupFailed }
-                            }
+                            },
+                            approvePrepared: { try await earlierPayments.onPrepared($0, for: payment) }
                         )
                     }
                 )
@@ -2620,6 +2670,10 @@ struct SendConfirmationView: View {
                 try? await CoreService.shared.activity.deletePreActivityMetadata(paymentId: paymentId)
             }
             Logger.error("Payment failed: \(error)")
+            if onchainSend != nil {
+                // A payment that was to replace an earlier one is noted there before it is handed over
+                await OnchainOpenPayments.shared.refresh()
+            }
 
             if case let OnchainSendAttemptError.preDispatch(refused) = error, let increased = refused as? OnchainSendFeeIncreased,
                let onchainSend, let feeRate = wallet.selectedFeeRateSatsPerVByte
@@ -2656,6 +2710,14 @@ struct SendConfirmationView: View {
                     return
                 }
                 throw CancellationError()
+            }
+
+            if case let OnchainSendAttemptError.preDispatch(refused) = error, let notReplaced = refused as? EarlierPaymentNotReplaced {
+                guard await Self.restoreRequestForAnotherSwipe(
+                    contactPaymentContext, app: app, manager: paykitPaymentRequestManager,
+                    isCurrentSend: { isCurrentRefusedSend(address: onchainSend?.address) }
+                ) else { return }
+                throw notReplaced
             }
 
             if let onchainSend, let refusal = await earlierPayments.refusal(

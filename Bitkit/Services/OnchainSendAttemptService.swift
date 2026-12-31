@@ -604,7 +604,8 @@ actor OnchainSendAttemptService {
         reapprovedCandidateTxid: String? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
-        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
+        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed },
+        approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in }
     ) async throws -> OnchainSendOutcome {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         let walletIndex = wallet.currentWalletIndex
@@ -733,6 +734,7 @@ actor OnchainSendAttemptService {
                 stagedTxid = prepared.txid
                 try await localFollowup.stage(attempt)
             }
+            try await approvePrepared(prepared)
             try await beforeBroadcastAttempt()
             try checkWallet(wallet, index: walletIndex, sendingWallet: sendingWallet)
         } catch {

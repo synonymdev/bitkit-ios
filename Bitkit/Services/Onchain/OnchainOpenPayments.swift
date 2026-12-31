@@ -76,10 +76,25 @@ struct OnchainNewPayment: Equatable, Sendable {
     var recipientName: String?
     /// An on-chain payment from Savings, for which bitkit-core has its own rules.
     var isFromSavings = false
+    /// Whether it can spend the coins of a dropped payment, so that only one of the two goes through.
+    var mayReplace = true
 
     /// Whether an answer about `other` counts for this one. A name can load or change meanwhile.
     func isSame(as other: OnchainNewPayment) -> Bool {
         address == other.address && contact == other.contact && requestId == other.requestId && isFromSavings == other.isFromSavings
+    }
+}
+
+/// A dropped payment, with the coins of its newest transaction and of those before it where they are known.
+struct OnchainReplaceablePayment: Equatable {
+    var txids: [String]
+    var coins: Set<OnchainOutpoint>
+    var earlierCoins: [Set<OnchainOutpoint>?] = []
+
+    /// Whether no transaction of it can confirm beside one that spends `inputs`. The newest has every coin of the ones
+    /// before it, so all of its coins do for those too.
+    func isReplaced(by inputs: Set<OnchainOutpoint>) -> Bool {
+        inputs.isSuperset(of: coins) || ([coins] + earlierCoins).allSatisfy { $0.map { !$0.isDisjoint(with: inputs) } ?? false }
     }
 }
 
@@ -194,7 +209,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     /// The coins `txid` spends, nil when its inputs are not stored.
     func coins(of txid: String) async -> Set<OnchainOutpoint>? {
         guard let inputs = await environment.details(txid)?.inputs, !inputs.isEmpty else { return nil }
-        return Set(inputs.map { OnchainOutpoint(txid: $0.txid.lowercased(), vout: $0.vout) })
+        return Set(inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout).lowercased })
     }
 
     /// The address type of a coin, nil when the transaction it came from does not tell it.
@@ -287,6 +302,22 @@ final class OnchainOpenPayments: @unchecked Sendable {
             }
         }
         return found
+    }
+
+    /// The dropped payments to the person of `payment` that it can replace. The one that is asked about comes first; when
+    /// that one cannot be replaced there is none. bitkit-core has its own rule for a payment to the same address.
+    func replaceable(by payment: OnchainNewPayment) async -> [OnchainReplaceablePayment] {
+        guard payment.isFromSavings, payment.mayReplace, case let .same(asked) = await conflict(with: payment) else { return [] }
+        var found: [OnchainReplaceablePayment] = []
+        for open in await dropped(toPersonOf: payment) {
+            guard await !recipient(of: open).isAt(payment.address), let coins = await coins(of: open.txid) else { continue }
+            var replaceable = OnchainReplaceablePayment(txids: open.txids, coins: coins)
+            for txid in open.txids where txid != open.txid {
+                await replaceable.earlierCoins.append(self.coins(of: txid))
+            }
+            found.append(replaceable)
+        }
+        return found.first?.txids.contains(asked.txid) == true ? found : []
     }
 
     /// The newest open transfer to Spending. The funding of a Spark exit is none.

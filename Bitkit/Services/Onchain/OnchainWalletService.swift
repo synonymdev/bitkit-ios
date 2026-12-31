@@ -2482,6 +2482,6 @@ extension OnchainOutpoint {
 
 extension OnchainUtxo {
     init(core utxo: OnchainWalletUtxo) {
-        self.init(outpoint: OnchainOutpoint(txid: utxo.txid, vout: utxo.vout), valueSats: utxo.valueSats)
+        self.init(outpoint: OnchainOutpoint(txid: utxo.txid, vout: utxo.vout), valueSats: utxo.valueSats, isConfirmed: utxo.isConfirmed)
     }
 }

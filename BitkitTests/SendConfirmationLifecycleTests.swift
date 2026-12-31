@@ -1848,7 +1848,8 @@ private final class ControlledSendWallet: WalletViewModel {
         reapprovedCandidateTxid: String? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
-        onPreDispatchFailure: (Error) async throws -> Void = { _ in }
+        onPreDispatchFailure: (Error) async throws -> Void = { _ in },
+        approvePrepared: (Bitkit.PreparedOnchainSend) async throws -> Void = { _ in }
     ) async throws -> OnchainSendOutcome {
         payments.append("\(address) \(sats)")
         throw CancellationError()

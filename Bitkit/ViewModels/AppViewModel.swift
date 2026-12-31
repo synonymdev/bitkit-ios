@@ -203,6 +203,8 @@ class AppViewModel: ObservableObject {
     @Published var lnurlPayData: LnurlPayData?
     @Published var lnurlWithdrawData: LnurlWithdrawData?
     @Published private(set) var sendStateGeneration = UUID()
+    /// The send for which an earlier payment could not be replaced, see `OnchainNewPayment.mayReplace`.
+    var cannotReplaceGeneration: UUID?
     // Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
 
@@ -915,7 +917,7 @@ extension AppViewModel {
     var newOnchainPayment: OnchainNewPayment {
         OnchainNewPayment(
             address: scannedOnchainInvoice?.address, contact: contactPaymentContext?.publicKey,
-            requestId: contactPaymentContext?.incomingPaymentRequest?.id
+            requestId: contactPaymentContext?.incomingPaymentRequest?.id, mayReplace: cannotReplaceGeneration != sendStateGeneration
         )
     }
 

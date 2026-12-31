@@ -680,6 +680,31 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(followup.unstaged, [wallet.txid], "and removed for a transaction that was not sent")
     }
 
+    func testAPreparedSendIsShownBeforeItsRequestStartsAndCanBeRefused() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
+        let wallet = PreparedAttemptNodeMock()
+        var shown: [String] = []
+        do {
+            _ = try await service.send(
+                using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+                beforeBroadcastAttempt: { XCTFail("the request must not start") },
+                approvePrepared: {
+                    XCTAssertEqual(store.snapshot().first?.txid, $0.txid, "the journal has it before anything is noted about it")
+                    shown.append($0.txid)
+                    throw EarlierPaymentNotReplaced()
+                }
+            )
+            XCTFail("sent")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            XCTAssertTrue(error is EarlierPaymentNotReplaced, "\(error)")
+        }
+        XCTAssertEqual(shown, [wallet.txid])
+        XCTAssertEqual(wallet.releases, [wallet.txid])
+        XCTAssertEqual(wallet.broadcasts, 0)
+        XCTAssertTrue(store.snapshot().isEmpty)
+    }
+
     func testASendWhoseAmountDoesNotMatchReleasesItsTransaction() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
