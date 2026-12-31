@@ -787,10 +787,13 @@ actor OnchainSendAttemptService {
         return (try? winningResult(attemptId: attemptId)) ?? result
     }
 
+    /// `accepted` can also name a transaction of an earlier try. `onHandedOver` is called only when this retry reached the
+    /// network, or may have.
     func retrySamePayment(
         using sender: any OnchainSendWallet, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in },
+        onHandedOver: () -> Void = {},
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendOutcome {
         guard nativeDispatchInProgress == nil, let original = try currentAttempt(),
@@ -938,6 +941,13 @@ actor OnchainSendAttemptService {
             if case OnchainSendAttemptError.retryRefused = error {
                 refusal = error
             }
+        }
+        switch result {
+        case .accepted, .unknown:
+            if refusal == nil {
+                onHandedOver()
+            }
+        case .rejected: break
         }
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }

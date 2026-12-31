@@ -81,7 +81,8 @@ enum SendRoute: Hashable {
     case onchainOperationPending(OnchainSendPendingContext, requestId: PaykitPaymentRequest.ID?)
     case hardwarePending(requestId: PaykitPaymentRequest.ID, walletId: String, transactionId: String, paymentIdentity: String?)
     case success(paymentId: String, walletId: String = WalletScope.default)
-    case recoveredSuccess(paymentId: String, walletId: String)
+    /// Without `isRequest` it is an earlier payment, and what the sheet was opened for has not been paid.
+    case recoveredSuccess(paymentId: String, walletId: String, isRequest: Bool = true)
     case failure(SendFailureContext)
     case lnurlPayAmount
     case lnurlPayConfirm
@@ -2061,11 +2062,11 @@ struct SendSheet: View {
                 walletId: walletId,
                 isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true
             )
-        case let .recoveredSuccess(paymentId, walletId):
+        case let .recoveredSuccess(paymentId, walletId, isRequest):
             SendSuccess(
                 paymentId: paymentId,
                 walletId: walletId,
-                isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true,
+                isInitialSubscriptionPayment: isRequest && app.contactPaymentContext?.isInitialSubscriptionPayment == true,
                 isRecoveredPayment: true
             )
         case let .failure(context):
