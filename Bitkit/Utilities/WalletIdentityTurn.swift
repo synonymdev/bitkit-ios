@@ -122,6 +122,7 @@ struct WalletSeedWriter: Sendable {
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
     /// The backup is owed before the seed is there: the first uploads of a wallet that starts without it would replace it.
     /// `isImport`: the seed is the one of the React Native app on this phone. Its waits have no limit, and it owes no backup.
+    /// A mark that is there stays, as the server can have a backup of these words.
     func restore(
         walletIndex: Int, mnemonic: String, passphrase: String?, isImport: Bool, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
@@ -131,10 +132,7 @@ struct WalletSeedWriter: Sendable {
             try await replaceOnchainWallet(walletIndex, limit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
-            if isImport {
-                // The import brings the data of the other app itself
-                forgetRestoreIfPossible()
-            } else {
+            if !isImport {
                 try markRestore()
             }
             prepare()

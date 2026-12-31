@@ -138,7 +138,7 @@ struct WalletBackupRestoreGate {
         guard try load() == Data() else { throw incompleteRestoreError() }
     }
 
-    /// For a wallet that has no backup to restore. A mark can be left of a restore that saved no seed.
+    /// For a wallet that is created. A mark can be left of a restore that saved no seed.
     func forget() throws {
         try clear()
     }
@@ -671,6 +671,12 @@ class BackupService {
             try Task.checkCancellation()
             try requireWipeGeneration(wipeGeneration)
             if isScheduled, shouldSkipBackup(category: category) {
+                throw CancellationError()
+            }
+            // The server still has what the restore needs. The category stays required, and the start after the restore
+            // uploads it. The other two refuse by themselves
+            if category != .wallet, category != .metadata, hasPendingWalletRestore() {
+                Logger.info("No backup of '\(category.rawValue)' while a restore is owed", context: "BackupService")
                 throw CancellationError()
             }
             if category == .usdt, backupData == nil {

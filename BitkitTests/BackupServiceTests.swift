@@ -357,6 +357,37 @@ final class BackupServiceTests: XCTestCase {
         }
     }
 
+    /// Not even by hand, as after a change on the screen of the failed restore: the server has what the restore needs.
+    func testNoCategoryIsUploadedWhileARestoreIsOwed() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var mark: Data? = Data()
+        var uploads: [String] = []
+        let service = BackupService(
+            defaults: defaults,
+            walletRestoreGate: WalletBackupRestoreGate(load: { mark }, store: { mark = $0 }, clear: { mark = nil }),
+            backupData: { _ in Data("{}".utf8) }, isSparkExitActive: { false },
+            uploadBackup: { key, _ in uploads.append(key) },
+            importStagedSparkExit: { .nothingStaged }
+        )
+        let plain: [BackupCategory] = [.settings, .widgets, .activity, .sparkExit]
+        for category in plain + [.metadata] {
+            service.markBackupRequired(category: category, schedule: false)
+            let outcome = await service.triggerBackup(category: category)
+            XCTAssertFalse(outcome == .completed, category.rawValue)
+            XCTAssertTrue(service.getBackupStatus(category: category).isRequired, category.rawValue)
+        }
+        XCTAssertEqual(uploads, [])
+
+        mark = nil
+        for category in plain {
+            let outcome = await service.triggerBackup(category: category)
+            XCTAssertTrue(outcome == .completed, category.rawValue)
+        }
+        XCTAssertEqual(uploads, plain.map(\.rawValue))
+    }
+
     /// The upload waits for the start of the wallet, which waits for the restore.
     func testAMigratedBackupIsUploadedAfterTheRestore() throws {
         let suite = "BackupServiceTests.\(UUID().uuidString)"

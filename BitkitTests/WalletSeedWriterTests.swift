@@ -135,12 +135,14 @@ final class WalletSeedWriterTests: XCTestCase {
         XCTAssertTrue(phone.owesRestore, "only the restore itself ends it")
     }
 
-    func testAnImportOwesNoRestore() async throws {
-        let phone = RecordingPhone()
-        phone.owesRestore = true
-        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
-        XCTAssertEqual(phone.seed, "words")
-        XCTAssertFalse(phone.owesRestore)
+    func testAnImportLeavesTheMarkOfARestoreAsItIs() async throws {
+        for owesRestore in [false, true] {
+            let phone = RecordingPhone()
+            phone.owesRestore = owesRestore
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
+            XCTAssertEqual(phone.seed, "words")
+            XCTAssertEqual(phone.owesRestore, owesRestore)
+        }
     }
 
     func testAWalletIsCreatedWhenAnOldRestoreCannotBeForgotten() async throws {
@@ -425,10 +427,11 @@ final class WalletSeedWriterTests: XCTestCase {
             // The open of a created wallet comes after its turn
             var rest = phone.steps.filter { $0 != "open" }[...]
             while let first = rest.first {
+                // A restore has a mark and no passphrase here, and the import the other way round
                 let run = switch first {
                 case "wipe": 1
                 case "stop": 6
-                default: rest.dropFirst(3).first == "save passphrase" ? 5 : 4
+                default: 4
                 }
                 XCTAssertEqual(run == 1 ? "save seed" : rest.prefix(run).last, "save seed", "\(phone.steps)")
                 rest = rest.dropFirst(run)
