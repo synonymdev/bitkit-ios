@@ -71,12 +71,16 @@ final class OnchainReservedIndexTests: XCTestCase {
         try await service.syncAndScan()
         XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
 
-        try await service.addMonitoredAddressType(.taproot)
+        // The first scan looked at the types that are off too, so this one was revealed before it and owes none of its own
         XCTAssertEqual(try record().floors[taproot.floorKey], 3)
+        let revealed = try XCTUnwrap(wallet.calls.firstIndex(of: "reveal taproot/0 to 3"))
+        let scanned = try XCTUnwrap(wallet.calls.firstIndex(of: "fullScan(1000)"))
+        XCTAssertLessThan(revealed, scanned)
+        try await service.addMonitoredAddressType(.taproot)
         try await service.syncAndScan()
         let second = try await service.newAddress(account: taproot)
         XCTAssertEqual(second.index, 4)
-        XCTAssertEqual(scans(wallet).count, 2, "one scan for the account that was loaded later")
+        XCTAssertEqual(scans(wallet).count, 1)
     }
 
     func testTheImportCanComeBeforeAndAfterTheReservedIndexes() async throws {
@@ -174,6 +178,8 @@ final class OnchainReservedIndexTests: XCTestCase {
     func testAnOwedSyncOutlivesTheAppAndEverythingThatFails() async throws {
         var wallet = try await open()
         try await service.syncAndScan()
+        // With the look at the types that are off still open, the next start owes a scan for them
+        try await service.endOffTypesLook()
         settings.reservedIndexes = [.nativeSegwit: 5]
         // Written before any reveal: the reveal is left to the next call
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
@@ -217,7 +223,7 @@ final class OnchainReservedIndexTests: XCTestCase {
         wallet.fullScanHold = nil
         hold.release()
         _ = try await scan.value
-        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+        XCTAssertEqual(try record().scanned, Set(OnchainLdkIndexImport.mainAccounts.map(\.floorKey)))
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
         try await service.runOwedScan()
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
