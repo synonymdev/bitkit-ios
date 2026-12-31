@@ -1382,6 +1382,7 @@ class PubkyProfileManager: ObservableObject {
 
     func approveSignupAuth(
         request: PubkyAuthRequest,
+        discardPreparedSignUp: () -> Void = { PubkyService.discardPreparedSignUp() },
         registerIdentity: (String, String, String?, Int) async throws -> PubkyRegisteredIdentity = {
             try await PubkyService.registerIdentity(secretKeyHex: $0, homeserverZ32: $1, signupCode: $2, epoch: $3)
         },
@@ -1407,7 +1408,11 @@ class PubkyProfileManager: ObservableObject {
 
         try await completeSignupAuthentication(
             publicKey: publicKey,
-            registerIdentity: { try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch) },
+            registerIdentity: {
+                // An open Create Profile page's look ahead was made for its own sign-up, not for this one.
+                discardPreparedSignUp()
+                return try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch)
+            },
             approveAuth: {
                 // As before the registration, so nothing is approved for a sign-up that a sign-out or wipe ended.
                 try await PubkyService.checkSignIn(epoch)
