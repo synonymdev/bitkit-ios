@@ -460,6 +460,63 @@ extension SparkPaymentSafetyTests {
         XCTAssertTrue(isIdle)
     }
 
+    func testRecoveryDisconnectsSparkOnceTheRunningSendEndedAndAdmitsNoOther() async throws {
+        let spends = SparkSpends { false }
+        var release: CheckedContinuation<Void, Never>?
+        var steps: [String] = []
+        let send = Task { @MainActor in
+            try await spends.run {
+                await withCheckedContinuation { release = $0 }
+                steps.append("sent")
+            }
+        }
+        while release == nil {
+            await Task.yield()
+        }
+
+        let stop = Task { @MainActor in
+            await SparkManager.stopForRecovery(spends: spends, timeout: 120, isBusy: { false }, disconnect: { steps.append("disconnect") })
+        }
+        while !spends.isHeld {
+            await Task.yield()
+        }
+        do {
+            try await spends.run { steps.append("second") }
+            XCTFail("a send began while recovery stopped Spark")
+        } catch {
+            XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused)
+        }
+        XCTAssertEqual(steps, [])
+
+        release?.resume()
+        try await send.value
+        await stop.value
+        XCTAssertEqual(steps, ["sent", "disconnect"])
+        XCTAssertFalse(spends.isHeld)
+    }
+
+    func testRecoveryLeavesSparkConnectedForASendThatDoesNotEnd() async throws {
+        let spends = SparkSpends { false }
+        var release: CheckedContinuation<Void, Never>?
+        let send = Task { @MainActor in
+            try await spends.run { await withCheckedContinuation { release = $0 } }
+        }
+        while release == nil {
+            await Task.yield()
+        }
+
+        await SparkManager.stopForRecovery(spends: spends, timeout: 0.2, isBusy: { false }, disconnect: { XCTFail("cut a running send") })
+
+        release?.resume()
+        try await send.value
+    }
+
+    func testRecoveryLeavesSparkToAnExitOrAWipe() async {
+        await SparkManager.stopForRecovery(
+            spends: SparkSpends { false }, timeout: 1, isBusy: { true }, disconnect: { XCTFail("disconnected under an exit") }
+        )
+    }
+
     /// A send still sending after the wait refuses the exit start before its record exists; Spark is let go, so the
     /// user can start again once the send ended.
     func testAnExitStartIsRefusedWhileASendStaysActivePastTheWait() async throws {

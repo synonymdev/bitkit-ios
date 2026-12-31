@@ -639,12 +639,47 @@ final class SparkManager: ChannelFreeLightningRail {
         try deleteData()
     }
 
+    /// The recovery screen shows. Deletes nothing: the next launch connects again.
+    func stopForRecovery() async {
+        await Self.stopForRecovery(
+            spends: spends, timeout: Self.optimizationWaitSeconds,
+            isBusy: { [weak self] in SparkExitManager.shared.isExiting || self?.isWiping != false },
+            disconnect: {
+                noteOptimizationCutShort()
+                _ = await disconnectSdk()
+            }
+        )
+    }
+
+    /// A send that runs ends first, and no other begins meanwhile. One that does not end in time keeps Spark connected, and
+    /// so does an exit, which needs it.
+    static func stopForRecovery(
+        spends: SparkSpends, timeout: TimeInterval, isBusy: () -> Bool, disconnect: () async -> Void
+    ) async {
+        guard !isBusy(), !spends.isHeld else { return }
+        do {
+            try await spends.holdForExit(timeout: timeout)
+        } catch {
+            Logger.warn("Spark stays connected on the recovery screen, a send still runs", context: "SparkManager")
+            return
+        }
+        defer { spends.release() }
+        guard !isBusy() else { return }
+        await disconnect()
+    }
+
     private func disconnectForWipe() async -> Error? {
+        let error = await disconnectSdk()
+        UserDefaults.standard.removeObject(forKey: Self.optimizationActivityKey)
+        LightningService.shared.forgetRailAttempts()
+        return error
+    }
+
+    private func disconnectSdk() async -> Error? {
         if let connectTask {
             _ = try? await connectTask.value
         }
         connectTask = nil
-        UserDefaults.standard.removeObject(forKey: Self.optimizationActivityKey)
         isOptimizing = false
         if LightningService.shared.channelFreeRail === self {
             LightningService.shared.channelFreeRail = nil
@@ -652,7 +687,6 @@ final class SparkManager: ChannelFreeLightningRail {
         if LightningService.shared.channelFreePaymentHistory === self {
             LightningService.shared.channelFreePaymentHistory = nil
         }
-        LightningService.shared.forgetRailAttempts()
         var disconnectError: Error?
         if let sdk {
             if let listenerId {
@@ -661,7 +695,7 @@ final class SparkManager: ChannelFreeLightningRail {
             do {
                 try await sdk.disconnect()
             } catch {
-                Logger.error("Failed to disconnect Spark before wipe: \(error)", context: "SparkManager")
+                Logger.error("Failed to disconnect Spark: \(error)", context: "SparkManager")
                 disconnectError = error
             }
         }

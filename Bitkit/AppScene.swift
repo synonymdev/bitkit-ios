@@ -470,7 +470,7 @@ struct AppScene: View {
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
-    @State private var showRecoveryScreen = false
+    @StateObject private var recovery = RecoveryMode()
     @State private var paykitLifecycleTask: Task<Void, Never>?
     @State private var isPaykitSceneActive = false
     @State private var hasPendingExpiryToast = false
@@ -940,7 +940,7 @@ struct AppScene: View {
             switch AppRootContent.resolve(
                 isWipeGateUp: wipeCoordinator.isGateUp,
                 isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
-                isRecoveryShown: showRecoveryScreen,
+                isRecoveryShown: recovery.isShown,
                 hasCriticalUpdate: hasCriticalUpdate,
                 isProfileRecoveryBlocking: pubkyProfile.removalRecovery.blocksWalletStartup
             ) {
@@ -1104,7 +1104,7 @@ struct AppScene: View {
         guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
 
         // Don't start wallet if we're in recovery mode
-        guard !showRecoveryScreen else { return }
+        guard !recovery.isShown else { return }
 
         guard !WalletLaunchPolicy.defersStart(applicationState: UIApplication.shared.applicationState) else {
             Logger.info("Launched in the background, starting the wallet once the app is active", context: "AppScene")
@@ -1223,7 +1223,7 @@ struct AppScene: View {
         wallet.sendGeneration = { [weak app] in app?.sendStateGeneration }
         app.savingsAtLeast = { [weak wallet] in await wallet?.savings(atLeast: $0) ?? 0 }
         wiring.starter.setOnline(network.isConnected)
-        if !showRecoveryScreen {
+        if !recovery.isShown {
             wiring.starter.start()
         }
     }
@@ -1248,10 +1248,7 @@ struct AppScene: View {
     private func continueLaunch() async {
         wallet.isNetworkConnected = { [network] in network.isConnected }
         SparkManager.shared.isOnline = { [network] in network.isConnected }
-        SparkManager.shared.mayStart = { [wipeCoordinator, pubkyProfile] in
-            !wipeCoordinator.isGateUp && !pubkyProfile.removalRecovery.blocksWalletStartup && !showRecoveryScreen
-                && !BackupService.shared.hasPendingWalletRestore()
-        }
+        SparkStartGate(recovery: recovery, wipe: wipeCoordinator, profile: pubkyProfile).connect(to: .shared)
         SparkManager.shared.onSynced = { [weak wallet] in await wallet?.replacePaidContactInvoices() }
         do {
             await checkAndPerformRNMigration()
@@ -2643,7 +2640,7 @@ struct AppScene: View {
 
     /// A start that was held back or failed runs now, and Spark tries again when it could not start.
     private func startOrRetryWallet() {
-        guard wallet.walletExists == true, !showRecoveryScreen else { return }
+        guard wallet.walletExists == true, !recovery.isShown else { return }
         OnchainWalletWiring.shared.retryFollowups()
         if wallet.isStarted {
             wallet.retrySparkIfItFailed()
@@ -2662,8 +2659,7 @@ struct AppScene: View {
 
         switch shortcutType {
         case "Recovery":
-            showRecoveryScreen = true
-            Task { await OnchainWalletStarter.shared.stop() }
+            recovery.show()
         default:
             break
         }
