@@ -174,6 +174,8 @@ struct ScanPaymentOperations {
     var earlierPayment: @MainActor (_ bolt11: String, _ paymentHash: String) async -> EarlierLightningPayment? = { _, _ in .unsent }
     /// Whether a payment of this invoice was reported as gone through. That can happen while the two above are still asked.
     var wasReportedPaid: (_ paymentHash: String) -> Bool = { _ in false }
+    /// Whether the app keeps a send of this invoice that can still go through, for where `earlierPayment` can't tell.
+    var keepsOpenSend: @MainActor (_ paymentHash: String) async -> Bool = { _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -206,7 +208,8 @@ struct ScanPaymentOperations {
             sparkAlonePays: lightningService.sparkAlonePays,
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
             earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
-            wasReportedPaid: lightningService.wasReportedPaid
+            wasReportedPaid: lightningService.wasReportedPaid,
+            keepsOpenSend: { await lightningService.keepsOpenSend(paymentHash: $0) }
         )
     }
 }
@@ -1822,7 +1825,7 @@ extension AppViewModel {
         return invoice
     }
 
-    /// As `askWhetherSent(_:)`, and whether it went through.
+    /// As `askWhetherSent(_:)`, and whether it went through. Where that can't be told, a send the app keeps as open is pending.
     private func askForEarlierPayment(of invoice: LightningInvoice) async -> EarlierLightningPayment? {
         let paymentHash = invoice.paymentHash.hex
         if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
@@ -1830,8 +1833,11 @@ extension AppViewModel {
         }
         let earlierPayment = scanPaymentOperations.earlierPayment
         let answer = await withDeadline(scanPaymentOperations.wasSentLimit) { await earlierPayment(invoice.bolt11, paymentHash) } ?? nil
-        guard answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) else { return answer }
-        return .paid
+        if answer == nil || answer == .unsent, scanPaymentOperations.wasReportedPaid(paymentHash) {
+            return .paid
+        }
+        guard answer == nil, await scanPaymentOperations.keepsOpenSend(paymentHash) else { return answer }
+        return .pending
     }
 
     /// Whether a hardware wallet doesn't pay a code, which its Send then says. Where it can't be told, it does.

@@ -1114,7 +1114,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// Runs once a send passed its last check.
     var whileSubmitting: (() -> Void)?
     /// Runs as the payments are listed.
-    var whileListing: (() -> Void)?
+    var whileListing: (() async -> Void)?
     /// How often it was asked for a direct transfer, its last question about an invoice from before a restore.
     @MainActor var transferLooks = 0
 
@@ -1151,7 +1151,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningPayments() async throws -> [Bitkit.ChannelFreeRailPayment] {
-        whileListing?()
+        await whileListing?()
         return payments
     }
 

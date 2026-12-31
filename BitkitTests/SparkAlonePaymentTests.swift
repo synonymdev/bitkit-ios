@@ -724,10 +724,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     func testAnInvoiceWasSentWhereARecordShowsItAndWasntOnlyWhereEveryRecordCanTell() async throws {
         let hash = try invoiceHash
         func activity(_ status: BitkitCore.PaymentState, _ type: BitkitCore.PaymentType = .sent) -> () throws -> Activity? {
-            let activity = Activity.lightning(LightningActivity(
-                walletId: WalletScope.default, id: hash, txType: type, status: status, value: 20, fee: 0, invoice: Self.invoice,
-                message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
-            ))
+            let activity = Self.activity(hash, status, type)
             return { activity }
         }
         func onSpark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
@@ -864,10 +861,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         defer { service.clearEventCallback() }
         service.markSparkHistoryUnseeded()
         let hash = try invoiceHash
-        let invoice = BitkitCore.LightningInvoice(
-            bolt11: Self.invoice, paymentHash: hash.hexaData, amountSatoshis: 20, timestampSeconds: 0, expirySeconds: 3600, isExpired: false,
-            description: nil, networkType: .regtest, payeeNodeId: nil
-        )
+        let invoice = Self.decodedInvoice(hash)
         let report = { [service] in
             service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
         }
@@ -934,6 +928,123 @@ final class SparkAlonePaymentTests: XCTestCase {
             XCTAssertEqual(leaving.wasSentBefore, true, name)
             XCTAssertNil(leaving.scannedOnchainInvoice, name)
         }
+    }
+
+    /// By the hashes kept of its sends, while the node runs.
+    func testAHardwareWalletDoesntPayACodeWhoseSendIsKeptAsOpen() async throws {
+        let hash = try invoiceHash
+        let failedOnNode = [nodeSend(hash, at: 0, status: .failed)]
+        let silence: () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
+        let silenceNode = {
+            self.service.nodePayments = {
+                await silence()
+                return nil
+            }
+        }
+        var operations = ScanPaymentOperations.live(lightningService: service)
+        operations.earlierPayment = { [service] bolt11, paymentHash in
+            await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+        }
+        let look = operations.earlierPayment
+        operations.wasSent = { bolt11, paymentHash in await look(bolt11, paymentHash).map { $0 != .unsent } }
+        operations.keepsOpenSend = { [service] in await service.keepsOpenSend(paymentHash: $0, activity: { _ in nil }) }
+        operations.wasSentLimit = .seconds(2)
+        let cases: [(String, EarlierLightningPayment?, () -> Void)] = [
+            ("sent over the node, which is silent", .pending, {
+                self.service.recordLdkAttempt(paymentHash: hash)
+                silenceNode()
+            }),
+            ("sent over Spark, which is silent", .pending, {
+                self.service.recordRailAttempt(paymentHash: hash)
+                self.spark.whileListing = silence
+            }),
+            ("the node lists it as failed, Spark is silent", nil, {
+                self.service.recordLdkAttempt(paymentHash: hash)
+                self.service.nodePayments = { failedOnNode }
+                self.spark.whileListing = silence
+            }),
+            ("Spark lists it as failed, the node is silent", nil, {
+                self.service.recordRailAttempt(paymentHash: hash)
+                self.spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+                silenceNode()
+            }),
+            ("the node lists none", nil, { self.service.recordLdkAttempt(paymentHash: hash) }),
+            ("never sent, both are silent", nil, {
+                silenceNode()
+                self.spark.whileListing = silence
+            }),
+        ]
+        for (name, refusal, arrange) in cases {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.nodePayments = { [] }
+            spark.payments = []
+            spark.whileListing = nil
+            arrange()
+            let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
+
+            var isAllowed = true
+            do {
+                try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
+            } catch {
+                isAllowed = false
+            }
+            XCTAssertEqual(isAllowed, refusal == nil, name)
+            XCTAssertEqual(app.hardwareCodeRefusal?.earlier, refusal, name)
+            guard refusal != nil else { continue }
+
+            // The ordinary Send still can't tell, and keeps the code's address
+            app.scannedLightningInvoice = Self.decodedInvoice(hash)
+            app.scannedOnchainInvoice = BitkitCore.OnChainInvoice(
+                address: "bcrt1qcode", amountSatoshis: 20, label: nil, message: nil, params: nil
+            )
+            app.selectedWalletToPayFrom = .lightning
+            _ = await app.staysOnLightning()
+            XCTAssertNil(app.wasSentBefore, name)
+            XCTAssertNotNil(app.scannedOnchainInvoice, name)
+        }
+    }
+
+    /// The node's failed sends stay kept until its list shows them, which the app can know before.
+    func testAKeptNodeSendKnownAsFailedIsOpenOnlyOnceItIsTriedAgain() async {
+        let hash = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        func isOpen(_ status: BitkitCore.PaymentState?) async -> Bool {
+            await service.keepsOpenSend(paymentHash: hash) { _ in
+                guard let status else { throw CancellationError() }
+                return Self.activity(hash, status)
+            }
+        }
+        let isNeverSentOpen = await isOpen(.pending)
+        XCTAssertFalse(isNeverSentOpen)
+
+        service.recordLdkAttempt(paymentHash: hash)
+        let activities: [(BitkitCore.PaymentState?, Bool)] = [(.pending, true), (.failed, false), (nil, true)]
+        for (status, expected) in activities {
+            let answer = await isOpen(status)
+            XCTAssertEqual(answer, expected, "\(String(describing: status))")
+        }
+
+        service.noteAttempt(on: .ldk, paymentHash: hash)
+        let isRetryOpen = await isOpen(.failed)
+        XCTAssertTrue(isRetryOpen, "Its activity still shows the earlier one")
+
+        service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
+        let isFailedRetryOpen = await isOpen(.failed)
+        XCTAssertFalse(isFailedRetryOpen)
+    }
+
+    private static func activity(_ hash: String, _ status: BitkitCore.PaymentState, _ type: BitkitCore.PaymentType = .sent) -> Activity {
+        .lightning(LightningActivity(
+            walletId: WalletScope.default, id: hash, txType: type, status: status, value: 20, fee: 0, invoice: invoice,
+            message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        ))
+    }
+
+    private static func decodedInvoice(_ hash: String) -> BitkitCore.LightningInvoice {
+        BitkitCore.LightningInvoice(
+            bolt11: invoice, paymentHash: hash.hexaData, amountSatoshis: 20, timestampSeconds: 0, expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
     }
 
     private func markNeverListed() {

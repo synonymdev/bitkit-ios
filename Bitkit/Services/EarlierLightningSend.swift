@@ -72,6 +72,25 @@ extension LightningService {
         return isActivityRead && unsent == rails.count ? .unsent : nil
     }
 
+    /// Whether a send of an invoice is kept that can still go through, or did, for where neither the node nor Spark could tell.
+    /// Spark's failed ones are dropped, while the node's stay kept until its list shows them, so one known as failed doesn't
+    /// count: by what the node told of the latest one since launch, else by its activity.
+    func keepsOpenSend(
+        paymentHash: String,
+        activity: @escaping (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
+    ) async -> Bool {
+        if hasRailAttempt(paymentHash: paymentHash) {
+            return true
+        }
+        guard hasLdkAttempt(paymentHash: paymentHash) else { return false }
+        if attemptRail(paymentHash: paymentHash) == .ldk {
+            return nodeFailureReason(paymentHash: paymentHash) == nil
+        }
+        let shown: Activity? = await withDeadline(.seconds(1)) { try? await activity(paymentHash) } ?? nil
+        guard case let .lightning(earlier) = shown else { return true }
+        return earlier.txType != .sent || earlier.status != .failed
+    }
+
     private func earlierPayment(
         bolt11: String, paymentHash: String, over rail: LightningPaymentRail, asksNode: Bool
     ) async -> EarlierLightningPayment? {
