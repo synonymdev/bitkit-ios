@@ -8,7 +8,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1",
@@ -18,7 +19,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 21",
@@ -28,7 +30,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1m",
@@ -38,7 +41,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 20m",
@@ -48,7 +52,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 999m",
@@ -58,7 +63,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1500m",
@@ -68,7 +74,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1u",
@@ -78,7 +85,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 25u",
@@ -88,7 +96,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 2500u",
@@ -98,7 +107,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 2501u",
@@ -108,7 +118,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1n",
@@ -118,7 +129,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 9n",
@@ -128,7 +140,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10n",
@@ -138,7 +151,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 15n",
@@ -148,7 +162,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 999n",
@@ -158,7 +173,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 1001n",
@@ -168,7 +184,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 12345n",
@@ -178,7 +195,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 2500000n",
@@ -188,7 +206,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10p",
@@ -198,7 +217,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 90p",
@@ -208,7 +228,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 100p",
@@ -218,7 +239,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 110p",
@@ -228,7 +250,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 990p",
@@ -238,7 +261,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 9990p",
@@ -248,7 +272,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10000p",
@@ -258,7 +283,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10010p",
@@ -268,7 +294,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 123450p",
@@ -278,7 +305,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 12345670p",
@@ -288,7 +316,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 25000000010p",
@@ -298,7 +327,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 9999999999990p",
@@ -308,7 +338,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 9678785340p",
@@ -318,7 +349,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet no amount",
@@ -328,7 +360,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1",
@@ -338,7 +371,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 21",
@@ -348,7 +382,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1m",
@@ -358,7 +393,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 20m",
@@ -368,7 +404,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 999m",
@@ -378,7 +415,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1500m",
@@ -388,7 +426,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1u",
@@ -398,7 +437,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 25u",
@@ -408,7 +448,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 2500u",
@@ -418,7 +459,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 2501u",
@@ -428,7 +470,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1n",
@@ -438,7 +481,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 9n",
@@ -448,7 +492,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10n",
@@ -458,7 +503,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 15n",
@@ -468,7 +514,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 999n",
@@ -478,7 +525,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 1001n",
@@ -488,7 +536,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 12345n",
@@ -498,7 +547,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 2500000n",
@@ -508,7 +558,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10p",
@@ -518,7 +569,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 90p",
@@ -528,7 +580,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 100p",
@@ -538,7 +591,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 110p",
@@ -548,7 +602,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 990p",
@@ -558,7 +613,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 9990p",
@@ -568,7 +624,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10000p",
@@ -578,7 +635,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10010p",
@@ -588,7 +646,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 123450p",
@@ -598,7 +657,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 12345670p",
@@ -608,7 +668,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 25000000010p",
@@ -618,7 +679,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 9999999999990p",
@@ -628,7 +690,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 9678785340p",
@@ -638,7 +701,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet no amount",
@@ -648,7 +712,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1",
@@ -658,7 +723,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 21",
@@ -668,7 +734,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1m",
@@ -678,7 +745,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 20m",
@@ -688,7 +756,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 999m",
@@ -698,7 +767,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1500m",
@@ -708,7 +778,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1u",
@@ -718,7 +789,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 25u",
@@ -728,7 +800,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 2500u",
@@ -738,7 +811,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 2501u",
@@ -748,7 +822,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1n",
@@ -758,7 +833,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 9n",
@@ -768,7 +844,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10n",
@@ -778,7 +855,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 15n",
@@ -788,7 +866,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 999n",
@@ -798,7 +877,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 1001n",
@@ -808,7 +888,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 12345n",
@@ -818,7 +899,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 2500000n",
@@ -828,7 +910,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10p",
@@ -838,7 +921,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 90p",
@@ -848,7 +932,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 100p",
@@ -858,7 +943,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 110p",
@@ -868,7 +954,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 990p",
@@ -878,7 +965,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 9990p",
@@ -888,7 +976,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10000p",
@@ -898,7 +987,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10010p",
@@ -908,7 +998,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 123450p",
@@ -918,7 +1009,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 12345670p",
@@ -928,7 +1020,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 25000000010p",
@@ -938,7 +1031,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 9999999999990p",
@@ -948,7 +1042,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 9678785340p",
@@ -958,7 +1053,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest no amount",
@@ -968,7 +1064,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1",
@@ -978,7 +1075,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 21",
@@ -988,7 +1086,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1m",
@@ -998,7 +1097,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 20m",
@@ -1008,7 +1108,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 999m",
@@ -1018,7 +1119,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1500m",
@@ -1028,7 +1130,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1u",
@@ -1038,7 +1141,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 25u",
@@ -1048,7 +1152,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 2500u",
@@ -1058,7 +1163,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 2501u",
@@ -1068,7 +1174,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1n",
@@ -1078,7 +1185,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 9n",
@@ -1088,7 +1196,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10n",
@@ -1098,7 +1207,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 15n",
@@ -1108,7 +1218,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 999n",
@@ -1118,7 +1229,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 1001n",
@@ -1128,7 +1240,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 12345n",
@@ -1138,7 +1251,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 2500000n",
@@ -1148,7 +1262,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10p",
@@ -1158,7 +1273,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 90p",
@@ -1168,7 +1284,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 100p",
@@ -1178,7 +1295,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 110p",
@@ -1188,7 +1306,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 990p",
@@ -1198,7 +1317,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 9990p",
@@ -1208,7 +1328,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10000p",
@@ -1218,7 +1339,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10010p",
@@ -1228,7 +1350,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 123450p",
@@ -1238,7 +1361,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 12345670p",
@@ -1248,7 +1372,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 25000000010p",
@@ -1258,7 +1383,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 9999999999990p",
@@ -1268,7 +1394,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 9678785340p",
@@ -1278,7 +1405,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin no amount, not expired",
@@ -1288,7 +1416,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin no amount, payee named",
@@ -1298,7 +1427,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin no amount, foreign with route hints",
@@ -1308,7 +1438,12 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "bitcoin no amount, Spark address hint",
@@ -1318,7 +1453,10 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "bitcoin 25u, not expired",
@@ -1328,7 +1466,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 25u, payee named",
@@ -1338,7 +1477,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 25u, foreign with route hints",
@@ -1348,7 +1488,12 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "bitcoin 25u, Spark address hint",
@@ -1358,7 +1503,10 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "bitcoin 10010p, not expired",
@@ -1368,7 +1516,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10010p, payee named",
@@ -1378,7 +1527,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "bitcoin 10010p, foreign with route hints",
@@ -1388,7 +1538,12 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "bitcoin 10010p, Spark address hint",
@@ -1398,7 +1553,10 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "testnet no amount, not expired",
@@ -1408,7 +1566,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet no amount, payee named",
@@ -1418,7 +1577,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet no amount, foreign with route hints",
@@ -1428,7 +1588,12 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "testnet no amount, Spark address hint",
@@ -1438,7 +1603,10 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "testnet 25u, not expired",
@@ -1448,7 +1616,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 25u, payee named",
@@ -1458,7 +1627,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 25u, foreign with route hints",
@@ -1468,7 +1638,12 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "testnet 25u, Spark address hint",
@@ -1478,7 +1653,10 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "testnet 10010p, not expired",
@@ -1488,7 +1666,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10010p, payee named",
@@ -1498,7 +1677,8 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "testnet 10010p, foreign with route hints",
@@ -1508,7 +1688,12 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "testnet 10010p, Spark address hint",
@@ -1518,7 +1703,10 @@
    "network": "testnet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "signet no amount, not expired",
@@ -1528,7 +1716,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet no amount, payee named",
@@ -1538,7 +1727,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet no amount, foreign with route hints",
@@ -1548,7 +1738,12 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "signet no amount, Spark address hint",
@@ -1558,7 +1753,10 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "signet 25u, not expired",
@@ -1568,7 +1766,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 25u, payee named",
@@ -1578,7 +1777,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 25u, foreign with route hints",
@@ -1588,7 +1788,12 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "signet 25u, Spark address hint",
@@ -1598,7 +1803,10 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "signet 10010p, not expired",
@@ -1608,7 +1816,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10010p, payee named",
@@ -1618,7 +1827,8 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "signet 10010p, foreign with route hints",
@@ -1628,7 +1838,12 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "signet 10010p, Spark address hint",
@@ -1638,7 +1853,10 @@
    "network": "signet",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "regtest no amount, not expired",
@@ -1648,7 +1866,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest no amount, payee named",
@@ -1658,7 +1877,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest no amount, foreign with route hints",
@@ -1668,7 +1888,12 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "regtest no amount, Spark address hint",
@@ -1678,7 +1903,10 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "regtest 25u, not expired",
@@ -1688,7 +1916,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 25u, payee named",
@@ -1698,7 +1927,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 25u, foreign with route hints",
@@ -1708,7 +1938,12 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "regtest 25u, Spark address hint",
@@ -1718,7 +1953,10 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "regtest 10010p, not expired",
@@ -1728,7 +1966,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10010p, payee named",
@@ -1738,7 +1977,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "regtest 10010p, foreign with route hints",
@@ -1748,7 +1988,12 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103",
+    "8796093612033"
+   ]
   },
   {
    "name": "regtest 10010p, Spark address hint",
@@ -1758,7 +2003,10 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 315360000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000001"
+   ]
   },
   {
    "name": "one second expiry",
@@ -1768,7 +2016,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 1,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "zero expiry",
@@ -1778,7 +2027,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 0,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "expiry of 100 years",
@@ -1788,7 +2038,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3153600000,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "made in 2100",
@@ -1798,7 +2049,8 @@
    "network": "bitcoin",
    "timestamp": 4102444800,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "first second of 1970",
@@ -1808,7 +2060,8 @@
    "network": "bitcoin",
    "timestamp": 0,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "description hash",
@@ -1818,7 +2071,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "empty description",
@@ -1828,7 +2082,8 @@
    "network": "regtest",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "description with signs",
@@ -1838,7 +2093,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "description of 600 letters",
@@ -1848,7 +2104,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "fallback address",
@@ -1858,7 +2115,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "metadata",
@@ -1868,7 +2126,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "unknown field",
@@ -1878,7 +2137,8 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   },
   {
    "name": "unknown optional feature",
@@ -1888,7 +2148,89 @@
    "network": "bitcoin",
    "timestamp": 1700000000,
    "expiry": 3600,
-   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d"
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
+  },
+  {
+   "name": "one route hint",
+   "invoice": "lnbcrt25u1pj48ugqpp5p52l7r04k09xrs9uenwa60fzl5cl8d3ddxrnphy4aguuqzatmxlssp5qr35x7tcqjq9deyu996n87wk93mqh4ngxfeqwh8q8a05q7z53rxqdq8w3jhxaqcqzys9qrsgqrzjqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyed7qqqqyqqqqsqqvqqqqlgqqqqn3qq2qggn5nc0h0c0amng3mpkr5wzzjrztze586j2l5rxpuf4xkqkhdz3qwp4mk9djpv78eln7zjazar59eje6wum2m0r5c6zq877s454dlagpt5xecs",
+   "paymentHash": "0d15ff0df5b3ca61c0bcccdddd3d22fd31f3b62d698730dc95ea39c00babd9bf",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851"
+   ]
+  },
+  {
+   "name": "one route hint of two hops",
+   "invoice": "lnbcrt25u1pj48ugqpp5dlptk9s964nwcr4w9vdqk4d84esd2j43fszv0u7u6xgnv8g33zyssp5su6sz8mgr6t996zq79drnjuzxzsxdx24gnsy4kvz92qu8rel85yqdq8w3jhxaqcqzys9qrsgqr9yqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyed7qqqqyqqqqsqqvqqqqlgqqqqn3qq2qpes4g5n53unczrjxc92r9y52ze62z8h9749thyvt2525n3egcn9hcqqqzsqqqxqqrsqqqraqqqqzwyqpgqxt3rlx29jw9uwy99dmfgdz4g322jt0z0lwdlulpssrfl30lmtmgskn6tzxutlv90xt6zlf3fzs5s4q2jrrr8ujc9k3t92kquqrd9lggqxvl860",
+   "paymentHash": "6fc2bb1605d566ec0eae2b1a0b55a7ae60d54ab14c04c7f3dcd191361d118889",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "5497558532103"
+   ]
+  },
+  {
+   "name": "Spark address hint after another",
+   "invoice": "lnbcrt25u1pj48ugqpp54f625cegykv5cknanhd6ls7lqdnm7ucluwg2ezpxkejpjqdy8teqsp5dgm77qperwx62c8xycnfuy4y4kuu09yv4njfy05z40wx7ljrln5sdq8w3jhxaqcqzys9qrsgqrzjqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyed7qqqqyqqqqsqqvqqqqlgqqqqn3qq2qrzjqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyedlapyqr6zgqqqqyqqqqlgqqqqn3qq2qykpeu6y4fcz7u76h5hsj3ezfez468x7gx20jfdes4zhst6lql8v4wvx7s8hxq9sdd4ndzdfuemg7fvat20ux43xdg5a5254g58g6txgprjwv6d",
+   "paymentHash": "aa74aa632825994c5a7d9ddbafc3df0367bf731fe390ac8826b6641901a43af2",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "17592187092992000001"
+   ]
+  },
+  {
+   "name": "Spark address hint as second hop",
+   "invoice": "lnbcrt25u1pj48ugqpp5rg73mhl7we9kee8ztcgsj7ft9wxdzx8pgvdsjp7mtkazae3794fssp57qfdtzpsqut5t374smssvm2564c6xad7nn2tvyvajtg4qfe78f2sdq8w3jhxaqcqzys9qrsgqr9yqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyed7qqqqyqqqqsqqvqqqqlgqqqqn3qq2qpes4g5n53unczrjxc92r9y52ze62z8h9749thyvt2525n3egcn9hl5ysq0gfqqqqqsqqqraqqqqzwyqpgqsyaxytkg0det49wwx9gdpznrfryftp005qrfr4as9qj2lddezfyjq7hffex3yddtmjp67n3jh084g2y0t3rx3uxn3r9e8cfxyn0u5mcpv7lsgs",
+   "paymentHash": "1a3d1ddffe764b6ce4e25e1109792b2b8cd118e1431b0907db5dba2ee63e2d53",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "1099511758851",
+    "17592187092992000001"
+   ]
+  },
+  {
+   "name": "route hint one output off the Spark address",
+   "invoice": "lnbcrt25u1pj48ugqpp55m3j4uc9dd8srdgsykwr43gn7w6s6lm7fugu7rmwg0yl7m0xgygqsp5u54r6e4ee6r8dsgmrun7qhaze8k5sq4k5z2vzdvmajgrsq4yd36qdq8w3jhxaqcqzys9qrsgqrzjqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyedlapyqr6zgqqqqqqqqqlgqqqqn3qq2qfpyx6p322xkm6lnreuhaprxp9rsznle7cy6dv78geet29q06hk9yglwkkm0vt0dzm9jrxq9aaf90lv9xkh4dyuydfp7em2hd6qd3p5cqkkqpzl",
+   "paymentHash": "a6e32af3056b4f01b510259c3ac513f3b50d7f7e4f11cf0f6e43c9ff6de64110",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "17592187092992000000"
+   ]
+  },
+  {
+   "name": "largest channel id",
+   "invoice": "lnbcrt25u1pj48ugqpp5u28evd8cmtrpuehf0272ewvnz2kqtfpjqfpy5x6xre99vu82wqcqsp5gvdeld9jpv6je28ezcsvqnplh0xvc2cdrv6ncgmpc7w9t8k6gz4sdq8w3jhxaqcqzys9qrsgqrzjqwv929yay0y7qsu3kp2sef9zskwjs3ae04f2aerz64z4yuw2xyedllllllllllllluqqqqlgqqqqn3qq2qfhadwaxqsa7vmjcanhqqt8ma9smknk5qk9rt6j4jlyw0uuaz9etjt2mx4udp0thfyudsdmn6lxqs3pdumzyczc4500dwfz87xchxf2qqg895x6",
+   "paymentHash": "e28f9634f8dac61e66e97abcacb99312ac05a43202424a1b461e4a5670ea7030",
+   "amountMsat": 2500000,
+   "network": "regtest",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": [
+    "18446744073709551615"
+   ]
   }
  ],
  "other": [
@@ -2071,6 +2413,10 @@
   {
    "name": "dotless digits",
    "text": "lnbc\u0662\u0665u1pj48ugqpp56v3j9ukjyqxuy6jft5fn9m9q4ac7x353u47uzyurj2wqt4062akqsp5d559crzvjpnnty64lqkkjtfvphkjxkk6hq32q4qje63sud620gksdq8w3jhxaqcqzys9qrsgq0s0krv0uu0yyvmevakj0mtg6qtq83hn0rl0pn8es7rd9scjdaudsdjwpxnkujmnaql2sp0vradv7aqzqux5x2wyj56aaq4nkmrd2jncqxrnzv6"
+  },
+  {
+   "name": "upper case with a Kelvin sign",
+   "text": "LNBCRT990P1PJ48UGQPP56V3J9U\u212aJYQXUY6JFT5FN9M9Q4AC7X353U47UZYURJ2WQT4062AKQSP5D559CRZVJPNNTY64LQKKJTFVPHKJXKK6HQ32Q4QJE63SUD620GKSDQ8W3JHXAQCQZYS9QRSGQ0S0KRV0UU0YYVMEVAKJ0MTG6QTQ83HN0RL0PN8ES7RD9SCJDAUDSDJWPXNKUJMNAQL2SP0VRADV7AQZQUX5X2WYJ56AAQ4NKMRD2JNCQXRNZV6"
   }
  ]
 }
