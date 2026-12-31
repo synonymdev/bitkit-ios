@@ -434,10 +434,10 @@ actor PaykitPaymentProofService {
                 proof.paymentStarted && proof.onchainAcceptanceVerified != true
             {
                 guard active?.requestId?.restored(billingPeriod: proof.billingPeriod) == proof.requestId else {
-                    throw OnchainSendAttemptError.unresolved
+                    throw PaymentProofsUnsettled()
                 }
             }
-            guard try await store.load() == proofs else { throw OnchainSendAttemptError.unresolved }
+            guard try await store.load() == proofs else { throw PaymentProofsUnsettled() }
             return try PaykitPaymentStateBackup(subscriptions: PaykitSubscriptionStateStore().backupSnapshot(),
                                                 pendingProofs: proofs.map(PaykitPaymentStateBackup.Proof.init), activeOnchainAttempt: active,
                                                 acceptedOneTimeRequests: PaykitPaymentRequestIdStore(key: .paykitAcceptedPaymentRequests)

@@ -1419,18 +1419,25 @@ final class BackupServiceTests: XCTestCase {
         }
     }
 
-    /// A backup that meets a send under way is tried again by itself, without another change of the wallet's data.
+    /// A backup that meets a send under way, or the proof of one that just ended, is tried again by itself, without
+    /// another change of the wallet's data.
     func testAWalletBackupDuringASendIsRepeatedUntilTheSendEnds() async throws {
+        try await assertAWalletBackupIsRepeated(after: OnchainSendInProgress(), backOffs: [])
+        try await assertAWalletBackupIsRepeated(after: PaymentProofsUnsettled(), backOffs: [10_000_000_000, 20_000_000_000])
+    }
+
+    private func assertAWalletBackupIsRepeated(after error: Error, backOffs: [UInt64], line: UInt = #line) async throws {
         let suite = "BackupServiceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let captures = OSAllocatedUnfairLock(initialState: 0)
+        let delays = OSAllocatedUnfairLock(initialState: [UInt64]())
         let uploaded = expectation(description: "Wallet uploaded")
         let service = BackupService(
             defaults: defaults,
             backupData: { _ in
                 let count = captures.withLock { $0 += 1; return $0 }
-                guard count > 2 else { throw OnchainSendInProgress() }
+                guard count > 2 else { throw error }
                 return Data("{}".utf8)
             },
             uploadBackup: { key, _ in
@@ -1438,13 +1445,15 @@ final class BackupServiceTests: XCTestCase {
                     uploaded.fulfill()
                 }
             },
-            waitForBackupDelay: {}
+            waitForBackupDelay: {},
+            waitForTemporaryFailureDelay: { delay in delays.withLock { $0.append(delay) } }
         )
         service.markBackupRequired(category: .wallet)
         await fulfillment(of: [uploaded], timeout: 5)
         await service.scheduledBackupTask(for: .wallet)?.value
-        XCTAssertEqual(captures.withLock { $0 }, 3)
-        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
+        XCTAssertEqual(captures.withLock { $0 }, 3, line: line)
+        XCTAssertEqual(delays.withLock { $0 }, backOffs, line: line)
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired, line: line)
     }
 
     func testCancelledWalletCaptureDoesNotUploadOrRetry() async throws {

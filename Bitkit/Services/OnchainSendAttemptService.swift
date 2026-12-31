@@ -29,6 +29,14 @@ struct OnchainSendInProgress: LocalizedError {
     }
 }
 
+/// The payment proofs cannot be backed up between the end of an attempt and the cleanup of its proof. The backup is tried
+/// again, less and less often, as the cleanup may take long.
+struct PaymentProofsUnsettled: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_send_unresolved")
+    }
+}
+
 enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case unresolved
     case blocked(OnchainSendAttempt?)

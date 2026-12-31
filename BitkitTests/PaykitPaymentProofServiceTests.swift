@@ -2781,7 +2781,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         do {
             _ = try await backup.value
             XCTFail("Backup must defer rather than upload an orphaned started proof")
-        } catch {}
+        } catch { XCTAssertTrue(error is PaymentProofsUnsettled, "The backup must be tried again: \(error)") }
         let settled = try await service.backupSnapshot(wallet: wallet)
         XCTAssertTrue(settled.pendingProofs.isEmpty)
         XCTAssertNil(settled.activeOnchainAttempt)

@@ -767,6 +767,9 @@ class BackupService {
                 // Tried again until the send ends: the backup must not stay without the attempt
                 outcome = .busy
                 Logger.debug("Wallet backup deferred until an on-chain send ends", context: "BackupService")
+            } else if error is PaymentProofsUnsettled {
+                outcome = .temporarilyUnavailable
+                Logger.warn("Wallet backup deferred until the proof of an ended payment is settled", context: "BackupService")
             } else if Self.isTemporaryBackupFailure(error) ||
                 ((category == .wallet || category == .metadata) && profileAdmission.isTransientBackupCaptureFailure(error))
             {
