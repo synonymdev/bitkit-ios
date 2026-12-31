@@ -1243,7 +1243,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
                         do {
                             _ = try await service.backupSnapshot(wallet: wallet, proofs: [])
                             XCTFail("Authorization must not upload the undispatched retry candidate")
-                        } catch {}
+                        } catch { XCTAssertTrue(error is OnchainSendInProgress, "The backup must be tried again: \(error)") }
                         if walletChanges {
                             sender.currentWalletIndex = 1
                         } else {
