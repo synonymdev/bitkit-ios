@@ -434,8 +434,6 @@
 "lightning__spark_learn__later_text" = "Vos fonds deviennent disponibles après 3 confirmations, généralement en 30 minutes environ.";
 "lightning__spark_learn__about_title" = "À propos de votre\n<accent>solde Dépenses</accent>";
 "lightning__spark_learn__about_text" = "Votre solde Dépenses utilise Spark, exploité par Lightspark, Breez et Flashnet.\n\nSa sécurité dépend d\'au moins un opérateur agissant honnêtement. Les opérateurs peuvent suspendre l\'accès, et retirer sans leur coopération nécessite de lancer une sortie on-chain.";
-"lightning__connection_closed__title" = "Connexion fermée";
-"lightning__connection_closed__description" = "Les fonds de votre solde Dépenses ont été transférés vers votre épargne.";
 "lightning__funding__button_hw" = "Transfert depuis le portefeuille HW";
 "lightning__order_state__open" = "Connexion ouverte";
 "lightning__transfer_unavailable__nav_title" = "Transfert indisponible";
@@ -744,13 +742,6 @@
 "security__reset_dialog_title" = "Réinitialiser Bitkit ?";
 "security__reset_dialog_desc" = "Êtes-vous sûr de vouloir réinitialiser votre portefeuille Bitkit ? Avez-vous une sauvegarde de votre phrase de récupération et des données de votre portefeuille ?";
 "security__reset_confirm" = "Oui, Réinitialiser";
-"security__reset_graph_button" = "Réinitialiser le graphe réseau";
-"security__reset_graph_confirm" = "Oui, Réinitialisation";
-"security__reset_graph_dialog_desc" = "Cela efface le graphe du réseau Lightning en cache afin qu'il soit entièrement retéléchargé. Cela peut corriger les erreurs « route not found ». Bitkit redémarrera automatiquement.";
-"security__reset_graph_dialog_title" = "Réinitialiser le graphe réseau ?";
-"security__reset_graph_error" = "Impossible de réinitialiser le graphe réseau. Veuillez réessayer.";
-"security__reset_graph_success_description" = "Bitkit va redémarrer dans quelques secondes pour télécharger un nouveau graphe réseau.";
-"security__reset_graph_success_title" = "Graphe réseau réinitialisé";
 "security__recovery" = "Récupération";
 "security__recovery_text" = "Vous êtes entré dans le mode de récupération de Bitkit. Voici quelques actions à effectuer lorsque vous rencontrez des problèmes qui empêchent l\'application de fonctionner pleinement. Redémarrez l\'application pour un démarrage normal.";
 "security__display_seed" = "Afficher la phrase de récupération.";
@@ -1048,7 +1039,6 @@
 "settings__adv__monitored_address_types" = "Types d\'adresses suivies";
 "settings__adv__addr_type_failed_title" = "Échec";
 "settings__adv__addr_type_change_failed_desc" = "Impossible de changer le type d'adresse. Veuillez réessayer.";
-"settings__adv__addr_type_node_starting" = "Le nœud Lightning démarre. Veuillez réessayer dans un instant.";
 "settings__adv__addr_type_in_use" = "Un paiement non confirmé utilise des pièces de ce type. Désactivez-le une fois le paiement confirmé ou ses pièces dépensées.";
 "settings__adv__addr_type_unverified" = "Un paiement non confirmé n'a pas pu être vérifié, ce type d'adresse reste donc activé pour le moment. Veuillez réessayer plus tard.";
 "settings__adv__addr_type_returned_desc" = "Les adresses {type} sont de nouveau activées, car un paiement abandonné y a rendu des pièces.";
@@ -1161,8 +1151,6 @@
 "settings__gap__look_ahead" = "Voir en avant";
 "settings__gap__look_behind_change" = "Voir changement en arrière";
 "settings__gap__look_ahead_change" = "Voir changement en avant";
-"settings__rgs__server_url" = "URL du serveur Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "Impossible de se connecter au serveur Rapid-Gossip-Sync.";
 "settings__wr__error_wr" = "Erreur Web Relay";
 "settings__wr__error_url" = "Veuillez indiquer une URL à laquelle vous connecter.";
 "settings__wr__error_https" = "L\'url HTTPS n\'est pas valide.";

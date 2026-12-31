@@ -11,9 +11,12 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     private var service: ConnectionRecoveryService!
 
     func testRetryNotAdmittedKeepsTheRunningStartsStatus() {
-        XCTAssertNil(ConnectionRecoveryService.RetryResult.notAdmitted.error(nodeFailure: "node failed"))
-        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: nil).error(nodeFailure: "node failed"), "node failed")
-        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: "restore failed").error(nodeFailure: "node failed"), "restore failed")
+        XCTAssertNil(ConnectionRecoveryService.RetryResult.notAdmitted.error(startFailure: "start failed"))
+        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: nil).error(startFailure: "start failed"), "start failed")
+        XCTAssertEqual(
+            ConnectionRecoveryService.RetryResult.finished(failure: "restore failed").error(startFailure: "start failed"),
+            "restore failed"
+        )
     }
 
     override func setUp() async throws {
@@ -53,6 +56,37 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
 
     private var server: ElectrumServer {
         ElectrumServer(host: "localhost", port: 50001, protocolType: .tcp)
+    }
+
+    private var otherServer: ElectrumServer {
+        ElectrumServer(host: "other.example", port: 50002, protocolType: .ssl)
+    }
+
+    /// A version with ldk-node could save the server of its network graph alone.
+    func testARecordOfTheNetworkGraphAloneAsksForNothingAndIsDeleted() async throws {
+        let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
+        let record: [String: Any] = ["version": 1, "owner": owner, "revision": UUID().uuidString, "rgs": "https://rgs.example"]
+        data = try JSONSerialization.data(withJSONObject: record)
+        XCTAssertFalse(service.requiresRestrictedStartup(hasPendingRestore: false))
+        XCTAssertNil(try service.editor().revision)
+        try await service.perform {
+            let revision = try self.service.replay()
+            XCTAssertNil(revision)
+            try self.service.complete(revision: revision, hasPendingRestore: true, isRunning: true)
+            XCTAssertNotNil(self.data)
+            try self.service.complete(revision: revision, hasPendingRestore: false, isRunning: true)
+        }
+        XCTAssertNil(data)
+        XCTAssertNil(defaults.data(forKey: "electrumServer"))
+    }
+
+    func testAServerChosenOnTheElectrumScreenDropsTheRecordThatWasLeft() async throws {
+        try await service.save(editor: service.editor(), electrum: server)
+        ElectrumConfigService(defaults: defaults).saveServerConfig(otherServer)
+        service.serverWasChosen()
+        XCTAssertNil(data)
+        try await service.perform { XCTAssertNil(try self.service.replay()) }
+        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), otherServer)
     }
 
     func testRestrictedEditorRendersWithLocalCorrectionOnCompactDisplay() async throws {
@@ -155,22 +189,19 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             XCTAssertEqual(ElectrumConfigService(defaults: self.defaults).getCurrentServer(), self.server)
         }
         XCTAssertEqual(data, saved)
-        try await restored.save(editor: restored.editor(), rgs: "")
-        XCTAssertEqual(try JSONDecoder().decode(ConnectionRecoveryService.Record.self, from: XCTUnwrap(data)).rgs, "")
-        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), server)
     }
 
     func testFailedProbeDoesNotOverwriteAcknowledgedCorrection() async throws {
         try await service.save(editor: service.editor(), electrum: server)
         let saved = data
         do {
-            try await service.save(editor: service.editor(), rgs: "https://invalid.example") {
+            try await service.save(editor: service.editor(), electrum: otherServer) {
                 throw URLError(.cannotConnectToHost)
             }
             XCTFail("Failed probe must be reported")
         } catch {}
         XCTAssertEqual(data, saved)
-        XCTAssertNil(defaults.string(forKey: "rapidGossipSyncUrl"))
+        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), server)
     }
 
     func testMarkerWriteFailureDoesNotChangePreferences() async throws {
@@ -286,10 +317,10 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         let stale = try service.editor()
         try await service.save(editor: stale, electrum: server)
         let earlier = try service.editor().revision
-        try await service.save(editor: service.editor(), rgs: "https://rgs.example")
+        try await service.save(editor: service.editor(), electrum: otherServer)
         let latest = data
         do {
-            try await service.save(editor: stale, rgs: "https://old.example")
+            try await service.save(editor: stale, electrum: server)
             XCTFail("Stale confirmation must not replace a newer correction")
         } catch {}
         try await service.perform {
@@ -365,7 +396,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             try await service.perform {
                 _ = try self.service.replay()
                 window.rootViewController = UIHostingController(rootView: InitializingWalletView(
-                    nodeLifecycleState: .constant(.running), initialPercentage: 98.75
+                    isStarted: true, initialPercentage: 98.75
                 ) {
                     callbackAfterRemoval = window.rootViewController == nil
                     if self.service.canFinishInitialization(lifecycle: lifecycle, isRunning: true,
@@ -435,7 +466,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             try await recovery.perform {
                 let revision = try recovery.replay()
                 window.rootViewController = UIHostingController(rootView: InitializingWalletView(
-                    nodeLifecycleState: .constant(.running), initialPercentage: 98.75
+                    isStarted: true, initialPercentage: 98.75
                 ) {
                     callbackAfterRemoval = window.rootViewController == nil
                     if recovery

@@ -177,7 +177,7 @@ final class VssClientCoordinatorTests: XCTestCase {
                 continue
             }
 
-            XCTAssertEqual(recording.ranSteps, [.quiesce, .stopNode, .removeRemoteEndpoints])
+            XCTAssertEqual(recording.ranSteps, [.quiesce, .removeRemoteEndpoints])
             XCTAssertEqual(executor.shutdowns.value, 0)
             XCTAssertEqual(store.pin, "1234")
             await assertClosed(clients)

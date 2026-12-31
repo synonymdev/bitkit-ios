@@ -414,8 +414,6 @@
 "lightning__spark_learn__later_text" = "Τα κεφάλαιά σας γίνονται διαθέσιμα μετά από 3 επιβεβαιώσεις, συνήθως σε περίπου 30 λεπτά.";
 "lightning__spark_learn__about_title" = "Σχετικά με το\n<accent>υπόλοιπο δαπανών</accent>";
 "lightning__spark_learn__about_text" = "Το υπόλοιπο δαπανών σας χρησιμοποιεί το Spark, που λειτουργούν οι Lightspark, Breez και Flashnet.\n\nΗ ασφάλειά του εξαρτάται από το να ενεργεί έντιμα τουλάχιστον ένας διαχειριστής. Οι διαχειριστές μπορούν να παύσουν την πρόσβαση, και η ανάληψη χωρίς τη συνεργασία τους απαιτεί να ξεκινήσετε μια έξοδο on-chain.";
-"lightning__connection_closed__title" = "Η Σύνδεση Έκλεισε";
-"lightning__connection_closed__description" = "Τα κεφάλαια στο υπόλοιπο δαπανών σας έχουν μεταφερθεί στις αποταμιεύσεις σας.";
 "lightning__funding__button_hw" = "Μεταφορά από πορτοφόλι HW";
 "lightning__order_state__open" = "Η σύνδεση είναι ανοιχτή";
 "lightning__transfer_unavailable__nav_title" = "Μεταφορά μη διαθέσιμη";
@@ -676,13 +674,6 @@
 "security__reset_dialog_title" = "Επαναφορά Bitkit;";
 "security__reset_dialog_desc" = "Είστε σίγουροι ότι θέλετε να επαναφέρετε το Πορτοφόλι Bitkit σας; Έχετε αντίγραφο ασφαλείας της φράσης ανάκτησης και των δεδομένων πορτοφολιού σας;";
 "security__reset_confirm" = "Ναι, Επαναφορά";
-"security__reset_graph_button" = "Επαναφορά γράφου δικτύου";
-"security__reset_graph_confirm" = "Ναι, Επαναφορά";
-"security__reset_graph_dialog_desc" = "Αυτό διαγράφει τον αποθηκευμένο γράφο του δικτύου Lightning, ώστε να ληφθεί ξανά από την αρχή. Μπορεί να διορθώσει σφάλματα «route not found». Το Bitkit θα επανεκκινηθεί αυτόματα.";
-"security__reset_graph_dialog_title" = "Επαναφορά γράφου δικτύου;";
-"security__reset_graph_error" = "Δεν ήταν δυνατή η επαναφορά του γράφου δικτύου. Δοκίμασε ξανά.";
-"security__reset_graph_success_description" = "Το Bitkit θα επανεκκινηθεί σε λίγα δευτερόλεπτα για να λάβει νέο γράφο δικτύου.";
-"security__reset_graph_success_title" = "Ο γράφος δικτύου επαναφέρθηκε";
 "security__recovery" = "Ανάκτηση";
 "security__recovery_text" = "Εισήλθατε στη λειτουργία ανάκτησης του Bitkit. Εδώ είναι κάποιες ενέργειες που μπορείτε να εκτελέσετε όταν αντιμετωπίζετε προβλήματα που εμποδίζουν την πλήρη λειτουργία της εφαρμογής. Επανεκκινήστε την εφαρμογή για κανονική εκκίνηση.";
 "security__display_seed" = "Εμφάνιση Φράσης Seed";
@@ -949,7 +940,6 @@
 "settings__adv__monitored_address_types" = "Παρακολουθούμενοι Τύποι Διευθύνσεων";
 "settings__adv__addr_type_failed_title" = "Αποτυχία";
 "settings__adv__addr_type_change_failed_desc" = "Δεν ήταν δυνατή η αλλαγή του τύπου διεύθυνσης. Δοκιμάστε ξανά.";
-"settings__adv__addr_type_node_starting" = "Ο κόμβος Lightning ξεκινά. Δοκιμάστε ξανά σε λίγο.";
 "settings__adv__addr_type_in_use" = "Μια μη επιβεβαιωμένη πληρωμή χρησιμοποιεί νομίσματα αυτού του τύπου. Απενεργοποιήστε τον αφού επιβεβαιωθεί η πληρωμή ή αφού ξοδέψετε τα νομίσματά της.";
 "settings__adv__addr_type_unverified" = "Δεν ήταν δυνατός ο έλεγχος μιας μη επιβεβαιωμένης πληρωμής, οπότε αυτός ο τύπος διεύθυνσης παραμένει ενεργός προς το παρόν. Δοκιμάστε ξανά αργότερα.";
 "settings__adv__addr_type_returned_desc" = "Οι διευθύνσεις {type} είναι ξανά ενεργές, επειδή μια πληρωμή που απορρίφθηκε επέστρεψε νομίσματα εκεί.";
@@ -1023,8 +1013,6 @@
 "settings__es__button_connect" = "Σύνδεση σε Host";
 "settings__gap__save" = "Καταχώρηση";
 "settings__gap__reset" = "Επαναφορά";
-"settings__rgs__server_url" = "URL Διακομιστή Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "Δεν ήταν δυνατή η σύνδεση στον διακομιστή Rapid-Gossip-Sync.";
 "slashtags__your_name_capital" = "Το Όνομά σας";
 "slashtags__contact" = "Επαφή";
 "slashtags__contacts" = "Επαφές";

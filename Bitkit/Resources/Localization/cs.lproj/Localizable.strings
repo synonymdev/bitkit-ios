@@ -433,8 +433,6 @@
 "lightning__spark_learn__later_text" = "Vaše prostředky budou dostupné po 3 potvrzeních, obvykle asi za 30 minut.";
 "lightning__spark_learn__about_title" = "O vašem\n<accent>disponibilním zůstatku</accent>";
 "lightning__spark_learn__about_text" = "Váš disponibilní zůstatek využívá Spark, provozovaný společnostmi Lightspark, Breez a Flashnet.\n\nJeho bezpečnost závisí na tom, že alespoň jeden provozovatel jedná poctivě. Provozovatelé mohou přístup pozastavit a výběr bez jejich spolupráce vyžaduje, abyste zahájili on-chain výstup.";
-"lightning__connection_closed__title" = "Připojení uzavřeno";
-"lightning__connection_closed__description" = "Prostředky z vašeho disponibilního zůstatku byly převedeny do úspor.";
 "lightning__funding__button_hw" = "Převod z HW peněženky";
 "lightning__order_state__open" = "Spojení otevřeno";
 "lightning__transfer_unavailable__nav_title" = "Převod není dostupný";
@@ -743,13 +741,6 @@
 "security__reset_dialog_title" = "Resetovat Bitkit?";
 "security__reset_dialog_desc" = "Opravdu chcete resetovat svou peněženku Bitkit? Máte zálohu své fráze pro obnovení a dat peněženky?";
 "security__reset_confirm" = "Ano, resetovat";
-"security__reset_graph_button" = "Resetovat síťový graf";
-"security__reset_graph_confirm" = "Ano, resetovat";
-"security__reset_graph_dialog_desc" = "Tímto vymažete uložený graf sítě Lightning, který se pak stáhne znovu od začátku. Může to opravit chyby „trasa nenalezena“. Bitkit se automaticky restartuje.";
-"security__reset_graph_dialog_title" = "Resetovat síťový graf?";
-"security__reset_graph_error" = "Síťový graf se nepodařilo resetovat. Zkuste to prosím znovu.";
-"security__reset_graph_success_description" = "Bitkit se za několik sekund restartuje a stáhne nový síťový graf.";
-"security__reset_graph_success_title" = "Síťový graf resetován";
 "security__recovery" = "Obnova";
 "security__recovery_text" = "Vstoupili jste do režimu obnovy Bitkitu. Zde je několik akcí, které je třeba provést když narazíte na problémy, které brání plnému fungování aplikace. Restartujte aplikaci pro normální spuštění.";
 "security__display_seed" = "Zobrazit seed frázi";
@@ -1047,7 +1038,6 @@
 "settings__adv__monitored_address_types" = "Sledované typy adres";
 "settings__adv__addr_type_failed_title" = "Nezdařilo se";
 "settings__adv__addr_type_change_failed_desc" = "Typ adresy se nepodařilo změnit. Zkuste to prosím znovu.";
-"settings__adv__addr_type_node_starting" = "Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.";
 "settings__adv__addr_type_in_use" = "Nepotvrzená platba používá mince tohoto typu. Vypněte ho, až se platba potvrdí, nebo až její mince utratíte.";
 "settings__adv__addr_type_unverified" = "Nepotvrzenou platbu se nepodařilo ověřit, proto tento typ adresy zatím zůstává zapnutý. Zkuste to prosím později.";
 "settings__adv__addr_type_returned_desc" = "Adresy {type} jsou znovu zapnuté, protože se na ně vrátily mince ze zahozené platby.";
@@ -1150,8 +1140,6 @@
 "settings__gap__look_ahead" = "Podívat se před sebe";
 "settings__gap__look_behind_change" = "Podívat se za změnu";
 "settings__gap__look_ahead_change" = "Podívat se před změnu";
-"settings__rgs__server_url" = "URL dresa serveru Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "Nelze se připojit k serveru Rapid-Gossip-Sync.";
 "settings__wr__error_wr" = "Chyba webového přenosu";
 "settings__wr__error_url" = "Zadejte prosím adresu URL, ke které se chcete připojit.";
 "settings__wr__error_https" = "Není platná url HTTPS adresa.";

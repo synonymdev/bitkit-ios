@@ -18,14 +18,8 @@ enum URLValidationPattern {
     /// A dotted-decimal IPv4 address.
     static let ipv4 = #"(?:\d{1,3}\.){3}\d{1,3}"#
 
-    /// A hostname requiring a public-style alphabetic TLD of >= 2 chars, e.g. "example.com".
-    static let domainWithPublicTld = #"\#(dotSeparatedLabels)[a-z]{2,}"#
-
     /// A hostname allowing any final label, e.g. custom TLDs like ".local".
     static let domainWithAnyTld = #"\#(dotSeparatedLabels)[a-z\d-]+"#
-
-    /// Full RGS server URL: optional scheme, a domain-or-IPv4 host, optional port and path.
-    static let rgsServerUrl = #"^(https?://)?(\#(domainWithPublicTld)|\#(ipv4))(:\d+)?(/[-a-z\d%_.~+]*)*"#
 
     /// Electrum host: a domain with any TLD, or an IPv4 address.
     static let electrumHost = #"^\#(domainWithAnyTld)|\#(ipv4)$"#

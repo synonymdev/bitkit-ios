@@ -424,8 +424,6 @@
 "lightning__spark_learn__later_text" = "Els teus fons estan disponibles després de 3 confirmacions, normalment en uns 30 minuts.";
 "lightning__spark_learn__about_title" = "Sobre el teu\n<accent>saldo de despesa</accent>";
 "lightning__spark_learn__about_text" = "El teu saldo de despesa utilitza Spark, operat per Lightspark, Breez i Flashnet.\n\nLa seva seguretat depèn que almenys un operador actuï honestament. Els operadors poden pausar l'accés, i retirar sense la seva cooperació requereix que iniciïs una sortida on-chain.";
-"lightning__connection_closed__title" = "Connexió tancada";
-"lightning__connection_closed__description" = "Els fons del teu saldo de despesa s\'han transferit als teus estalvis.";
 "lightning__funding__button_hw" = "Transferir des del moneder HW";
 "lightning__order_state__open" = "Connexió oberta";
 "lightning__transfer_unavailable__nav_title" = "Transferència no disponible";
@@ -712,13 +710,6 @@
 "security__reset_dialog_title" = "Reinicia Bitkit?";
 "security__reset_dialog_desc" = "Estàs segur que vols restablir la teva cartera Bitkit? Tens una còpia de seguretat de la teva frase de recuperació i les dades de la cartera?";
 "security__reset_confirm" = "Sí, reinicia";
-"security__reset_graph_button" = "Restablir el graf de xarxa";
-"security__reset_graph_confirm" = "Sí, reinicia";
-"security__reset_graph_dialog_desc" = "Això esborra el graf de la xarxa Lightning desat a la memòria cau perquè es torni a descarregar des de zero. Pot solucionar els errors \"route not found\". Bitkit es reiniciarà automàticament.";
-"security__reset_graph_dialog_title" = "Restablir el graf de xarxa?";
-"security__reset_graph_error" = "No s'ha pogut restablir el graf de xarxa. Torna-ho a provar.";
-"security__reset_graph_success_description" = "Bitkit es reiniciarà d'aquí a uns segons per descarregar un graf de xarxa nou.";
-"security__reset_graph_success_title" = "Graf de xarxa restablert";
 "security__recovery" = "Recuperació";
 "security__recovery_text" = "Has entrat al mode de recuperació de Bitkit. Aquí tens algunes accions a realitzar quan tinguis problemes que impedeixin que l\'aplicació funcioni completament. Reinicia l\'aplicació per a un inici normal.";
 "security__display_seed" = "Mostra la frase semilla";
@@ -996,7 +987,6 @@
 "settings__adv__monitored_address_types" = "Tipus d'adreça supervisats";
 "settings__adv__addr_type_failed_title" = "Error";
 "settings__adv__addr_type_change_failed_desc" = "No s'ha pogut canviar el tipus d'adreça. Torna-ho a provar.";
-"settings__adv__addr_type_node_starting" = "El node Lightning s'està iniciant. Torna-ho a provar d'aquí a un moment.";
 "settings__adv__addr_type_in_use" = "Un pagament sense confirmar utilitza monedes d'aquest tipus. Desactiva'l quan el pagament es confirmi o quan n'hagis gastat les monedes.";
 "settings__adv__addr_type_unverified" = "No s'ha pogut comprovar un pagament sense confirmar, així que aquest tipus d'adreça continua activat de moment. Torna-ho a provar més tard.";
 "settings__adv__addr_type_returned_desc" = "Les adreces {type} tornen a estar activades, perquè un pagament descartat hi ha retornat monedes.";
@@ -1074,8 +1064,6 @@
 "settings__es__button_connect" = "Connecta a l\'amfitrió";
 "settings__gap__save" = "Guardar";
 "settings__gap__reset" = "Reinicia";
-"settings__rgs__server_url" = "URL del servidor Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "No s\'ha pogut connectar al servidor Rapid-Gossip-Sync.";
 "slashtags__your_name" = "El teu nom";
 "slashtags__your_name_capital" = "El teu nom";
 "slashtags__contact_name" = "Nom de contacte";

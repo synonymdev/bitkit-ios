@@ -426,8 +426,6 @@
 "lightning__spark_learn__later_text" = "Your funds become available after 3 confirmations, usually around 30 minutes.";
 "lightning__spark_learn__about_title" = "About your\n<accent>spending balance</accent>";
 "lightning__spark_learn__about_text" = "Your spending balance uses Spark, operated by Lightspark, Breez and Flashnet.\n\nIts security depends on at least one operator acting honestly. Operators can pause access, and withdrawing without their cooperation requires you to initiate an on-chain exit.";
-"lightning__connection_closed__title" = "Connection Closed";
-"lightning__connection_closed__description" = "The funds on your spending balance have been transferred to your savings.";
 "lightning__funding__button_hw" = "Transfer from HW wallet";
 "lightning__order_state__open" = "Connection open";
 "lightning__transfer_unavailable__nav_title" = "Transfer Unavailable";
@@ -733,13 +731,6 @@
 "security__reset_dialog_title" = "Reset Bitkit?";
 "security__reset_dialog_desc" = "Are you sure you want to reset your Bitkit Wallet? Do you have a backup of your recovery phrase and wallet data?";
 "security__reset_confirm" = "Yes, Reset";
-"security__reset_graph_button" = "Reset Network Graph";
-"security__reset_graph_confirm" = "Yes, Reset";
-"security__reset_graph_dialog_desc" = "This clears the cached Lightning network graph so it is downloaded again from scratch. It can fix \"route not found\" errors. Bitkit will restart automatically.";
-"security__reset_graph_dialog_title" = "Reset Network Graph?";
-"security__reset_graph_error" = "Could not reset the network graph. Please try again.";
-"security__reset_graph_success_description" = "Bitkit will restart in a few seconds to download a fresh network graph.";
-"security__reset_graph_success_title" = "Network Graph Reset";
 "security__recovery" = "Recovery";
 "security__recovery_text" = "You\'ve entered Bitkit\'s recovery mode. Here are some actions to perform when running into issues that prevent the app from fully functioning. Restart the app for a normal startup.";
 "security__display_seed" = "Show Seed Phrase";
@@ -1014,7 +1005,6 @@
 "settings__adv__monitored_address_types" = "Monitored Address Types";
 "settings__adv__addr_type_failed_title" = "Failed";
 "settings__adv__addr_type_change_failed_desc" = "Could not change address type. Please try again.";
-"settings__adv__addr_type_node_starting" = "The Lightning node is starting. Please try again in a moment.";
 "settings__adv__addr_type_in_use" = "An unconfirmed payment uses coins of this type. Turn it off after the payment confirms, or after you spend its coins.";
 "settings__adv__addr_type_unverified" = "An unconfirmed payment could not be checked, so this address type stays on for now. Please try again later.";
 "settings__adv__addr_type_returned_desc" = "{type} addresses are on again, because a dropped payment returned coins there.";
@@ -1142,8 +1132,6 @@
 "settings__gap__look_ahead" = "Look Ahead";
 "settings__gap__look_behind_change" = "Look Behind Change";
 "settings__gap__look_ahead_change" = "Look Ahead Change";
-"settings__rgs__server_url" = "Rapid-Gossip-Sync Server URL";
-"settings__rgs__server_error_description" = "Could not connect to the Rapid-Gossip-Sync server.";
 "settings__wr__error_wr" = "Web Relay Error";
 "settings__wr__error_url" = "Please specify a URL to connect to.";
 "settings__wr__error_https" = "Not a valid HTTPS url.";

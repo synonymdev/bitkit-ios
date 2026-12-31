@@ -429,8 +429,6 @@
 "lightning__spark_learn__later_text" = "I tuoi fondi diventano disponibili dopo 3 conferme, di solito in circa 30 minuti.";
 "lightning__spark_learn__about_title" = "Il tuo\n<accent>conto di spesa</accent>";
 "lightning__spark_learn__about_text" = "Il tuo conto di spesa usa Spark, gestito da Lightspark, Breez e Flashnet.\n\nLa sua sicurezza dipende dal fatto che almeno un operatore agisca onestamente. Gli operatori possono sospendere l'accesso, e prelevare senza la loro collaborazione richiede di avviare un'uscita on-chain.";
-"lightning__connection_closed__title" = "Connessione chiusa";
-"lightning__connection_closed__description" = "I fondi sul tuo saldo di spesa sono stati trasferiti ai tuoi risparmi.";
 "lightning__funding__button_hw" = "Trasferimento da wallet HW";
 "lightning__order_state__open" = "Connessione aperta";
 "lightning__transfer_unavailable__nav_title" = "Trasferimento non disponibile";
@@ -737,13 +735,6 @@
 "security__reset_dialog_title" = "Resettare Bitkit?";
 "security__reset_dialog_desc" = "Sei sicuro di voler resettare il tuo Wallet Bitkit? Hai un backup della recovery phrase e dei dati del wallet?";
 "security__reset_confirm" = "Sì, resetta";
-"security__reset_graph_button" = "Reimposta Grafo di Rete";
-"security__reset_graph_confirm" = "Sì, resetta";
-"security__reset_graph_dialog_desc" = "Questo cancella il grafo della rete Lightning in cache, che verrà scaricato di nuovo da zero. Può risolvere gli errori “route not found”. Bitkit si riavvierà automaticamente.";
-"security__reset_graph_dialog_title" = "Reimpostare il Grafo di Rete?";
-"security__reset_graph_error" = "Impossibile reimpostare il grafo di rete. Riprova.";
-"security__reset_graph_success_description" = "Bitkit si riavvierà tra pochi secondi per scaricare un nuovo grafo di rete.";
-"security__reset_graph_success_title" = "Grafo di Rete Reimpostato";
 "security__recovery" = "Recovery";
 "security__recovery_text" = "Sei entrato nella modalità di ripristino di Bitkit. Ecco alcune azioni da eseguire quando si riscontrano problemi che impediscono il pieno funzionamento dell'app. Riavvia l'app per un avvio normale.";
 "security__display_seed" = "Mostra la Seed Phrase";
@@ -1030,7 +1021,6 @@
 "settings__adv__monitored_address_types" = "Tipi di indirizzi monitorati";
 "settings__adv__addr_type_failed_title" = "Errore";
 "settings__adv__addr_type_change_failed_desc" = "Impossibile cambiare il tipo di indirizzo. Riprova.";
-"settings__adv__addr_type_node_starting" = "Il nodo Lightning si sta avviando. Riprova tra un momento.";
 "settings__adv__addr_type_in_use" = "Un pagamento non confermato usa monete di questo tipo. Disattivalo dopo la conferma del pagamento o dopo averne speso le monete.";
 "settings__adv__addr_type_unverified" = "Non è stato possibile verificare un pagamento non confermato, quindi questo tipo di indirizzo resta attivo per ora. Riprova più tardi.";
 "settings__adv__addr_type_returned_desc" = "Gli indirizzi {type} sono di nuovo attivi, perché un pagamento scartato vi ha restituito delle monete.";
@@ -1135,8 +1125,6 @@
 "settings__gap__reset" = "Ripristino";
 "settings__gap__gap_limit_update_title" = "Limite del gap di indirizzi aggiornato";
 "settings__gap__gap_limit_update_description" = "Le modifiche avranno pieno effetto dopo il riavvio dell\'app.";
-"settings__rgs__server_url" = "URL del server Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "Impossibile connettersi al server Rapid-Gossip-Sync.";
 "settings__wr__error_wr" = "Errore Web Relay";
 "settings__wr__error_url" = "Specifica un URL a cui connetterti.";
 "settings__wr__error_https" = "URL HTTPS non valido.";

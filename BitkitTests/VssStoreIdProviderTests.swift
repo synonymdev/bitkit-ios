@@ -143,10 +143,6 @@ final class VssStoreIdProviderTests: XCTestCase {
         // The app's own provider, which its wipe clears; this file is also compiled into the test bundle.
         let provider = Bitkit.VssStoreIdProvider.shared
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
-        snapshotAppDefaults(
-            WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0),
-            WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0)
-        )
         addTeardownBlock {
             for key in kept + [.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
                 try? Keychain.delete(key: key)
@@ -172,10 +168,6 @@ final class VssStoreIdProviderTests: XCTestCase {
     @MainActor
     func testTheKeychainStepOfTheWipeResetsTheVssClient() async throws {
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
-        snapshotAppDefaults(
-            WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0),
-            WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0)
-        )
         addTeardownBlock {
             for key in kept {
                 try? Keychain.delete(key: key)
