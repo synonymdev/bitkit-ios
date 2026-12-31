@@ -172,8 +172,13 @@ struct OnchainCoreSend: Sendable {
     /// - `UneconomicalOutputs`: once at the lowest rate that may still replace. When a rate at or above one that was
     ///   refused this way is needed, that error is thrown and the attempt waits; the two answers are never followed
     ///   in turns.
-    func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+    ///
+    /// With `onlyRemaining` it spends those of the original coins that can be spent now, see `missingCoins`.
+    func prepareCancel(_ attempt: OnchainSendAttempt, onlyRemaining: Bool = false) async throws -> PreparedOnchainSend {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
+        let left = onlyRemaining ? try await spendable() : attempt.originalCoins
+        let coins = recovery.inputs.filter { left.contains($0.lowercased) }
+        guard !coins.isEmpty else { throw OnchainWalletError.UtxoNotSpendable }
         let view = try await WalletView(wallet)
         let versions = view.candidates(of: attempt.orderedCandidates)
         var spentByVersions: [Set<OnchainOutpoint>] = []
@@ -195,7 +200,7 @@ struct OnchainCoreSend: Sendable {
             let built: any PreparedOnchainSendProtocol
             do {
                 built = try await wallet.preparedSendAll(
-                    address: address, feeRate: OnchainFeeRate(satPerKwu: rate), utxos: recovery.inputs.map(\.core)
+                    address: address, feeRate: OnchainFeeRate(satPerKwu: rate), utxos: coins.map(\.core)
                 )
             } catch {
                 switch OnchainError.of(error)?.kind {
@@ -396,7 +401,10 @@ struct OnchainCoreSend: Sendable {
         let candidates = view.candidates(of: txids)
         guard !candidates.isEmpty else { return .unlisted }
         func accepted(_ txid: String) -> OnchainBroadcastStatus {
-            .accepted(txid: txid, feeSats: view.transaction(txid)?.feeSats ?? view.row(txid)?.feeSats)
+            .accepted(
+                txid: txid, feeSats: view.transaction(txid)?.feeSats ?? view.row(txid)?.feeSats,
+                isConfirmed: view.transaction(txid)?.isConfirmed == true
+            )
         }
         if let confirmed = candidates.first(where: { view.transaction($0)?.isConfirmed == true }) {
             return accepted(confirmed)
@@ -471,6 +479,29 @@ struct OnchainCoreSend: Sendable {
             return OnchainSpender(details, txid: transaction.txid, feeSats: transaction.feeSats)
         }
         return nil
+    }
+
+    /// The original coins that cannot be spent now, when those that are left can cancel the payment: nil when none or all
+    /// are missing, when a version shares no coin with those that are left, or when the wallet has an entry for one in any
+    /// state. A dropped one can be sent again as it is, which is the way out then.
+    ///
+    /// A coin that a pending transaction of this wallet spends is not missing. What such a transaction spends may not be
+    /// readable: then it may be that coin, and it is waited for too.
+    func missingCoins(_ attempt: OnchainSendAttempt) async throws -> Set<OnchainOutpoint>? {
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        guard !versions.contains(where: { view.row($0) != nil || view.transaction($0) != nil }) else { return nil }
+        let left = try await attempt.originalCoins.intersection(spendable())
+        let missing = attempt.originalCoins.subtracting(left)
+        guard !left.isEmpty, !missing.isEmpty else { return nil }
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt), !spent.isDisjoint(with: left) else { return nil }
+        }
+        for txid in view.pending {
+            guard let spent = await storedInputs(txid), !spent.isEmpty, missing.isDisjoint(with: OnchainSendAttempt.coins(spent)) else { return nil }
+        }
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
+        return missing
     }
 
     /// Looks one level behind the coins of the attempt: at the transaction that paid a missing one. When another
@@ -589,6 +620,11 @@ private struct WalletView {
     /// Listed, or handed over with a record that is not dropped.
     func isLive(_ txid: String) -> Bool {
         transaction(txid) != nil || row(txid).map { $0.state != .dropped } ?? false
+    }
+
+    /// Every transaction that has an outcome to wait for: not confirmed and not dropped.
+    var pending: [String] {
+        Set(rows.keys).union(transactions.keys).filter { isLive($0) && transactions[$0]?.isConfirmed != true }
     }
 
     var confirmed: [OnchainWalletTransaction] {

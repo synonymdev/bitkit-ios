@@ -280,6 +280,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         // Local-only release state the backup never carries.
         original.releaseApproved = true
         original.releaseTxid = String(repeating: "77", count: 32)
+        original.releaseWaitsForBlock = true
         try store.save([original])
         let reopened = OnchainSendAttemptService(store: store)
         try await reopened.restoreBackup(restored)
@@ -2175,6 +2176,14 @@ extension TestSendWallet {
         throw OnchainSendAttemptError.retryUnavailable
     }
 
+    func prepareCancelWithRemainingCoins(_: OnchainSendAttempt) async throws -> Bitkit.PreparedOnchainSend {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func canCancelWithRemainingCoins(_: OnchainSendAttempt, syncsFirst _: Bool) async throws -> Bool {
+        false
+    }
+
     func broadcastStatus(txids _: [String]) async throws -> OnchainBroadcastStatus {
         .unlisted
     }
@@ -2329,6 +2338,8 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     var status: OnchainBroadcastStatus = .unlisted
     var spender: OnchainSpender?
     var isCoinGone = false
+    /// The status of single transactions, before `status`.
+    var statuses: [String: OnchainBroadcastStatus] = [:]
     var statusError: Error?
 
     var beforeNodeStop: (() async -> Void)?
@@ -2360,11 +2371,11 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
         )
     }
 
-    func broadcastStatus(txids _: [String]) async throws -> OnchainBroadcastStatus {
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
         if let statusError {
             throw statusError
         }
-        return status
+        return txids.compactMap { statuses[$0] }.first ?? status
     }
 
     func confirmedSpender(of _: [OnchainOutpoint], notIn _: Set<String>) async throws -> OnchainSpender? {

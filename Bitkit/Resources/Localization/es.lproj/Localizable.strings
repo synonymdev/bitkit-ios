@@ -826,6 +826,10 @@
 "wallet__onchain_abandon_exit_note" = "Esta transferencia forzada ya no necesita este pago. Bitkit primero comprueba la red y después devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_spent_note" = "Otra transacción confirmada ha gastado las monedas de este pago, por lo que este pago nunca podrá confirmarse. Eliminarlo no envía nada y no tiene comisión.";
 "wallet__onchain_abandon_spent_done" = "Pago eliminado. Otra transacción ha gastado sus monedas.";
+"wallet__onchain_cancel_left" = "Cancelar pago";
+"wallet__onchain_cancel_left_note" = "Faltan algunas monedas de este pago. Bitkit primero comprueba la red y después devuelve las demás a tu monedero. El primer pago todavía puede completarse hasta que se confirme la cancelación. Esto cuesta una comisión de red.";
+"wallet__onchain_cancel_waiting" = "Se envió la cancelación. El primer pago todavía puede completarse hasta que se confirme la cancelación. Hasta entonces no puedes enviar desde Ahorros.";
+"wallet__onchain_cancel_lost" = "El primer pago se completó, así que no se canceló.";
 "watch_only_accounts__active_section" = "Cuentas activas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor de Paykit aprobado recibe una cuenta de Bitcoin independiente. Desactive el seguimiento para descargar una cuenta sin eliminar el historial de su monedero.";

@@ -867,6 +867,10 @@
 "wallet__onchain_abandon_exit_note" = "Ten wymuszony transfer nie potrzebuje już tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła jej monety do Twojego portfela, aby nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.";
 "wallet__onchain_abandon_spent_note" = "Inna potwierdzona transakcja wydała monety tej płatności, więc ta płatność nigdy nie zostanie potwierdzona. Jej usunięcie niczego nie wysyła i nie kosztuje opłaty.";
 "wallet__onchain_abandon_spent_done" = "Płatność usunięta. Inna transakcja wydała jej monety.";
+"wallet__onchain_cancel_left" = "Anuluj płatność";
+"wallet__onchain_cancel_left_note" = "Brakuje niektórych monet tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła pozostałe do Twojego portfela. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Kosztuje to opłatę sieciową.";
+"wallet__onchain_cancel_waiting" = "Anulowanie zostało wysłane. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Do tego czasu nie możesz wysyłać z Oszczędności.";
+"wallet__onchain_cancel_lost" = "Pierwsza płatność doszła do skutku, więc nie została anulowana.";
 "watch_only_accounts__active_section" = "Aktywne konta";
 "watch_only_accounts__copy_xpub" = "Kopiuj xpub";
 "watch_only_accounts__description" = "Każdy zatwierdzony serwer Paykit otrzymuje osobne konto Bitcoin. Wyłącz śledzenie, aby przestać wczytywać konto bez usuwania historii jego portfela.";

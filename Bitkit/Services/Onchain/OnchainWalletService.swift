@@ -1263,6 +1263,35 @@ actor OnchainWalletService: OnchainBackend {
         try await readySender().prepareCancel(attempt)
     }
 
+    func prepareCancelWithRemainingCoins(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+        try await readySender().prepareCancel(attempt, onlyRemaining: true)
+    }
+
+    func canCancelWithRemainingCoins(_ attempt: OnchainSendAttempt, syncsFirst: Bool) async throws -> Bool {
+        guard attempt.canCancelWithRemainingCoins, attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              await environment.readiness().isViewComplete
+        else { return false }
+        if syncsFirst {
+            try await syncBeforeCancel()
+        }
+        guard let missing = try await readySender().missingCoins(attempt), await areTypesOn(missing),
+              await environment.readiness().isViewComplete,
+              try await confirmedSpender(of: attempt.recoveryContext?.inputs ?? [], notIn: attempt.candidateTxids) == nil
+        else { return false }
+        return try await !isCoinGone(attempt)
+    }
+
+    /// A type that is switched off does not show its coins: one of those only seems to be missing.
+    private func areTypesOn(_ coins: Set<OnchainOutpoint>) async -> Bool {
+        let types = environment.addressTypes()
+        for coin in coins {
+            guard let type = await OnchainSpentTypes.type(of: coin, details: environment.transactionDetails),
+                  type == types.selected || types.monitored.contains(type)
+            else { return false }
+        }
+        return true
+    }
+
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome {
         try await readySender().bumpFeeByRbf(txid: txid, satsPerVByte: satsPerVByte)
     }
@@ -1287,6 +1316,11 @@ actor OnchainWalletService: OnchainBackend {
     /// `OnchainScanRunning` as it is while a scan runs, for the server is not the reason then.
     func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex) else { return false }
+        try await syncBeforeCancel()
+        return try await readySender().candidatesNeverReachedNetwork(attempt)
+    }
+
+    private func syncBeforeCancel() async throws {
         do {
             try await sync()
         } catch let error as OnchainScanRunning {
@@ -1294,7 +1328,6 @@ actor OnchainWalletService: OnchainBackend {
         } catch {
             throw OnchainSendAbandonError.syncUnavailable
         }
-        return try await readySender().candidatesNeverReachedNetwork(attempt)
     }
 
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {

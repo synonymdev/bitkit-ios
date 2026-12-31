@@ -1758,7 +1758,10 @@ class WalletViewModel: ObservableObject {
         let attempts = onchainAttemptService
         let backend = onchainBackend
         return OnchainEffectsRouter.Actions(
-            settle: { await Self.settleOnchainSend(listed: $0, attempts: attempts, wallet: backend, walletIndex: backend.currentWalletIndex) },
+            settle: {
+                await Self.settleOnchainSend(listed: $0, attempts: attempts, wallet: backend, walletIndex: backend.currentWalletIndex)
+                await PaykitPaymentProofService.shared.endConfirmedCancel(wallet: backend)
+            },
             refreshBalance: { [weak self] in await self?.refreshAfterOnchainChange() },
             refreshReceiveAddress: { [weak self] in
                 await self?.refreshReceiveRequest(ifPaid: $0)

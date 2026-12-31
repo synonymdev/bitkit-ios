@@ -2023,6 +2023,10 @@
 "wallet__onchain_abandon_exit_note" = "This force transfer no longer needs this payment. Bitkit first checks the network, then sends its coins back to your wallet so it can never confirm. This costs a network fee.";
 "wallet__onchain_abandon_spent_note" = "Another confirmed transaction spent this payment's coins, so this payment can never confirm. Removing it sends nothing and costs no fee.";
 "wallet__onchain_abandon_spent_done" = "Payment removed. Another transaction spent its coins.";
+"wallet__onchain_cancel_left" = "Cancel payment";
+"wallet__onchain_cancel_left_note" = "Some coins of this payment are missing. Bitkit first checks the network, then sends the others back to your wallet. The first payment can still go through until the cancellation is confirmed. This costs a network fee.";
+"wallet__onchain_cancel_waiting" = "The cancellation was sent. The first payment can still go through until the cancellation is confirmed. You cannot send from Savings until then.";
+"wallet__onchain_cancel_lost" = "The first payment went through, so it was not cancelled.";
 // USDT
 "usdt__activity" = "Activity";
 "usdt__address" = "Recipient address";

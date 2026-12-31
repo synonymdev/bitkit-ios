@@ -865,6 +865,10 @@
 "wallet__onchain_abandon_exit_note" = "Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.";
 "wallet__onchain_abandon_spent_note" = "Een andere bevestigde transactie heeft de munten van deze betaling uitgegeven, dus deze betaling kan nooit worden bevestigd. Verwijderen verstuurt niets en kost geen fee.";
 "wallet__onchain_abandon_spent_done" = "Betaling verwijderd. Een andere transactie heeft de munten uitgegeven.";
+"wallet__onchain_cancel_left" = "Betaling annuleren";
+"wallet__onchain_cancel_left_note" = "Sommige munten van deze betaling ontbreken. Bitkit controleert eerst het netwerk en stuurt dan de andere terug naar je wallet. De eerste betaling kan nog doorgaan totdat de annulering is bevestigd. Dit kost netwerkkosten.";
+"wallet__onchain_cancel_waiting" = "De annulering is verzonden. De eerste betaling kan nog doorgaan totdat de annulering is bevestigd. Tot dan kun je niet verzenden vanuit Spaargeld.";
+"wallet__onchain_cancel_lost" = "De eerste betaling is doorgegaan en is dus niet geannuleerd.";
 "watch_only_accounts__active_section" = "Actieve accounts";
 "watch_only_accounts__copy_xpub" = "xpub kopiëren";
 "watch_only_accounts__description" = "Elke goedgekeurde Paykit-server krijgt een apart Bitcoin-account. Schakel volgen uit om een account te ontladen zonder de walletgeschiedenis te verwijderen.";

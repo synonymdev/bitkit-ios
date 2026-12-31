@@ -77,6 +77,11 @@ struct SendPendingScreen: View {
     @State private var isSparkExitFunding = false
     /// A confirmed transaction that is not the payment spent one of its coins: ending it sends nothing.
     @State private var coinsSpentElsewhere = false
+    /// Some coins of the payment are missing, and those that are left can cancel it.
+    @State private var isCoinMissing = false
+    /// The payment whose cancel with the coins that were left is out and in no block yet, so either of the two can win.
+    @State private var cancelWaiting: OnchainSendAttempt?
+    @State private var offerRound = 0
     @State private var showingAbandonConfirmation = false
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
@@ -185,7 +190,7 @@ struct SendPendingScreen: View {
                    onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
                    refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
                ),
-               !ordinarySendResolved, !onchainStateUnavailable
+               !ordinarySendResolved, !onchainStateUnavailable, cancelWaiting == nil
             {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
@@ -200,8 +205,12 @@ struct SendPendingScreen: View {
             }
 
             if abandonableAttempt != nil, pendingHardwareWalletId == nil, !ordinarySendResolved {
-                CustomButton(title: t("wallet__onchain_abandon"), variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain) {
-                    showingAbandonConfirmation = true
+                CustomButton(title: abandonTitle, variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain) {
+                    // The offer can be older than the last sync, and the note says which coins are sent back
+                    if let attempt = abandonableAttempt, !coinsSpentElsewhere {
+                        isCoinMissing = await proofService.canCancelWithRemainingCoins(attempt, wallet: OnchainWallets.sending)
+                    }
+                    showingAbandonConfirmation = abandonableAttempt != nil
                 }
                 .accessibilityIdentifier("AbandonExpiredOnchainPayment")
                 .padding(.bottom, abandoningOnchain ? 8 : 16)
@@ -256,13 +265,15 @@ struct SendPendingScreen: View {
         } message: {
             Text(retryApprovalMessage ?? "")
         }
-        .alert(t("wallet__onchain_abandon"), isPresented: $showingAbandonConfirmation) {
+        .alert(abandonTitle, isPresented: $showingAbandonConfirmation) {
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
                 Task { await abandonExpiredPayment() }
             }
         } message: {
-            Text(t(Self.abandonNoteKey(abandonableAttempt, coinsSpentElsewhere: coinsSpentElsewhere)))
+            Text(t(Self.abandonNoteKey(
+                abandonableAttempt, coinsSpentElsewhere: coinsSpentElsewhere, isCoinMissing: isCoinMissing
+            )))
         }
         .onChange(of: isReviewingRecovery, initial: true) { _, reviewing in
             updatePaymentReview(reviewing)
@@ -370,7 +381,7 @@ struct SendPendingScreen: View {
                 await refreshVisibleOrdinaryOutcome()
             }
         }
-        .task {
+        .task(id: offerRound) {
             // The request can end, or a failed check recover, while this screen stays open.
             while paymentHash == nil, abandonableAttempt == nil, Self.readsNodeOnchainAttempts(sparkWithdrawal: sparkWithdrawal),
                   !Task.isCancelled
@@ -379,7 +390,7 @@ struct SendPendingScreen: View {
                     guard await loadAbandonableAttempt() else { return }
                 }
                 guard abandonableAttempt == nil else { return }
-                do { try await Task.sleep(for: .seconds(30)) }
+                do { try await Task.sleep(for: .seconds(cancelWaiting == nil ? 30 : 2)) }
                 catch { return }
             }
         }
@@ -467,9 +478,12 @@ struct SendPendingScreen: View {
         return attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
     }
 
-    static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false) -> String {
+    static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false, isCoinMissing: Bool = false) -> String {
         if coinsSpentElsewhere {
             return "wallet__onchain_abandon_spent_note"
+        }
+        if isCoinMissing {
+            return "wallet__onchain_cancel_left_note"
         }
         if attempt?.isBlocktankFunding == true {
             return "wallet__onchain_abandon_transfer_note"
@@ -643,12 +657,80 @@ struct SendPendingScreen: View {
     /// Blocktank funding.
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
+        if let cancelWaiting, await hasEnded(cancelWaiting) {
+            return false
+        }
         guard let attempt = try? await attemptService.blockingAttempt() else { return true }
+        let sending = OnchainWallets.sending
         // One search of the wallet per refresh
-        let spentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: OnchainWallets.sending)) == true
+        let spentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: sending)) == true
+        // The cancel this phone sent is in a block: nothing is left to ask
+        if spentElsewhere, attempt.releaseWaitsForBlock == true {
+            guard await proofService.endConfirmedCancel(wallet: sending) else { return true }
+            showCancelled()
+            return false
+        }
+        if !spentElsewhere, await OnchainSendAttemptService.isReleaseWaiting(attempt, wallet: sending) {
+            cancelWaiting = attempt
+            return true
+        }
+        let coinMissing = spentElsewhere ? false : await proofService.canCancelWithRemainingCoins(attempt, wallet: sending)
+        let isOffered = coinMissing ? true : await proofService.onchainCancelIsOffered(attempt, coinsSpentElsewhere: spentElsewhere)
+        cancelWaiting = nil
         coinsSpentElsewhere = spentElsewhere
-        abandonableAttempt = await proofService.onchainCancelIsOffered(attempt, coinsSpentElsewhere: spentElsewhere) ? attempt : nil
+        isCoinMissing = coinMissing
+        abandonableAttempt = isOffered ? attempt : nil
         return !attempt.isBlocktankFunding
+    }
+
+    private var abandonTitle: String {
+        t(isCoinMissing ? "wallet__onchain_cancel_left" : "wallet__onchain_abandon")
+    }
+
+    /// Whether the payment whose cancel was waited for has ended, either way.
+    @MainActor
+    private func hasEnded(_ waiting: OnchainSendAttempt) async -> Bool {
+        guard !ordinarySendResolved else { return true }
+        do {
+            let current = try await attemptService.journalAttempt()
+            guard let current, current.id == waiting.id else {
+                showCancelled()
+                return true
+            }
+            guard current.status == .accepted else { return false }
+            tellCancelLost()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @MainActor
+    private func showCancelled() {
+        cancelWaiting = nil
+        abandonableAttempt = nil
+        app.toast(type: .success, title: t(coinsSpentElsewhere ? "wallet__onchain_abandon_spent_done" : "wallet__onchain_abandon_done"))
+        sheets.hideSheet()
+    }
+
+    /// Said only by the screen that showed the cancel waiting.
+    @MainActor
+    private func tellCancelLost() {
+        guard cancelWaiting != nil else { return }
+        cancelWaiting = nil
+        app.toast(type: .info, title: t("wallet__onchain_cancel_lost"))
+    }
+
+    /// A cancel with the coins that were left ends nothing before it is in a block. Returns whether one is waited for now.
+    @MainActor
+    private func waitsForCancel(of attempt: OnchainSendAttempt) async -> Bool {
+        guard let current = try? await attemptService.journalAttempt(), current.id == attempt.id, current.releaseWaitsForBlock == true
+        else { return false }
+        cancelWaiting = current
+        isCoinMissing = false
+        abandonableAttempt = nil
+        offerRound += 1
+        return true
     }
 
     private func abandonExpiredPayment() async {
@@ -666,7 +748,7 @@ struct SendPendingScreen: View {
                 wallet: OnchainWallets.sending,
                 approveRelease: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                    retryApprovalTitle = t("wallet__onchain_abandon")
+                    retryApprovalTitle = abandonTitle
                     defer { retryApprovalTitle = t("wallet__onchain_retry_original") }
                     let message = t("wallet__onchain_abandon_release", variables: ["fee": CurrencyFormatter.formatSats(fee)])
                     guard await requestRetryApproval(message) else { throw CancellationError() }
@@ -681,12 +763,13 @@ struct SendPendingScreen: View {
                     }
                 }
             )
-            abandonableAttempt = nil
-            app.toast(type: .success, title: t(coinsSpentElsewhere ? "wallet__onchain_abandon_spent_done" : "wallet__onchain_abandon_done"))
-            sheets.hideSheet()
+            guard await !waitsForCancel(of: attempt) else { return }
+            showCancelled()
         } catch is CancellationError {
             return
         } catch OnchainSendAbandonError.releasePending {
+            // Its outcome is not known: it can win, so nothing else is offered until that is read
+            guard await !waitsForCancel(of: attempt) else { return }
             app.toast(type: .info, title: t("wallet__onchain_abandon_pending"))
         } catch {
             Logger.warn("Could not release on-chain payment: \(error)", context: "SendPendingScreen")
@@ -765,6 +848,7 @@ struct SendPendingScreen: View {
             else { return }
         }
         ordinarySendResolved = true
+        tellCancelLost()
         app.prepareResolvedOnchainContactContext(resolution, isHardware: pendingHardwareWalletId != nil)
         navigationPath.append(.recoveredSuccess(
             paymentId: resolution.transactionId, walletId: resolution.walletId, requestId: resolution.requestId
@@ -783,6 +867,9 @@ struct SendPendingScreen: View {
         }
         if pendingHardwareWalletId != nil {
             return t("wallet__onchain_hardware_pending")
+        }
+        if cancelWaiting != nil {
+            return t("wallet__onchain_cancel_waiting")
         }
         switch onchainAttempt?.status {
         case .rejected:
@@ -846,6 +933,7 @@ struct SendPendingScreen: View {
                                           walletId: OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex))
         else { return }
         ordinarySendResolved = true
+        tellCancelLost()
         foundActivity = .onchain(resolution.activity)
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true

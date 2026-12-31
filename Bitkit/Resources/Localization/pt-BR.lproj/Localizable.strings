@@ -867,6 +867,10 @@
 "wallet__onchain_abandon_exit_note" = "Esta transferência forçada não precisa mais deste pagamento. O Bitkit primeiro verifica a rede e depois devolve as moedas dele para sua carteira, para que nunca seja confirmado. Isso tem uma taxa de rede.";
 "wallet__onchain_abandon_spent_note" = "Outra transação confirmada gastou as moedas deste pagamento, portanto este pagamento nunca poderá ser confirmado. Removê-lo não envia nada e não tem taxa.";
 "wallet__onchain_abandon_spent_done" = "Pagamento removido. Outra transação gastou as moedas dele.";
+"wallet__onchain_cancel_left" = "Cancelar pagamento";
+"wallet__onchain_cancel_left_note" = "Faltam algumas moedas deste pagamento. O Bitkit primeiro verifica a rede e depois envia as outras de volta para sua carteira. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Isso custa uma taxa de rede.";
+"wallet__onchain_cancel_waiting" = "O cancelamento foi enviado. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Até lá você não pode enviar da Poupança.";
+"wallet__onchain_cancel_lost" = "O primeiro pagamento foi concluído, então não foi cancelado.";
 "watch_only_accounts__active_section" = "Contas ativas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor Paykit aprovado recebe uma conta Bitcoin separada. Desative o acompanhamento para descarregar uma conta sem excluir o histórico da carteira dela.";

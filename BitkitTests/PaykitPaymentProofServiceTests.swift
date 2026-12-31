@@ -440,6 +440,95 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertTrue(attempts.snapshot().isEmpty)
     }
 
+    func testACancelWithRemainingCoinsKeepsTheOpenRequestsPaymentAndProofUntilItIsInABlock() async throws {
+        let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: .accepted)
+        let before = await proofs.snapshot()
+        let wallet = ReleaseWalletMock()
+        wallet.canCancelWithRest = true
+        try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+        XCTAssertEqual(wallet.restSyncs, [false, true], "a sync comes before the cancel is built")
+        XCTAssertEqual(wallet.broadcasts, 1)
+        let waiting = try XCTUnwrap(attempts.snapshot().first)
+        XCTAssertEqual(waiting.releaseTxid, wallet.releaseTxid)
+        XCTAssertEqual(waiting.releaseWaitsForBlock, true)
+        XCTAssertNil(waiting.releaseApproved)
+        XCTAssertEqual(waiting.status, .unknown)
+        var saved = await proofs.snapshot()
+        XCTAssertEqual(saved, before)
+
+        // A second tap builds nothing while the first cancel is out
+        wallet.knownTxids = [wallet.releaseTxid]
+        do {
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+            XCTFail("cancelled twice")
+        } catch let error as OnchainSendAbandonError {
+            XCTAssertEqual(error, .releasePending)
+        }
+        XCTAssertEqual(wallet.prepared, 1)
+        var isEnded = await service.endConfirmedCancel(wallet: wallet)
+        XCTAssertFalse(isEnded)
+        XCTAssertEqual(attempts.snapshot(), [waiting])
+
+        wallet.spender = OnchainSpender(txid: wallet.releaseTxid, feeSats: 900, outputs: [.init(address: "bcrt1qown", sats: 700)])
+        isEnded = await service.endConfirmedCancel(wallet: wallet)
+        XCTAssertTrue(isEnded)
+        XCTAssertTrue(attempts.snapshot().isEmpty)
+        saved = await proofs.snapshot()
+        XCTAssertTrue(saved.isEmpty)
+    }
+
+    func testACancelWithRemainingCoinsThatWasNotSentLeavesThePaymentAsItWas() async throws {
+        for exit in ["declined", "not submitted", "rejected", "changed after the sync"] {
+            let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .accepted)
+            let wallet = ReleaseWalletMock()
+            wallet.canCancelWithRest = true
+            switch exit {
+            case "not submitted": wallet.broadcastError = PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.Connection(reason: "down"))
+            case "rejected": wallet.result = .rejected(txid: wallet.releaseTxid, reason: "refused")
+            case "changed after the sync": wallet.canCancelWithRestAfterSync = false
+            default: break
+            }
+            do {
+                try await service.abandonUnbroadcastOnchainPayment(
+                    context: context(attempt), wallet: wallet,
+                    approveRelease: { _ in
+                        if exit == "declined" {
+                            throw CancellationError()
+                        }
+                    }
+                )
+                XCTFail("\(exit): cancelled")
+            } catch {
+                XCTAssertEqual(error as? OnchainSendAbandonError, exit == "declined" ? nil : .mayStillConfirm, exit)
+            }
+            XCTAssertEqual(attempts.snapshot(), [attempt], exit)
+        }
+    }
+
+    func testACancelWithRemainingCoinsOfUnknownOutcomeIsWaitedFor() async throws {
+        let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .accepted)
+        let wallet = ReleaseWalletMock()
+        wallet.canCancelWithRest = true
+        wallet.broadcastError = OnchainWalletError.Timeout
+        do {
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+            XCTFail("finished")
+        } catch let error as OnchainSendAbandonError {
+            XCTAssertEqual(error, .releasePending)
+        }
+        XCTAssertEqual(wallet.releases, 0)
+        XCTAssertEqual(attempts.snapshot().first?.releaseWaitsForBlock, true)
+    }
+
+    func testOnlyACancelThatWaitsForItsBlockEndsByItself() async throws {
+        let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .accepted)
+        let wallet = ReleaseWalletMock()
+        wallet.spender = OnchainSpender(txid: wallet.releaseTxid, feeSats: 900, outputs: [.init(address: "bcrt1qown", sats: 700)])
+        let isEnded = await service.endConfirmedCancel(wallet: wallet)
+        XCTAssertFalse(isEnded)
+        XCTAssertEqual(attempts.snapshot(), [attempt])
+    }
+
     func testASecondCancelWhileTheFirstIsAtTheNetworkFreesNothing() async throws {
         let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .canceled)
         let wallet = ReleaseWalletMock()
@@ -4440,6 +4529,19 @@ private final class ReleaseWalletMock: TestSendWallet, @unchecked Sendable {
     var status: OnchainBroadcastStatus = .unlisted
 
     var judgeError: Error?
+    var canCancelWithRest = false
+    var canCancelWithRestAfterSync = true
+    /// Whether each question about the remaining coins came with a sync.
+    var restSyncs: [Bool] = []
+
+    func canCancelWithRemainingCoins(_: OnchainSendAttempt, syncsFirst: Bool) async throws -> Bool {
+        restSyncs.append(syncsFirst)
+        return canCancelWithRest && (!syncsFirst || canCancelWithRestAfterSync)
+    }
+
+    func prepareCancelWithRemainingCoins(_ attempt: OnchainSendAttempt) async throws -> Bitkit.PreparedOnchainSend {
+        try await prepareCancel(attempt)
+    }
 
     func candidatesNeverReachedNetwork(_: OnchainSendAttempt) async throws -> Bool {
         if let judgeError {

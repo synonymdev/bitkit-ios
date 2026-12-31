@@ -80,6 +80,12 @@ protocol OnchainSendWallet {
     func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend
     /// Spends the attempt's coins back to the wallet at a fee above every transaction of the attempt.
     func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend
+    /// The same with those of the attempt's coins that can be spent now.
+    func prepareCancelWithRemainingCoins(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend
+    /// Whether the coins that are left can cancel the attempt while others are missing: for a payment of any kind, also
+    /// while its request is open. Only with a complete view of a sync of this run that knows none of its transactions,
+    /// when the address type of each missing coin is on, and when nothing else ends the attempt.
+    func canCancelWithRemainingCoins(_ attempt: OnchainSendAttempt, syncsFirst: Bool) async throws -> Bool
 
     /// What the wallet knows now about the transactions of one payment.
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus
@@ -227,7 +233,7 @@ enum OnchainRebroadcastOutcome: Equatable, Sendable {
 /// What the wallet knows about the transactions of one payment.
 enum OnchainBroadcastStatus: Equatable, Sendable {
     /// `txid` is the payment: the server has it, or it is confirmed. `feeSats` is nil when the wallet cannot tell.
-    case accepted(txid: String, feeSats: UInt64?)
+    case accepted(txid: String, feeSats: UInt64?, isConfirmed: Bool = false)
     /// A transaction was handed over and the server has not listed it yet, or several are possible and none is
     /// confirmed.
     case unknown

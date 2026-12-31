@@ -13,6 +13,10 @@
 "wallet__onchain_abandon_exit_note" = "Esta transferência forçada já não precisa deste pagamento. A Bitkit verifica primeiro a rede e depois devolve as suas moedas à sua carteira, para que nunca seja confirmado. Isto tem uma taxa de rede.";
 "wallet__onchain_abandon_spent_note" = "Outra transação confirmada gastou as moedas deste pagamento, pelo que este pagamento nunca poderá ser confirmado. Removê-lo não envia nada e não tem taxa.";
 "wallet__onchain_abandon_spent_done" = "Pagamento removido. Outra transação gastou as suas moedas.";
+"wallet__onchain_cancel_left" = "Cancelar pagamento";
+"wallet__onchain_cancel_left_note" = "Faltam algumas moedas deste pagamento. O Bitkit verifica primeiro a rede e depois envia as outras de volta para a sua carteira. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Isto custa uma taxa de rede.";
+"wallet__onchain_cancel_waiting" = "O cancelamento foi enviado. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Até lá não pode enviar a partir da Poupança.";
+"wallet__onchain_cancel_lost" = "O primeiro pagamento foi concluído, por isso não foi cancelado.";
 "wallet__payment_recipient_rejected" = "O destinatário rejeitou este pagamento Lightning. Verifique a fatura e tente novamente.";
 "wallet__payment_abandoned" = "O pagamento Lightning foi interrompido antes de ser concluído.";
 "wallet__payment_expired" = "Este pagamento Lightning expirou. Peça uma nova fatura.";

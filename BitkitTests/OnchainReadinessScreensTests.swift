@@ -20,6 +20,18 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(readiness.isViewFresh)
     }
 
+    func testAViewIsCompleteOnlyWhenNothingIsOwed() {
+        var fresh = OnchainReadiness.ready
+        XCTAssertFalse(fresh.isViewComplete, "no sync yet")
+        fresh.lastSyncAt = Date()
+        XCTAssertTrue(fresh.isViewComplete)
+        for owed in [\OnchainReadiness.scanOwed, \.importOwed, \.syncOwed, \.scanRunning, \.lastSyncFailed] {
+            var readiness = fresh
+            readiness[keyPath: owed] = true
+            XCTAssertFalse(readiness.isViewComplete, "\(owed)")
+        }
+    }
+
     private func drawn(
         _ address: String = "address", tab: ReceiveQr.ReceiveTab = .savings, isShown: Bool = true, isCovered: Bool = false, isActive: Bool = true,
         showsRequest: Bool = true, isWaiting: Bool = false

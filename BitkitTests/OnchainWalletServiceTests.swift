@@ -3427,9 +3427,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         try call("listAccounts") { $0.accounts }
     }
 
-    static func coin(_ txid: String) -> OnchainWalletUtxo {
+    static func coin(_ txid: String, vout: UInt32 = 1) -> OnchainWalletUtxo {
         OnchainWalletUtxo(
-            txid: txid, vout: 1, valueSats: 1000, address: nil, account: OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0),
+            txid: txid, vout: vout, valueSats: 1000, address: nil, account: OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0),
             keychain: .external, derivationIndex: 0, isConfirmed: true, confirmationHeight: 1
         )
     }

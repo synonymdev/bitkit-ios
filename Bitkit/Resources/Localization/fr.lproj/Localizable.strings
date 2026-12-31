@@ -868,6 +868,10 @@
 "wallet__onchain_abandon_exit_note" = "Ce transfert forcé n'a plus besoin de ce paiement. Bitkit vérifie d'abord le réseau, puis renvoie ses pièces vers votre portefeuille afin qu'il ne soit jamais confirmé. Cela coûte des frais de réseau.";
 "wallet__onchain_abandon_spent_note" = "Une autre transaction confirmée a dépensé les pièces de ce paiement, qui ne pourra donc jamais être confirmé. Le retirer n\'envoie rien et ne coûte aucuns frais.";
 "wallet__onchain_abandon_spent_done" = "Paiement retiré. Une autre transaction a dépensé ses pièces.";
+"wallet__onchain_cancel_left" = "Annuler le paiement";
+"wallet__onchain_cancel_left_note" = "Des pièces de ce paiement sont manquantes. Bitkit vérifie d'abord le réseau, puis renvoie les autres vers votre portefeuille. Le premier paiement peut encore aboutir jusqu'à la confirmation de l'annulation. Cela coûte des frais de réseau.";
+"wallet__onchain_cancel_waiting" = "L'annulation a été envoyée. Le premier paiement peut encore aboutir jusqu'à la confirmation de l'annulation. D'ici là, vous ne pouvez pas envoyer depuis l'épargne.";
+"wallet__onchain_cancel_lost" = "Le premier paiement a abouti, il n'a donc pas été annulé.";
 "watch_only_accounts__active_section" = "Comptes actifs";
 "watch_only_accounts__copy_xpub" = "Copier la xpub";
 "watch_only_accounts__description" = "Chaque serveur Paykit approuvé reçoit un compte Bitcoin distinct. Désactivez le suivi pour décharger un compte sans supprimer l'historique de son portefeuille.";

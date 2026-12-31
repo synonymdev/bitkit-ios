@@ -865,6 +865,10 @@
 "wallet__onchain_abandon_exit_note" = "Diese forcierte Übertragung braucht diese Zahlung nicht mehr. Bitkit prüft zuerst das Netzwerk und schickt ihre Coins dann zurück in deine Wallet, damit sie nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";
 "wallet__onchain_abandon_spent_note" = "Eine andere bestätigte Transaktion hat die Coins dieser Zahlung ausgegeben, daher kann diese Zahlung nie bestätigt werden. Das Entfernen sendet nichts und kostet keine Gebühr.";
 "wallet__onchain_abandon_spent_done" = "Zahlung entfernt. Eine andere Transaktion hat ihre Coins ausgegeben.";
+"wallet__onchain_cancel_left" = "Zahlung abbrechen";
+"wallet__onchain_cancel_left_note" = "Einige Coins dieser Zahlung fehlen. Bitkit prüft zuerst das Netzwerk und sendet dann die übrigen zurück in deine Wallet. Die erste Zahlung kann noch ankommen, bis der Abbruch bestätigt ist. Das kostet eine Netzwerkgebühr.";
+"wallet__onchain_cancel_waiting" = "Der Abbruch wurde gesendet. Die erste Zahlung kann noch ankommen, bis der Abbruch bestätigt ist. Bis dahin kannst du nichts vom Sparkonto senden.";
+"wallet__onchain_cancel_lost" = "Die erste Zahlung ist angekommen, sie wurde also nicht abgebrochen.";
 "watch_only_accounts__active_section" = "Aktive Konten";
 "watch_only_accounts__copy_xpub" = "xpub kopieren";
 "watch_only_accounts__description" = "Jeder genehmigte Paykit-Server erhält ein eigenes Bitcoin-Konto. Deaktiviere die Verfolgung, um ein Konto zu entladen, ohne seinen Wallet-Verlauf zu löschen.";

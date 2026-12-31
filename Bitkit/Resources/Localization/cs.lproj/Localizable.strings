@@ -867,6 +867,10 @@
 "wallet__onchain_abandon_exit_note" = "Tento vynucený převod už tuto platbu nepotřebuje. Bitkit nejprve zkontroluje síť a pak vrátí její mince do vaší peněženky, aby se nikdy nepotvrdila. Stojí to síťový poplatek.";
 "wallet__onchain_abandon_spent_note" = "Mince této platby utratila jiná potvrzená transakce, takže tato platba už nemůže být potvrzena. Jejím odebráním se nic neodešle a neplatí se žádný poplatek.";
 "wallet__onchain_abandon_spent_done" = "Platba odebrána. Její mince utratila jiná transakce.";
+"wallet__onchain_cancel_left" = "Zrušit platbu";
+"wallet__onchain_cancel_left_note" = "Některé mince této platby chybí. Bitkit nejprve zkontroluje síť a poté pošle ostatní zpět do vaší peněženky. První platba může stále projít, dokud nebude zrušení potvrzeno. Stojí to síťový poplatek.";
+"wallet__onchain_cancel_waiting" = "Zrušení bylo odesláno. První platba může stále projít, dokud nebude zrušení potvrzeno. Do té doby nemůžete odesílat z úspor.";
+"wallet__onchain_cancel_lost" = "První platba prošla, takže nebyla zrušena.";
 "watch_only_accounts__active_section" = "Aktivní účty";
 "watch_only_accounts__copy_xpub" = "Kopírovat xpub";
 "watch_only_accounts__description" = "Každý schválený server Paykit získá samostatný bitcoinový účet. Vypnutím sledování účet uvolníte, aniž byste smazali historii jeho peněženky.";

@@ -131,6 +131,9 @@ struct OnchainSendAttempt: Codable, Equatable {
     var releaseApproved: Bool? = nil
     /// The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     var releaseTxid: String? = nil
+    /// Set with `releaseTxid` for a cancel with the coins that were left. Its request may be open and a node may still
+    /// have the payment, so the attempt and its proof stay until one of the two is in a block.
+    var releaseWaitsForBlock: Bool? = nil
     /// Set on a transfer from savings to the Spark deposit address, which pays no order.
     var sparkFunding: Bool? = nil
     /// What the payment's transaction pays the address, set when the payment was found as a confirmed transaction
@@ -235,6 +238,12 @@ struct OnchainSendAttempt: Codable, Equatable {
             walletId.hasPrefix("node:") && recoveryContext?.inputs.isEmpty == false
     }
 
+    /// What the journal must hold before the coins that are left can cancel a payment of any kind. Not after a restore:
+    /// another phone can have made a version that spends only the missing coin.
+    var canCancelWithRemainingCoins: Bool {
+        status != .accepted && txid != nil && restoredFromBackup != true && walletId.hasPrefix("node:") && !originalCoins.isEmpty
+    }
+
     var canRetrySamePayment: Bool {
         guard status == .pending || status == .unknown || status == .rejected, let recovery = recoveryContext,
               !recovery.inputs.isEmpty, let txid, recovery.candidateTxids.contains(txid)
@@ -324,7 +333,7 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
     ) async throws -> UInt64? {
         guard let txid = attempt.txid else { return nil }
         await open()
-        if case let .accepted(_, fee?) = try? await status(txid) {
+        if case let .accepted(_, fee?, _) = try? await status(txid) {
             return fee
         }
         let fee = try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid)?.fee
@@ -548,6 +557,7 @@ actor OnchainSendAttemptService {
             // A local release approval and its transaction are not part of the shared backup record.
             previous.releaseApproved = nil
             previous.releaseTxid = nil
+            previous.releaseWaitsForBlock = nil
             // The backup stamps its own follow-up time, which the live attempt never stores.
             previous.followupContext?.backupCreatedAtMillis = nil
             incoming.followupContext?.backupCreatedAtMillis = nil
@@ -1372,15 +1382,39 @@ actor OnchainSendAttemptService {
         return attempt
     }
 
-    /// Saves the release transaction before it is broadcast, so a later cancel can find it in the wallet.
-    func recordRelease(_ expected: OnchainSendAttempt, txid: String) throws -> OnchainSendAttempt {
+    /// Saves the release transaction before it is broadcast, so a later cancel can find it in the wallet. One that waits
+    /// for a block needs no ended request and no approval: nothing is removed before it is confirmed.
+    func recordRelease(_ expected: OnchainSendAttempt, txid: String, waitsForBlock: Bool = false) throws -> OnchainSendAttempt {
         guard nativeDispatchInProgress == nil, var attempt = try currentAttempt(), attempt == expected,
-              attempt.canBeAbandoned, attempt.releaseApproved == true, !attempt.containsCandidate(txid)
+              waitsForBlock ? attempt.canCancelWithRemainingCoins : attempt.canBeAbandoned && attempt.releaseApproved == true,
+              !attempt.containsCandidate(txid)
         else { throw OnchainSendAttemptError.unresolved }
         attempt.releaseTxid = txid.lowercased()
+        attempt.releaseWaitsForBlock = waitsForBlock ? true : nil
         try store.save([attempt])
         knownAttempt = attempt
         return attempt
+    }
+
+    /// Takes back what `recordRelease` saved of a release that waits for a block, when it was not sent after all.
+    func forgetRelease(_ expected: OnchainSendAttempt) throws {
+        guard expected.releaseWaitsForBlock == true, nativeDispatchInProgress == nil, var attempt = try currentAttempt(),
+              attempt == expected
+        else { return }
+        attempt.releaseTxid = nil
+        attempt.releaseWaitsForBlock = nil
+        try store.save([attempt])
+        knownAttempt = attempt
+    }
+
+    /// Whether the cancel that waits for a block is out. One that was refused or dropped holds nothing. One whose state
+    /// cannot be read counts as out.
+    nonisolated static func isReleaseWaiting(_ attempt: OnchainSendAttempt, wallet: any OnchainSendWallet) async -> Bool {
+        guard attempt.releaseWaitsForBlock == true, attempt.status != .accepted, let release = attempt.releaseTxid else { return false }
+        switch try? await wallet.broadcastStatus(txids: [release]) {
+        case .dropped, .unlisted: return false
+        case .accepted, .unknown, nil: return true
+        }
     }
 
     /// Broadcasts the saved release as the attempt's own work, so that `settle` writes nothing until its outcome is
@@ -1534,7 +1568,11 @@ actor OnchainSendAttemptService {
         else { return nil }
         let status = try await wallet.broadcastStatus(txids: attempt.orderedCandidates)
         var payment: (txid: String, feeSats: UInt64?, paidSats: UInt64?)?
-        if case let .accepted(txid, feeSats) = status {
+        if case let .accepted(txid, feeSats, isConfirmed) = status {
+            // A cancel is out too, and either can win until one is in a block
+            if !isConfirmed, await Self.isReleaseWaiting(attempt, wallet: wallet) {
+                return nil
+            }
             payment = (txid, feeSats, nil)
         } else if let inputs = attempt.recoveryContext?.inputs,
                   let spender = try await wallet.confirmedSpender(

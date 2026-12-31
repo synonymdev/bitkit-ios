@@ -526,6 +526,70 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(store.snapshot(), [releasing])
     }
 
+    // MARK: - A cancel that waits for a block
+
+    /// The payment with a cancel of its remaining coins saved.
+    private func cancelled(_ kind: Kind = .ordinary) -> OnchainSendAttempt {
+        var cancelled = attempt(kind, .unknown)
+        cancelled.releaseTxid = third
+        cancelled.releaseWaitsForBlock = true
+        return cancelled
+    }
+
+    func testWhileACancelWaitsOnlyAConfirmedVersionIsThePayment() async throws {
+        let before = cancelled()
+        let (service, store) = try journal([before])
+        let wallet = PreparedAttemptNodeMock()
+        // Both are at the server
+        wallet.statuses = [third: .accepted(txid: third, feeSats: 900), original: .accepted(txid: original, feeSats: 500)]
+        var settled = try await service.settle(using: wallet)
+        XCTAssertNil(settled)
+        XCTAssertEqual(store.snapshot(), [before])
+        wallet.statuses[original] = .accepted(txid: original, feeSats: 500, isConfirmed: true)
+        settled = try await service.settle(using: wallet)
+        XCTAssertEqual(settled, original)
+        XCTAssertEqual(store.snapshot().first?.status, .accepted)
+    }
+
+    func testACancelThatWasDroppedHoldsNoPaymentBack() async throws {
+        for state in [OnchainBroadcastStatus.dropped, .unlisted] {
+            let (service, _) = try journal([cancelled()])
+            let wallet = PreparedAttemptNodeMock()
+            wallet.statuses = [third: state, original: .accepted(txid: original, feeSats: 500)]
+            let settled = try await service.settle(using: wallet)
+            XCTAssertEqual(settled, original)
+        }
+        let wallet = PreparedAttemptNodeMock()
+        wallet.statusError = OnchainWalletError.WalletStopped
+        let isWaiting = await OnchainSendAttemptService.isReleaseWaiting(cancelled(), wallet: wallet)
+        XCTAssertTrue(isWaiting, "one that cannot be read may be out")
+    }
+
+    func testACancelThatWaitsIsSavedWithoutAnApprovalAndForgottenWhenItWasNotSent() async throws {
+        let before = attempt(.ordinary, .unknown)
+        let (service, store) = try journal([before])
+        do {
+            _ = try await service.recordRelease(before, txid: third)
+            XCTFail("an ordinary release needs its approval")
+        } catch {}
+        let saved = try await service.recordRelease(before, txid: third.uppercased(), waitsForBlock: true)
+        XCTAssertEqual(saved.releaseTxid, third)
+        XCTAssertEqual(saved.releaseWaitsForBlock, true)
+        XCTAssertEqual(store.snapshot(), [saved])
+        try await service.forgetRelease(before)
+        XCTAssertEqual(store.snapshot(), [saved], "the attempt changed since")
+        try await service.forgetRelease(saved)
+        XCTAssertEqual(store.snapshot(), [before])
+
+        var restored = before
+        restored.restoredFromBackup = true
+        let (other, _) = try journal([restored])
+        do {
+            _ = try await other.recordRelease(restored, txid: third, waitsForBlock: true)
+            XCTFail("saved for a restored payment")
+        } catch {}
+    }
+
     // MARK: - A cancel that the journal does not start
 
     private func release(_ txid: String, broadcast: @escaping () async throws -> OnchainSendOutcome) -> Bitkit.PreparedOnchainSend {
