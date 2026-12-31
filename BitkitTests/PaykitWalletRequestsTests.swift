@@ -4099,13 +4099,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(noted, [nil], "The note is kept")
     }
 
-    /// An attempt to pay `contact` without a request, saved `age` seconds ago.
+    /// The user's attempt to pay `contact` without a request, saved `age` seconds ago.
     private func openAttempt(_ attemptId: String, to contact: Key, age: TimeInterval = 0) -> PaykitMethodAttempt {
         var attempt = PaykitMethodAttempt(
             attemptId: attemptId, endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning,
             createdAtMs: UInt64((Date().timeIntervalSince1970 - age) * 1000)
         )
         attempt.payee = contact.bytes
+        attempt.payer = Self.owner.flatMap { try? PaykitWalletContacts.peer($0) }
         attempt.paymentHash = "abcd"
         attempt.lightningSentOn = .ldk
         return attempt
@@ -4187,7 +4188,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: destination("btc-regtest-p2wpkh"))
         await assertHeldBack(contact, host, plan: plan, "Nobody told the user yet")
 
-        host.noteToldUnclear(contact: contact.publicKey)
+        try await host.noteToldUnclear(contact: contact.publicKey, by: XCTUnwrap(host.identity))
 
         let restarted = self.host(destinations: destinations, canPayWithoutRequest: true)
         XCTAssertNil(restarted.contactHold(contact.publicKey))
@@ -4195,14 +4196,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(journalStore.saved.first?.state, .submitting, "It never reads failed")
     }
 
-    func testAPhonesClockSetBackEndsNoWaitForAContactsPaymentNorCountsItAsTold() throws {
+    func testAPhonesClockSetBackEndsNoWaitForAContactsPaymentNorCountsItAsTold() async throws {
         let contact = try key(1)
         let day: TimeInterval = 24 * 60 * 60
         journalStore = PaykitMemoryJournalStore([openAttempt("old", to: contact, age: day), openAttempt("new", to: contact, age: -5)])
         let held = host(canPayWithoutRequest: true)
         XCTAssertEqual(held.contactHold(contact.publicKey), .open)
 
-        held.noteToldUnclear(contact: contact.publicKey)
+        try await held.noteToldUnclear(contact: contact.publicKey, by: XCTUnwrap(held.identity))
 
         XCTAssertEqual(held.contactHold(contact.publicKey), .open)
         XCTAssertEqual(journalStore.saved.filter { $0.isToldUnclear == true }.map(\.attemptId), ["old"])
@@ -4211,14 +4212,131 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(host(canPayWithoutRequest: true).contactHold(contact.publicKey), .unclear, "The clock is more than a day off")
     }
 
-    func testNothingIsNotedAsToldOnceTheWalletClosed() throws {
+    func testNothingIsNotedAsToldOnceTheWalletClosedOrIsAnotherIdentitys() async throws {
         let contact = try key(1)
         journalStore = PaykitMemoryJournalStore([openAttempt("a1", to: contact, age: 2 * 24 * 60 * 60)])
+        let payer = try XCTUnwrap(host().identity)
+        let other = FakeWallet(plans: plans, orders: orders)
+        try await other.set(identity: key(2).bytes)
 
-        host(canPayWithoutRequest: true, openIdentity: nil).noteToldUnclear(contact: contact.publicKey)
+        for open in [nil, other] {
+            await host(canPayWithoutRequest: true, openWallet: { open }).noteToldUnclear(contact: contact.publicKey, by: payer)
+        }
 
         XCTAssertEqual(journalStore.history.count, 0, "The journal can be the next wallet's")
         XCTAssertEqual(host(canPayWithoutRequest: true).contactHold(contact.publicKey), .unclear)
+    }
+
+    /// A wipe deletes the journal once the wallet closed, and a later note would bring it back.
+    func testAClosingWalletWaitsUntilAToldPaymentIsNoted() async throws {
+        let contact = try key(1)
+        journalStore = PaykitMemoryJournalStore([openAttempt("a1", to: contact, age: 2 * 24 * 60 * 60)])
+        let (asks, gate) = (Counter(), AsyncGate())
+        let isClosed = OSAllocatedUnfairLock(initialState: false)
+        let host = host(canPayWithoutRequest: true, openWallet: { [wallet] in
+            // The last look at the wallet before the note.
+            if asks.next() == 2 {
+                await gate.wait()
+            }
+            return wallet
+        })
+        let payer = try XCTUnwrap(host.identity)
+        let note = Task { await host.noteToldUnclear(contact: contact.publicKey, by: payer) }
+        await eventually("the wallet is looked at") { asks.count == 2 }
+        let close = Task {
+            await host.walletClosed()
+            isClosed.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(isClosed.withLock { $0 })
+
+        gate.open()
+        await close.value
+        XCTAssertEqual(journalStore.saved.first?.isToldUnclear, true)
+        await note.value
+    }
+
+    /// The message can wait behind another one, until the app locked or left the screen.
+    @MainActor
+    func testAnEarlierPaymentCountsAsToldOnlyWhereTheUserCanReadThat() async throws {
+        await hideToasts()
+        addTeardownBlock { await self.hideToasts() }
+        let cases: [(name: String, contact: Key, isLocked: Bool, isActive: Bool)] = try [
+            ("locked", key(1), true, true), ("in background", key(2), false, false), ("read", key(3), false, true),
+        ]
+        journalStore = PaykitMemoryJournalStore(cases.map { openAttempt($0.name, to: $0.contact, age: 2 * 24 * 60 * 60) })
+        let app = AppViewModel()
+        let host = host(canPayWithoutRequest: true)
+        for (name, contact, isLocked, isActive) in cases {
+            var isShown = false
+            if isLocked {
+                app.noteAppLocked()
+            } else {
+                app.noteAppUnlocked()
+            }
+            PaymentNavigationHelper.tellEarlierUnclear(contact.publicKey, in: app, host: host) {
+                isShown = true
+                return isActive
+            }
+            await eventually("the message shows, \(name)") { isShown }
+            await hideToasts()
+        }
+
+        let store = try XCTUnwrap(journalStore)
+        await eventually("one is noted") { store.saved.contains { $0.isToldUnclear == true } }
+        XCTAssertEqual(store.saved.filter { $0.isToldUnclear == true }.map(\.attemptId), ["read"])
+    }
+
+    @MainActor
+    func testAnOpenPaymentOfAnotherIdentityHoldsBackNoneOfThisOnes() async throws {
+        let (contact, other) = try (key(1), key(2))
+        let shown = destination("btc-regtest-p2wpkh")
+        let destinations = FakeDestinations([shown], plans: plans)
+        for age in [0, 2 * 24 * 60 * 60] {
+            var attempt = openAttempt("a1", to: contact, age: TimeInterval(age))
+            attempt.payer = other.bytes
+            journalStore = PaykitMemoryJournalStore([attempt])
+
+            XCTAssertNil(host(canPayWithoutRequest: true).contactHold(contact.publicKey), "\(age)")
+            let own = host(canPayWithoutRequest: true, openIdentity: other.publicKey)
+            XCTAssertEqual(own.contactHold(contact.publicKey), age == 0 ? PaykitContactHold.open : .unclear, "It holds back its own payer's")
+        }
+        let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown)
+        _ = try await host(destinations: destinations, canPayWithoutRequest: true).payContact(contact.publicKey, plan: plan)
+        let paid = await destinations.paid.map(\.payee)
+        XCTAssertEqual(paid, [contact.bytes])
+        XCTAssertNil(journalStore.saved.first?.isToldUnclear)
+    }
+
+    /// One an older version saved names no payer, and nothing says who the user is while no wallet is open.
+    func testAnOpenPaymentThatMayBeTheUsersHoldsBackTheNextOneForItsDayAndIsntTold() throws {
+        let contact = try key(1)
+        let day: TimeInterval = 24 * 60 * 60
+        for (age, hold) in [(day - 60, .open), (day, nil)] as [(TimeInterval, PaykitContactHold?)] {
+            var older = openAttempt("a1", to: contact, age: age)
+            older.payer = nil
+            journalStore = PaykitMemoryJournalStore([older])
+            XCTAssertEqual(host(canPayWithoutRequest: true).contactHold(contact.publicKey), hold, "\(age)")
+
+            journalStore = PaykitMemoryJournalStore([openAttempt("a1", to: contact, age: age)])
+            XCTAssertEqual(host(canPayWithoutRequest: true, openIdentity: nil).contactHold(contact.publicKey), hold, "\(age)")
+        }
+    }
+
+    @MainActor
+    func testAContactIsntPaidWhileNoWalletIsOpenToTellOfAnEarlierPayment() async throws {
+        let contact = try key(1)
+        let shown = destination("btc-regtest-p2wpkh")
+        let destinations = FakeDestinations([shown], plans: plans)
+        journalStore = PaykitMemoryJournalStore([openAttempt("a1", to: contact, age: 2 * 24 * 60 * 60)])
+        let host = host(destinations: destinations, canPayWithoutRequest: true, openIdentity: nil)
+
+        do {
+            _ = try await host.payContact(contact.publicKey, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown))
+            XCTFail("The contact was paid without a word of the earlier payment")
+        } catch PaykitRequestsError.walletUnavailable {}
+        let paid = await destinations.paid.count
+        XCTAssertEqual(paid, 0)
     }
 
     func testAContactIsntPaidWhileTheJournalCantTellOfAnEarlierPayment() async throws {
@@ -4272,6 +4390,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let shown = await effects.shownOpen
         XCTAssertEqual(shown, ["node", "request"])
+    }
+
+    @MainActor
+    func testAContactIsntPaidOnceAnotherIdentitysWalletOpenedMeanwhile() async throws {
+        let contact = try key(1)
+        let shown = destination("btc-regtest-p2wpkh")
+        let destinations = FakeDestinations([shown], plans: plans)
+        let opened = FakeWallet(plans: plans, orders: orders)
+        try await opened.set(identity: key(2).bytes)
+        let host = host(destinations: destinations, canPayWithoutRequest: true, openWallet: { opened })
+
+        do {
+            _ = try await host.payContact(contact.publicKey, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown))
+            XCTFail("The contact was paid by another identity")
+        } catch PaykitRequestsError.walletUnavailable {}
+        let paid = await destinations.paid.count
+        XCTAssertEqual(paid, 0)
+    }
+
+    func testAnEarlierFailureCountsAsPaidAgainWhileALaterPaymentOfItsInvoiceMayBeOutOnTheNode() throws {
+        let contact = try key(1)
+        let changes: [(name: String, change: (inout PaykitMethodAttempt) -> Void)] = [
+            ("0A", { _ in }), ("0b", { $0.nodeRecordMsBefore = 0 }), ("0c", { $0.nodeRecordMsBefore = nil }),
+            ("0d", { $0.lightningSentOn = .spark }), ("0e", { $0.state = .failed }), ("0f", { _ in }),
+        ]
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore(changes.map { name, change in
+            var attempt = openAttempt(name, to: contact)
+            (attempt.paymentHash, attempt.nodeRecordMsBefore) = (name, 7000)
+            change(&attempt)
+            return attempt
+        }))
+        journal.payStarted("0f")
+
+        XCTAssertEqual(journal.failuresPaidAgain(), ["0a": 7000])
     }
 
     /// The screen that paid can be gone by then, and nothing else tells of the payment before.

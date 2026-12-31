@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import UIKit
 
 @MainActor
 struct PaymentNavigationHelper {
@@ -304,16 +305,20 @@ struct PaymentNavigationHelper {
         )
     }
 
-    /// Says that nothing told how an earlier payment to the contact ended. It counts as told only once the screen shows it, and then the
-    /// contact can be paid again.
-    static func tellEarlierUnclear(_ publicKey: String) {
-        guard !ToastWindowManager.areToastsDisabled() else { return }
+    /// Says that nothing told how an earlier payment to the contact ended. It counts as told only once the user who made it can read it
+    /// on the screen, so not behind the PIN or in the background, and then the contact can be paid again.
+    static func tellEarlierUnclear(
+        _ publicKey: String, in app: AppViewModel, host: PaykitWalletRequests = .shared,
+        isActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    ) {
+        guard let payer = host.identity, !ToastWindowManager.areToastsDisabled() else { return }
         Haptics.notify(.warning)
         ToastWindowManager.shared.showToast(Toast(
             type: .warning, title: t("slashtags__error_pay_title"), description: t("usdt__error_sent_earlier"),
             accessibilityIdentifier: "PaymentRequestContactUnclearToast"
         )) {
-            Task.detached { PaykitWalletRequests.shared.noteToldUnclear(contact: publicKey) }
+            guard isActive(), !app.isLocked else { return }
+            Task { await host.noteToldUnclear(contact: publicKey, by: payer) }
         }
     }
 
@@ -378,7 +383,7 @@ struct PaymentNavigationHelper {
             case let .failure(messageKey):
                 tellContactNotOpened(.warning, t(messageKey), in: app)
             case .earlierUnclear:
-                tellEarlierUnclear(publicKey)
+                tellEarlierUnclear(publicKey, in: app)
             }
         } catch is CancellationError {
             return
