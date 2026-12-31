@@ -15,9 +15,13 @@ final class OnchainLdkIndexLiveReaderTests: XCTestCase {
 
         let entries = OnchainLdkIndexImport.entries(answer)
 
+        var taproot = OnchainLdkRevealIndex(storageSuffix: "taproot", state: .read(receiveIndex: 7, unidentifiedIndex: nil))
+        taproot.hasChangeIndex = true
+        var legacy = OnchainLdkRevealIndex(storageSuffix: "legacy", state: .read(receiveIndex: nil, unidentifiedIndex: 12))
+        legacy.hasChangeIndex = true
         XCTAssertEqual(entries, [
-            OnchainLdkRevealIndex(storageSuffix: "taproot", state: .read(receiveIndex: 7, unidentifiedIndex: nil)),
-            OnchainLdkRevealIndex(storageSuffix: "legacy", state: .read(receiveIndex: nil, unidentifiedIndex: 12)),
+            taproot,
+            legacy,
             OnchainLdkRevealIndex(storageSuffix: "native_segwit", state: .absent),
             OnchainLdkRevealIndex(storageSuffix: "legacy_2", state: .unreadable(reason: "length exceeds the data")),
         ])
