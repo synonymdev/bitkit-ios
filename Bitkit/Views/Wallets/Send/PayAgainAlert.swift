@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What the user agreed to before a payment to a contact with earlier ones still open, until the app locks.
+/// What the user was asked before a payment to a contact with earlier ones still open, and agreed to until the app locks.
 struct PaykitPayAgainConsent: Equatable {
     let again: PaykitPayAgain
     let isBeforeLock: () -> Bool
@@ -41,9 +41,8 @@ struct PayAgainAlert: ViewModifier {
             .alert(
                 t("wallet__contact_pay_again_title"),
                 isPresented: Binding(get: { shownId != nil && shownId == promptId }, set: { isPresented in
-                    // The buttons answer.
                     if !isPresented {
-                        shownId = nil
+                        endAlert()
                     }
                 })
             ) {
@@ -78,6 +77,18 @@ struct PayAgainAlert: ViewModifier {
             guard !Task.isCancelled else { return }
         }
         shownId = promptId
+    }
+
+    /// One that goes away without a button says no. The button that ended it can answer only after it is gone.
+    private func endAlert() {
+        guard let goneId = shownId else { return }
+        shownId = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            if promptId == goneId {
+                app.answerPayAgain(false)
+            }
+        }
     }
 
     private func checkActivity() {

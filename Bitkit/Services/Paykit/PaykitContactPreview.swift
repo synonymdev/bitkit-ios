@@ -77,6 +77,8 @@ extension AppViewModel {
             refreshed.destinations = refreshed.destinations.namingLnurl(details.lnurlPayload)
             show(details, of: refreshed, hwSend: hwSend)
         }
+        // What the user was asked meanwhile stays with the payment.
+        refreshed.payAgain = contactPaymentContext?.payAgain
         contactPaymentContext = refreshed
         return isPaid(at: paid)
     }

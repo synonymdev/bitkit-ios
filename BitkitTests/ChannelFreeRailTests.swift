@@ -2843,6 +2843,15 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
     }
 
+    func testASendClosesForAnEarlierPaymentOnlyBeforeItSubmittedItsOwn() {
+        let flow = SendPresentationState(initialRoute: .confirm)
+        XCTAssertTrue(SendSheet.closesForEarlierPayment(flow, hasSubmitted: false))
+        XCTAssertFalse(SendSheet.closesForEarlierPayment(flow, hasSubmitted: true))
+
+        flow.isUsdtSubmitted = true
+        XCTAssertFalse(SendSheet.closesForEarlierPayment(flow, hasSubmitted: false), "It shows how the USDT payment ends")
+    }
+
     func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
         var channels = -1
         var spending = 1000
