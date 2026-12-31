@@ -275,6 +275,20 @@ final class OnchainRestoredIndexTests: XCTestCase {
         XCTAssertFalse(try record().isUnused(taproot), "it is looked at once, as a type ldk-node used")
     }
 
+    /// The wallet's open is refused until the restore ended, and the restore must not wait for it.
+    func testTheIndexesAreKeptWhileTheRestoreKeepsTheWalletClosed() async throws {
+        settings.isRestorePending = true
+        try await service.wipeForUsedSeed(walletIndex: 0)
+        do {
+            _ = try await service.open(walletIndex: 0)
+            XCTFail("the wallet opened during the restore")
+        } catch OnchainWalletOpenError.restorePending {}
+        await service.keepRestoredIndexes(OnchainReceiveIndexes([.nativeSegwit: 3]), walletIndex: 0)
+        let named = await service.receiveIndexesForBackup(walletIndex: 0)
+        XCTAssertEqual(named, OnchainReceiveIndexes([.nativeSegwit: 3]))
+        XCTAssertTrue(core.opens.isEmpty)
+    }
+
     func testAnotherPhonesBackupChangesNothingDuringUse() async throws {
         _ = try await restore([:], node: 30)
         try await service.syncAndScan()
