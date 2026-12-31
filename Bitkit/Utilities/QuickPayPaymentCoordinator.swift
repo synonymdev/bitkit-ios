@@ -274,7 +274,7 @@ final class QuickPayPaymentCoordinator {
             // A success can have been handled while the payments were read.
             guard op?.terminalSuccess != true, !isUnderWay(record, in: rows) else { return }
             // Ended otherwise meanwhile, it has nothing left to settle, and a newer reservation isn't this failure's.
-            guard store.record(matching: record.invoicePaymentHash) == record else {
+            guard store.record(matching: record.invoicePaymentHash)?.id == record.id else {
                 onEnd(.none)
                 return
             }

@@ -1058,6 +1058,22 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
     }
 
+    func testAFailureEndsAPaymentWhoseIdIsNotedWhileThePaymentsAreRead() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let store: QuickPaySpendStore = store
+        let coordinator = QuickPayPaymentCoordinator(store: store, listRows: {
+            store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: invoiceHash)
+            return [Self.row(invoiceHash, .failed)]
+        })
+        var ends: [QuickPayCompletionOutcome] = []
+
+        await coordinator.completeFailure(paymentId: invoiceHash, paymentHash: invoiceHash) { ends.append($0) }?.value
+
+        XCTAssertEqual(ends.map(\.wasQuickPay), [true])
+        XCTAssertNil(store.record(matching: invoiceHash))
+    }
+
     func testALateFailureWhileThePaymentIsWaitedForGoesToPending() async throws {
         let invoiceHash = try Self.invoiceHash
         let holder = CoordinatorHolder()
