@@ -5447,6 +5447,35 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
     }
 
+    @MainActor
+    func testAScannedLnurlPaymentWaitsForSparkInTheSendSheet() throws {
+        var awaitsSpark = true
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(awaitsSpark: awaitsSpark, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 0) },
+                canSendLightning: { _ in false }
+            )
+        )
+        let data = LnurlPayData(
+            uri: "https://example.com/pay", callback: "https://example.com/callback",
+            minSendable: 1_000_000, maxSendable: 5_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+
+        try app.handleLnurlPayInvoice(data)
+        XCTAssertNotNil(app.lnurlPayData)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertTrue(AppViewModel.lacksCapacity(for: data, spendingSats: 999))
+        XCTAssertFalse(AppViewModel.lacksCapacity(for: data, spendingSats: 1000))
+
+        app.lnurlPayData = nil
+        awaitsSpark = false
+        try app.handleLnurlPayInvoice(data)
+        XCTAssertNil(app.lnurlPayData)
+    }
+
     func testDeferredRefreshPreservesRequestsAndAllowsRecoveryAndRetry() async throws {
         for forceFresh in [false, true] {
             let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord()])

@@ -1456,8 +1456,10 @@ extension AppViewModel {
         }
 
         let paymentState = scanPaymentOperations.state()
+        // While Spark connects, the send sheet waits for it and decides
         guard !paymentState.awaitsSpark else {
-            toast(type: .error, title: "Lightning not running", description: "Please try again later.")
+            selectedWalletToPayFrom = .lightning
+            lnurlPayData = data
             return
         }
 
@@ -1466,7 +1468,7 @@ extension AppViewModel {
             showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: lightningBalance)
             return
         }
-        if lightningBalance < max(1, data.minSendableSat) {
+        if Self.lacksCapacity(for: data, spendingSats: lightningBalance) {
             toast(
                 type: .warning,
                 title: t("other__lnurl_pay_error"),
@@ -1478,6 +1480,10 @@ extension AppViewModel {
 
         selectedWalletToPayFrom = .lightning
         lnurlPayData = data
+    }
+
+    static func lacksCapacity(for data: LnurlPayData, spendingSats: UInt64) -> Bool {
+        spendingSats < max(1, data.minSendableSat)
     }
 
     /// Whether Spark takes an LNURL withdrawal: it receives any whole-sat amount of at least a sat, so not one under a sat

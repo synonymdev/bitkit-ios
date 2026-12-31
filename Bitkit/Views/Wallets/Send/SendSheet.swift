@@ -1509,6 +1509,9 @@ struct SendSheet: View {
                 flow.hasValidatedAfterSync = true
                 return .failed
             }
+            if SparkManager.shared.isAwaited, !ignoresSparkWait {
+                return .waiting
+            }
             guard LightningService.shared.canSend(amountSats: requestedAmount) else {
                 let spendingBalance = LightningService.shared.channelFreeRail?.balanceSats ?? 0
                 showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: spendingBalance)
@@ -1518,6 +1521,22 @@ struct SendSheet: View {
 
             flow.hasValidatedAfterSync = true
             return .ready
+        }
+
+        // A scanned LNURL whose amount the payer still picks; a contact's payment keeps its own checks
+        if let lnurlPayData = app.lnurlPayData, app.contactPaymentContext == nil {
+            if SparkManager.shared.isAwaited, !ignoresSparkWait {
+                return .waiting
+            }
+            if AppViewModel.lacksCapacity(for: lnurlPayData, spendingSats: LightningService.shared.channelFreeRail?.balanceSats ?? 0) {
+                showPaymentSetupFailure(
+                    title: t("other__lnurl_pay_error"),
+                    description: t("other__lnurl_pay_error_no_capacity"),
+                    accessibilityIdentifier: "LnurlPayNoCapacityToast"
+                )
+                flow.hasValidatedAfterSync = true
+                return .failed
+            }
         }
 
         // Validate lightning payment if present

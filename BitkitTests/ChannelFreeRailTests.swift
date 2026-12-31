@@ -131,7 +131,7 @@ final class ChannelFreeRailTests: XCTestCase {
         )
 
         do {
-            _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
+            _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice, params: limit)
             XCTFail("Expected the fee limit to stop the payment")
         } catch {
             XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused, "A refusal before sending must read as never left: \(error)")
@@ -141,8 +141,8 @@ final class ChannelFreeRailTests: XCTestCase {
         let roomy = RouteParametersConfig(
             maxTotalRoutingFeeMsat: 10000, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
         )
-        _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: roomy)
-        XCTAssertEqual(rail.sentBolt11, "lnbcrt1rail")
+        _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice, params: roomy)
+        XCTAssertEqual(rail.sentBolt11, Self.invoice)
         XCTAssertEqual(rail.sentFeeLimitSats, 10, "The rail checks its sent quote against the limit too")
     }
 }
@@ -156,7 +156,7 @@ extension ChannelFreeRailTests {
         )
 
         do {
-            _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, params: limit)
+            _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice, params: limit)
             XCTFail("Expected the failed estimate to stop the payment")
         } catch {
             XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused)
@@ -840,9 +840,9 @@ extension ChannelFreeRailTests {
     func testUserSendOverTheRailHasAFeeLimit() async throws {
         // WalletViewModel.send and sendWithTimeout pass no route parameters, so LDK applies its default
         // limit (1% + 50 sats); the rail must not be left without one.
-        _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 1000)
+        _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
 
-        XCTAssertEqual(rail.sentBolt11, "lnbcrt1rail")
+        XCTAssertEqual(rail.sentBolt11, Self.invoice)
         XCTAssertNotNil(rail.sentFeeLimitSats, "A user send over Spark went out with no fee limit")
     }
 
@@ -1159,6 +1159,16 @@ extension ChannelFreeRailTests {
         await assertReachesSpark()
     }
 
+    func testAnInvoiceThatCannotBeReadNeverReachesSpark() async {
+        do {
+            _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt200n1unreadable", sats: 1000)
+            XCTFail("An invoice without a payment hash was sent")
+        } catch {
+            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+        }
+        XCTAssertEqual(rail.sends, 0)
+    }
+
     func testASparkSendAsksNothingOfTheNode() async throws {
         let service = Bitkit.LightningService.shared
         let nodePayments = service.nodePayments
@@ -1167,7 +1177,38 @@ extension ChannelFreeRailTests {
             XCTFail("A Spark send listed the node's payments")
             return nil
         }
-        try await sendOverSpark()
+        let blocked = expectation(description: "LDK queue blocked")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let blocker = Task {
+            try await Bitkit.ServiceQueue.background(.ldk) {
+                blocked.fulfill()
+                release.wait()
+            }
+        }
+        await fulfillment(of: [blocked], timeout: 2)
+
+        let sent = expectation(description: "sent while the LDK queue is blocked")
+        let send = Task {
+            try await sendOverSpark()
+            sent.fulfill()
+        }
+        await fulfillment(of: [sent], timeout: 5)
+
+        release.signal()
+        try await blocker.value
+        try await send.value
+    }
+
+    func testWipingTheNodesStorageForgetsItsKeptSendsWithoutADirectory() async throws {
+        let service = Bitkit.LightningService.shared
+        try keepNodeSend()
+        let walletIndex = 987
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.ldkStorage(walletIndex: walletIndex).path))
+
+        try await service.wipeStorage(walletIndex: walletIndex)
+
+        XCTAssertNil(service.railAttemptsStore.object(forKey: Bitkit.StoredLightningPayments.nodeSendsKey))
     }
 
     func testAKeptNodeSendOutlivesASparkWipeAndGoesWithTheNodesWallet() throws {
@@ -1637,6 +1678,20 @@ extension ChannelFreeRailTests {
             XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused, "\(error)")
         }
         XCTAssertEqual(rail.sends, 1)
+    }
+
+    func testASparkSendRefusedForAFailedCompetingOneStaysPendingWhenASendEndsDuringItsRead() async throws {
+        let hash = try Self.invoiceHash()
+        let service = Bitkit.LightningService.shared
+        defer { service.endRailSend(paymentHash: hash) }
+        try listOnSpark(.failed)
+
+        // Asked directly, as another send can only start in the instant after the refused one ends.
+        XCTAssertTrue(service.beginRailSend(paymentHash: hash))
+        rail.onList = { service.endRailSend(paymentHash: hash) }
+        let settled = try await service.settledRecordedRailSend(paymentHash: hash, since: service.attemptMark)
+
+        XCTAssertNil(settled)
     }
 
     func testASparkSendRefusedForAFailedCompetingOneStaysPendingWhenASendStartsDuringItsRead() async throws {
@@ -2601,7 +2656,7 @@ extension ChannelFreeRailTests {
         struct Expired: Error {}
 
         do {
-            _ = try await Bitkit.LightningService.shared.send(bolt11: "lnbcrt1rail", sats: 100, beforeSubmission: { throw Expired() })
+            _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice, beforeSubmission: { throw Expired() })
             XCTFail("Expected the submission check to stop the payment")
         } catch {
             XCTAssertTrue(error is Expired)
