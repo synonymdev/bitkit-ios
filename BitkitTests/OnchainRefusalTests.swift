@@ -75,6 +75,21 @@ final class OnchainRefusalTests: XCTestCase {
         XCTAssertTrue(offers(.other))
     }
 
+    /// The user may stay on Payment Pending until the payment in the way confirms or is found again.
+    func testARefusalOfARetryEndsWithThePaymentThatStoodInItsWay() throws {
+        let refusal = try XCTUnwrap(Bitkit.OnchainError(.unsettledPayment(txid: txid.uppercased())).refusalOnRetry)
+        let earlier = OnchainOpenPayment(txids: [txid], txid: txid, state: .unknown, source: .entry)
+        let refused = SendPendingScreen.RefusedRetry(attemptId: UUID(), refusal: refusal, earlier: nil, openPayments: [earlier])
+        XCTAssertTrue(refused.isEarlierOpen)
+        XCTAssertTrue(refused.stands(with: [earlier]))
+        XCTAssertFalse(refused.stands(with: []))
+
+        // Nothing tells when a payment ends that is not in the list, so that one does not take the retry away
+        let unlisted = SendPendingScreen.RefusedRetry(attemptId: UUID(), refusal: refusal, earlier: nil, openPayments: [])
+        XCTAssertFalse(unlisted.isEarlierOpen)
+        XCTAssertTrue(unlisted.stands(with: []))
+    }
+
     private var retryable: OnchainSendAttempt {
         var attempt = context
         attempt.recoveryContext = OnchainSendRecoveryContext(

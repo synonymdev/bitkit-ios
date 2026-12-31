@@ -67,8 +67,7 @@ struct SendPendingScreen: View {
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
     @State private var retryFeeRate = ""
-    /// Why a retry of `attemptId` was refused, and the activity of the payment that stands in its way.
-    @State private var refusedRetry: (attemptId: UUID, refusal: OnchainRefusal, earlier: Activity?)?
+    @State private var refusedRetry: RefusedRetry?
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -117,7 +116,7 @@ struct SendPendingScreen: View {
         hardwareWalletId ?? pendingOnchainProof?.onchainWalletId.flatMap { $0 == WalletScope.default ? nil : $0 }
     }
 
-    private var currentRefusal: (attemptId: UUID, refusal: OnchainRefusal, earlier: Activity?)? {
+    private var currentRefusal: RefusedRetry? {
         refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0 : nil }
     }
 
@@ -184,7 +183,7 @@ struct SendPendingScreen: View {
             if pendingHardwareWalletId == nil,
                Self.offersRetry(
                    onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
-                   refusal: currentRefusal?.refusal
+                   refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
                ),
                !ordinarySendResolved, !onchainStateUnavailable
             {
@@ -396,6 +395,11 @@ struct SendPendingScreen: View {
         .onReceive(activityList.activitiesChangedPublisher.receive(on: DispatchQueue.main)) { _ in
             Task { await refreshVisibleOrdinaryOutcome() }
         }
+        .onReceive(OnchainOpenPayments.shared.publisher.receive(on: DispatchQueue.main)) { openPayments in
+            if refusedRetry?.stands(with: openPayments) == false {
+                refusedRetry = nil
+            }
+        }
         .onReceive(OnchainSendAttemptService.localResolutionPublisher.receive(on: DispatchQueue.main)) { resolution in
             applyOrdinarySendResolution(resolution)
         }
@@ -420,6 +424,33 @@ struct SendPendingScreen: View {
         else { return }
         ordinarySendResolved = true
         navigationPath.append(route)
+    }
+
+    /// Why a retry of `attemptId` was refused.
+    struct RefusedRetry {
+        let attemptId: UUID
+        let refusal: OnchainRefusal
+        /// The activity of the payment that stands in its way.
+        let earlier: Activity?
+        /// Whether that payment was among the open ones, so that the list tells when it has ended.
+        let isEarlierOpen: Bool
+
+        init(attemptId: UUID, refusal: OnchainRefusal, earlier: Activity?, openPayments: [OnchainOpenPayment]) {
+            self.attemptId = attemptId
+            self.refusal = refusal
+            self.earlier = earlier
+            isEarlierOpen = Self.isEarlierOpen(refusal, openPayments)
+        }
+
+        /// False once the payment that stood in the way has ended, so the retry can be tried again.
+        func stands(with openPayments: [OnchainOpenPayment]) -> Bool {
+            !isEarlierOpen || Self.isEarlierOpen(refusal, openPayments)
+        }
+
+        private static func isEarlierOpen(_ refusal: OnchainRefusal, _ openPayments: [OnchainOpenPayment]) -> Bool {
+            guard let txid = refusal.earlierTxid?.lowercased() else { return false }
+            return openPayments.contains { $0.txids.contains(txid) }
+        }
     }
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
@@ -524,8 +555,11 @@ struct SendPendingScreen: View {
                 var earlier: OnchainActivity?
                 if let txid = refusal.earlierTxid {
                     earlier = try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid)
+                    await OnchainOpenPayments.shared.refresh()
                 }
-                refusedRetry = (original.id, refusal, earlier.map(Activity.onchain))
+                refusedRetry = RefusedRetry(
+                    attemptId: original.id, refusal: refusal, earlier: earlier.map(Activity.onchain), openPayments: OnchainOpenPayments.shared.list
+                )
             }
             try? await refreshOriginalOutcome(context: context)
             app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
