@@ -3,8 +3,8 @@ import BitkitCore
 import LDKNode
 import XCTest
 
-/// Compares ldk-node's reader of BOLT 11 invoices with what can take its place: the app's check of the text, bitkit-core's
-/// `decode`, and the amount in the invoice's prefix. The invoices are signed with throwaway keys.
+/// Compares ldk-node's reader of BOLT 11 invoices with `CoreBolt11`, which takes its place. The invoices are signed with
+/// throwaway keys. No test here connects Spark, and no text that would make bitkit-core ask the network reaches it.
 final class InvoiceReadersCompareTests: XCTestCase {
     func testBothReadersReadEveryInvoiceAsItWasMade() async throws {
         let invoices = try Self.fixture().valid
@@ -12,15 +12,12 @@ final class InvoiceReadersCompareTests: XCTestCase {
         for invoice in invoices {
             for text in [invoice.invoice, invoice.invoice.uppercased()] {
                 let expected = Reading(
-                    paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: invoice.network, timestamp: invoice.timestamp,
-                    expiry: invoice.expiry, payee: invoice.payee
+                    paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: invoice.network,
+                    createdAt: invoice.timestamp, expiresAt: Self.expiresAt(invoice.timestamp, invoice.expiry)
                 )
                 XCTAssertEqual(try? Self.readWithLdkNode(text), expected, "ldk-node: \(invoice.name)")
                 let reading = try? await Self.readWithCore(text)
-                XCTAssertEqual(reading?.reading, expected, "core: \(invoice.name)")
-                XCTAssertEqual(reading?.isExpired, try? Bolt11Invoice.fromStr(invoiceStr: text).isExpired(), "expired: \(invoice.name)")
-                let msat = invoice.amountMsat ?? 0
-                XCTAssertEqual(reading?.roundedSats, msat / 1000 + (msat % 1000 == 0 ? 0 : 1), "rounded sats: \(invoice.name)")
+                XCTAssertEqual(reading, expected, "core: \(invoice.name)")
             }
         }
     }
@@ -30,15 +27,62 @@ final class InvoiceReadersCompareTests: XCTestCase {
         var onlyLdkNode: Set<String> = []
         for text in try Self.fixture().other {
             let ldkNode = try? Self.readWithLdkNode(text.text)
-            let core = try? await Self.readWithCore(text.text).reading
+            let core = try? await Self.readWithCore(text.text)
             if ldkNode != nil, core == nil {
                 onlyLdkNode.insert(text.name)
             } else {
                 XCTAssertEqual(core, ldkNode, text.name)
             }
         }
-        // Bitkit has no simnet
-        XCTAssertEqual(onlyLdkNode, ["simnet"])
+        // Bitkit has no simnet, and core gives an amount of zero as no amount
+        XCTAssertEqual(onlyLdkNode, ["simnet", "zero amount"])
+    }
+
+    /// Core would look these up or read another request in them.
+    func testCoreIsNotAskedAboutTextThatIsNoBareInvoice() throws {
+        let names: Set = ["lightning URI", "upper case URI", "bitcoin URI", "Lightning address", "LNURL", "LNURL with scheme"]
+        let texts = try Self.fixture().other.filter { names.contains($0.name) }
+        XCTAssertEqual(texts.count, names.count)
+        for text in texts {
+            XCTAssertFalse(ScannedPaymentRequest.isBolt11Invoice(text.text), text.name)
+        }
+    }
+
+    /// Made by the Spark SDK's command line wallet on a local regtest, for 1011 sats.
+    func testBothReadersReadAnInvoiceOfSpark() async throws {
+        let invoice = "lnbcrt10110n1p4nvvfmdqqnp4qfkv45nk9h6gv46n77kuge9vmwu6u3gf6repp9ufhyv5rnlqueexzpp578qak5y6xfr0gn28ekt78hvv7kr2" +
+            "5akqr09wwh3hx86ca6k5yftssp5lryqfglxlsrsh0tsrhtczjvw6qcevdff2atzvs3pnlmejahcz9es9qyysgqcqzp2xqyz5vqrzjqvf7u49nu" +
+            "d0w6dmjfryruacqf9e28qr67ey2yt4paz5aythchxs3cqqqqyqqtssqquqqqqlgqqqqqqqqfqeuy4d8wmga3vc7xk702f7wggaq5m8yq4t3xk8" +
+            "3nze77melpm9cq5wj0uka7kqjg0aykm602wjz2phxkcvj5xguevs9w32cjz5ce90nsqn303r0"
+        let ldkNode = try Self.readWithLdkNode(invoice)
+        let core = try await Self.readWithCore(invoice)
+        XCTAssertEqual(core, ldkNode)
+        XCTAssertEqual(core.amountMsat, 1_011_000)
+        XCTAssertEqual(core.network, "regtest")
+    }
+
+    func testTheAmountIsReadFromThePrefix() throws {
+        let amounts: [(String, sats: UInt64, msat: UInt64?)] = [
+            ("lnbc1x", 0, nil), ("lnbcrt1x", 0, nil), ("lntb1x", 0, nil), ("lntbs1x", 0, nil),
+            ("lnbc21x", 200_000_000, 200_000_000_000), ("lnbc20m1x", 2_000_000, 2_000_000_000), ("lnbcrt2500u1x", 250_000, 250_000_000),
+            ("lntb11n1x", 2, 1100), ("lntbs10p1x", 1, 1), ("lnbcrt9990p1x", 1, 999), ("lnbc10010p1x", 2, 1001),
+            ("lnbc9678785340p1x", 967_879, 967_878_534),
+        ]
+        for (invoice, sats, msat) in amounts {
+            XCTAssertEqual(try CoreBolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), msat, invoice)
+        }
+    }
+
+    func testAnAmountThatIsUnreadableOrNotCoresIsRefused() {
+        let refused: [(String, sats: UInt64)] = [
+            ("lnbcm1x", 0), ("lnbcp1x", 0), ("lnbc25k1x", 25), ("lnbc2u5u1x", 1), ("lnbc11p1x", 1), ("lnbc1p1x", 1), ("lnbc-1u1x", 100),
+            ("lnbc+1u1x", 100), ("lnbc01x", 0), ("lnbc0m1x", 0), ("lnbc0p1x", 0), ("lnbc999999999991x", 1), ("lnxy25u1x", 2500), ("lnbc", 0),
+            // Another amount than core's, or one where core has none, or none where core has one
+            ("lnbc25u1x", 2501), ("lnbc25u1x", 2499), ("lnbc25u1x", 0), ("lnbc1x", 1), ("lnbc10010p1x", 1),
+        ]
+        for (invoice, sats) in refused {
+            XCTAssertThrowsError(try CoreBolt11.amountMsat(ofBareInvoice: invoice, roundedUpSats: sats), "\(invoice) \(sats)")
+        }
     }
 
     // MARK: - The two readers
@@ -47,9 +91,13 @@ final class InvoiceReadersCompareTests: XCTestCase {
         let paymentHash: String
         let amountMsat: UInt64?
         let network: String
-        let timestamp: UInt64
-        let expiry: UInt64
-        let payee: String
+        let createdAt: UInt64
+        let expiresAt: Int
+    }
+
+    private static func expiresAt(_ timestamp: UInt64, _ expiry: UInt64) -> Int {
+        let (sum, overflow) = timestamp.addingReportingOverflow(expiry)
+        return overflow ? .max : Int(clamping: sum)
     }
 
     private static func readWithLdkNode(_ text: String) throws -> Reading {
@@ -63,43 +111,22 @@ final class InvoiceReadersCompareTests: XCTestCase {
         }
         return Reading(
             paymentHash: String(invoice.paymentHash()), amountMsat: invoice.amountMilliSatoshis(), network: network,
-            timestamp: invoice.secondsSinceEpoch(), expiry: invoice.expiryTimeSeconds(), payee: String(invoice.recoverPayeePubKey())
+            createdAt: invoice.secondsSinceEpoch(), expiresAt: expiresAt(invoice.secondsSinceEpoch(), invoice.expiryTimeSeconds())
         )
     }
 
-    private struct NoInvoice: Error {}
-
-    private static func readWithCore(_ text: String) async throws -> (reading: Reading, roundedSats: UInt64, isExpired: Bool) {
-        // Keeps a URI, an LNURL and a Lightning address away from `decode`, which would read or fetch them
-        guard text == text.lowercased() || text == text.uppercased(), ScannedPaymentRequest.isBolt11Invoice(text) else { throw NoInvoice() }
-        let bare = text.lowercased()
-        guard case let .lightning(invoice) = try await decode(invoice: bare) else { throw NoInvoice() }
-        let network = switch invoice.networkType {
+    private static func readWithCore(_ text: String) async throws -> Reading {
+        let invoice = try await CoreBolt11.parse(text)
+        let network = switch invoice.network {
         case .bitcoin: "bitcoin"
         case .testnet: "testnet"
         case .signet: "signet"
         case .regtest: "regtest"
         }
-        let reading = try Reading(
-            paymentHash: invoice.paymentHash.hex, amountMsat: amountMsat(ofBareInvoice: bare), network: network,
-            timestamp: invoice.timestampSeconds, expiry: invoice.expirySeconds, payee: XCTUnwrap(invoice.payeeNodeId).hex
+        return Reading(
+            paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: network, createdAt: invoice.createdAt,
+            expiresAt: invoice.expiresAt
         )
-        return (reading, invoice.amountSatoshis, invoice.isExpired)
-    }
-
-    /// The amount before the last "1" of an invoice: a number and what it is a part of a bitcoin. Nil without one.
-    private static func amountMsat(ofBareInvoice invoice: String) throws -> UInt64? {
-        guard let separator = invoice.lastIndex(of: "1"),
-              let network = ["lnbcrt", "lntbs", "lnbc", "lntb"].first(where: { invoice[..<separator].hasPrefix($0) })
-        else { throw NoInvoice() }
-        let amount = invoice[..<separator].dropFirst(network.count)
-        guard let last = amount.last else { return nil }
-        // Tenths of a millisatoshi, the size of a pico-bitcoin
-        let units: [Character: UInt64] = ["m": 1_000_000_000, "u": 1_000_000, "n": 1000, "p": 1]
-        guard let number = UInt64(units[last] == nil ? amount : amount.dropLast()) else { throw NoInvoice() }
-        let (tenths, overflow) = number.multipliedReportingOverflow(by: units[last] ?? 1_000_000_000_000)
-        guard !overflow, tenths % 10 == 0 else { throw NoInvoice() }
-        return tenths / 10
     }
 
     // MARK: - Invoices
@@ -113,7 +140,6 @@ final class InvoiceReadersCompareTests: XCTestCase {
             let network: String
             let timestamp: UInt64
             let expiry: UInt64
-            let payee: String
         }
 
         struct Other: Decodable {
