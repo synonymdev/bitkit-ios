@@ -70,6 +70,10 @@ struct SendPendingScreen: View {
     /// The rate of the earlier tries when the dialog offered a higher one. It does not follow what is typed.
     @State private var raisedFeeRate: UInt32?
     @State private var refusedRetry: RefusedRetry?
+    /// The lowest rate the wallet named for a retry of `attemptId`, asked when the dialog opens.
+    @State private var namedRetryRate: (attemptId: UUID, rate: UInt64)?
+    /// The wallet is asked for the rate a retry starts from.
+    @State private var findingRetryRate = false
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -125,6 +129,12 @@ struct SendPendingScreen: View {
 
     private var currentRefusal: RefusedRetry? {
         refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0 : nil }
+    }
+
+    /// The lowest rate the wallet named for a retry, when it refused one or was asked.
+    private var lowestRetryRate: UInt64? {
+        let named = namedRetryRate.flatMap { $0.attemptId == onchainAttempt?.id ? $0.rate : nil }
+        return [currentRefusal?.refusal.minFeeRate, named].compactMap { $0 }.max()
     }
 
     private var pendingAmountSats: UInt64? {
@@ -195,9 +205,15 @@ struct SendPendingScreen: View {
                !ordinarySendResolved, !onchainStateUnavailable, cancelWaiting == nil
             {
                 CustomButton(
-                    title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
+                    title: t("wallet__onchain_retry_original"), variant: .secondary,
+                    isDisabled: retryingOnchain || abandoningOnchain || findingRetryRate
                 ) {
-                    let (minimum, open) = (currentRefusal?.refusal.minFeeRate, OnchainOpenPayments.shared.list)
+                    let asked = onchainAttempt?.id
+                    await findRetryRate()
+                    // The payment can have ended meanwhile
+                    guard asked != nil, asked == onchainAttempt?.id, onchainAttempt?.canRetrySamePayment == true, !ordinarySendResolved
+                    else { return }
+                    let (minimum, open) = (lowestRetryRate, OnchainOpenPayments.shared.list)
                     retryFeeRate = String(Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: open))
                     raisedFeeRate = Self.raisedFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: open)
                     showingRetryConfirmation = true
@@ -207,7 +223,7 @@ struct SendPendingScreen: View {
             }
 
             if abandonableAttempt != nil, pendingHardwareWalletId == nil, !ordinarySendResolved {
-                CustomButton(title: abandonTitle, variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain) {
+                CustomButton(title: abandonTitle, variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain || findingRetryRate) {
                     // The offer can be older than the last sync, and the note says why it can be cancelled
                     let offered = abandonableAttempt?.id
                     await refreshCancelOffer()
@@ -515,6 +531,26 @@ struct SendPendingScreen: View {
         ))
     }
 
+    /// Asks the wallet whether the rate the retry starts from is enough, and keeps the one it names. It is asked once, and
+    /// the dialog does not wait longer than `retryRateWait` for it.
+    @MainActor
+    private func findRetryRate() async {
+        guard !findingRetryRate, let attempt = onchainAttempt else { return }
+        findingRetryRate = true
+        defer { findingRetryRate = false }
+        let start = Self.retryFeeRate(attempt, refusedMinimum: lowestRetryRate, openPayments: OnchainOpenPayments.shared.list)
+        // Goes on when the screen is left, as the wallet holds coins until it has answered
+        let answer = Task {
+            let mayPayLess = await !proofService.isSparkExitFunding(attempt)
+            return await attemptService.namedRetryFeeRate(
+                using: OnchainWallets.sending, attempt: attempt, satsPerVbyte: start, mayPayLess: mayPayLess
+            )
+        }
+        if let named = await answer.value(within: Self.retryRateWait) ?? nil {
+            namedRetryRate = (attempt.id, max(named, lowestRetryRate ?? 0))
+        }
+    }
+
     @MainActor
     private func retryOriginalPayment(feeRate: UInt32) async {
         guard !ordinarySendResolved, !retryingOnchain, let original = onchainAttempt, original.canRetrySamePayment else { return }
@@ -525,7 +561,7 @@ struct SendPendingScreen: View {
         let mayPayLess = await !proofService.isSparkExitFunding(original)
         do {
             try OnchainSendAgain(open: original).checkOrder()
-            let maxFee = await SendFeeCustom.highestRate(limit: wallet.getFeeLimits().maxFee, named: currentRefusal?.refusal.minFeeRate)
+            let maxFee = await SendFeeCustom.highestRate(limit: wallet.getFeeLimits().maxFee, named: lowestRetryRate)
             guard feeRate > 0, feeRate <= maxFee else {
                 app.toast(type: .warning, title: Self.invalidRetryFeeText(max: maxFee))
                 return
@@ -624,6 +660,7 @@ struct SendPendingScreen: View {
     }
 
     private static let maxRetryFeeRate: UInt32 = 999
+    private static let retryRateWait: Duration = .seconds(3)
 
     /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
     /// names the rate when that is not enough. A send of everything has no coins left for a higher fee, so it starts from

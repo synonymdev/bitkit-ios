@@ -836,6 +836,34 @@ actor OnchainSendAttemptService {
         return (try? winningResult(attemptId: attemptId)) ?? result
     }
 
+    /// The lowest whole rate in sat/vB the wallet names when it refuses a retry of `attempt` at `satsPerVbyte` for paying
+    /// too little, else nil. Only the wallet knows it: it counts the fee and the size of every version, so 1 sat/vB more
+    /// than the last rate can be too little. The retry is built to ask and freed again; nothing is written or sent. Nil as
+    /// well while another call works on the attempt.
+    func namedRetryFeeRate(
+        using sender: any OnchainSendWallet, attempt: OnchainSendAttempt, satsPerVbyte: UInt32, mayPayLess: Bool
+    ) async -> UInt64? {
+        guard nativeDispatchInProgress == nil, let current = try? currentAttempt(), current.id == attempt.id, current.canRetrySamePayment,
+              current.walletId == Self.walletId(index: sender.currentWalletIndex)
+        else { return nil }
+        nativeDispatchInProgress = current.id
+        defer { dispatchEnded() }
+        var asked = current
+        if !mayPayLess {
+            asked.isAmountFixed = true
+        }
+        do {
+            let prepared = try await sender.prepareRetry(asked, satsPerVByte: UInt64(satsPerVbyte), deadline: nil)
+            await prepared.release()
+            return nil
+        } catch {
+            switch OnchainError.of(error)?.kind {
+            case let .replacementFeeTooLow(minimum, _), let .feeRateTooLow(minimum, _): return minimum
+            default: return nil
+            }
+        }
+    }
+
     /// - Parameter mayPayLess: Whether a payment of everything may pay the recipient less to afford a higher fee. The
     ///   user has to see the amount in `approvePrepared` then.
     func retrySamePayment(

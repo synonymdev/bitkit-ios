@@ -922,6 +922,54 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertFalse(winner.localFollowupComplete)
     }
 
+    /// Asking for the lowest rate builds a retry, frees it and changes nothing. A rate between two whole ones is rounded up.
+    func testAskingForTheLowestRetryRateChangesNothing() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
+        let original = try XCTUnwrap(store.snapshot().first)
+        let broadcasts = sender.broadcasts
+        sender.txid = String(repeating: "cd", count: 32)
+        func named(_ rate: UInt32, of attempt: OnchainSendAttempt) async -> UInt64? {
+            await service.namedRetryFeeRate(using: sender, attempt: attempt, satsPerVbyte: rate, mayPayLess: false)
+        }
+
+        for (error, expected) in [
+            (OnchainWalletError.ReplacementFeeTooLow(minSatPerKwu: 501), 3),
+            (.ReplacementFeeTooLow(minSatPerKwu: 1001), 5),
+            (.FeeRateTooLow(minSatPerKwu: 500), 2),
+            (.InsufficientFunds, nil),
+        ] as [(OnchainWalletError, UInt64?)] {
+            sender.onPrepare = { throw error }
+            let rate = await named(2, of: original)
+            XCTAssertEqual(rate, expected, "\(error)")
+        }
+        XCTAssertEqual(sender.releases, [])
+
+        sender.onPrepare = nil
+        let built = await named(5, of: original)
+        XCTAssertNil(built)
+        XCTAssertEqual(sender.releases, [sender.txid], "the coins stay held")
+        XCTAssertEqual(sender.lastRetry?.isAmountFixed, true)
+
+        // An open approval holds the coins, so nothing is built beside it
+        let preparations = sender.preparations
+        _ = try? await service.retrySamePayment(
+            using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid), satsPerVbyte: 5,
+            approvePrepared: { _ in
+                let beside = await named(2, of: original)
+                XCTAssertNil(beside)
+                throw CancellationError()
+            }, authorize: { _, _ in }
+        )
+        XCTAssertEqual(sender.preparations, preparations + 1)
+        XCTAssertEqual(sender.broadcasts, broadcasts)
+        XCTAssertEqual(store.snapshot(), [original])
+    }
+
     func testOriginalWinnerRetainsItsRateAfterHigherFeeSuccessorIsPrepared() async throws {
         let store = MemoryAttemptStore()
         let followup = CapturingWinningFeeFollowup()
