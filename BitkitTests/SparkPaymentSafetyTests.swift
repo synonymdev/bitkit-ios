@@ -511,6 +511,15 @@ extension SparkPaymentSafetyTests {
         try await send.value
     }
 
+    func testRecoveryLeavesSparkToAWipeThatCameDuringTheWait() async {
+        var asked = 0
+        await SparkManager.stopForRecovery(spends: SparkSpends { false }, timeout: 1, isBusy: {
+            asked += 1
+            return asked > 1
+        }, disconnect: { XCTFail("disconnected the next wallet") })
+        XCTAssertEqual(asked, 2)
+    }
+
     func testRecoveryLeavesSparkToAnExitOrAWipe() async {
         await SparkManager.stopForRecovery(
             spends: SparkSpends { false }, timeout: 1, isBusy: { true }, disconnect: { XCTFail("disconnected under an exit") }

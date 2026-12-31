@@ -641,9 +641,11 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// The recovery screen shows. Deletes nothing: the next launch connects again.
     func stopForRecovery() async {
+        let generation = connectGeneration
         await Self.stopForRecovery(
             spends: spends, timeout: Self.optimizationWaitSeconds,
-            isBusy: { [weak self] in SparkExitManager.shared.isExiting || self?.isWiping != false },
+            // Also once a wipe ended during the wait: Spark is of the next wallet then
+            isBusy: { SparkExitManager.shared.isExiting || isWiping || connectGeneration != generation },
             disconnect: {
                 noteOptimizationCutShort()
                 _ = await disconnectSdk()
