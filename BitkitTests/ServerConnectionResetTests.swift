@@ -117,6 +117,80 @@ final class ServerConnectionResetTests: XCTestCase {
         XCTAssertEqual(failed?.success, false)
     }
 
+    // MARK: - Closed Savings
+
+    private struct ClosedSavingsChange {
+        let result: ElectrumConnectionResult?
+        let wallet: FakeOnchainWallet?
+        let forgotTheRecord: Bool
+        let oldServer: String
+    }
+
+    /// A change to "old.example.com" while Savings are closed. `opens` prepares the wallet they open with, nil when they
+    /// cannot open.
+    private func changeWhileClosed(opens prepare: ((FakeOnchainWallet) -> Void)?) async throws -> ClosedSavingsChange {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("server-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        let environment = FakeSettings(directory: directory, log: log)
+        try environment.markCreated()
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment.seam,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors.json") }),
+            createdMark: environment.createdMark
+        )
+        var wallet: FakeOnchainWallet?
+        if let prepare {
+            let opened = core.willOpen()
+            prepare(opened)
+            wallet = opened
+        } else {
+            core.willFail(.Internal(reason: "closed"))
+        }
+        var forgot = false
+        settings.forgetRecoveryServer = { forgot = true }
+        setOldElectrumForm()
+        let result = await settings.connectToElectrumServer(onchain: moving { url in
+            try await OnchainServerChange.move(to: url, wallet: service) { _ = try? await service.open(walletIndex: 0) }
+        })
+        return ClosedSavingsChange(result: result, wallet: wallet, forgotTheRecord: forgot, oldServer: environment.electrumUrl)
+    }
+
+    private func assertNothingChanged(_ change: ClosedSavingsChange, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(change.result?.success, false, file: file, line: line)
+        XCTAssertNil(settings.electrumConfigService.getStoredServer(), file: file, line: line)
+        XCTAssertFalse(change.forgotTheRecord, file: file, line: line)
+        XCTAssertFalse(settings.electrumIsConnected, file: file, line: line)
+    }
+
+    func testClosedSavingsOpenAndAskTheServerBeforeItIsSaved() async throws {
+        let change = try await changeWhileClosed { _ in }
+        XCTAssertEqual(change.result?.success, true)
+        XCTAssertEqual(change.wallet?.calls.contains("sync"), true)
+        XCTAssertEqual(change.wallet?.electrumUrl, settings.electrumConfigService.getStoredServer()?.fullUrl)
+        XCTAssertTrue(change.forgotTheRecord)
+        XCTAssertTrue(settings.electrumIsConnected)
+    }
+
+    func testClosedSavingsThatCannotOpenRefuseTheServer() async throws {
+        let change = try await changeWhileClosed(opens: nil)
+        assertNothingChanged(change)
+        XCTAssertEqual(change.result?.errorMessage, t("wallet__onchain_unavailable"))
+    }
+
+    func testAnUnreachableServerIsNotSavedWhenSavingsWereClosed() async throws {
+        let change = try await changeWhileClosed { $0.syncError = OnchainWalletError.Connection(reason: "down") }
+        assertNothingChanged(change)
+        XCTAssertEqual(change.wallet?.electrumUrl, change.oldServer)
+    }
+
+    func testAServerOfAnotherNetworkIsNotSavedWhenSavingsWereClosed() async throws {
+        let change = try await changeWhileClosed { $0.syncError = OnchainWalletError.ServerNetworkMismatch }
+        assertNothingChanged(change)
+        XCTAssertEqual(change.wallet?.electrumUrl, change.oldServer)
+    }
+
     // MARK: - Savings and the server
 
     /// Steps of a change to "old.example.com", each with the server that is saved then.

@@ -24,18 +24,28 @@ struct OnchainServerChange {
 
     static let live = OnchainServerChange(
         move: { url in
-            // Closed Savings take the server from the settings when they open
-            guard await OnchainWalletService.shared.openWalletIndex != nil,
-                  try await !OnchainWalletService.shared.setElectrumServer(url) else { return }
-            do {
-                try await OnchainWalletService.shared.sync()
-            } catch is OnchainScanRunning {
-                // The scan asks that server
-            }
+            try await move(to: url, wallet: .shared) { await OnchainWalletStarter.shared.openIfClosed() }
         },
         follow: { OnchainWalletStarter.shared.requestSync(afterChange: true) },
         whileChoosing: { change in await OnchainWalletService.shared.whileChoosingServer { await change() } }
     )
+
+    /// Only an open wallet can ask a server whether it answers and serves this network. Savings that cannot open refuse the
+    /// change, so that no server is saved that nobody asked. The open goes on by itself when it takes longer than `openLimit`.
+    static func move(
+        to url: String,
+        wallet: OnchainWalletService,
+        openLimit: Duration = .seconds(30),
+        openIfClosed: @escaping @MainActor () async -> Void
+    ) async throws {
+        _ = await withDeadline(openLimit) { await openIfClosed() }
+        guard try await !wallet.setElectrumServer(url) else { return }
+        do {
+            try await wallet.sync()
+        } catch is OnchainScanRunning {
+            // The scan asks that server
+        }
+    }
 }
 
 extension SettingsViewModel {
@@ -140,7 +150,9 @@ extension SettingsViewModel {
             electrumCurrentServer = actualServer
             electrumIsConnected = isElectrumConnectedNow
 
-            return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: nil)
+            return ElectrumConnectionResult(
+                success: false, host: host, port: port, errorMessage: (error as? OnchainWalletNotOpen)?.localizedDescription
+            )
         }
     }
 
