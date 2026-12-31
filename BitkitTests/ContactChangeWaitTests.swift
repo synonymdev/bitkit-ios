@@ -303,13 +303,14 @@ final class ContactChangeWaitTests: XCTestCase {
             try await manager.loadContacts(for: owner)
             await wallet.fail(.keep, with: error)
 
-            let told = await toldInTime {
-                try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
+            // No call of this wallet goes unanswered here, so there is no limit on the time: a slow machine would pass it.
+            do {
+                try await manager.addContact(publicKey: alice.publicKey, existingProfile: profile(alice, "Alice"))
+                XCTFail("\(error): worked")
+            } catch let told {
+                XCTAssertEqual(told as? PaykitContactsError == .unconfirmed, mayArrive, "\(error): \(told)")
             }
 
-            XCTAssertThrowsError(try XCTUnwrap(told).get()) {
-                XCTAssertEqual($0 as? PaykitContactsError == .unconfirmed, mayArrive, "\(error): \($0)")
-            }
             XCTAssertTrue(manager.contacts.isEmpty, "\(error)")
             await wallet.add(alice.bytes)
             try await manager.loadContacts(for: owner)

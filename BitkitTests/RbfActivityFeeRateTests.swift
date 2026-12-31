@@ -221,7 +221,9 @@ final class RbfActivityFeeRateTests: XCTestCase {
                 var showingReplacement: Task<Void, Never>?
                 if let replacementValue {
                     try await activity.insert(.onchain(received(txid: second, value: replacementValue)))
-                    showingReplacement = app.presentReceivedSheetForOnchainTransaction(txid: second, amountSats: Int64(replacementValue))
+                    if wait != .activity {
+                        showingReplacement = app.presentReceivedSheetForOnchainTransaction(txid: second, amountSats: Int64(replacementValue))
+                    }
                     app.handleLdkNodeEvent(.onchainTransactionReplaced(txid: first, conflicts: [second]))
                 }
                 app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: first))
@@ -230,6 +232,10 @@ final class RbfActivityFeeRateTests: XCTestCase {
                 }
                 try await activity.handleOnchainTransactionEvicted(txid: first)
                 await showing?.value
+                // Two sheets that wait for their activity have no order between them, so this one is asked for after the first opened.
+                if let replacementValue, wait == .activity {
+                    showingReplacement = app.presentReceivedSheetForOnchainTransaction(txid: second, amountSats: Int64(replacementValue))
+                }
                 await showingReplacement?.value
                 sheets.isProfileDeletionOpen = false
                 while sheets.isReplacingSheet || sheets.replacingSheetID != nil {

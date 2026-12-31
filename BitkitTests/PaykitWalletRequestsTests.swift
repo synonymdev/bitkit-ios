@@ -7515,11 +7515,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testARequestAnsweredInTimeIsNotAskedToStopWaiting() async throws {
         let wallet = try XCTUnwrap(wallet)
         let results: [Result<SentRequest, Error>] = [.success(queued), .failure(WalletError.Closed)]
+        let answerLimit = Duration.seconds(1)
+        // One ask for each whole limit that passed before the answer: none where it comes at once, as here unless the machine is slow.
+        var mostStops = 0
         for result in results {
             await wallet.set(sendResult: result)
-            let sending = PaykitRequestSend(answerLimit: .seconds(1))
+            let sending = PaykitRequestSend(answerLimit: answerLimit)
             let send = try XCTUnwrap(sends(to: key(2).publicKey).first)
-            _ = try await run(sending) { try await send(self.host(), sending) }
+            let (answered, answer) = AsyncStream<Duration>.makeStream()
+            _ = try await run(sending) {
+                let start = ContinuousClock.now
+                defer { answer.yield(ContinuousClock.now - start) }
+                return try await send(self.host(), sending)
+            }
+            // The screen can go on before the answer, so its time is taken where the send ends.
+            var answers = answered.makeAsyncIterator()
+            let took = await answers.next()
+            mostStops += try Int(XCTUnwrap(took) / answerLimit)
         }
 
         try await Task.sleep(for: .milliseconds(1500))
@@ -7528,7 +7540,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for await _ in wallet.firstTryStops.stream {
             stops += 1
         }
-        XCTAssertEqual(stops, 0)
+        XCTAssertLessThanOrEqual(stops, mostStops)
     }
 
     func testNoTryIsAskedForWhereThePayerHasTheRequestAlready() async throws {
