@@ -35,6 +35,8 @@ final class QuickPayPaymentCoordinator {
         var dispatched = false
         var emitted = false
         var runActive = false
+        /// A told failure that is being held against the payments list.
+        var failureCheck: Task<Void, Never>?
         var terminalSuccess: Bool?
         var feePaidSats: UInt64?
 
@@ -53,8 +55,9 @@ final class QuickPayPaymentCoordinator {
     }
 
     private let store: QuickPaySpendStore
-    /// Submits a BOLT11 payment, running the check it is given before the payment leaves and telling it once the send is admitted.
-    private let submit: (String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String
+    /// Submits a BOLT11 payment, running the check it is given before the payment leaves and telling it once the send is
+    /// admitted, and on which rail.
+    private let submit: (String, @escaping () throws -> Void, @escaping (LightningPaymentRail) -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
     private let reportedPaidFeeSats: (String) -> UInt64?
 
@@ -73,7 +76,7 @@ final class QuickPayPaymentCoordinator {
     init(
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
-        submit: ((String, @escaping () throws -> Void, @escaping () -> Void) async throws -> String)? = nil,
+        submit: ((String, @escaping () throws -> Void, @escaping (LightningPaymentRail) -> Void) async throws -> String)? = nil,
         listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
         reportedPaidFeeSats: @escaping (String) -> UInt64? = { LightningService.shared.reportedPaidFeeSats(paymentHash: $0) }
     ) {
@@ -85,13 +88,13 @@ final class QuickPayPaymentCoordinator {
             // A test that fakes only the send runs the check and admits it right before it.
             self.submit = { bolt11, beforeSubmission, onAdmitted in
                 try beforeSubmission()
-                onAdmitted()
+                onAdmitted(.ldk)
                 return try await sendBolt11(bolt11)
             }
         } else {
             self.submit = { bolt11, beforeSubmission, onAdmitted in
                 try await String(LightningService.shared.send(
-                    bolt11: bolt11, beforeSubmission: beforeSubmission, onAdmitted: { _ in onAdmitted() }
+                    bolt11: bolt11, beforeSubmission: beforeSubmission, onAdmitted: { onAdmitted($0) }
                 ))
             }
         }
@@ -185,13 +188,15 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    func reconcileAgainstLdk() {
+    @discardableResult
+    func reconcileAgainstLdk() -> Task<Void, Never> {
         Task {
             let rows = await loadPaymentRows()
             let live = liveSubmittingHashes
             let dispatched = Set(uniqueOps.filter(\.dispatched).map(\.invoiceHash))
-            store.reconcile(rows: rows, liveSubmittingHashes: live) { record, match in
-                Self.isAttributedFailure(
+            store.reconcile(rows: rows, liveSubmittingHashes: live) { [reportedPaidFeeSats] record, match in
+                // The list can still show only an earlier attempt of a payment reported paid since it was read.
+                reportedPaidFeeSats(record.invoicePaymentHash) == nil && Self.isAttributedFailure(
                     record: record,
                     dispatched: dispatched.contains(record.invoicePaymentHash),
                     paymentId: match.paymentId,
@@ -215,6 +220,7 @@ final class QuickPayPaymentCoordinator {
             return .none
         }
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
+        var isShownUncounted = false
         // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
         if op?.submission?.isSet == false {
             guard success else {
@@ -222,8 +228,10 @@ final class QuickPayPaymentCoordinator {
                 return .none
             }
             store.releaseBound(paymentHash: record.invoicePaymentHash)
+            isShownUncounted = true
         } else if success, op?.refusedAsDuplicate == true {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
+            isShownUncounted = true
         }
         if !success, !Self.isAttributedFailure(
             record: record,
@@ -233,7 +241,8 @@ final class QuickPayPaymentCoordinator {
         ) {
             return .none
         }
-        let outcome = store.signalCompletion(paymentId: paymentId, paymentHash: paymentHash, success: success)
+        var outcome = store.signalCompletion(paymentId: paymentId, paymentHash: paymentHash, success: success)
+        outcome.isShownUncounted = isShownUncounted
         if let op {
             op.terminalSuccess = success
             if success {
@@ -242,6 +251,40 @@ final class QuickPayPaymentCoordinator {
             removeOp(op)
         }
         return outcome
+    }
+
+    /// A failure told for a payment. A late one of an earlier attempt can't be told from the current one's by what it carries,
+    /// so a payment held here is looked up first: one that shows as pending or succeeded isn't ended by it, nor is one tried
+    /// anew meanwhile, and `onEnd` isn't called. Payments that can't be read don't speak against the failure.
+    @discardableResult
+    func completeFailure(
+        paymentId: String?,
+        paymentHash: String?,
+        onEnd: @escaping @MainActor (QuickPayCompletionOutcome) -> Void
+    ) -> Task<Void, Never>? {
+        let keys = [paymentId, paymentHash].compactMap { $0 }.filter { !$0.isEmpty }
+        let record = keys.compactMap { store.record(matching: $0) }.first
+        let op = record.flatMap { operations[$0.invoicePaymentHash] ?? $0.paymentId.flatMap { operations[$0] } }
+        // Nothing to look up for a payment not held here, or while this send hasn't left yet.
+        guard let record, op?.submission?.isSet != false else {
+            onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
+            return nil
+        }
+        let check = Task {
+            let rows = await loadPaymentRows()
+            // A success can have been handled while the payments were read.
+            guard op?.terminalSuccess != true, !isUnderWay(record, in: rows) else { return }
+            // Ended otherwise meanwhile, it has nothing left to settle.
+            guard let current = store.record(matching: record.invoicePaymentHash) else {
+                onEnd(.none)
+                return
+            }
+            // A newer reservation isn't this failure's, and neither is what the screen shows of it.
+            guard current.id == record.id else { return }
+            onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
+        }
+        op?.failureCheck = check
+        return check
     }
 
     func handleSettled(paymentId: String?, paymentHash: String?) {
@@ -439,12 +482,18 @@ final class QuickPayPaymentCoordinator {
 
         let check = app.quickPaySubmissionCheck()
         let submission = SubmissionMark()
+        let nodeAdmission = SubmissionMark()
         op.submission = submission
         op.dispatched = true
         do {
             // One refused for an earlier payment of the invoice ends with that payment.
             defer { op.submission = nil }
-            let paymentId = try await submit(bolt11, { try check() }, { submission.set() })
+            let paymentId = try await submit(bolt11, { try check() }, { rail in
+                submission.set()
+                if rail == .ldk {
+                    nodeAdmission.set()
+                }
+            })
             if submission.isSet {
                 store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
             } else {
@@ -466,11 +515,15 @@ final class QuickPayPaymentCoordinator {
             attached.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
             return
         } catch {
-            op.refusedAsDuplicate = !submission.isSet && Self.isDuplicatePayment(error)
+            // The node refuses a repeat before anything leaves, also once admitted. Spark can refuse its retry of an admitted
+            // attempt that already went out.
+            op.refusedAsDuplicate = Self.isDuplicatePayment(error) && (!submission.isSet || nodeAdmission.isSet)
             await handleDispatchError(error, op: op, app: app, wallet: wallet)
             return
         }
 
+        // A failure told while the payment was sent gets no new event, so it is waited for here.
+        await op.failureCheck?.value
         if op.terminalSuccess == false {
             emitFailure(
                 op,
@@ -497,11 +550,25 @@ final class QuickPayPaymentCoordinator {
         } catch is PaymentTimeoutError {
             emitPending(op)
         } catch {
-            emitFailure(
-                op,
-                error: error,
-                routingCacheResetAttempted: (op.presentation ?? attached).routingCacheResetAttempted
-            )
+            await op.failureCheck?.value
+            var isStillUnderWay = false
+            if op.terminalSuccess == nil, let record = store.record(matching: invoiceHash) {
+                let rows = await loadPaymentRows()
+                isStillUnderWay = isUnderWay(record, in: rows)
+            }
+            if op.terminalSuccess == true {
+                applyFee(op, app: app, wallet: wallet)
+                emitSuccess(op)
+            } else if isStillUnderWay, op.terminalSuccess == nil {
+                // A late failure of an earlier attempt: this one's own end resolves the pending screen.
+                emitPending(op)
+            } else {
+                emitFailure(
+                    op,
+                    error: error,
+                    routingCacheResetAttempted: (op.presentation ?? attached).routingCacheResetAttempted
+                )
+            }
         }
     }
 
@@ -528,7 +595,7 @@ final class QuickPayPaymentCoordinator {
             applyAmbiguousLookup(
                 record: record,
                 match: match,
-                duplicate: Self.isDuplicatePayment(error),
+                duplicate: op.refusedAsDuplicate,
                 op: op
             )
         } else {
@@ -542,7 +609,7 @@ final class QuickPayPaymentCoordinator {
         }
 
         // A success handled while the send or the look-up was under way leaves no record to look up.
-        if op.terminalSuccess == true, !Self.isDuplicatePayment(error) {
+        if op.terminalSuccess == true, !op.refusedAsDuplicate {
             applyFee(op, app: app, wallet: wallet)
             emitSuccess(op)
             return
@@ -654,6 +721,12 @@ final class QuickPayPaymentCoordinator {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
             return .failed
         }
+    }
+
+    /// Whether the payment shows as pending or succeeded, so a failure told of it is an earlier attempt's.
+    private func isUnderWay(_ record: QuickPayLedgerRecord, in rows: [QuickPayReconcileRow]?) -> Bool {
+        guard let row = settlingRow(of: record, in: rows) else { return false }
+        return row.status != .failed
     }
 
     /// Whether the invoice's record is still held as the list shows it pending, or can't be read.

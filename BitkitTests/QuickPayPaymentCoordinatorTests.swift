@@ -660,6 +660,54 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
+    /// The node looks for a repeat only after the send is admitted. Spark can refuse a retry of an attempt that went out.
+    func testADuplicateRefusedAfterAdmissionIsntCountedOnlyWhenTheNodeRefusedIt() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for (rail, isCounted) in [(Bitkit.LightningPaymentRail.ldk, false), (.channelFree, true)] {
+            defaults.removePersistentDomain(forName: suiteName)
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                submit: { _, beforeSubmission, onAdmitted in
+                    try beforeSubmission()
+                    onAdmitted(rail)
+                    throw NodeError.DuplicatePayment(message: "dup")
+                },
+                listRows: { [Self.row(invoiceHash, .pending)] }
+            )
+
+            let route = await firstRoute(from: coordinator)
+
+            guard case .pending = route else {
+                return XCTFail("Expected pending, got \(String(describing: route))")
+            }
+            let outcome = coordinator.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true)
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday() > 0, isCounted, "\(rail)")
+            XCTAssertEqual(outcome.shownFeeSats(feePaidMsat: 12000), 12, "Sent shows it, counted or not")
+        }
+    }
+
+    /// Sent before the app was ended: nothing is sent again, and it counts once.
+    func testQuickPaysOwnSendOpenedAgainAfterARestartIsCountedOnce() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let spent = store.spentCentsToday()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                XCTFail("Nothing is sent again")
+                return invoiceHash
+            },
+            listRows: { [Self.row(invoiceHash, .pending)] }
+        )
+
+        _ = await firstRoute(from: coordinator)
+        coordinator.complete(paymentId: "pid", paymentHash: invoiceHash, success: true)
+
+        XCTAssertNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), spent)
+    }
+
     func testARefusedDuplicateReportedPaidSinceIsntCountedWhenItIsOpenedAgain() async throws {
         let invoiceHash = try Self.invoiceHash
         var isPaid = false
@@ -713,7 +761,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             let outcome = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
             XCTAssertEqual(outcome, QuickPayCompletionOutcome.none)
             try beforeSubmission()
-            onAdmitted()
+            onAdmitted(.ldk)
             _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
             return invoiceHash
         }, listRows: { [] })
@@ -968,6 +1016,154 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         guard case .failure = route else {
             return XCTFail("Expected failure, got \(String(describing: route))")
         }
+    }
+
+    func testALateFailureOfAPaymentStillListedAsUnderWayEndsNothing() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for status in [QuickPayReconcileRow.Status.pending, .succeeded] {
+            try reserveSubmittedRecord(invoiceHash)
+            let spent = store.spentCentsToday()
+            let coordinator = QuickPayPaymentCoordinator(store: store, listRows: { [Self.row(invoiceHash, status)] })
+            var ends: [QuickPayCompletionOutcome] = []
+
+            await coordinator.completeFailure(paymentId: "pid", paymentHash: invoiceHash) { ends.append($0) }?.value
+
+            XCTAssertTrue(ends.isEmpty)
+            XCTAssertNotNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), spent)
+
+            XCTAssertTrue(coordinator.complete(paymentId: "pid", paymentHash: invoiceHash, success: true).wasQuickPay)
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), spent)
+        }
+    }
+
+    func testAFailureOfAPaymentListedAsFailedOrOfAListThatCantBeReadGivesTheAmountBack() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let lists: [() async throws -> [QuickPayReconcileRow]?] = [
+            { [Self.row(invoiceHash, .failed)] },
+            { nil },
+            { throw NodeError.PersistenceFailed(message: "io") },
+        ]
+        for listRows in lists {
+            try reserveSubmittedRecord(invoiceHash)
+            let coordinator = QuickPayPaymentCoordinator(store: store, listRows: listRows)
+            var ends: [QuickPayCompletionOutcome] = []
+
+            await coordinator.completeFailure(paymentId: "pid", paymentHash: invoiceHash) { ends.append($0) }?.value
+
+            XCTAssertEqual(ends.map(\.wasQuickPay), [true])
+            XCTAssertNil(store.record(matching: invoiceHash))
+            XCTAssertEqual(store.spentCentsToday(), 0)
+        }
+    }
+
+    func testAFailureEndsAPaymentWhoseIdIsNotedWhileThePaymentsAreRead() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let store: QuickPaySpendStore = store
+        let coordinator = QuickPayPaymentCoordinator(store: store, listRows: {
+            store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: invoiceHash)
+            return [Self.row(invoiceHash, .failed)]
+        })
+        var ends: [QuickPayCompletionOutcome] = []
+
+        await coordinator.completeFailure(paymentId: invoiceHash, paymentHash: invoiceHash) { ends.append($0) }?.value
+
+        XCTAssertEqual(ends.map(\.wasQuickPay), [true])
+        XCTAssertNil(store.record(matching: invoiceHash))
+    }
+
+    func testALateFailureWhileThePaymentIsWaitedForGoesToPending() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                _ = holder.coordinator?.completeFailure(paymentId: invoiceHash, paymentHash: invoiceHash) { _ in
+                    XCTFail("A payment listed as pending didn't end")
+                }
+                return invoiceHash
+            },
+            listRows: { [Self.row(invoiceHash, .pending)] }
+        )
+        holder.coordinator = coordinator
+        let wallet = WalletViewModel()
+        var routes: [SendRoute] = []
+        coordinator.pay(
+            app: appWithInvoice,
+            wallet: wallet,
+            settings: settings,
+            currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            presentation: presentation(onRoute: { routes.append($0) }, onConfirm: { _ in })
+        )
+
+        await eventually("the wait hears of the failure") {
+            wallet.notifyEventHandlers(.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil))
+            return !routes.isEmpty
+        }
+
+        guard case .pending = routes.first else {
+            return XCTFail("Expected pending, got \(String(describing: routes.first))")
+        }
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), 100)
+    }
+
+    func testALateFailureLeavesAPaymentTriedAnewMeanwhileAlone() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        let earlier = store.record(matching: invoiceHash)?.id
+        let coordinator = QuickPayPaymentCoordinator(store: store, listRows: { [self] in
+            store.releaseBound(paymentHash: invoiceHash)
+            try reserveSubmittedRecord(invoiceHash)
+            return [Self.row(invoiceHash, .failed)]
+        })
+        var ends: [QuickPayCompletionOutcome] = []
+
+        await coordinator.completeFailure(paymentId: "pid", paymentHash: invoiceHash) { ends.append($0) }?.value
+
+        XCTAssertTrue(ends.isEmpty)
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertNotEqual(store.record(matching: invoiceHash)?.id, earlier)
+        XCTAssertEqual(store.spentCentsToday(), 500)
+    }
+
+    func testReconcileKeepsAPaymentReportedPaidSinceTheListWasRead() async throws {
+        let invoiceHash = try Self.invoiceHash
+        try reserveSubmittedRecord(invoiceHash)
+        var isListed = false
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            listRows: {
+                isListed = true
+                return [Self.row(invoiceHash, .failed)]
+            },
+            reportedPaidFeeSats: { _ in isListed ? 1 : nil }
+        )
+
+        await coordinator.reconcileAgainstLdk().value
+
+        XCTAssertTrue(isListed)
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), 500)
+    }
+
+    func testAnOwnSendRefusedOnItsRetryAndListedAsSucceededIsCounted() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, onAdmitted in
+            try beforeSubmission()
+            onAdmitted(.channelFree)
+            throw NodeError.DuplicatePayment(message: "dup")
+        }, listRows: { [Self.row(invoiceHash, .succeeded)] })
+
+        let route = await firstRoute(from: coordinator)
+
+        guard case .success = route else {
+            return XCTFail("Expected success, got \(String(describing: route))")
+        }
+        XCTAssertNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.spentCentsToday(), 100)
     }
 
     func testAmbiguousDispatchWithOpenRecordGoesPending() async throws {
@@ -1371,7 +1567,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = try Self.invoiceHash
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
-            sendBolt11: { _ in throw NodeError.DuplicatePayment(message: "dup") },
+            sendBolt11: { _ in throw NodeError.PersistenceFailed(message: "io") },
             listRows: { [] }
         )
         XCTAssertFalse(coordinator.hasOpen(invoiceHash))
