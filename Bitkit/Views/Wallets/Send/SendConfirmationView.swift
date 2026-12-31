@@ -538,13 +538,15 @@ struct SendConfirmationView: View {
                     : t("wallet__send_swipe"),
                 accentColor: accentColor,
                 isDisabled: isSwipeDisabled,
-                isLoading: walletSwitchContext != nil || Self.isSwipeLoading(
+                isLoading: Self.isSwipeLoading(
                     hasStartedAutomaticPayment: hasStartedAutomaticPayment,
                     isFeeRateMissing: isFeeRateMissing,
                     feeRateLoadFailed: wallet.feeRateLoadFailed,
                     isPreparingRequest: preparingRequest != nil,
                     isSetupPending: isRequestSetupPending,
-                    isSubmittingPayment: isSubmittingPayment
+                    isSubmittingPayment: isSubmittingPayment,
+                    isPreparingWallet: walletSwitchContext != nil,
+                    isAwaitingSavings: isAwaitingSavings
                 ),
                 isSubmitted: hasStartedAutomaticPayment,
                 swipeProgress: $swipeProgress,
@@ -1514,15 +1516,20 @@ struct SendConfirmationView: View {
         walletType == .onchain && !isHardwarePayment && feeRate == nil
     }
 
+    /// The spinner shows the swipe in full colour. What is prepared for a payment from savings shows none while they cannot
+    /// send, so that the swipe is dimmed from the first frame.
     static func isSwipeLoading(
         hasStartedAutomaticPayment: Bool,
         isFeeRateMissing: Bool,
         feeRateLoadFailed: Bool,
         isPreparingRequest: Bool = false,
         isSetupPending: Bool = false,
-        isSubmittingPayment: Bool = false
+        isSubmittingPayment: Bool = false,
+        isPreparingWallet: Bool = false,
+        isAwaitingSavings: Bool = false
     ) -> Bool {
-        isSubmittingPayment || isPreparingRequest || isSetupPending || hasStartedAutomaticPayment || (isFeeRateMissing && !feeRateLoadFailed)
+        isSubmittingPayment || isPreparingRequest || isSetupPending || hasStartedAutomaticPayment
+            || (!isAwaitingSavings && (isPreparingWallet || (isFeeRateMissing && !feeRateLoadFailed)))
     }
 
     private func openManualCoinSelection() async throws {
@@ -1630,8 +1637,12 @@ struct SendConfirmationView: View {
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
-            isAwaitingSavings: Self.awaitsSavings(spendsSavings: spendsSavings, state: onchain.current.state)
+            isAwaitingSavings: isAwaitingSavings
         )
+    }
+
+    private var isAwaitingSavings: Bool {
+        Self.awaitsSavings(spendsSavings: spendsSavings, state: onchain.current.state)
     }
 
     /// Whether the swipe is dimmed because savings cannot send yet and will without the user's help. It is known before
