@@ -851,11 +851,12 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.feeRateSpeeds, [SettingsViewModel.shared.defaultTransactionSpeed])
     }
 
-    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick.
+    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick. The rate loads after the
+    /// switch, and a device that can't pay the fee at it leaves the review open for another source.
     func testSwitchingFromLightningStraightToAHardwareWalletPaysAtAnOnchainSpeed() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
-        let wallet = ControlledSendWallet(operation: .selection)
+        let wallet = ControlledSendWallet(operation: .fee)
         let app = AppViewModel()
         let sheets = SheetViewModel()
         sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
@@ -864,18 +865,35 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         wallet.sendAmountSats = 6007
         wallet.selectedSpeed = .instant
         wallet.selectedFeeRateSatsPerVByte = 10
-        let hwSend = HwSendCoordinator(retainedSends: .inMemory())
+        let funding = MockHwFunding()
+        funding.composeError = MockHwFunding.TestError()
+        let hwSend = HwSendCoordinator(signerFactory: { _, address, rate in
+            HwFundingSigner(funding: funding, connecting: MockHwConnecting(), feeRateProvider: { rate },
+                            addressProvider: { address }, timeouts: (5, 5, 5))
+        }, retainedSends: .inMemory())
+        ToastWindowManager.shared.hideToast()
         let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]), hwSend: hwSend)
-        defer { close(window) }
+        defer {
+            wallet.resume()
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
         try await Task.sleep(for: .milliseconds(100))
 
         hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
         app.payOnchain(from: wallet)
+        try await waitFor(wallet.started)
+        try await Task.sleep(for: .milliseconds(100))
+        wallet.resume()
 
         // What the test wallet loads
         await waitUntil { wallet.selectedFeeRateSatsPerVByte == 2 }
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
         XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed)
+        await waitUntil { ToastWindowManager.shared.currentToast != nil }
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("other__try_again"))
+        XCTAssertEqual(funding.estimateCalls.map(\.satsPerVByte), [2])
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "Another source can still be picked")
     }
 
     /// The switch to a hardware wallet ends the load the switch to Savings started, and its review loads none of its own.

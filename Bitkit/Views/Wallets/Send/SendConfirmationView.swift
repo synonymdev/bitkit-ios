@@ -71,6 +71,8 @@ struct SendConfirmationView: View {
     @State private var isReviewPrepared = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
+    /// Whether the source was switched here and no hardware wallet's fee has come since. The rate can load after the switch.
+    @State private var awaitsFeeAfterSwitch = false
     /// Whether Savings could not be prepared and the review went back, so the next tap on From tries a hardware wallet first.
     @State private var hasSavingsFailed = false
     @State private var onchainFeeCalculationId: Int?
@@ -756,7 +758,8 @@ struct SendConfirmationView: View {
                 if app.selectedWalletToPayFrom == .onchain {
                     leaveInstantSpeed()
                 }
-                Task { await calculateTransactionFee(afterFundingSwitch: true) }
+                awaitsFeeAfterSwitch = true
+                Task { await calculateTransactionFee() }
                 // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
                 // can find none with nothing else to load it, also when it ended the load of a switch made just before.
                 if !isSetupPending, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil,
@@ -2696,7 +2699,7 @@ struct SendConfirmationView: View {
     }
 
     @MainActor
-    private func calculateTransactionFee(afterFundingSwitch: Bool = false) async {
+    private func calculateTransactionFee() async {
         guard !Task.isCancelled, let context = confirmationContext else { return }
         feeCalculationId += 1
         let requestId = feeCalculationId
@@ -2768,6 +2771,7 @@ struct SendConfirmationView: View {
                 ) else { return }
                 apply(fee)
                 savingsFallbackWalletId = nil
+                awaitsFeeAfterSwitch = false
                 return
             }
 
@@ -2832,7 +2836,7 @@ struct SendConfirmationView: View {
                 if Self.leavesConfirmAfterFeeFailure(
                     isHardwarePayment: true,
                     isContactPayment: false,
-                    afterFundingSwitch: afterFundingSwitch
+                    afterFundingSwitch: awaitsFeeAfterSwitch
                 ) {
                     leaveAfterPreparationFailure()
                 }

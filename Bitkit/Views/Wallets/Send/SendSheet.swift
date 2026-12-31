@@ -486,6 +486,10 @@ struct SendSheet: View {
         }
         // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever. A link that can't be
         // read leaves this sheet open with the app's Send no longer its own, and the next code needs the rate then too.
+        loadMissingFeeRate()
+    }
+
+    private func loadMissingFeeRate() {
         flow.feeRateReloadTask = Task {
             await wallet.loadMissingFeeRate(isCurrentSend: { isCurrentPresentation && !flow.didFinish && !flow.isSubmittingPayment })
         }
@@ -1135,6 +1139,11 @@ struct SendSheet: View {
                newPath.count < oldPath.count || newPath.last == .feeCustom
             {
                 wallet.dropPendingFeeRateChoice()
+                // The rate of the speed that is back can have come during the pick and was dropped. Savings' Confirm asks for
+                // it again, a hardware wallet's doesn't.
+                if hwSend.isActive {
+                    loadMissingFeeRate()
+                }
             }
             // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it.
             // This comes before the checks below, which stop where there is no payment.

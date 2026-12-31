@@ -1162,8 +1162,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 1)
     }
 
-    /// A hardware wallet pays without the sheet's rate, and Savings is on-chain like it, so no change of source loads one.
-    func testLeavingAHardwareWalletForSavingsOnConfirmAsksForTheMissingFeeRate() async throws {
+    /// A hardware wallet's Confirm asks for no rate as it opens. Fee and Speed, left before the rate of a pick came, and
+    /// Savings, on-chain like the hardware wallet, each have to load it.
+    func testAMissingFeeRateLoadsOnceAHardwareWalletsPickIsDroppedOrSavingsPays() async throws {
         let rates = Gate()
         rates.open()
         let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
@@ -1190,6 +1191,17 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte, "The hardware wallet's Confirm loads no rate of its own")
 
+        flow.navigationPath = [.confirm, .feeRate]
+        try await Task.sleep(for: .milliseconds(500))
+        // What a tap on a speed does before its rate comes
+        _ = wallet.beginFeeRateChoice(.fast)
+        flow.navigationPath = [.confirm]
+        try await waitUntil { hwSend.previewFeeSats > 0 }
+        XCTAssertEqual(wallet.selectedSpeed, .normal)
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+        XCTAssertEqual(hwSend.previewFeeSats, 141, "The hardware wallet's review can be confirmed")
+
+        wallet.selectedFeeRateSatsPerVByte = nil
         hwSend.selectWallet(nil)
 
         try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
