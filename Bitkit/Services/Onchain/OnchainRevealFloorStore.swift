@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// What the app has to know about one on-chain wallet when its store is gone, kept in a file outside that store.
@@ -76,6 +77,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set once the address types that are switched off were looked at, see `OnchainWalletService.offTypesLook`. A store
     /// that replaces a lost one does it again.
     var offTypesLooked = false
+    /// The highest receive indexes a backup named at a restore, by `OnchainAccount.floorKey`, until each became a floor or
+    /// was dropped. The account hands out nothing until then.
+    var restoredIndexes: [String: UInt32] = [:]
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -151,7 +155,7 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// comes first, and only as many addresses go out before the scan as that sync asked for. `count`: how many are to be
     /// handed out now. `leaving`: how many must be left after that.
     func mayHandOut(_ account: OnchainAccount, count: UInt32 = 1, leaving left: UInt32 = 0) -> Bool {
-        guard !isSyncOwed(account) else { return false }
+        guard !isSyncOwed(account), restoredIndexes[account.floorKey] == nil else { return false }
         guard isScanOwed(account) else { return true }
         guard indexed.contains(account.floorKey) else { return false }
         guard !nodeIndexCurrent else { return true }
@@ -261,7 +265,7 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// True when no address of `account` went out, as far as the record and ldk-node's index tell. What cannot be told may
     /// have been used.
     func isUnused(_ account: OnchainAccount) -> Bool {
-        floorOf(account) == nil && (!importOwed || unused.contains(account.floorKey))
+        floorOf(account) == nil && restoredIndexes[account.floorKey] == nil && (!importOwed || unused.contains(account.floorKey))
     }
 
     /// The address types that are switched off have not been looked at in this store. A wallet that never owed a scan was
@@ -296,7 +300,32 @@ struct OnchainWalletFloors: Codable, Equatable {
         if isIndexed, nodeIndexCurrent || isRestored && !nodeStarted && account.accountIndex == 0 {
             copy.indexed.insert(account.floorKey)
         }
+        if let restored = restoredIndexes[account.floorKey], let floor = floorOf(account), restored <= floor {
+            return copy.withoutRestoredIndex(account)
+        }
         return copy
+    }
+
+    /// The index a backup named for `account`, when it is not too far above what else is known: at most as far as the
+    /// recovery scan looks past it.
+    func plausibleRestoredIndex(_ account: OnchainAccount, above index: UInt32?) -> UInt32? {
+        let known = max(index ?? 0, floorOf(account) ?? 0)
+        return restoredIndexes[account.floorKey].flatMap { $0 <= known + Self.recoveryGap ? $0 : nil }
+    }
+
+    func withoutRestoredIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.restoredIndexes[account.floorKey] = nil
+        return copy
+    }
+
+    /// The highest receive index per address type of account 0, for the backup. One of an earlier backup that is not a floor
+    /// yet counts, so that a backup made meanwhile does not name a lower one.
+    var receiveIndexes: [AddressType: UInt32] {
+        AddressType.allAddressTypes.reduce(into: [:]) { indexes, type in
+            let key = OnchainAccount(addressType: type).floorKey
+            indexes[type] = [floors[key], restoredIndexes[key]].compactMap { $0 }.max()
+        }
     }
 
     /// What ldk-node handed out of `account` is not all known, so its addresses wait for the scan.
@@ -344,6 +373,11 @@ extension OnchainAccount {
 /// A floor is a lower bound, so an older copy of the file is still true. That is why the file, unlike the store, may be
 /// part of a device backup.
 final class OnchainRevealFloorStore: @unchecked Sendable {
+    private static let walletBackupDataChangedSubject = PassthroughSubject<Void, Never>()
+    static var walletBackupDataChangedPublisher: AnyPublisher<Void, Never> {
+        walletBackupDataChangedSubject.eraseToAnyPublisher()
+    }
+
     private let fileUrl: @Sendable (Int) -> URL
     private let lock = NSLock()
 
@@ -362,12 +396,21 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
     /// Replaces the record of `walletIndex` in one write and returns the new one. `nil` removes the record.
     @discardableResult
     func update(walletIndex: Int, _ transform: (OnchainWalletFloors?) -> OnchainWalletFloors?) throws -> OnchainWalletFloors? {
-        try lock.withLock {
+        var isBackupChanged = false
+        // Not under the lock: whoever hears of it may read the record
+        defer {
+            if isBackupChanged {
+                Self.walletBackupDataChangedSubject.send()
+            }
+        }
+        return try lock.withLock {
             let stored = try read(walletIndex)
             let next = transform(stored)
             guard next != stored else { return next }
             if let next {
                 try write(next, walletIndex)
+                let before = stored?.receiveIndexes ?? [:]
+                isBackupChanged = next.receiveIndexes.contains { type, index in before[type].map { $0 < index } ?? true }
             } else {
                 try remove(walletIndex)
             }
@@ -446,5 +489,6 @@ extension OnchainWalletFloors {
         scanEventsUnread = try container.decodeIfPresent(Bool.self, forKey: .scanEventsUnread) ?? false
         unused = try container.decodeIfPresent(Set<String>.self, forKey: .unused) ?? []
         offTypesLooked = try container.decodeIfPresent(Bool.self, forKey: .offTypesLooked) ?? false
+        restoredIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .restoredIndexes) ?? [:]
     }
 }

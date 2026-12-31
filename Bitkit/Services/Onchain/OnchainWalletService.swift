@@ -198,6 +198,35 @@ actor OnchainWalletService: OnchainBackend {
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
     }
 
+    /// Keeps the highest receive indexes that a backup named, for the first open after a restore. They count only for a wallet
+    /// that is being restored and was not opened yet, so another phone's backup changes nothing during use.
+    func keepRestoredIndexes(_ indexes: OnchainReceiveIndexes?, walletIndex: Int) async {
+        guard let indexes else { return }
+        do {
+            _ = try await storeTurn.withTurn {
+                try floorStore.update(walletIndex: walletIndex) { stored in
+                    guard var floors = stored, floors.isRestored, !floors.isOfAStore else { return stored }
+                    for (type, index) in indexes.byAddressType {
+                        floors.restoredIndexes[OnchainAccount(addressType: type).floorKey] = index
+                    }
+                    return floors
+                }
+            }
+        } catch {
+            Logger.error("Failed to keep the address indexes of the backup: \(Self.redacted(error))", context: Self.context)
+        }
+    }
+
+    /// The highest receive indexes handed out, for the backup. Nil when there are none or the record cannot be read.
+    func receiveIndexesForBackup(walletIndex: Int) -> OnchainReceiveIndexes? {
+        do {
+            return try floorStore.load(walletIndex: walletIndex).flatMap { OnchainReceiveIndexes($0.receiveIndexes) }
+        } catch {
+            Logger.warn("The backup names no address indexes: \(Self.redacted(error))", context: Self.context)
+            return nil
+        }
+    }
+
     /// Removes the record of `walletIndex`, which has no seed. A restore that gave up leaves one that says the wallet was
     /// restored. For a new wallet whose created mark cannot be written, as nothing else would tell them apart.
     func forgetRecord(walletIndex: Int, within limit: Duration? = nil) async throws {
@@ -257,7 +286,8 @@ actor OnchainWalletService: OnchainBackend {
             throw error
         }
         await drainEventsLogged()
-        // For a store whose scan was recorded and whose step after it failed or never ran
+        // For a store whose scan was recorded and whose steps after it failed or never ran
+        await settleRestoredIndexes(open)
         await hideUnlistedOnce(open)
     }
 
@@ -373,6 +403,7 @@ actor OnchainWalletService: OnchainBackend {
         open.work.isScanning = true
         try await Task {
             try await scan(open, stopGap: stopGap)
+            await settleRestoredIndexes(open)
             await hideUnlistedOnce(open)
         }.value
         return true
@@ -1136,6 +1167,9 @@ actor OnchainWalletService: OnchainBackend {
         } else if floors.refusedIndex.contains(account.floorKey), index != nil {
             try updateFloors(open) { $0.acceptedIndex(account) }
         }
+        if let restored = floors.plausibleRestoredIndex(account, above: index), restored <= Self.maxRevealIndex {
+            index = max(index ?? 0, restored)
+        }
         guard let index, floors.floorOf(account).map({ index > $0 }) ?? true else {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
             try updateFloors(open) { $0.imported(account, isIndexed: isIndexed, isUnused: isUnused) }
@@ -1144,6 +1178,45 @@ actor OnchainWalletService: OnchainBackend {
         // A sync that runs now does not ask for these addresses, see `recordSync`
         opened?.importRaises += 1
         try await raiseFloor(open, account, to: index, isLoaded: isLoaded) { $0.imported(account, isIndexed: isIndexed) }
+    }
+
+    /// Decides on the indexes a backup named that were too far above the import, once the account had its scan: one that is
+    /// at most as far above a paid address as the scan looked becomes the floor, and any other is dropped for good.
+    private func settleRestoredIndexes(_ open: OpenedWallet) async {
+        do {
+            guard try await !accountsToSettle(open).isEmpty, try await !hasUnappliedEvents() else { return }
+            let paid = try await paidAddresses(open)
+            try await storeTurn.withTurn {
+                for account in try await accountsToSettle(open) {
+                    guard let index = try floors(open).restoredIndexes[account.floorKey] else { continue }
+                    if try await isNearPaidAddress(index, of: account, in: open.wallet, paid: paid) {
+                        try await raiseFloor(open, account, to: index, isLoaded: true) { $0.withoutRestoredIndex(account) }
+                    } else {
+                        Logger.warn("Dropped the backup's address index of \(account.floorKey): no payment near it", context: Self.context)
+                        try updateFloors(open) { $0.withoutRestoredIndex(account) }
+                    }
+                }
+            }
+        } catch {
+            Logger.warn("The backup's address indexes are left to the next sync: \(Self.redacted(error))", context: Self.context)
+        }
+    }
+
+    private func accountsToSettle(_ open: OpenedWallet) async throws -> [OnchainAccount] {
+        let floors = try floors(open)
+        guard !floors.restoredIndexes.isEmpty else { return [] }
+        return try await Self.loadedAccounts(open.wallet).filter { floors.restoredIndexes[$0.floorKey] != nil && !floors.isScanOwed($0) }
+    }
+
+    private func isNearPaidAddress(
+        _ index: UInt32, of account: OnchainAccount, in wallet: any OnchainWalletHandle, paid: Set<String>
+    ) async throws -> Bool {
+        let gap = OnchainWalletFloors.recoveryGap
+        guard index > gap else { return true }
+        guard index <= Self.maxRevealIndex else { return false }
+        return try await wallet.addressInfosForAccount(
+            addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: index - gap, count: gap + 1
+        ).contains { paid.contains($0.address) }
     }
 
     // MARK: - The look at the address types that are off
@@ -1866,6 +1939,7 @@ actor OnchainWalletService: OnchainBackend {
             used.nodeIndexCurrent = kept.nodeIndexCurrent
             used.isRestored = kept.isRestored
             used.nodeStarted = kept.nodeStarted
+            used.restoredIndexes = kept.restoredIndexes
             return used.requireGap(requestedGap).oweImport()
         }
         return adopted ?? .lost

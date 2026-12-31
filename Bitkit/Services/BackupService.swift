@@ -1172,6 +1172,7 @@ class BackupService {
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
                     legacyPublicAddresses: payload.publicPaykitLegacyAddresses
                 )
+                await OnchainWalletService.shared.keepRestoredIndexes(payload.onchainReceiveIndexes, walletIndex: 0)
                 try await WatchOnlyAccountManager.shared.restore(
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
@@ -1813,7 +1814,8 @@ class BackupService {
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
                     usdtWallet: usdtSnapshot,
                     paykitPaymentState: paymentState,
-                    publicPaykitLegacyAddresses: PrivatePaykitAddressReservationStore.shared.legacyPublicAddressesSnapshot()
+                    publicPaykitLegacyAddresses: PrivatePaykitAddressReservationStore.shared.legacyPublicAddressesSnapshot(),
+                    onchainReceiveIndexes: OnchainWalletService.shared.receiveIndexesForBackup(walletIndex: 0)
                 )
                 let data = try JSONEncoder().encode(payload)
                 // Proof/attempt locks have been released before reacquiring the SDK lock.
@@ -2473,6 +2475,7 @@ final class WalletBackupChangeTracker {
             UsdtWalletManager.walletBackupDataChangedPublisher,
             PaykitUsdtPaymentService.walletBackupDataChangedPublisher,
             WatchOnlyAccountStore.walletBackupDataChangedPublisher,
+            OnchainRevealFloorStore.walletBackupDataChangedPublisher,
         ]).eraseToAnyPublisher()
     }
 

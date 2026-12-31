@@ -175,7 +175,7 @@ final class OnchainWatchOnlyLookAheadTests: XCTestCase {
     }
 }
 
-private final class PaidAddresses: @unchecked Sendable {
+final class PaidAddresses: @unchecked Sendable {
     private let lock = NSLock()
     private var addresses: [String: String] = [:]
     private var readTxids: [String] = []

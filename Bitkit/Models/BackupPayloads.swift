@@ -14,6 +14,49 @@ struct WalletBackupV1: Codable {
     var usdtWallet: String? = nil
     var paykitPaymentState: PaykitPaymentStateBackup? = nil
     var publicPaykitLegacyAddresses: [String]? = nil
+    /// Read at a restore only. Shared with bitkit-android, which spells the key the same way.
+    var onchainReceiveIndexes: OnchainReceiveIndexes? = nil
+}
+
+/// The highest receive index the wallet handed out per address type of account 0, counted from 0. The keys are those of
+/// `privatePaykitHighestReservedReceiveIndexByAddressType`.
+struct OnchainReceiveIndexes: Codable, Equatable {
+    private(set) var byAddressType: [AddressType: UInt32]
+
+    /// Nil without a number, so that the field is left out.
+    init?(_ byAddressType: [AddressType: UInt32]) {
+        guard !byAddressType.isEmpty else { return nil }
+        self.byAddressType = byAddressType
+    }
+
+    /// It never fails the rest of the envelope: an entry that makes no sense is left out alone.
+    init(from decoder: Decoder) throws {
+        byAddressType = [:]
+        guard let entries = try? decoder.singleValueContainer().decode([String: Entry].self) else {
+            Logger.warn("The address indexes in the backup cannot be read", context: "OnchainReceiveIndexes")
+            return
+        }
+        for (key, entry) in entries {
+            if let type = AddressType.from(string: key), let index = entry.index, index <= UInt32(Int32.max) {
+                byAddressType[type] = index
+            } else {
+                Logger.warn("Ignored an address index in the backup", context: "OnchainReceiveIndexes")
+            }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(Dictionary(uniqueKeysWithValues: byAddressType.map { ($0.key.stringValue, $0.value) }))
+    }
+
+    private struct Entry: Decodable {
+        let index: UInt32?
+
+        init(from decoder: Decoder) throws {
+            index = try? decoder.singleValueContainer().decode(UInt32.self)
+        }
+    }
 }
 
 struct MetadataBackupV1: Codable {
