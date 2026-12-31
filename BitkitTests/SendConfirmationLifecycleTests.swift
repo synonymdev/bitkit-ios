@@ -1504,6 +1504,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     }
 
     /// The review of a payment from Savings with a PIN, and what a test drives it with.
+    @MainActor
     private final class SavingsReview {
         let (app, wallet, sheets) = (AppViewModel(), ControlledSendWallet(operation: .fee), SheetViewModel())
         let setup = SendConfirmationTestSetup()

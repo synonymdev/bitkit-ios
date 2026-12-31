@@ -1343,15 +1343,16 @@ actor PaykitAllowanceExecutor {
 
     /// A mark without a billing period is one for every period.
     private static func isLeftToUser(_ request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState) -> Bool {
-        occurrences(of: request, in: ledger).contains {
-            $0.disposition == .manualOnly && ($0.key.billingPeriod == nil || isSamePeriod($0.key.billingPeriod, request.billingPeriod?.sdkValue))
+        let startsAt = request.billingPeriod?.sdkValue.startsAt
+        return occurrences(of: request, in: ledger).contains {
+            $0.disposition == .manualOnly && ($0.key.billingPeriod == nil || isSamePeriod($0.key.billingPeriod?.startsAt, startsAt))
         }
     }
 
     private static func occurrence(
         of request: PaykitPaymentRequest, in ledger: Paykit.AllowanceAccountingState
     ) -> Paykit.PaymentOccurrenceRecord? {
-        occurrences(of: request, in: ledger).first { isSamePeriod($0.key.billingPeriod, request.billingPeriod?.sdkValue) }
+        occurrences(of: request, in: ledger).first { isSamePeriod($0.key.billingPeriod?.startsAt, request.billingPeriod?.sdkValue.startsAt) }
     }
 
     private static func occurrences(
@@ -1363,11 +1364,11 @@ actor PaykitAllowanceExecutor {
         }
     }
 
-    /// Compared as times, because Paykit writes a timestamp in its own way.
-    private static func isSamePeriod(_ one: Paykit.BillingPeriod?, _ other: Paykit.BillingPeriod?) -> Bool {
-        guard let one, let other else { return one == nil && other == nil }
-        guard let start = PaykitPreciseInstant(timestamp: one.startsAt), let otherStart = PaykitPreciseInstant(timestamp: other.startsAt)
-        else { return one.startsAt == other.startsAt }
+    /// Whether two periods start at the same time, because Paykit writes a timestamp in its own way.
+    private static func isSamePeriod(_ startsAt: String?, _ otherStartsAt: String?) -> Bool {
+        guard let startsAt, let otherStartsAt else { return startsAt == nil && otherStartsAt == nil }
+        guard let start = PaykitPreciseInstant(timestamp: startsAt), let otherStart = PaykitPreciseInstant(timestamp: otherStartsAt)
+        else { return startsAt == otherStartsAt }
         return start.seconds == otherStart.seconds && start.nanoseconds == otherStart.nanoseconds
     }
 

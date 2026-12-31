@@ -986,19 +986,18 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
     func testAMarkCountsForItsPeriodHoweverItIsWritten() async throws {
         let start = "2027-01-01T08:00:00Z"
         let request = try Fixtures.subscriptionRequest(period: Paykit.BillingPeriod(startsAt: start, endsAt: "2027-02-01T08:00:00Z"))
-        let cases: [(marked: Paykit.BillingPeriod?, isLeft: Bool)] = [
+        let cases: [(marked: Paykit.AccountingBillingPeriod?, isLeft: Bool)] = [
             (nil, true),
-            (Paykit.BillingPeriod(startsAt: "2027-01-01T08:00:00+00:00", endsAt: "2027-02-01T08:00:00+00:00"), true),
-            (Paykit.BillingPeriod(startsAt: "2027-01-01T08:00:00.000Z", endsAt: "2027-02-01T08:00:00.000Z"), true),
-            (Paykit.BillingPeriod(startsAt: "2026-12-01T08:00:00Z", endsAt: start), false),
+            (Paykit.AccountingBillingPeriod(startsAt: "2027-01-01T08:00:00+00:00", endsAt: "2027-02-01T08:00:00+00:00"), true),
+            (Paykit.AccountingBillingPeriod(startsAt: "2027-01-01T08:00:00.000Z", endsAt: "2027-02-01T08:00:00.000Z"), true),
+            (Paykit.AccountingBillingPeriod(startsAt: "2026-12-01T08:00:00Z", endsAt: start), false),
         ]
         for (marked, isLeft) in cases {
             let harness = AllowanceHarness()
             await harness.executor.activate(identity: Fixtures.identityKey)
             var occurrence = Fixtures.occurrence(requestId: request.paymentRequestId, attempts: [], allowanceId: nil)
             occurrence.key = Paykit.PaymentOccurrenceKey(
-                request: Paykit.PaymentRequestScope(counterparty: request.counterparty, paymentRequestId: request.paymentRequestId),
-                billingPeriod: marked
+                request: Fixtures.accountingScope(request.paymentRequestId), billingPeriod: marked
             )
             occurrence.disposition = .manualOnly
             await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [occurrence]))

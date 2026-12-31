@@ -565,7 +565,7 @@ final class HwFundingSignerTests: XCTestCase {
             let flow = EarlierPaymentFlow(earlierPayments: earlierPayments)
             let asked = flow.alert.$prompt.compactMap { $0 }.sink { _ in Task { @MainActor in flow.alert.answer(.payAnyway) } }
             defer { asked.cancel() }
-            try? await flow.check(payment, request: nil, review: EarlierPaymentFlow.Review(
+            _ = try? await flow.check(payment, request: nil, review: EarlierPaymentFlow.Review(
                 authorize: { _, _ in nil }, toast: { _, _ in }, contactName: { _ in nil }, amountText: { "\($0)" }, isPaid: { _ in false },
                 authenticate: {}, ensureIsCurrent: {}, showPending: { _, _ in }, showActivity: { _ in }, close: {}
             ))
