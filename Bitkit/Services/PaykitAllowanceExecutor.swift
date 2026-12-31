@@ -1114,7 +1114,15 @@ actor PaykitAllowanceExecutor {
             return .manual
         }
 
-        let ledger = try await sdk.allowanceAccountingState()
+        let ledger: Paykit.AllowanceAccountingState?
+        do {
+            ledger = try await sdk.allowanceAccountingState()
+        } catch {
+            Logger.warn(
+                "Deferred an incoming request: the ledger cannot be read: \(OnchainWalletService.redacted(error))", context: "PaykitAllowance"
+            )
+            return .deferred
+        }
         guard try acceptsLedger(ledger, identity: identity) else {
             Logger.info("Kept an incoming request manual: the ledger is behind this wallet", context: "PaykitAllowance")
             return .manual

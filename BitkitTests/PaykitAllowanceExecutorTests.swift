@@ -852,6 +852,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         let failedMark = await unmarked.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
         XCTAssertEqual(failedMark, .deferred)
         XCTAssertNil(unmarked.notes.heldRequestTxid(request.id))
+        let readsBeforeTheCheck = unmarked.log.entries.filter { $0 == "allowanceAccountingState" }.count
         await unmarked.sdk.setMarkError(nil)
         let nextPass = await unmarked.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
         XCTAssertEqual(nextPass, .manual)
@@ -870,6 +871,13 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         for harness in [unmarked, unreadable, noLedger] {
             XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls))
         }
+
+        // Read once more after the check, before anything is accepted
+        let laterLoss = AllowanceHarness()
+        await laterLoss.sdk.setAccountingError(AllowanceMockError.unsupported, afterReads: readsBeforeTheCheck)
+        let lost = await laterLoss.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        XCTAssertEqual(lost, .deferred)
+        XCTAssertFalse(laterLoss.log.entries.contains("acceptPaymentRequestAutomatically"))
     }
 
     func testARequestWithAPaymentThatRunsOrIsDoneIsNotMarked() async throws {
@@ -3947,9 +3955,11 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
         queuedAccountingStates = states
     }
 
-    func setAccountingError(_ error: Error?) {
-        accountingError = error
+    func setAccountingError(_ error: Error?, afterReads reads: Int = 0) {
+        (accountingError, readsBeforeAccountingError) = (error, reads)
     }
+
+    private var readsBeforeAccountingError = 0
 
     private var markError: Error?
 
@@ -4098,7 +4108,8 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
     func allowanceAccountingState() async throws -> Paykit.AllowanceAccountingState? {
         log.append("allowanceAccountingState")
         if let accountingError {
-            throw accountingError
+            guard readsBeforeAccountingError > 0 else { throw accountingError }
+            readsBeforeAccountingError -= 1
         }
         if !queuedAccountingStates.isEmpty {
             accountingState = queuedAccountingStates.removeFirst()
