@@ -107,6 +107,10 @@ final class OnchainOpenPayments: @unchecked Sendable {
     private var journalChanges: AnyCancellable?
 
     private let lock = NSLock()
+    /// The list as it is now. The subject follows outside the lock, because a subscriber may call back in.
+    private var current: [OnchainOpenPayment]
+    /// Held while the subject sends, so that the list sent last is the newest one. The same thread may enter it again.
+    private let sending = NSRecursiveLock()
     /// Counts the calls of `clear`, so that a read that began before one stores nothing after it.
     private var clears = 0
     private var running: Task<Void, Never>?
@@ -115,11 +119,12 @@ final class OnchainOpenPayments: @unchecked Sendable {
     init(environment: OnchainOpenPaymentsEnvironment = .live, defaults: UserDefaults = .standard) {
         self.environment = environment
         self.defaults = defaults
-        subject = CurrentValueSubject(Self.stored(in: defaults).map(Self.unread))
+        current = Self.stored(in: defaults).map(Self.unread)
+        subject = CurrentValueSubject(current)
     }
 
     var list: [OnchainOpenPayment] {
-        subject.value
+        lock.withLock { current }
     }
 
     var publisher: AnyPublisher<[OnchainOpenPayment], Never> {
@@ -152,7 +157,17 @@ final class OnchainOpenPayments: @unchecked Sendable {
         lock.withLock {
             clears += 1
             defaults.removeObject(forKey: Self.storedKey)
-            subject.send([])
+            current = []
+        }
+        publish()
+    }
+
+    private func publish() {
+        sending.withLock {
+            let payments = list
+            if subject.value != payments {
+                subject.send(payments)
+            }
         }
     }
 
@@ -207,7 +222,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
     // MARK: - Reading
 
     private func read() async {
-        let (began, listed) = lock.withLock { (clears, subject.value) }
+        let (began, listed) = lock.withLock { (clears, current) }
         let isSameWallet = await environment.sameWallet()
         let attempt: OnchainSendAttempt?
         do {
@@ -244,7 +259,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
         let found = payments
         lock.withLock {
             guard clears == began, isSameWallet() else { return }
-            let another = Set(subject.value.filter(\.isAnotherMade).flatMap(\.txids))
+            let another = Set(current.filter(\.isAnotherMade).flatMap(\.txids))
             let payments = found.map { payment in
                 var payment = payment
                 payment.isAnotherMade = payment.isAnotherMade || !another.isDisjoint(with: payment.txids)
@@ -253,10 +268,9 @@ final class OnchainOpenPayments: @unchecked Sendable {
             if entries != nil {
                 store(payments)
             }
-            if subject.value != payments {
-                subject.send(payments)
-            }
+            current = payments
         }
+        publish()
     }
 
     /// The payments among the wallet's records, and the attempt. Records linked by the transaction they replace are

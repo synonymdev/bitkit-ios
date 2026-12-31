@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import XCTest
 
 /// Which of the wallet's payments count as open, and whether a new payment may pay what one of them still can.
@@ -312,6 +313,30 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         source.isSameWallet = false
         await payments.refresh()
         XCTAssertEqual(payments.list, [], "a wipe began meanwhile")
+    }
+
+    /// It would wait for itself if the list were sent under its own lock.
+    func testASubscriberMayCallBackIn() async {
+        source.entries = [entry(one, .dropped)]
+        let isBack = expectation(description: "both calls came back")
+        isBack.expectedFulfillmentCount = 2
+        var lists: [[String]] = []
+        let subscription = payments.publisher.dropFirst().sink { [payments] list in
+            lists.append(list.map(\.txid))
+            _ = payments?.list
+            payments?.clear()
+        }
+        // Not awaited here, so that a call that hangs fails the test and not the run
+        Task.detached { [payments] in
+            await payments?.refresh()
+            isBack.fulfill()
+            payments?.clear()
+            isBack.fulfill()
+        }
+        await fulfillment(of: [isBack], timeout: 5)
+        XCTAssertEqual(lists, [[one], []])
+        XCTAssertEqual(payments.list, [])
+        subscription.cancel()
     }
 
     // MARK: - Conflicts
