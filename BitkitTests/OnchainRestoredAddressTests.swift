@@ -334,6 +334,21 @@ final class OnchainRestoredAddressTests: XCTestCase {
         await assertHandsOut(32)
     }
 
+    /// The wallet has the sync's answer, and the record does not know of it yet.
+    func testAnUpdatedWalletGivesAnAddressWhileASyncMovesTheAccount() async throws {
+        let wallet = try await openUpdated()
+        try await service.sync()
+        await assertHandsOut(31)
+        wallet.paid = [31]
+        wallet.onSyncAnswered = { await self.assertHandsOut(32) }
+        try await service.sync()
+        wallet.onSyncAnswered = nil
+
+        XCTAssertEqual(try record().floorOf(nativeSegwit), 32)
+        XCTAssertEqual(try record().syncOwed, [])
+        await assertHandsOut(33)
+    }
+
     func testAnUpdatedWalletStillOwesTheSyncAfterItsImport() async throws {
         settings.ldkReadError = URLError(.timedOut)
         let wallet = try await openUpdated()
