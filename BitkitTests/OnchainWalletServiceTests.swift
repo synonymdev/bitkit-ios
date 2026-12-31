@@ -359,7 +359,8 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(wallet.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") }, ["sync", "fullScan(1000)"])
         let floors = try record()
-        XCTAssertEqual(floors.scanned, [nativeSegwit.floorKey, taproot.floorKey])
+        // Legacy is off, and is looked at because addresses of it were handed out
+        XCTAssertEqual(floors.scanned, [nativeSegwit.floorKey, taproot.floorKey, legacy.floorKey])
         XCTAssertEqual(floors.floors, [nativeSegwit.floorKey: 12, taproot.floorKey: 3, legacy.floorKey: 30], "the floors outlive the store")
         // The next address is the one after the floor, not one handed out before
         let address = try await service.newAddress(account: nil)
@@ -1208,7 +1209,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
         try await service.stop()
-        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+        XCTAssertEqual(try record().scanned, Set(OnchainLdkIndexImport.mainAccounts.map(\.floorKey)))
 
         core.storeExists = false
         let wallet = core.willOpen()
