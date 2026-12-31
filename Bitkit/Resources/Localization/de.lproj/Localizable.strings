@@ -1059,6 +1059,7 @@
 "settings__adv__addr_type_change_failed_desc" = "Der Adresstyp konnte nicht geändert werden. Bitte versuche es erneut.";
 "settings__adv__addr_type_node_starting" = "Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.";
 "settings__adv__addr_type_in_use" = "Eine unbestätigte Zahlung verwendet Coins dieses Typs. Schalte ihn aus, wenn die Zahlung bestätigt ist oder du ihre Coins ausgegeben hast.";
+"settings__adv__addr_type_unverified" = "Eine unbestätigte Zahlung konnte nicht geprüft werden, daher bleibt dieser Adresstyp vorerst aktiviert. Bitte versuche es später noch einmal.";
 "settings__adv__addr_type_returned_desc" = "{type}-Adressen sind wieder aktiviert, weil eine verworfene Zahlung Coins dorthin zurückgegeben hat.";
 "settings__adv__addr_type_applying" = "Änderungen werden übernommen…";
 "settings__adv__addr_type_changed_title" = "Adresstyp geändert";

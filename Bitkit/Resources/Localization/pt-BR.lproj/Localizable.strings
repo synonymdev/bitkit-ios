@@ -1061,6 +1061,7 @@
 "settings__adv__addr_type_change_failed_desc" = "Não foi possível alterar o tipo de endereço. Tente novamente.";
 "settings__adv__addr_type_node_starting" = "O nó Lightning está iniciando. Tente novamente em instantes.";
 "settings__adv__addr_type_in_use" = "Um pagamento não confirmado usa moedas deste tipo. Desative-o depois que o pagamento for confirmado ou depois de gastar as moedas dele.";
+"settings__adv__addr_type_unverified" = "Não foi possível verificar um pagamento não confirmado, então este tipo de endereço continua ativado por enquanto. Tente novamente mais tarde.";
 "settings__adv__addr_type_returned_desc" = "Os endereços {type} estão ativados novamente, porque um pagamento descartado devolveu moedas a eles.";
 "settings__adv__addr_type_applying" = "Aplicando alterações…";
 "settings__adv__addr_type_changed_title" = "Tipo de Endereço Alterado";

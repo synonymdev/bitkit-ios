@@ -660,7 +660,9 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// The coins of an unconfirmed payment count for no balance, and come back when the network drops it.
     private func refuseTypeInUse(_ addressType: AddressScriptType) async throws {
-        guard try await !addressTypeWork.spentTypes(onchainBackend).mayUse(addressType) else { throw AddressTypeInUse() }
+        if let refusal = try await addressTypeWork.spentTypes(onchainBackend).refusal(of: addressType) {
+            throw refusal
+        }
     }
 
     /// Turns on again the types that are off while the wallet got coins of them back, asked after each sync. When another
@@ -805,7 +807,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         do {
             let spent = try await addressTypeWork.spentTypes(onchainBackend)
-            empty = empty.filter { !spent.mayUse($0) }
+            empty = empty.filter { spent.refusal(of: $0) == nil }
         } catch {
             Logger.warn("Address types stay for now, the unconfirmed payments could not be read: \(OnchainWalletService.redacted(error))")
             return false
@@ -838,7 +840,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                         ensureMonitoring(type)
                         continue
                     }
-                    let isInUse = try await addressTypeWork.spentTypes(onchainBackend).mayUse(type)
+                    let isInUse = try await addressTypeWork.spentTypes(onchainBackend).refusal(of: type) != nil
                     guard isSameWallet() else { return false }
                     guard !isInUse, !addressTypesToMonitor.contains(type) else {
                         ensureMonitoring(type)

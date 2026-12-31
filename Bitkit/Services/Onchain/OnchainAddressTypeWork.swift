@@ -78,10 +78,17 @@ enum AddressTypeChange {
 /// One change of the address types at a time.
 struct AddressTypeChangeRunning: Error {}
 
-/// An unconfirmed payment spends coins of the type, or may do so.
+/// An unconfirmed payment spends coins of the type.
 struct AddressTypeInUse: LocalizedError {
     var errorDescription: String? {
         t("settings__adv__addr_type_in_use")
+    }
+}
+
+/// An unconfirmed payment spends a coin whose type is not known, so it may be of any.
+struct AddressTypeUnverified: LocalizedError {
+    var errorDescription: String? {
+        t("settings__adv__addr_type_unverified")
     }
 }
 

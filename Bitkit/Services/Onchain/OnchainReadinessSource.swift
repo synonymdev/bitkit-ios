@@ -123,7 +123,7 @@ extension OnchainReadiness {
             error = underlying
         }
         return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen || error is AddressTypeNodeStarting
-            || error is AddressTypeInUse
+            || error is AddressTypeInUse || error is AddressTypeUnverified
             ? error.localizedDescription : nil
     }
 

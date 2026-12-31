@@ -569,10 +569,12 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             XCTAssertEqual(change, .failed)
             XCTAssertEqual(steps, [])
             XCTAssertEqual(saved, "nativeSegwit+taproot")
-            if spent != nil {
+            if let spent {
                 let failure = settings.monitoringFailure(.taproot, enabled: false)
                 XCTAssertEqual(failure.title, t("settings__adv__addr_type_cannot_disable_title"))
-                XCTAssertEqual(failure.description, t("settings__adv__addr_type_in_use"))
+                // The screen does not say that a payment uses the type when only a coin could not be read
+                let text = spent.isComplete ? "settings__adv__addr_type_in_use" : "settings__adv__addr_type_unverified"
+                XCTAssertEqual(failure.description, t(text))
             }
             let isPruned = await settings.pruneEmptyAddressTypesAfterRestore()
             XCTAssertEqual(isPruned, spent != nil, "asked again when it could not be read")

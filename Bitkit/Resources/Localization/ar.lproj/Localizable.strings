@@ -951,6 +951,7 @@
 "settings__adv__addr_type_change_failed_desc" = "تعذر تغيير نوع العنوان. يرجى المحاولة مرة أخرى.";
 "settings__adv__addr_type_node_starting" = "عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.";
 "settings__adv__addr_type_in_use" = "تستخدم دفعة غير مؤكدة عملات من هذا النوع. أوقفه بعد تأكيد الدفعة، أو بعد أن تنفق عملاتها.";
+"settings__adv__addr_type_unverified" = "تعذّر التحقق من دفعة غير مؤكدة، لذلك يبقى نوع العنوان هذا مفعّلًا حاليًا. يرجى المحاولة مرة أخرى لاحقًا.";
 "settings__adv__addr_type_returned_desc" = "تم تفعيل عناوين {type} مجددًا، لأن دفعة أسقطتها الشبكة أعادت عملات إليها.";
 "settings__adv__addr_type_applying" = "جارٍ تطبيق التغييرات…";
 "settings__adv__addr_type_changed_title" = "تم تغيير نوع العنوان";

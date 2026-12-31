@@ -1062,6 +1062,7 @@
 "settings__adv__addr_type_change_failed_desc" = "Impossible de changer le type d'adresse. Veuillez réessayer.";
 "settings__adv__addr_type_node_starting" = "Le nœud Lightning démarre. Veuillez réessayer dans un instant.";
 "settings__adv__addr_type_in_use" = "Un paiement non confirmé utilise des pièces de ce type. Désactivez-le une fois le paiement confirmé ou ses pièces dépensées.";
+"settings__adv__addr_type_unverified" = "Un paiement non confirmé n'a pas pu être vérifié, ce type d'adresse reste donc activé pour le moment. Veuillez réessayer plus tard.";
 "settings__adv__addr_type_returned_desc" = "Les adresses {type} sont de nouveau activées, car un paiement abandonné y a rendu des pièces.";
 "settings__adv__addr_type_applying" = "Application des modifications…";
 "settings__adv__addr_type_changed_title" = "Type d'adresse modifié";

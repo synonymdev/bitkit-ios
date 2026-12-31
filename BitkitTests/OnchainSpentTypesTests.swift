@@ -53,8 +53,8 @@ final class OnchainSpentTypesTests: XCTestCase {
                 XCTAssertEqual(spent.inUse, [.legacy, .taproot], "\(state) \(kind)")
                 XCTAssertEqual(spent.returned, state == .dropped ? [.legacy, .taproot] : [], "\(state) \(kind)")
                 XCTAssertTrue(spent.isComplete)
-                XCTAssertTrue(spent.mayUse(.taproot))
-                XCTAssertFalse(spent.mayUse(.nestedSegwit))
+                XCTAssertNotNil(spent.refusal(of: .taproot))
+                XCTAssertNil(spent.refusal(of: .nestedSegwit))
             }
         }
         for (index, output) in types.enumerated() {
@@ -84,7 +84,7 @@ final class OnchainSpentTypesTests: XCTestCase {
         for (name, stored) in cases {
             let spent = try await read([entry(payment, .dropped)], stored: stored)
             XCTAssertFalse(spent.isComplete, name)
-            XCTAssertTrue(spent.mayUse(.taproot), name)
+            XCTAssertNotNil(spent.refusal(of: .taproot), name)
             XCTAssertEqual(spent.returned, [], "\(name): nothing is turned on by a guess")
         }
         var unknown = attempt(payment, spends: 0)
@@ -97,7 +97,8 @@ final class OnchainSpentTypesTests: XCTestCase {
         let spent = try await read([entry(payment, .dropped)], stored: [details(payment, spends: [9, 3])])
         XCTAssertEqual(spent.returned, [.taproot])
         XCTAssertFalse(spent.isComplete)
-        XCTAssertTrue(spent.mayUse(.legacy))
+        XCTAssertTrue(spent.refusal(of: .taproot) is AddressTypeInUse)
+        XCTAssertTrue(spent.refusal(of: .legacy) is AddressTypeUnverified)
     }
 
     func testWhatCannotBeReadThrows() async {

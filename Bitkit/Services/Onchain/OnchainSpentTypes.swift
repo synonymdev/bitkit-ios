@@ -13,8 +13,12 @@ struct OnchainSpentTypes: Equatable {
     /// False when a coin or its type is not known.
     var isComplete = true
 
-    func mayUse(_ type: AddressType) -> Bool {
-        !isComplete || inUse.contains(type)
+    /// Why the type has to stay on, nil when no payment spends a coin of it.
+    func refusal(of type: AddressType) -> Error? {
+        if inUse.contains(type) {
+            return AddressTypeInUse()
+        }
+        return isComplete ? nil : AddressTypeUnverified()
     }
 
     /// The attempt is read before the records: a payment that is accepted in between has its record by then.

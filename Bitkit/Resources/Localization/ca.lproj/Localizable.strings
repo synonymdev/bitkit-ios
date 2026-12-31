@@ -1010,6 +1010,7 @@
 "settings__adv__addr_type_change_failed_desc" = "No s'ha pogut canviar el tipus d'adreça. Torna-ho a provar.";
 "settings__adv__addr_type_node_starting" = "El node Lightning s'està iniciant. Torna-ho a provar d'aquí a un moment.";
 "settings__adv__addr_type_in_use" = "Un pagament sense confirmar utilitza monedes d'aquest tipus. Desactiva'l quan el pagament es confirmi o quan n'hagis gastat les monedes.";
+"settings__adv__addr_type_unverified" = "No s'ha pogut comprovar un pagament sense confirmar, així que aquest tipus d'adreça continua activat de moment. Torna-ho a provar més tard.";
 "settings__adv__addr_type_returned_desc" = "Les adreces {type} tornen a estar activades, perquè un pagament descartat hi ha retornat monedes.";
 "settings__adv__addr_type_applying" = "Aplicant els canvis…";
 "settings__adv__addr_type_changed_title" = "Tipus d'adreça canviat";
