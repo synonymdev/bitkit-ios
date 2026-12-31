@@ -51,11 +51,11 @@ final class OnchainReadinessSource: ObservableObject {
         return (t("wallet__savings__title"), refusal)
     }
 
-    /// Returns when the wallet no longer catches up, however many syncs that takes, when the last sync failed, or when the
-    /// caller's task is cancelled.
+    /// Returns when the wallet no longer catches up, however many syncs that takes, when the last sync failed, while a scan
+    /// runs, which can take minutes, or when the caller's task is cancelled.
     func waitWhileCatchingUp() async {
         for await readiness in $current.values {
-            guard readiness.state == .catchingUp, !readiness.lastSyncFailed else { return }
+            guard readiness.state == .catchingUp, !readiness.lastSyncFailed, !readiness.scanRunning else { return }
         }
     }
 

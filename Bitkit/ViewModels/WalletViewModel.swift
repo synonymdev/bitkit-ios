@@ -217,6 +217,10 @@ class WalletViewModel: ObservableObject {
     private var needsNodeRefresh = false
     /// How long a payment waits for a sync before it is refused for want of Savings.
     var savingsWaitLimit: Duration = .seconds(10)
+    /// The send that waits for savings, `AppViewModel.sendStateGeneration`, which the app sets here.
+    var sendGeneration: () -> UUID? = { nil }
+    /// The wait that reached `savingsWaitLimit` last.
+    private var expiredSavingsWait: SavingsWait?
 
     private var isNodeLifecycleOperationActive = false
     private var nodeLifecycleWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
@@ -1910,10 +1914,22 @@ class WalletViewModel: ObservableObject {
         !hasSyncedOnchainSinceStart || onchainReadiness.current.state == .catchingUp
     }
 
-    /// Whether a sync can still bring what savings lack for `sats`.
+    /// What a wait for savings belongs to: the send, and what was known of savings.
+    private struct SavingsWait: Equatable {
+        let send: UUID?
+        let state: OnchainReadiness.State
+        let hasSynced: Bool
+    }
+
+    private var currentSavingsWait: SavingsWait {
+        SavingsWait(send: sendGeneration(), state: onchainReadiness.current.state, hasSynced: hasSyncedOnchainSinceStart)
+    }
+
+    /// Whether a sync can still bring what savings lack for `sats`. False once a wait of this send has reached its limit,
+    /// until the state of savings changes: each step of the send would wait as long again.
     func savingsMayGrow(to sats: UInt64) -> Bool {
         UInt64(max(0, spendableOnchainBalanceSats)) < max(sats, 1) && awaitsSavingsSync
-            && onchainReadiness.current.unavailableText == nil
+            && onchainReadiness.current.unavailableText == nil && expiredSavingsWait != currentSavingsWait
     }
 
     /// `work` on the coins of the store, and once more when it failed and a sync can still bring coins. For what is about
@@ -1934,6 +1950,7 @@ class WalletViewModel: ObservableObject {
     /// `savingsWaitLimit` at most for both.
     func savings(atLeast sats: UInt64) async -> UInt64 {
         guard savingsMayGrow(to: sats) else { return UInt64(max(0, spendableOnchainBalanceSats)) }
+        let send = sendGeneration()
         let sync = Task {
             await syncOnchainWallet()
             await onchainReadiness.waitWhileCatchingUp()
@@ -1941,6 +1958,9 @@ class WalletViewModel: ObservableObject {
         guard await sync.value(within: savingsWaitLimit) != nil else {
             // Nobody waits any more. The sync itself goes on
             sync.cancel()
+            if send == sendGeneration() {
+                expiredSavingsWait = currentSavingsWait
+            }
             return UInt64(max(0, spendableOnchainBalanceSats))
         }
         await publishSavings()
