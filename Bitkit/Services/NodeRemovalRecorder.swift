@@ -15,9 +15,10 @@ struct NodeRemovalRecord: Codable, Equatable {
         var sparkReading: SparkReading?
 
         /// Exact when Spark's part was saved. Else too low after a payment came in on Spark meanwhile, too high after
-        /// Spark was spent, or the node's money claimed, on another phone.
+        /// Spark was spent, or the node's money claimed, on another phone. None from a reading during a force transfer,
+        /// whose money is missing in it.
         var estimatedNodeSats: UInt64? {
-            (savedSparkSats ?? sparkSats).map { totalSats > $0 ? totalSats - $0 : 0 }
+            (savedSparkSats ?? (sparkReading == .balance ? sparkSats : nil)).map { totalSats > $0 ? totalSats - $0 : 0 }
         }
     }
 
@@ -41,6 +42,8 @@ struct NodeRemovalRecord: Codable, Equatable {
     }
 
     var spending: SavedSpending?
+    /// Set at the first look. A number that shows later is one of this version.
+    var didLookForSpending: Bool?
     var channels: Channels?
     /// Paid by their last stored state or by an open transfer, with no channel known for them.
     var paidOrdersWithoutChannel: [String]?
@@ -128,9 +131,12 @@ final class NodeRemovalRecorder: @unchecked Sendable {
     }
 
     /// Called before the number of the earlier version is replaced for the first time, with Spark's part if it was saved.
+    /// Nothing is kept of a wallet that this version made or restored: it starts at 0.
     func keepSavedTotal(_ sats: UInt64, savedSparkSats: UInt64? = nil) {
         write { [now] in
-            guard $0.spending == nil else { return }
+            guard $0.spending == nil, $0.didLookForSpending != true else { return }
+            $0.didLookForSpending = true
+            guard sats > 0 || savedSparkSats != nil else { return }
             $0.spending = .init(totalSats: sats, foundAt: now(), savedSparkSats: savedSparkSats)
         }
     }
@@ -153,16 +159,14 @@ final class NodeRemovalRecorder: @unchecked Sendable {
         }
     }
 
-    /// Called before `openTransfers` are settled. The stored orders are gone through once. After that only the open transfers
-    /// add to the list, as the backup of another phone with an earlier version can bring them at any time.
+    /// Called before `openTransfers` are settled. The backup of another phone with an earlier version can bring transfers and
+    /// orders at any time, so each call adds what is new.
     func recordOrders(openTransfers: [Transfer]) async throws {
         let transferred = openTransfers.filter { $0.channelId == nil }.compactMap(\.lspOrderId)
-        let known = record?.paidOrdersWithoutChannel
-        guard known == nil || !Set(transferred).isSubset(of: known ?? []) else { return }
         let wipes = Self.lock.withLock { Self.wipes }
         let orders = try await sources.orders()
         let withChannel = Set(orders.filter { $0.channel != nil }.map(\.id))
-        let paid = known == nil ? orders.filter { $0.state2 == .paid }.map(\.id) : []
+        let paid = orders.filter { $0.state2 == .paid }.map(\.id)
         let withoutChannel = (paid + transferred).filter { !withChannel.contains($0) }
         write(unlessWipedSince: wipes) {
             var seen = Set<String>()

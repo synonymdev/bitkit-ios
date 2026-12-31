@@ -8,15 +8,18 @@ class TransferService {
     private let storage: TransferStorage
     private let coreService: CoreService
     private let recorder: NodeRemovalRecorder
+    private let isRestorePending: () -> Bool
 
     init(
         storage: TransferStorage = .shared,
         coreService: CoreService = .shared,
-        recorder: NodeRemovalRecorder = .shared
+        recorder: NodeRemovalRecorder = .shared,
+        isRestorePending: @escaping () -> Bool = { BackupService.shared.hasPendingWalletRestore() }
     ) {
         self.storage = storage
         self.coreService = coreService
         self.recorder = recorder
+        self.isRestorePending = isRestorePending
     }
 
     /// Get all active transfers as a publisher
@@ -68,7 +71,11 @@ class TransferService {
     /// Settles every transfer that only ldk-node could end: all but a Spark exit, whatever is known of its channel or
     /// order. A backup of an earlier version can bring them at any time. The paid orders without a channel go into the
     /// record for support first, so a failure to write them settles nothing yet.
-    func syncTransferStates() async throws {
+    ///
+    /// Nothing happens while a restore is pending: the activities and orders of the transfers can still be missing. The
+    /// restore itself calls this with `duringRestore` once they are back.
+    func syncTransferStates(duringRestore: Bool = false) async throws {
+        guard duringRestore || !isRestorePending() else { return }
         let transfers = try storage.getAll()
         // The wallet can find a sweep long after its transfer settled
         await coreService.activity.markSweepsAsTransfers(Self.savedSweeps(in: transfers))

@@ -1007,9 +1007,9 @@ class BackupService {
     }
 
     /// The next sync settles what fails here.
-    private static func settleNodeTransfers(in transfers: TransferStorage = .shared) async {
+    private static func settleNodeTransfers(in transfers: TransferStorage = .shared, duringRestore: Bool = false) async {
         do {
-            try await TransferService(storage: transfers).syncTransferStates()
+            try await TransferService(storage: transfers).syncTransferStates(duringRestore: duringRestore)
         } catch {
             Logger.warn("Failed to settle the transfers of a backup: \(error)", context: "BackupService")
         }
@@ -1262,7 +1262,7 @@ class BackupService {
 
             await restoreBlocktankOrders()
             // Once the activities and the orders are back, which it marks and counts
-            await Self.settleNodeTransfers()
+            await Self.settleNodeTransfers(duringRestore: true)
 
             await restoreSparkExit()
             markRestoreComplete(category: .sparkExit)
