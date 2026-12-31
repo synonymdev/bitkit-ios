@@ -1152,10 +1152,7 @@ struct SendConfirmationView: View {
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
-        if Self.spendsSavings(
-            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
-            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
-        ), let refusal = onchain.current.sendRefusal {
+        if spendsSavings, let refusal = onchain.current.sendRefusal {
             app.toast(type: .warning, title: t("wallet__savings__title"), description: refusal, accessibilityIdentifier: "SavingsNotReadyToast")
             if isAutomatic {
                 showManualConfirmation(reason: "savings not ready")
@@ -1604,9 +1601,10 @@ struct SendConfirmationView: View {
         isPreparingWallet: Bool = false,
         isAmountReviewRequired: Bool = false,
         isPreparingOnchainSend: Bool = false,
-        isRouteRefused: Bool = false
+        isRouteRefused: Bool = false,
+        isAwaitingSavings: Bool = false
     ) -> Bool {
-        isAmountReviewRequired || isPreparingRequest || isSetupPending || isPreparingWallet || isPreparingOnchainSend ||
+        isAwaitingSavings || isAmountReviewRequired || isPreparingRequest || isSetupPending || isPreparingWallet || isPreparingOnchainSend ||
             isRouteRefused
             || isHardwareConfirmationUnavailable
             || isFeeRateMissing(walletType: walletType, isHardwarePayment: isHardwarePayment, feeRate: feeRate)
@@ -1631,25 +1629,30 @@ struct SendConfirmationView: View {
             isPreparingWallet: walletSwitchContext != nil,
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
-            isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom
+            isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
+            isAwaitingSavings: Self.awaitsSavings(spendsSavings: spendsSavings, state: onchain.current.state)
         )
     }
 
-    /// Whether the swipe is dimmed because the fee waits for savings that still catch up. Not for the usual calculation of
-    /// a ready wallet, nor for one that no longer waits.
-    static func showsSavingsWait(spendsSavings: Bool, isCalculatingFee: Bool, savingsMayGrow: Bool, state: OnchainReadiness.State) -> Bool {
-        spendsSavings && isCalculatingFee && savingsMayGrow && state == .catchingUp
+    /// Whether the swipe is dimmed because savings cannot send yet and will without the user's help. It is known before
+    /// Confirm opens, and lasts until savings can send. Savings that are unavailable say so at the swipe.
+    static func awaitsSavings(spendsSavings: Bool, state: OnchainReadiness.State) -> Bool {
+        spendsSavings && (state == .opening || state == .catchingUp)
+    }
+
+    /// The note for `awaitsSavings`. None in the moment in which the wallet opens, as on the other screens.
+    static func showsSavingsWait(spendsSavings: Bool, state: OnchainReadiness.State) -> Bool {
+        spendsSavings && state == .catchingUp
     }
 
     private var showsSavingsWait: Bool {
-        Self.showsSavingsWait(
-            spendsSavings: Self.spendsSavings(
-                walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
-                isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
-            ),
-            isCalculatingFee: Self.isCalculatingOnchainFee(calculationId: onchainFeeCalculationId, latestCalculationId: feeCalculationId),
-            savingsMayGrow: wallet.savingsMayGrow(to: .max),
-            state: onchain.current.state
+        Self.showsSavingsWait(spendsSavings: spendsSavings, state: onchain.current.state)
+    }
+
+    private var spendsSavings: Bool {
+        Self.spendsSavings(
+            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
         )
     }
 
@@ -3240,6 +3243,16 @@ struct SendConfirmationView: View {
             defer {
                 if onchainFeeCalculationId == requestId {
                     onchainFeeCalculationId = nil
+                }
+            }
+            // Coins that are not known yet have no fee. The review is refreshed once savings can send.
+            if spendsSavings, onchain.current.sendRefusal != nil {
+                _ = await wallet.savings(atLeast: .max)
+                guard isCurrentSend() else { return }
+                guard onchain.current.sendRefusal == nil else {
+                    transactionFee = 0
+                    Logger.info("No fee yet: savings cannot send", context: "SendConfirmationView")
+                    return
                 }
             }
             if !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last) {
