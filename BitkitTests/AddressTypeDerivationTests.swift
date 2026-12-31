@@ -1,5 +1,4 @@
 @testable import Bitkit
-import LDKNode
 import XCTest
 
 /// Unit tests for AddressType derivation path and storage mapping (AddressType.swift).

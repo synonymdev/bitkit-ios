@@ -1,23 +1,11 @@
 @testable import Bitkit
-import LDKNode
 import XCTest
 
-/// The app's on-chain types as they are stored, and the address types of ldk-node.
+/// The app's on-chain types as they are stored.
 final class OnchainTypeTests: XCTestCase {
     private let txid = String(repeating: "ab", count: 32)
 
     // MARK: - Address types
-
-    func testAddressTypeConvertsToLdkAndBack() {
-        let pairs: [(Bitkit.AddressType, LDKNode.AddressType)] = [
-            (.legacy, .legacy), (.nestedSegwit, .nestedSegwit), (.nativeSegwit, .nativeSegwit), (.taproot, .taproot),
-        ]
-        XCTAssertEqual(pairs.count, Bitkit.AddressType.allAddressTypes.count)
-        for (app, ldk) in pairs {
-            XCTAssertEqual(app.ldk, ldk)
-            XCTAssertEqual(Bitkit.AddressType(ldk: ldk), app)
-        }
-    }
 
     func testAddressTypeKeepsItsStoredNames() {
         XCTAssertEqual(

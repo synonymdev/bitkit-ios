@@ -118,23 +118,6 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
-    /// The on-chain wallet announces its own transactions, and nobody is told twice.
-    func testTheAppTellsNothingForAnOnchainEventOfTheNode() {
-        snapshotAppDefaults(ToastWindowManager.disableAllToastsKey)
-        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
-        let app = makeApp()
-        ToastWindowManager.shared.currentToast = nil
-
-        app.handleNodeEvent(Bitkit.NodeEvent(ldk: .onchainTransactionReorged(txid: "txid")))
-        app.handleNodeEvent(Bitkit.NodeEvent(ldk: .onchainTransactionConfirmed(
-            txid: "txid", blockHash: "hash", blockHeight: 900, confirmationTime: UInt64(Date().timeIntervalSince1970),
-            details: .init(amountSats: 1000, inputs: [], outputs: [])
-        )))
-
-        XCTAssertNil(ToastWindowManager.shared.currentToast)
-        XCTAssertNil(sheets.activeSheetConfiguration)
-    }
-
     func testAnOnchainChangeIsPublishedWithoutTheNode() async {
         snapshotAppDefaultsDomain()
         let reader = FakeOnchainReader()

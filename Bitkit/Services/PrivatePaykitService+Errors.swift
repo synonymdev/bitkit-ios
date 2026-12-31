@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 import Paykit
 
 enum PrivatePaykitError: LocalizedError {
@@ -114,7 +113,7 @@ enum PaykitResolutionFailureDiagnostics {
 
 extension PrivatePaykitService {
     static func isDuplicatePaymentError(_ error: Error) -> Bool {
-        if let nodeError = error as? NodeError, case .DuplicatePayment = nodeError {
+        if error is DuplicateLightningPayment {
             return true
         }
 

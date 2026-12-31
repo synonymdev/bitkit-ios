@@ -21,7 +21,7 @@ This document describes the main app layers and the key types in each layer with
 - Unidirectional flow
   - View → ViewModel: user intent via actions/bindings.
   - ViewModel → Service: async/await work dispatched to `ServiceQueue`.
-  - Service → ViewModel: results/events (e.g., LDK events) update `@Published` on main.
+  - Service → ViewModel: results/events (e.g., payment events) update `@Published` on main.
   - ViewModel → View: state changes trigger re-render; global UI (sheets/toasts/navigation) is updated centrally.
 
 ---

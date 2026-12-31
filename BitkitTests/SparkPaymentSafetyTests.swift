@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BreezSdkSpark
-import LDKNode
 import XCTest
 
 @MainActor

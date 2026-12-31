@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class StoredLightningPaymentsTests: XCTestCase {
@@ -128,7 +127,7 @@ final class StoredLightningPaymentsTests: XCTestCase {
 
     // MARK: - Outcome of a send
 
-    private func spark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
+    private func spark(_ status: Bitkit.LightningPaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
         [.init(paymentHash: invoiceHash.uppercased(), direction: .outbound, status: status, preimage: "spark")]
     }
 

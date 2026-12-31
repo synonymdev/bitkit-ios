@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 import os
 
 // MARK: - Logger
@@ -9,7 +8,6 @@ class Logger {
     static let queue = DispatchQueue(label: "bitkit.log", qos: .utility)
     static let maxLogSizeBytes: UInt64 = 5 * 1024 * 1024 // 5 MB
     static let consoleSubsystem = "to.bitkit"
-    static let ldkCategory = "ldk"
 
     /// The file this session writes to. A new one starts once it passes `maxLogSizeBytes`. Only used on `queue`.
     private static var logFile = startLogFile()
@@ -211,46 +209,6 @@ class Logger {
                     print("Failed to delete log file: \(error)")
                 }
             }
-        }
-    }
-}
-
-// MARK: - LdkLogWriter
-
-final class LdkLogWriter: LogWriter {
-    private let maxLogLevel: LogLevel
-
-    init(maxLogLevel: LogLevel = Env.ldkLogLevel) {
-        self.maxLogLevel = maxLogLevel
-    }
-
-    func log(record: LogRecord) {
-        guard logLevelOrder(record.level) >= logLevelOrder(maxLogLevel) else { return }
-
-        let context = "[LDK] [\(record.modulePath):\(record.line)]"
-
-        switch record.level {
-        case .gossip, .trace, .debug:
-            Logger.debug(record.args, context: context, category: Logger.ldkCategory)
-        case .info:
-            Logger.info(record.args, context: context, category: Logger.ldkCategory)
-        case .warn:
-            Logger.warn(record.args, context: context, category: Logger.ldkCategory)
-        case .error:
-            Logger.error(record.args, context: context, category: Logger.ldkCategory)
-        }
-    }
-
-    /// Returns the numeric order of a LogLevel for comparison purposes.
-    /// Higher values are more severe (error > warn > info > debug > trace > gossip).
-    private func logLevelOrder(_ level: LogLevel) -> Int {
-        switch level {
-        case .gossip: return 1
-        case .trace: return 2
-        case .debug: return 3
-        case .info: return 4
-        case .warn: return 5
-        case .error: return 6
         }
     }
 }

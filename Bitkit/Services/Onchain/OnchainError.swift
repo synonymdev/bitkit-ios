@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import LDKNode
 
 /// Why the on-chain wallet could not build or send a transaction, whichever engine it runs on. It never says whether
 /// a transaction went out: only `PreparedOnchainSendNotSubmitted` says that nothing did.
@@ -65,17 +64,6 @@ struct OnchainError: LocalizedError {
 }
 
 extension OnchainError {
-    init(ldk error: NodeError) {
-        let kind: Kind = switch error {
-        case .InsufficientFunds: .insufficientFunds
-        case .OnchainTxCreationFailed, .InvalidAmount, .WalletOperationFailed: .cannotBuild
-        case .TransactionNotFound, .TransactionAlreadyConfirmed: .gone
-        case .NotRunning: .notReady
-        default: .other
-        }
-        self.init(kind, underlying: error)
-    }
-
     /// Every case of bitkit-core is named, so that a case it adds has to be placed here before the app builds.
     init(core error: OnchainWalletError) {
         let kind: Kind = switch error {
@@ -119,7 +107,6 @@ extension OnchainError {
         switch error {
         case let error as OnchainError: error
         case let error as OnchainWalletError: OnchainError(core: error)
-        case let error as NodeError: OnchainError(ldk: error)
         case let error as PreparedOnchainSendNotSubmitted: of(error.underlying)
         case let OnchainSendAttemptError.preDispatch(underlying): of(underlying)
         case let OnchainSendAttemptError.retryNotBuilt(reason): reason

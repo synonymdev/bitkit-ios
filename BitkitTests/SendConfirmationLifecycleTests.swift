@@ -1,7 +1,6 @@
 @testable import Bitkit
 import BitkitCore
 import Combine
-import LDKNode
 import Paykit
 import SwiftUI
 import XCTest

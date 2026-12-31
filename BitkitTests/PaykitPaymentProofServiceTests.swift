@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import Paykit
 import XCTest
 
@@ -2055,10 +2054,10 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
 
     func testUncertainLightningSubmissionPreservesProofUntilSettlement() async throws {
         let errors: [Error] = [
-            NodeError.PersistenceFailed(message: "io"),
-            Bitkit.AppError(error: NodeError.PersistenceFailed(message: "io")),
-            NodeError.DuplicatePayment(message: "pending"),
             NSError(domain: "payment", code: 1),
+            Bitkit.AppError(error: NSError(domain: "payment", code: 1)),
+            Bitkit.DuplicateLightningPayment(paymentHash: "pending"),
+            Bitkit.AppError(error: Bitkit.DuplicateLightningPayment(paymentHash: "pending")),
         ]
         for error in errors {
             let record = try paymentRequestRecord()
@@ -2107,12 +2106,8 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
             PaykitPaymentRequestError.requestUnavailable,
             Bitkit.CustomServiceError.nodeNotSetup,
             Bitkit.AppError(serviceError: .nodeNotStarted),
-            NodeError.NotRunning(message: "stopped"),
-            NodeError.InvalidInvoice(message: "invalid"),
-            NodeError.InvalidAmount(message: "invalid"),
             Bitkit.InvalidBolt11(),
             Bitkit.AppError(error: Bitkit.InvalidBolt11()),
-            Bitkit.AppError(error: NodeError.PaymentSendingFailed(message: "no route")),
             Bitkit.ChannelFreeRailSendRefused(reason: "Spark routing fee exceeds the limit"),
             Bitkit.AppError(error: Bitkit.ChannelFreeRailSendRefused(reason: "Spark could not prepare the payment")),
         ]

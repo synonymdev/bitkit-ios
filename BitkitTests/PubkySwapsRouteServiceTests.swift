@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class PubkySwapsRouteServiceTests: XCTestCase {
@@ -19,7 +18,7 @@ final class PubkySwapsRouteServiceTests: XCTestCase {
     /// kept of the node's sends have no amount.
     func testTheSentPaymentsAreSparksAndThePaidOrPendingRows() {
         let hashes = (1 ... 6).map { String(repeating: String($0), count: 64) }
-        func spark(_ index: Int, _ status: LDKNode.PaymentStatus) -> Bitkit.ChannelFreeRailPayment {
+        func spark(_ index: Int, _ status: Bitkit.LightningPaymentStatus) -> Bitkit.ChannelFreeRailPayment {
             .init(paymentHash: hashes[index], direction: .outbound, status: status, preimage: nil, amountSats: 700)
         }
         let rows = [

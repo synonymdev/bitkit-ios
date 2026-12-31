@@ -116,7 +116,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     // MARK: - App Termination
 
     func applicationWillTerminate(_ application: UIApplication) {
-        try? StateLocker.unlock(.lightning)
         // A Jade left holding a link when the process ends can drop its Bluetooth bond.
         JadeTransport.shared.releaseAllImmediately()
     }

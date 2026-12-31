@@ -3,7 +3,6 @@ import BitkitCore
 import BreezSdkSpark
 import Combine
 import Foundation
-import LDKNode
 import Observation
 
 /// Lightning without channels, through the Breez SDK on Spark. Savings to Spending funds this wallet,
@@ -20,7 +19,7 @@ final class SparkManager: ChannelFreeLightningRail {
     private nonisolated static let exitStateLock = NSLock()
     private nonisolated(unsafe) static var exitStateGenerationValue = 0
 
-    /// Bumped on every connect and exit data change, kept outside the backup observers, which stop while the node does,
+    /// Bumped on every connect and exit data change, kept outside the backup observers, which stop now and then,
     /// so a change they missed is still backed up once they start again.
     nonisolated static var exitStateGeneration: Int {
         exitStateLock.withLock { exitStateGenerationValue }
@@ -436,7 +435,7 @@ final class SparkManager: ChannelFreeLightningRail {
         Env.network == .regtest
     }
 
-    /// Returns as soon as the payment starts, like LDK, so its completion reaches callers as an event they are already
+    /// Returns as soon as the payment starts, so its completion reaches callers as an event they are already
     /// watching for; waiting for completion here fired that event before they watched.
     nonisolated static var bolt11SendOptions: SendPaymentOptions {
         .bolt11Invoice(preferSpark: prefersSpark, completionTimeoutSecs: nil)
@@ -486,8 +485,8 @@ final class SparkManager: ChannelFreeLightningRail {
                 }
                 try await task?.value
             }
-            // Registered before the first refresh marks Spark ready, so Lightning calls never see it ready while they
-            // still go to LDK, even when that refresh or the activity sync fails.
+            // Registered before the first refresh marks Spark ready, so no Lightning call finds it ready without its rail,
+            // even when that refresh or the activity sync fails.
             try registerRail(isConnected: sdk != nil)
             activitiesSynced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,
@@ -802,7 +801,7 @@ final class SparkManager: ChannelFreeLightningRail {
         maxFeeSats: UInt64?,
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
-    ) async throws -> PaymentHash {
+    ) async throws -> String {
         let prepared: PrepareSendPaymentResponse
         let sdk: BreezSdk
         do {
@@ -1033,9 +1032,9 @@ final class SparkManager: ChannelFreeLightningRail {
         return lastSyncedAt > seconds
     }
 
-    nonisolated func lightningSendStatus(bolt11: String) async throws -> LDKNode.PaymentStatus? {
+    nonisolated func lightningSendStatus(bolt11: String) async throws -> LightningPaymentStatus? {
         let response = try await requireSdk().fetchLightningSendStatus(request: FetchLightningSendStatusRequest(invoice: bolt11))
-        return response.status.map(Self.ldkStatus)
+        return response.status.map(Self.lightningStatus)
     }
 
     nonisolated func mayPayBySparkTransfer(bolt11: String, sats: UInt64?) async throws -> Bool {
@@ -1089,7 +1088,7 @@ final class SparkManager: ChannelFreeLightningRail {
         return ChannelFreeRailPayment(
             paymentHash: htlcDetails.paymentHash,
             direction: payment.paymentType == .send ? .outbound : .inbound,
-            status: ldkStatus(payment.status),
+            status: lightningStatus(payment.status),
             preimage: htlcDetails.preimage,
             timestamp: payment.timestamp,
             feeSats: sats(payment.fees),
@@ -2629,7 +2628,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Writes the Activity row of a send Spark never settled once its invoice expired: Spark's own attempt of it, not one
     /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
     /// nil when it wasn't.
-    private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
+    private func recordExpiredSend(paymentHash: String) async -> LightningPaymentStatus? {
         guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments else { return nil }
         let isEarlierAttempt = { LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
         if let own = Self.expiredSendDecidingAttempt(payments, paymentHash: paymentHash, isEarlierAttempt: isEarlierAttempt) {
@@ -2655,7 +2654,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// The outcome of a send Spark lists no attempt of once its invoice expired, by its stored row: paid when it already
     /// succeeded, as Spark's success can land after the list was read, and failed otherwise.
-    nonisolated static func expiredSendStatus(stored: PaymentState?) -> LDKNode.PaymentStatus {
+    nonisolated static func expiredSendStatus(stored: PaymentState?) -> LightningPaymentStatus {
         stored == .succeeded ? .succeeded : .failed
     }
 
@@ -2829,20 +2828,16 @@ final class SparkManager: ChannelFreeLightningRail {
         {
             return true
         }
-        let details = PaymentDetails(
+        let details = LightningPayment(
             id: htlcDetails.paymentHash,
-            kind: .bolt11(
-                hash: htlcDetails.paymentHash,
-                preimage: htlcDetails.preimage,
-                secret: nil,
-                description: description,
-                bolt11: invoice
-            ),
-            amountMsat: Self.sats(payment.amount) * 1000,
-            feePaidMsat: Self.sats(payment.fees) * 1000,
             direction: payment.paymentType == .send ? .outbound : .inbound,
-            status: Self.ldkStatus(payment.status),
-            latestUpdateTimestamp: payment.timestamp
+            status: Self.lightningStatus(payment.status),
+            amountSats: Self.sats(payment.amount),
+            feeSats: Self.sats(payment.fees),
+            invoice: invoice,
+            description: description,
+            preimage: htlcDetails.preimage,
+            timestamp: payment.timestamp
         )
         if payment.paymentType == .send, Self.sats(payment.fees) == 0 {
             sendsRecordedWithoutFee.insert(payment.id)
@@ -2920,7 +2915,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// A deposit Spark lists without Orchestra's order as the payment its activity is saved from, with the journal's
     /// payment URI as its invoice. It stays pending unless the deposit failed, since no delivery can be read for it.
-    nonisolated static func crossChainActivityPayment(_ payment: Payment, attempt: SparkCrossChainAttempt) -> LDKNode.PaymentDetails {
+    nonisolated static func crossChainActivityPayment(_ payment: Payment, attempt: SparkCrossChainAttempt) -> LightningPayment {
         activityPayment(
             payment,
             invoice: attempt.invoice ?? SparkCrossChain.paymentURI(recipient: attempt.recipient, chainId: nil, contract: nil),
@@ -2932,7 +2927,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// provider as its value and Spark's fee as its fee, and the recipient's USDT payment URI as its invoice. It shows
     /// as sent once Orchestra delivered, and as failed when the order failed or was refunded, so a settled row never
     /// needs to change back.
-    nonisolated static func crossChainActivityPayment(_ payment: Payment, record: SparkCrossChainRecord) -> LDKNode.PaymentDetails {
+    nonisolated static func crossChainActivityPayment(_ payment: Payment, record: SparkCrossChainRecord) -> LightningPayment {
         activityPayment(
             payment,
             invoice: SparkCrossChain.paymentURI(recipient: record.recipient, chainId: record.chainId, contract: record.assetContract),
@@ -2944,15 +2939,15 @@ final class SparkManager: ChannelFreeLightningRail {
         _ payment: Payment,
         invoice: String,
         status: BreezSdkSpark.PaymentStatus
-    ) -> LDKNode.PaymentDetails {
-        PaymentDetails(
+    ) -> LightningPayment {
+        LightningPayment(
             id: payment.id,
-            kind: .bolt11(hash: payment.id, preimage: nil, secret: nil, description: "", bolt11: invoice),
-            amountMsat: sats(payment.amount) * 1000,
-            feePaidMsat: sats(payment.fees) * 1000,
             direction: .outbound,
-            status: ldkStatus(status),
-            latestUpdateTimestamp: payment.timestamp
+            status: lightningStatus(status),
+            amountSats: sats(payment.amount),
+            feeSats: sats(payment.fees),
+            invoice: invoice,
+            timestamp: payment.timestamp
         )
     }
 
@@ -2976,7 +2971,7 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    private nonisolated static func ldkStatus(_ status: BreezSdkSpark.PaymentStatus) -> LDKNode.PaymentStatus {
+    private nonisolated static func lightningStatus(_ status: BreezSdkSpark.PaymentStatus) -> LightningPaymentStatus {
         switch status {
         case .completed: .succeeded
         case .pending: .pending

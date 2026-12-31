@@ -639,7 +639,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         var startupCommitted = false
         let startup = Task {
             try await service.perform {
-                try await ServiceQueue.background(.ldk) {
+                try await ServiceQueue.background(.backup) {
                     entered.fulfill()
                     XCTAssertEqual(gate.wait(timeout: .now() + 10), .success)
                 }

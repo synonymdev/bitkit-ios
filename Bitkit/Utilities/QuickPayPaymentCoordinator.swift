@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 
 @MainActor
 final class QuickPayPaymentCoordinator {
@@ -242,38 +241,14 @@ final class QuickPayPaymentCoordinator {
     }
 
     static func isHardReject(_ error: Error) -> Bool {
-        // Spark refuses only before anything leaves the wallet.
-        if error is ChannelFreeRailSendRefused || (error as? AppError)?.underlyingError is ChannelFreeRailSendRefused {
-            return true
-        }
-        guard let nodeError = nodeError(from: error) else {
-            return false
-        }
-        switch nodeError {
-        case .InvalidInvoice, .InvalidAmount, .InvalidPaymentHash, .InvalidPaymentId, .InvalidNetwork:
-            return true
-        default:
-            return false
-        }
+        // `ServiceQueue` boxes errors into `AppError`, so a failure of the send can arrive wrapped.
+        let error = (error as? AppError)?.underlyingError ?? error
+        // Spark refuses only before anything leaves the wallet, and an unreadable invoice is never sent.
+        return error is ChannelFreeRailSendRefused || error is InvalidBolt11
     }
 
     static func isDuplicatePayment(_ error: Error) -> Bool {
-        guard let nodeError = nodeError(from: error) else {
-            return false
-        }
-        if case .DuplicatePayment = nodeError {
-            return true
-        }
-        return false
-    }
-
-    /// `ServiceQueue` boxes LDK errors into `AppError`, so production dispatch failures
-    /// arrive wrapped; classify on the preserved underlying `NodeError`.
-    private static func nodeError(from error: Error) -> NodeError? {
-        if let nodeError = error as? NodeError {
-            return nodeError
-        }
-        return (error as? AppError)?.underlyingError as? NodeError
+        ((error as? AppError)?.underlyingError ?? error) is DuplicateLightningPayment
     }
 
     private func run(

@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import SwiftUI
 import XCTest
 
@@ -51,23 +50,23 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testDuplicatePaymentIsNotHardReject() {
-        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(NodeError.DuplicatePayment(message: "dup")))
+        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(Bitkit.DuplicateLightningPayment(paymentHash: nil)))
     }
 
     func testInvalidInvoiceIsHardReject() {
-        XCTAssertTrue(QuickPayPaymentCoordinator.isHardReject(NodeError.InvalidInvoice(message: "bad")))
+        XCTAssertTrue(QuickPayPaymentCoordinator.isHardReject(Bitkit.InvalidBolt11()))
     }
 
     func testPersistenceIsNotHardReject() {
-        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(NodeError.PersistenceFailed(message: "io")))
+        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(NSError(domain: "payment", code: 1)))
     }
 
     func testWrappedInvalidInvoiceIsHardReject() {
-        XCTAssertTrue(QuickPayPaymentCoordinator.isHardReject(Bitkit.AppError(error: NodeError.InvalidInvoice(message: "bad"))))
+        XCTAssertTrue(QuickPayPaymentCoordinator.isHardReject(Bitkit.AppError(error: Bitkit.InvalidBolt11())))
     }
 
     func testWrappedDuplicatePaymentIsDuplicateNotHardReject() {
-        let wrapped = Bitkit.AppError(error: NodeError.DuplicatePayment(message: "dup"))
+        let wrapped = Bitkit.AppError(error: Bitkit.DuplicateLightningPayment(paymentHash: nil))
         XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(wrapped))
         XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(wrapped))
     }
@@ -84,14 +83,14 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testWrappedPersistenceIsNotHardReject() {
-        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(Bitkit.AppError(error: NodeError.PersistenceFailed(message: "io"))))
+        XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(Bitkit.AppError(error: NSError(domain: "payment", code: 1))))
     }
 
     func testWrappedHardRejectReleasesSpendAndFails() async {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw Bitkit.AppError(error: NodeError.InvalidInvoice(message: "bad"))
+                throw Bitkit.AppError(error: Bitkit.InvalidBolt11())
             }
         )
 
@@ -122,7 +121,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw Bitkit.AppError(error: NodeError.DuplicatePayment(message: "dup"))
+                throw Bitkit.AppError(error: Bitkit.DuplicateLightningPayment(paymentHash: nil))
             },
             listRows: {
                 [
@@ -535,7 +534,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.PersistenceFailed(message: "io")
+                throw NSError(domain: "payment", code: 1)
             }
         )
 
@@ -551,7 +550,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.PersistenceFailed(message: "io")
+                throw NSError(domain: "payment", code: 1)
             },
             listRows: {
                 [
@@ -575,7 +574,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             }
         )
 
@@ -592,7 +591,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             },
             listRows: {
                 [
@@ -618,7 +617,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             },
             listRows: {
                 [
@@ -643,7 +642,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.PersistenceFailed(message: "io")
+                throw NSError(domain: "payment", code: 1)
             },
             listRows: {
                 [
@@ -676,7 +675,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
                     store?.signalCompletion(paymentId: nil, paymentHash: invoiceHash, success: true)
                     return invoiceHash
                 }
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             },
             listRows: {
                 [
@@ -711,7 +710,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             },
             listRows: {
                 throw NSError(domain: "QuickPayLookup", code: 1)
@@ -733,7 +732,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             store: store,
             sendBolt11: { _ in
                 sendCount += 1
-                throw NodeError.DuplicatePayment(message: "dup")
+                throw Bitkit.DuplicateLightningPayment(paymentHash: nil)
             },
             listRows: {
                 [
@@ -867,7 +866,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
                 continuation = $0
                 started.fulfill()
             }
-            throw NodeError.InvalidInvoice(message: "Fixture rejection")
+            throw Bitkit.InvalidBolt11()
         }, listRows: { [] })
         defer { coordinator.detach() }
         let wallet = WalletViewModel()
@@ -923,7 +922,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = Self.invoiceHash
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
-            sendBolt11: { _ in throw NodeError.DuplicatePayment(message: "dup") },
+            sendBolt11: { _ in throw Bitkit.DuplicateLightningPayment(paymentHash: nil) },
             listRows: { [] }
         )
         XCTAssertFalse(coordinator.hasOpen(invoiceHash))

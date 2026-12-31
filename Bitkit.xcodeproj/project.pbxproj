@@ -18,9 +18,7 @@
 		4A319B702E8F2600002B9AC9 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 4A319B712E8F2600002B9AC9 /* Localizable.strings */; };
 		4AAB08CA2E1FE77600BA63DF /* Lottie in Frameworks */ = {isa = PBXBuildFile; productRef = 4AAB08C92E1FE77600BA63DF /* Lottie */; };
 		961058E32C355B5500E1F1D8 /* BitkitNotification.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 961058DC2C355B5500E1F1D8 /* BitkitNotification.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		968FDF162DFAFE230053CD7F /* LDKNode in Frameworks */ = {isa = PBXBuildFile; productRef = 9613018B2C5022D700878183 /* LDKNode */; };
 		72B5EE0000000000000000A3 /* BreezSdkSpark in Frameworks */ = {isa = PBXBuildFile; productRef = 72B5EE0000000000000000A2 /* BreezSdkSpark */; };
-		968FE1402DFB016B0053CD7F /* LDKNode in Frameworks */ = {isa = PBXBuildFile; productRef = 968FE13F2DFB016B0053CD7F /* LDKNode */; };
 		96DEA03A2DE8BBA1009932BF /* BitkitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 96DEA0392DE8BBA1009932BF /* BitkitCore */; };
 		96DEA03C2DE8BBAB009932BF /* BitkitCore in Frameworks */ = {isa = PBXBuildFile; productRef = 96DEA03B2DE8BBAB009932BF /* BitkitCore */; };
 		96E493A42C942FD1000E8BC2 /* P256K in Frameworks */ = {isa = PBXBuildFile; productRef = 96E493A32C942FD1000E8BC2 /* P256K */; };
@@ -164,13 +162,12 @@
 			membershipExceptions = (
 				Constants/Env.swift,
 				Extensions/HexBytes.swift,
-				Extensions/PaymentDetails.swift,
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				Models/BlocksWidgetOptions.swift,
 				Models/Bolt11.swift,
-				Models/LnPeer.swift,
+				Models/LightningPayment.swift,
 				Models/Network.swift,
-				Models/NodeEvent.swift,
+				Models/PaymentEvent.swift,
 				Models/PubkyPublicKeyFormat.swift,
 				Models/Toast.swift,
 				Models/Transfer.swift,
@@ -196,7 +193,6 @@
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
 				Utilities/ScannedPaymentRequest.swift,
-				Utilities/StateLocker.swift,
 			);
 			target = 96FE1F712C2DE6AC006D0C8B /* BitkitTests */;
 		};
@@ -205,12 +201,11 @@
 			membershipExceptions = (
 				Constants/Env.swift,
 				Extensions/HexBytes.swift,
-				Extensions/PaymentDetails.swift,
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				Models/Bolt11.swift,
-				Models/LnPeer.swift,
+				Models/LightningPayment.swift,
 				Models/Network.swift,
-				Models/NodeEvent.swift,
+				Models/PaymentEvent.swift,
 				Models/PubkyPublicKeyFormat.swift,
 				Models/Toast.swift,
 				Services/CoreService.swift,
@@ -233,7 +228,6 @@
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
 				Utilities/ScannedPaymentRequest.swift,
-				Utilities/StateLocker.swift,
 			);
 			target = 961058DB2C355B5500E1F1D8 /* BitkitNotification */;
 		};
@@ -269,7 +263,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				3D7626104C9C4A53B1E4A001 /* CoreBluetooth.framework in Frameworks */,
-				968FE1402DFB016B0053CD7F /* LDKNode in Frameworks */,
 				96DEA03C2DE8BBAB009932BF /* BitkitCore in Frameworks */,
 				96E493A82C943184000E8BC2 /* P256K in Frameworks */,
 				96E493B62C943184000E8BC2 /* libsecp256k1 in Frameworks */,
@@ -284,7 +277,6 @@
 				182817C12F59A7F10055A441 /* Paykit in Frameworks */,
 				72B5EE0000000000000000A3 /* BreezSdkSpark in Frameworks */,
 				3D76260F4C9C4A53B1E4A001 /* CoreBluetooth.framework in Frameworks */,
-				968FDF162DFAFE230053CD7F /* LDKNode in Frameworks */,
 				18D65E002EB964B500252335 /* VssRustClientFfi in Frameworks */,
 				96E493A42C942FD1000E8BC2 /* P256K in Frameworks */,
 				96E493B22C942FD1000E8BC2 /* libsecp256k1 in Frameworks */,
@@ -392,7 +384,6 @@
 				96E493A72C943184000E8BC2 /* P256K */,
 				96E493B52C943184000E8BC2 /* libsecp256k1 */,
 				96DEA03B2DE8BBAB009932BF /* BitkitCore */,
-				968FE13F2DFB016B0053CD7F /* LDKNode */,
 				18D65E012EB964BD00252335 /* VssRustClientFfi */,
 			);
 			productName = BitkitNotification;
@@ -424,7 +415,6 @@
 			);
 			name = Bitkit;
 			packageProductDependencies = (
-				9613018B2C5022D700878183 /* LDKNode */,
 				96E493A32C942FD1000E8BC2 /* P256K */,
 				96E493B12C942FD1000E8BC2 /* libsecp256k1 */,
 				96DEA0392DE8BBA1009932BF /* BitkitCore */,
@@ -538,7 +528,6 @@
 			packageReferences = (
 				96E493A22C942FD1000E8BC2 /* XCRemoteSwiftPackageReference "swift-secp256k1" */,
 				96DEA0382DE8BBA1009932BF /* XCRemoteSwiftPackageReference "bitkit-core" */,
-				968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */,
 				4AAB08C82E1FE77600BA63DF /* XCRemoteSwiftPackageReference "lottie-ios" */,
 				18D65DFE2EB9649F00252335 /* XCRemoteSwiftPackageReference "vss-rust-client-ffi" */,
 				182817BF2F59A7F10055A441 /* XCRemoteSwiftPackageReference "paykit-rs" */,
@@ -662,7 +651,6 @@
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks/LDKNodeFFI.framework/_CodeSignature",
 				"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks/vss_rust_client_ffiFFI.framework/_CodeSignature",
 			);
 			name = "Remove Static Framework Stubs";
@@ -673,7 +661,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Remove static UniFFI framework stubs from the app bundle.\n# Code is linked into the main executable; empty frameworks break install and App Store validation.\nFRAMEWORKS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks\"\nOUTPUT_SENTINEL=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/.static-ffi-stubs-removed\"\n\nfor FRAMEWORK_NAME in LDKNodeFFI.framework vss_rust_client_ffiFFI.framework; do\n    FRAMEWORK_PATH=\"${FRAMEWORKS_DIR}/${FRAMEWORK_NAME}\"\n    if [ ! -d \"$FRAMEWORK_PATH\" ]; then\n        continue\n    fi\n    echo \"Removing ${FRAMEWORK_NAME} static framework stub...\"\n    rm -rf \"$FRAMEWORK_PATH\"\n    if [ -d \"$FRAMEWORK_PATH\" ]; then\n        echo \"error: Failed to remove ${FRAMEWORK_NAME} static framework stub\" >&2\n        exit 1\n    fi\n    echo \"Removed ${FRAMEWORK_NAME}.\"\ndone\n\ntouch \"$OUTPUT_SENTINEL\"\n";
+			shellScript = "# Remove static UniFFI framework stubs from the app bundle.\n# Code is linked into the main executable; empty frameworks break install and App Store validation.\nFRAMEWORKS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks\"\nOUTPUT_SENTINEL=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/.static-ffi-stubs-removed\"\n\nfor FRAMEWORK_NAME in vss_rust_client_ffiFFI.framework; do\n    FRAMEWORK_PATH=\"${FRAMEWORKS_DIR}/${FRAMEWORK_NAME}\"\n    if [ ! -d \"$FRAMEWORK_PATH\" ]; then\n        continue\n    fi\n    echo \"Removing ${FRAMEWORK_NAME} static framework stub...\"\n    rm -rf \"$FRAMEWORK_PATH\"\n    if [ -d \"$FRAMEWORK_PATH\" ]; then\n        echo \"error: Failed to remove ${FRAMEWORK_NAME} static framework stub\" >&2\n        exit 1\n    fi\n    echo \"Removed ${FRAMEWORK_NAME}.\"\ndone\n\ntouch \"$OUTPUT_SENTINEL\"\n";
 		};
 		96DSYM0012026112700SPMDSYM /* Copy Swift Package dSYMs */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1326,14 +1314,6 @@
 				version = 0.28.3;
 			};
 		};
-		968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/synonymdev/ldk-node";
-			requirement = {
-				kind = exactVersion;
-				version = "0.7.0-rc.94";
-			};
-		};
 		96DEA0382DE8BBA1009932BF /* XCRemoteSwiftPackageReference "bitkit-core" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/synonymdev/bitkit-core";
@@ -1377,16 +1357,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 72B5EE0000000000000000A1 /* XCRemoteSwiftPackageReference "breez-sdk-spark-swift" */;
 			productName = BreezSdkSpark;
-		};
-		9613018B2C5022D700878183 /* LDKNode */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */;
-			productName = LDKNode;
-		};
-		968FE13F2DFB016B0053CD7F /* LDKNode */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 968FE13E2DFB016B0053CD7F /* XCRemoteSwiftPackageReference "ldk-node" */;
-			productName = LDKNode;
 		};
 		96DEA0392DE8BBA1009932BF /* BitkitCore */ = {
 			isa = XCSwiftPackageProductDependency;

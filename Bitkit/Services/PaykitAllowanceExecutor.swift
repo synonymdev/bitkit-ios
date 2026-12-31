@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import LDKNode
 import os
 import Paykit
 
@@ -409,20 +408,15 @@ struct PaykitAllowanceLivePayer: PaykitAllowancePaying {
     }
 
     /// Routing fees fall outside the allowance's limits, so an automatic payment may spend at most 1% of its amount on them.
-    static func routeParameters(amountSats: UInt64) -> RouteParametersConfig {
-        RouteParametersConfig(
-            maxTotalRoutingFeeMsat: amountSats * 10,
-            maxTotalCltvExpiryDelta: 1008,
-            maxPathCount: 10,
-            maxChannelSaturationPowerOfHalf: 2
-        )
+    static func maxRoutingFeeMsat(amountSats: UInt64) -> UInt64 {
+        amountSats * 10
     }
 
     func payLightning(_ request: PaykitPaymentRequest, bolt11: String, sats: UInt64?) async throws {
         _ = try await LightningService.shared.send(
             bolt11: bolt11,
             sats: sats,
-            params: Self.routeParameters(amountSats: request.allowanceAmountSats),
+            maxRoutingFeeMsat: Self.maxRoutingFeeMsat(amountSats: request.allowanceAmountSats),
             // Checked again after the send's last await, so a contact blocked since the executor's check isn't paid.
             // Any failure here sent nothing, so it ends as a refusal the proof service treats as unsent.
             recheckBeforeSubmission: { try await Self.recheckBeforeSubmission { try await ensurePaymentAllowed(request) } },

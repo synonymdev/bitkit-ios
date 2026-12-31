@@ -157,7 +157,7 @@ class WalletViewModel: ObservableObject {
     /// deposit.
     @Published var hasSyncedOnchainSinceStart = false
 
-    private var eventHandlers: [String: (NodeEvent) -> Void] = [:]
+    private var eventHandlers: [String: (PaymentEvent) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
 
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
@@ -402,11 +402,11 @@ class WalletViewModel: ObservableObject {
         walletExists = try Keychain.exists(key: .bip39Mnemonic(index: 0))
     }
 
-    func addOnEvent(id: String, handler: @escaping (NodeEvent) -> Void) {
+    func addOnEvent(id: String, handler: @escaping (PaymentEvent) -> Void) {
         eventHandlers[id] = handler
     }
 
-    func notifyEventHandlers(_ event: NodeEvent) {
+    func notifyEventHandlers(_ event: PaymentEvent) {
         for handler in eventHandlers.values {
             handler(event)
         }
@@ -495,9 +495,9 @@ class WalletViewModel: ObservableObject {
         await nodeRemoval.readWhatIsMissing()
     }
 
-    private func handlePaymentEvent(_ event: NodeEvent) {
+    private func handlePaymentEvent(_ event: PaymentEvent) {
         notifyEventHandlers(event)
-        guard case let .payment(.received(_, paymentHash, _)) = event else { return }
+        guard case let .received(_, paymentHash, _) = event else { return }
         invalidateReceiveInvoice()
         let rotatedPublicInvoice = isPaykitUIActive && rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
         let isSessionCurrent = publicPaykitPublicationAdmission()
@@ -1109,14 +1109,14 @@ class WalletViewModel: ObservableObject {
                 watchSendContinuations[eventId] = continuation
                 addOnEvent(id: eventId) { [weak self] event in
                     switch event {
-                    case let .payment(.successful(_, paymentHash, _, feePaidMsat)):
+                    case let .successful(_, paymentHash, _, feePaidMsat):
                         if paymentHash == hash {
                             self?.finishWatchSend(id: eventId, result: .success(SettledLightningPayment(
                                 paymentHash: paymentHash,
                                 feePaidSats: (feePaidMsat ?? 0) / 1000
                             )))
                         }
-                    case let .payment(.failed(_, paymentHash, reason)):
+                    case let .failed(_, paymentHash, reason):
                         if paymentHash == hash {
                             self?.finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: reason)))
                         }

@@ -47,7 +47,6 @@ updates:
       prefix: chore
     ignore:
       - dependency-name: "*bitkit-core*"
-      - dependency-name: "*ldk-node*"
       - dependency-name: "*vss-rust-client-ffi*"
       - dependency-name: "*paykit-rs*"
     groups:

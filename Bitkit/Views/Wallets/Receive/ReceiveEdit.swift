@@ -197,11 +197,11 @@ struct ReceiveEdit: View {
                 app.toast(error)
             }
         } else {
-            // Show error if node is not running or timed out
+            // Spark is not ready
             app.toast(
                 type: .warning,
                 title: "Lightning not ready",
-                description: "Lightning node must be running to create an invoice"
+                description: "Spark must be ready to create an invoice"
             )
         }
     }

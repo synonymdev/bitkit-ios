@@ -1,7 +1,6 @@
 import BitkitCore
 import Combine
 import Foundation
-import LDKNode
 import os
 
 /// Wallet scoping for bitkit-core's wallet-scoped activity storage (added in core 0.3.x).
@@ -115,7 +114,7 @@ class ActivityService {
         self.receiptOperation = receiptOperation
     }
 
-    private func withReceiptContacts(for payment: PaymentDetails, _ operation: @escaping ReceiptOperationBody) async throws {
+    private func withReceiptContacts(for payment: LightningPayment, _ operation: @escaping ReceiptOperationBody) async throws {
         if payment.direction == .inbound, let receiptOperation {
             try await receiptOperation(operation)
         } else {
@@ -571,7 +570,7 @@ class ActivityService {
     /// Records a Lightning payment Spark sent or received. It keeps the Paykit contact and seen state of its stored row, and
     /// an update without a cross-chain record keeps the one stored, so a USDT send's delivery stays on its row. A USDT send
     /// passes Orchestra's record of its delivery.
-    func recordChannelFreeRailPayment(_ payment: PaymentDetails, crossChain: CrossChainTransfer? = nil) async throws {
+    func recordChannelFreeRailPayment(_ payment: LightningPayment, crossChain: CrossChainTransfer? = nil) async throws {
         try await ServiceQueue.background(.core) {
             try await self.withReceiptContacts(for: payment) { canAttribute in
                 try await self.storeLightningPayment(payment, crossChain: crossChain, canAttribute: canAttribute)
@@ -609,16 +608,14 @@ class ActivityService {
     }
 
     private func storeLightningPayment(
-        _ payment: PaymentDetails,
+        _ payment: LightningPayment,
         crossChain: CrossChainTransfer?,
         canAttribute: @escaping ReceiptContactValidation
     ) async throws {
-        guard case let .bolt11(_, preimage, _, description, bolt11) = payment.kind else { return }
-
         // Skip pending inbound payments - just means they created an invoice
         guard !(payment.status == .pending && payment.direction == .inbound) else { return }
 
-        let paymentTimestamp = UInt64(payment.latestUpdateTimestamp)
+        let paymentTimestamp = payment.timestamp
         let existingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id)
         let existingLightning: LightningActivity? = if let existingActivity, case let .lightning(ln) = existingActivity {
             ln
@@ -673,12 +670,12 @@ class ActivityService {
             id: payment.id,
             txType: payment.direction == .outbound ? .sent : .received,
             status: state,
-            value: UInt64(payment.amountSats ?? 0),
-            fee: (payment.feePaidMsat ?? 0) / 1000,
-            invoice: bolt11 ?? "No invoice",
-            message: description ?? "",
+            value: payment.amountSats,
+            fee: payment.feeSats,
+            invoice: payment.invoice ?? "No invoice",
+            message: payment.description ?? "",
             timestamp: paymentTimestamp,
-            preimage: preimage,
+            preimage: payment.preimage,
             contact: contact,
             createdAt: paymentTimestamp,
             updatedAt: paymentTimestamp,
@@ -725,7 +722,9 @@ class ActivityService {
         }
     }
 
-    private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
+    private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String,
+                                               direction: LightningPaymentDirection) async -> String?
+    {
         guard direction == .inbound, !isContactDetached(activityId: paymentHash, walletId: WalletScope.default) else { return nil }
         return await privateInvoiceContactResolver?(paymentHash)
     }

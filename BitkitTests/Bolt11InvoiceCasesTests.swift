@@ -1,12 +1,12 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
-/// Compares ldk-node's reader of BOLT 11 invoices with `Bolt11`, which takes its place. The invoices are signed with
-/// throwaway keys. No test here connects Spark, and no text that would make bitkit-core ask the network reaches it.
-final class InvoiceReadersCompareTests: XCTestCase {
-    func testBothReadersReadEveryInvoiceAsItWasMade() async throws {
+/// Reads invoices signed with throwaway keys, and text that is no invoice. What is expected is what ldk-node, which read
+/// invoices before `Bolt11` did, gave for the same text. No test here connects Spark, and no text that would make
+/// bitkit-core ask the network reaches it.
+final class Bolt11InvoiceCasesTests: XCTestCase {
+    func testEveryInvoiceIsReadAsItWasMade() async throws {
         let invoices = try Self.fixture().valid
         XCTAssertGreaterThan(invoices.count, 150)
         for invoice in invoices {
@@ -15,27 +15,21 @@ final class InvoiceReadersCompareTests: XCTestCase {
                     paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: invoice.network,
                     createdAt: invoice.timestamp, expiresAt: Self.expiresAt(invoice.timestamp, invoice.expiry)
                 )
-                XCTAssertEqual(try? Self.readWithLdkNode(text), expected, "ldk-node: \(invoice.name)")
-                let reading = try? await Self.readWithCore(text)
-                XCTAssertEqual(reading, expected, "core: \(invoice.name)")
+                let reading = try? await Self.read(text)
+                XCTAssertEqual(reading, expected, invoice.name)
             }
         }
     }
 
-    /// Text that is no invoice, or an unusual one. An answer of core where ldk-node refuses would be a weaker check.
-    func testCoreAcceptsNothingThatLdkNodeRefuses() async throws {
-        var onlyLdkNode: Set<String> = []
+    /// Text that is no invoice, or an unusual one. Of the refused ones, ldk-node read "simnet", a network Bitkit has not,
+    /// and "zero amount".
+    func testOnlyTheUnusualInvoicesThatLdkNodeReadAreRead() async throws {
+        var read: [String: UInt64] = [:]
         for text in try Self.fixture().other {
-            let ldkNode = try? Self.readWithLdkNode(text.text)
-            let core = try? await Self.readWithCore(text.text)
-            if ldkNode != nil, core == nil {
-                onlyLdkNode.insert(text.name)
-            } else {
-                XCTAssertEqual(core, ldkNode, text.name)
-            }
+            guard let reading = try? await Self.read(text.text) else { continue }
+            read[text.name] = reading.amountMsat ?? 0
         }
-        // Bitkit has no simnet, and core gives an amount of zero as no amount
-        XCTAssertEqual(onlyLdkNode, ["simnet", "zero amount"])
+        XCTAssertEqual(read, [:])
     }
 
     /// Core would look these up or read another request in them.
@@ -49,16 +43,14 @@ final class InvoiceReadersCompareTests: XCTestCase {
     }
 
     /// Made by the Spark SDK's command line wallet on a local regtest, for 1011 sats.
-    func testBothReadersReadAnInvoiceOfSpark() async throws {
+    func testAnInvoiceOfSparkIsRead() async throws {
         let invoice = "lnbcrt10110n1p4nvvfmdqqnp4qfkv45nk9h6gv46n77kuge9vmwu6u3gf6repp9ufhyv5rnlqueexzpp578qak5y6xfr0gn28ekt78hvv7kr2" +
             "5akqr09wwh3hx86ca6k5yftssp5lryqfglxlsrsh0tsrhtczjvw6qcevdff2atzvs3pnlmejahcz9es9qyysgqcqzp2xqyz5vqrzjqvf7u49nu" +
             "d0w6dmjfryruacqf9e28qr67ey2yt4paz5aythchxs3cqqqqyqqtssqquqqqqlgqqqqqqqqfqeuy4d8wmga3vc7xk702f7wggaq5m8yq4t3xk8" +
             "3nze77melpm9cq5wj0uka7kqjg0aykm602wjz2phxkcvj5xguevs9w32cjz5ce90nsqn303r0"
-        let ldkNode = try Self.readWithLdkNode(invoice)
-        let core = try await Self.readWithCore(invoice)
-        XCTAssertEqual(core, ldkNode)
-        XCTAssertEqual(core.amountMsat, 1_011_000)
-        XCTAssertEqual(core.network, "regtest")
+        let reading = try await Self.read(invoice)
+        XCTAssertEqual(reading.amountMsat, 1_011_000)
+        XCTAssertEqual(reading.network, "regtest")
     }
 
     func testTheAmountIsReadFromThePrefix() throws {
@@ -85,7 +77,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
         }
     }
 
-    // MARK: - The two readers
+    // MARK: - Reading
 
     private struct Reading: Equatable {
         let paymentHash: String
@@ -100,22 +92,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
         return overflow ? .max : Int(clamping: sum)
     }
 
-    private static func readWithLdkNode(_ text: String) throws -> Reading {
-        let invoice = try Bolt11Invoice.fromStr(invoiceStr: text)
-        let network = switch invoice.currency() {
-        case .bitcoin: "bitcoin"
-        case .bitcoinTestnet: "testnet"
-        case .signet: "signet"
-        case .regtest: "regtest"
-        case .simnet: "simnet"
-        }
-        return Reading(
-            paymentHash: String(invoice.paymentHash()), amountMsat: invoice.amountMilliSatoshis(), network: network,
-            createdAt: invoice.secondsSinceEpoch(), expiresAt: expiresAt(invoice.secondsSinceEpoch(), invoice.expiryTimeSeconds())
-        )
-    }
-
-    private static func readWithCore(_ text: String) async throws -> Reading {
+    private static func read(_ text: String) async throws -> Reading {
         let invoice = try await Bolt11.parse(text)
         let network = switch invoice.network {
         case .bitcoin: "bitcoin"
