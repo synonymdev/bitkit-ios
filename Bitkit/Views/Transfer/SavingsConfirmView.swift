@@ -60,7 +60,6 @@ struct SavingsConfirmView: View {
                 }
             }
             .disabled(!shown.canSwipe)
-            .id(shown.withdrawsSpark)
             .id(swipe.visit)
         }
         .navigationBarHidden(true)

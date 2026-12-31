@@ -1627,6 +1627,21 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertEqual(recorder.record?.paidOrdersWithoutChannel, ["order"], "Counted before it settled")
     }
 
+    /// The activities and orders the transfers are looked up in can still be missing.
+    func testNothingSettlesWhileARestoreIsPending() async throws {
+        let storage = Bitkit.TransferStorage(defaults: transferDefaults)
+        try storage.insert(Bitkit.Transfer(id: "order", type: .toSpending, amountSats: 500, lspOrderId: "order", createdAt: 1))
+        let service = Bitkit.TransferService(storage: storage, recorder: recorder, isRestorePending: { true })
+
+        try await service.syncTransferStates()
+        XCTAssertEqual(try storage.getActiveTransfers().count, 1)
+        XCTAssertNil(recorder.record?.paidOrdersWithoutChannel)
+
+        try await service.syncTransferStates(duringRestore: true)
+        XCTAssertEqual(try storage.getActiveTransfers().count, 0)
+        XCTAssertEqual(recorder.record?.paidOrdersWithoutChannel, ["order"])
+    }
+
     func testATransferStaysOpenWhileItsOrderCannotBeRecorded() async throws {
         let storage = Bitkit.TransferStorage(defaults: transferDefaults)
         try storage.insert(Bitkit.Transfer(id: "order", type: .toSpending, amountSats: 500, lspOrderId: "order", createdAt: 1))

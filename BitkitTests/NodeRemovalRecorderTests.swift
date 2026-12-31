@@ -69,6 +69,19 @@ final class NodeRemovalRecorderTests: XCTestCase {
         XCTAssertEqual(recorder().record?.spending?.estimatedNodeSats, 700)
     }
 
+    /// It starts at 0, and what it shows later is Spark's.
+    func testAWalletOfThisVersionGetsNoSavedSpending() throws {
+        recorder().keepSavedTotal(0)
+        recorder().sparkAnswered(sats: 5000)
+        recorder().keepSavedTotal(5000, savedSparkSats: 5000)
+        XCTAssertNil(recorder().record?.spending)
+        XCTAssertTrue(try XCTUnwrap(recorder().record?.supportText).contains("version with a node: none"))
+
+        recorder().clear()
+        recorder().keepSavedTotal(0, savedSparkSats: 0)
+        XCTAssertEqual(recorder().record?.spending?.totalSats, 0, "A test build saved Spark's part")
+    }
+
     func testAPaymentThatCameInMeanwhileMakesNoNegativeEstimate() {
         recorder().keepSavedTotal(3700)
         recorder().sparkAnswered(sats: 5000)
@@ -85,6 +98,7 @@ final class NodeRemovalRecorderTests: XCTestCase {
         recorder().sparkIsUnsupported()
         XCTAssertEqual(recorder().record?.spending?.sparkReading, .duringExit)
         XCTAssertEqual(recorder().record?.spending?.sparkSats, 1000)
+        XCTAssertNil(recorder().record?.spending?.estimatedNodeSats, "What the exit takes is missing in it")
         XCTAssertTrue(try XCTUnwrap(recorder().record?.supportText).contains("during a force transfer"))
     }
 
@@ -108,11 +122,10 @@ final class NodeRemovalRecorderTests: XCTestCase {
         try await recorder { $0.orders = { orders } }.recordOrders(openTransfers: rows)
         XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open"])
 
-        // Another phone with an earlier version brings a row later. The stored orders are not gone through again
+        // Another phone with an earlier version brings a row and an order without a row later
         let later = try orders + [order("paid-later", state: .paid)]
         try await recorder { $0.orders = { later } }.recordOrders(openTransfers: [row("later"), row("opened"), row("paid")])
-        XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open", "later"])
-        try await recorder { $0.orders = { throw URLError(.cannotOpenFile) } }.recordOrders(openTransfers: [])
+        XCTAssertEqual(recorder().record?.paidOrdersWithoutChannel, ["paid", "open", "paid-later", "later"])
     }
 
     func testTheChannelsAreTheEntriesWithoutAClose() async throws {
