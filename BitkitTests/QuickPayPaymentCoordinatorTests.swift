@@ -686,6 +686,17 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
     }
 
+    /// Sent adds it for QuickPay's pending screen, also once a refused duplicate released the record.
+    func testThePendingScreenIsGivenTheFeeOfAPaymentThatIsntCounted() {
+        let app = AppViewModel()
+        let hash = UUID().uuidString
+        app.addPendingPaymentHash(hash)
+
+        app.handleLdkNodeEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 12000))
+
+        XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: hash)?.feePaidSats, 12)
+    }
+
     func testARefusedDuplicateReportedPaidSinceIsntCountedWhenItIsOpenedAgain() async throws {
         let invoiceHash = try Self.invoiceHash
         var isPaid = false

@@ -2552,7 +2552,8 @@ extension AppViewModel {
             let isToasted = resolvePendingPayment(SendSheetPendingResolution(
                 paymentHash: hash,
                 success: true,
-                feePaidSats: outcome.wasQuickPay ? (feePaidMsat ?? 0) / 1000 : nil
+                // Also for a payment that doesn't count against the limit: QuickPay's pending screen shows what was paid.
+                feePaidSats: (feePaidMsat ?? 0) / 1000
             ))
             if isToasted || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
                 toastPaymentEnd(isPaid: true)
