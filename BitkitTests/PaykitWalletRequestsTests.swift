@@ -4721,7 +4721,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }))
         journal.payStarted("0f")
 
-        XCTAssertEqual(journal.failuresPaidAgain(), ["0a": 7000])
+        XCTAssertEqual(journal.paymentsMadeAgain().mapValues(\.attemptId), ["0a": "0A"])
     }
 
     /// The screen that paid can be gone by then, and nothing else tells of the payment before.

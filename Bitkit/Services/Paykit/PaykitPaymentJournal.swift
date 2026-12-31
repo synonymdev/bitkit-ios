@@ -96,6 +96,11 @@ struct PaykitMethodAttempt: Codable, Equatable {
         rail == .usdt ? nil : PaykitBitcoin.sats(Amount(asset: PaykitBitcoin.asset, value: amountValue))
     }
 
+    /// The same in millisats.
+    var msats: UInt64? {
+        rail == .usdt ? nil : PaykitBitcoin.msats(Amount(asset: PaykitBitcoin.asset, value: amountValue))
+    }
+
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {
         failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))
@@ -202,14 +207,14 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try attempts().filter { $0.state == .submitting && $0.lightningSentOn == .ldk && !pays(of: $0.attemptId).isRunning }
     }
 
-    /// The earlier failures the node still has on record of invoices that open payments pay again: when it recorded each, in
-    /// milliseconds, by lowercase payment hash. It replaces a record only after sending the invoice.
-    func failuresPaidAgain() -> [String: UInt64] {
-        let failures = ((try? openNodePayments()) ?? []).compactMap { attempt -> (String, UInt64)? in
+    /// The open payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase payment hash.
+    /// It replaces a record only after sending the invoice.
+    func paymentsMadeAgain() -> [String: PaykitMethodAttempt] {
+        let attempts = ((try? openNodePayments()) ?? []).compactMap { attempt -> (String, PaykitMethodAttempt)? in
             guard let paymentHash = attempt.paymentHash?.lowercased(), let recordedMs = attempt.nodeRecordMsBefore, recordedMs > 0 else { return nil }
-            return (paymentHash, recordedMs)
+            return (paymentHash, attempt)
         }
-        return Dictionary(failures, uniquingKeysWith: { $1 })
+        return Dictionary(attempts, uniquingKeysWith: { $1 })
     }
 
     /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what
