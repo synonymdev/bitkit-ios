@@ -44,11 +44,8 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set when the seed was used before it came here, by a restore from a recovery phrase or by the import from React
     /// Native, until the store or the record is lost. Not set for a wallet that is found without a record.
     var isRestored = false
-    /// ldk-node started on this phone. The index in VSS can be one it wrote here, and not the last one of the phones
-    /// before a restore.
-    var nodeStarted = false
-    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set, or after a restore
-    /// before `nodeStarted` was. The address after that floor is the one ldk-node would have given next, so they hand out
+    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set, or after a restore. The address after that floor
+    /// is the one ldk-node would have given next, so they hand out
     /// addresses before their scan. After a restore there are limits to it, see `mayHandOut`.
     var indexed: Set<String> = []
     /// How many addresses an account of a restored wallet handed out before its scan.
@@ -66,9 +63,6 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts whose floor rose to an index known from elsewhere, until a sync that began after that. It is
     /// written together with the floor. A lost store does not clear it: the scan the wallet then owes does.
     var syncOwed: Set<String> = []
-    /// The accounts whose stored index of ldk-node was refused and that owed a scan for it. The index is read again at
-    /// each start of the node, and the same refusal must not cost a scan each time.
-    var refusedIndex: Set<String> = []
     /// A scan that owed the look of a restore is on record, and the events up to its end were not all read yet. They are
     /// from before that end, whichever drain reads them, also when the app starts again in between. A lost store clears it.
     var scanEventsUnread = false
@@ -246,7 +240,6 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.nodeIndexCurrent = false
         copy.isRestored = false
         copy.restoreTip = nil
-        copy.nodeStarted = false
         copy.indexed = []
         copy.scanEventsUnread = false
         copy.handedOutEarly = [:]
@@ -301,7 +294,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         if isUnused {
             copy.unused.insert(account.floorKey)
         }
-        if isIndexed, nodeIndexCurrent || isRestored && !nodeStarted && account.accountIndex == 0 {
+        if isIndexed, nodeIndexCurrent || isRestored && account.accountIndex == 0 {
             copy.indexed.insert(account.floorKey)
         }
         if let restored = restoredIndexes[account.floorKey], let floor = floorOf(account), restored <= floor {
@@ -347,20 +340,6 @@ struct OnchainWalletFloors: Codable, Equatable {
     func unindexed(_ account: OnchainAccount) -> OnchainWalletFloors {
         var copy = self
         copy.indexed.remove(account.floorKey)
-        return copy
-    }
-
-    /// ldk-node's index of `account` is not one a wallet reaches, so what it handed out is not known and no scan so far
-    /// says that nothing was paid there. For the first such answer only, see the field.
-    func refusedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
-        var copy = unscanned(account)
-        copy.refusedIndex.insert(account.floorKey)
-        return copy
-    }
-
-    func acceptedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
-        var copy = self
-        copy.refusedIndex.remove(account.floorKey)
         return copy
     }
 
@@ -493,14 +472,12 @@ extension OnchainWalletFloors {
         unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
         nodeIndexCurrent = try container.decodeIfPresent(Bool.self, forKey: .nodeIndexCurrent) ?? false
         isRestored = try container.decodeIfPresent(Bool.self, forKey: .isRestored) ?? false
-        nodeStarted = try container.decodeIfPresent(Bool.self, forKey: .nodeStarted) ?? false
         indexed = try container.decodeIfPresent(Set<String>.self, forKey: .indexed) ?? []
         handedOutEarly = try container.decodeIfPresent([String: UInt32].self, forKey: .handedOutEarly) ?? [:]
         syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
         completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
         restoreTip = try container.decodeIfPresent(UInt32.self, forKey: .restoreTip)
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
-        refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
         scanEventsUnread = try container.decodeIfPresent(Bool.self, forKey: .scanEventsUnread) ?? false
         unused = try container.decodeIfPresent(Set<String>.self, forKey: .unused) ?? []
         offTypesLooked = try container.decodeIfPresent(Bool.self, forKey: .offTypesLooked) ?? false

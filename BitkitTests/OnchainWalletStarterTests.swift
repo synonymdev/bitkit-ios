@@ -48,7 +48,6 @@ final class OnchainWalletStarterTests: XCTestCase {
         starter.requestSync()
         starter.somebodyWaits()
         starter.accountAdded()
-        await starter.afterNodeStarted()
         await starter.afterBackupRestored()
         await starter.reconcileWithSettings()
         starter.releaseScan(starter.holdScan(.receive))
@@ -391,7 +390,6 @@ final class OnchainWalletStarterTests: XCTestCase {
         starter.setOnline(true)
         starter.setInFront(false)
         starter.setInFront(true)
-        await starter.afterNodeStarted()
         await clock.advance(600)
         XCTAssertEqual(wallet.calls, calls)
 
@@ -656,14 +654,6 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(wallet.count("ahead"), 1)
     }
 
-    func testTheStartOfTheNodeReadsItsIndexesAgainAndSyncs() async {
-        let starter = await startedStarter()
-        await starter.afterNodeStarted()
-        await clock.settle()
-        XCTAssertEqual(wallet.calls.suffix(3), ["reread", "sync", "ahead"])
-        XCTAssertEqual(wallet.count("sync"), 2)
-    }
-
     func testPullToRefreshWaitsForASyncAndNeverForAScan() async {
         let starter = await startedStarter()
         await starter.refresh()
@@ -815,7 +805,6 @@ final class OnchainWalletStarterTests: XCTestCase {
         await starter.ensureOpen()
         await clock.settle()
         XCTAssertEqual(starter.readiness.state, .ready, "the open itself needs no sync")
-        await starter.afterNodeStarted()
         wallet.onApplyReservations = { [wallet] in wallet.raise() }
         await starter.afterBackupRestored()
         starter.somebodyWaits()
@@ -1519,8 +1508,8 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         return true
     }
 
-    func importLdkIndexes(reread: Bool) {
-        calls.append(reread ? "reread" : "import")
+    func importLdkIndexes() {
+        calls.append("import")
     }
 
     func waitForRunningImport() -> Bool {

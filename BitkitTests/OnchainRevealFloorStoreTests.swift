@@ -52,6 +52,16 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(walletIndex: 0)?.floors, [nativeSegwit.floorKey: 0])
     }
 
+    /// Test builds that ran ldk-node beside this wallet wrote two more fields.
+    func testARecordWithFieldsThatAreGoneIsRead() throws {
+        try write(#"{"floors":{"nativeSegwit:0":5},"importOwed":true,"isRestored":true,"nodeStarted":true,"refusedIndex":["legacy:0"]}"#)
+        let record = try XCTUnwrap(store.load(walletIndex: 0))
+        XCTAssertEqual(record.floorOf(nativeSegwit), 5)
+        XCTAssertTrue(record.importOwed)
+        XCTAssertTrue(record.isRestored)
+        XCTAssertEqual(record.imported(nativeSegwit, isIndexed: true).indexed, [nativeSegwit.floorKey])
+    }
+
     func testRecordsAreKeptPerWalletAndAccount() throws {
         let second = OnchainAccount(addressType: .nativeSegwit, accountIndex: 1)
         try raise(0, nativeSegwit, to: 1)
@@ -66,7 +76,6 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
     func testEveryFieldSurvivesANewStoreObject() throws {
         var record = OnchainWalletFloors(floors: ["taproot:0": 7], requiredGap: 50, scanned: ["taproot:0"], requestedGap: 200, walletTag: "tag")
         record.syncOwed = ["taproot:0"]
-        record.refusedIndex = ["legacy:0"]
         record.scanEventsUnread = true
         try store.update(walletIndex: 0) { _ in record }
 

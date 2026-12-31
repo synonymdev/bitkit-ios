@@ -172,7 +172,7 @@ private final class WiredWallet: OnchainStarterWallet, @unchecked Sendable {
         false
     }
 
-    func importLdkIndexes(reread _: Bool) {}
+    func importLdkIndexes() {}
 
     func waitForRunningImport() -> Bool {
         false
