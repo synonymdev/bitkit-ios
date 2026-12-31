@@ -262,7 +262,9 @@ class ActivityService {
                 // An update only adds to it
                 boostTxIdsCache.invalidate(walletId: activity.walletId)
             } catch {
-                Logger.warn("Could not take a dropped child from its parent: \(error)", context: "ActivityService")
+                // The error can name the activity, which has the transaction's id
+                Logger.warn("Could not take a dropped child from its parent", context: "ActivityService")
+                Logger.debug("Could not take a dropped child from its parent: \(error)", context: "ActivityService")
             }
         }
     }

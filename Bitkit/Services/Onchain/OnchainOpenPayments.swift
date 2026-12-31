@@ -227,7 +227,9 @@ final class OnchainOpenPayments: @unchecked Sendable {
         do {
             attempt = try await environment.attempt().flatMap { $0.status.blocksNewSend && $0.txid != nil ? $0 : nil }
         } catch {
-            Logger.warn("Kept the open payments, the send journal could not be read: \(error)", context: Self.context)
+            Logger.warn(
+                "Kept the open payments, the send journal could not be read: \(OnchainWalletService.redacted(error))", context: Self.context
+            )
             return
         }
         let entries: [OnchainBroadcastEntry]?
@@ -425,7 +427,7 @@ final class OnchainOpenPayments: @unchecked Sendable {
             }
             try defaults.set(JSONEncoder().encode(stored), forKey: Self.storedKey)
         } catch {
-            Logger.error("Failed to store the open payments: \(error)", context: Self.context)
+            Logger.error("Failed to store the open payments: \(OnchainWalletService.redacted(error))", context: Self.context)
         }
     }
 }
