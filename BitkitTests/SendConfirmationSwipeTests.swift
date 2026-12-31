@@ -53,6 +53,15 @@ final class SendConfirmationSwipeTests: XCTestCase {
         XCTAssertEqual(SwipeBackState.confirmSwipeHolds, holdsBefore, "Every hold is let go")
     }
 
+    /// Back from the PIN pad Confirm shows again while the approved payment is prepared or sent.
+    func testAnApprovedPaymentFromSavingsKeepsItsFeeWhenConfirmShowsAgain() {
+        let isApproved = SendConfirmationView.isSendApproved(isSwipeRunning: true, route: nil)
+        XCTAssertFalse(SendConfirmationView.needsFeeOnAppear(isSendApproved: isApproved, spendsSavings: true))
+        XCTAssertTrue(SendConfirmationView.needsFeeOnAppear(isSendApproved: isApproved, spendsSavings: false))
+        let isOpen = SendConfirmationView.isSendApproved(isSwipeRunning: false, route: nil)
+        XCTAssertTrue(SendConfirmationView.needsFeeOnAppear(isSendApproved: isOpen, spendsSavings: true))
+    }
+
     @MainActor
     func testReturningToConfirmWithNothingRunningResetsTheSwipe() {
         let lock = ConfirmSwipeLock()

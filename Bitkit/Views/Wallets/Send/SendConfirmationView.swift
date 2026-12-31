@@ -589,8 +589,14 @@ struct SendConfirmationView: View {
                 if prepareRequestCoinsIfNeeded() {
                     return
                 }
-                await selectCoinsForDirectOnchainSendIfNeeded()
-                await calculateTransactionFee()
+                // Back from the PIN pad the swiped payment goes on, and may hold the coins already
+                if Self.needsFeeOnAppear(
+                    isSendApproved: Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+                    spendsSavings: app.selectedWalletToPayFrom == .onchain && !hwSend.isActive
+                ) {
+                    await selectCoinsForDirectOnchainSendIfNeeded()
+                    await calculateTransactionFee()
+                }
                 await calculateRoutingFee()
                 guard !Task.isCancelled else { return }
                 // PIN navigation can cancel the view task while authorization is awaiting its result.
@@ -1704,6 +1710,11 @@ struct SendConfirmationView: View {
     /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
     static func isSendApproved(isSwipeRunning: Bool, route: SendRoute?) -> Bool {
         isSwipeRunning || route.map(SendSheet.isPastReview) == true
+    }
+
+    /// Whether Confirm works out the fee when it shows. An approved payment from Savings keeps the one it was approved with.
+    static func needsFeeOnAppear(isSendApproved: Bool, spendsSavings: Bool) -> Bool {
+        !(isSendApproved && spendsSavings)
     }
 
     /// The hardware wallet with the largest balance, when it covers the amount, used only when Savings is short of it, so
