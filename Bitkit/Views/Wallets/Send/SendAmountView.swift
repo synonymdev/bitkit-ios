@@ -804,7 +804,13 @@ struct SendAmountView: View {
             isDisabled: hwSend.isFundingSourceLoading
         ) { source in
             showingFundingSources = false
-            selectFundingSource(source)
+            guard source != selectedFundingSource else { return }
+            app.leaveLightning {
+                // Not once Continue took the amount on.
+                if !continuing.isRunning, navigationPath.last == nil || navigationPath.last == .amount {
+                    selectFundingSource(source)
+                }
+            }
         }
     }
 

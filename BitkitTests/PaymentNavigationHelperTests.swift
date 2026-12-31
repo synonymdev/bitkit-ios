@@ -523,6 +523,30 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(sendRoute(for: app), .quickpay)
     }
 
+    func testAnInvoiceThatMayHaveBeenSentIsReviewedNotPaidByQuickpay() async {
+        for wasSent in [true, nil] {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(),
+                navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 0,
+                                              hasChannels: false, hasUsableChannels: false) },
+                    canSendLightning: { _ in false },
+                    wasSent: { _, _ in wasSent }
+                )
+            )
+            app.scannedLightningInvoice = appWithEligibleInvoice.scannedLightningInvoice
+            app.scannedOnchainInvoice = OnChainInvoice(address: contactPayAddress, amountSatoshis: 0, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .lightning
+            XCTAssertEqual(sendRoute(for: app), .quickpay)
+
+            let stays = await app.staysOnLightning()
+
+            XCTAssertTrue(stays)
+            XCTAssertEqual(sendRoute(for: app), .confirm, "\(String(describing: wasSent))")
+        }
+    }
+
     func testSkipsQuickpayWhenDailySpendCapIsExceeded() throws {
         let rates = QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
         for i in 0 ..< 5 {

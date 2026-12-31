@@ -404,6 +404,16 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertNotEqual(wallet.bolt11, "ln-paid")
     }
 
+    func testAReceivedPaymentHasThePaykitFeedReadAtOnce() async {
+        let wallet = GatedReceiveWallet()
+        var feedReads = 0
+        wallet.readPaykitFeed = { feedReads += 1 }
+
+        await wallet.refreshAfterPaymentReceived(paymentHash: "paid")
+
+        XCTAssertEqual(feedReads, 1)
+    }
+
     func testThePublicInvoiceIsPublishedOnlyOnceTheNextQrShows() async throws {
         let defaults = try makeIsolatedDefaults()
         let paid = PaykitPublicEndpoints.StoredInvoice(bolt11: "ln-public", paymentHash: "paid", expiresAt: UInt64.max)
