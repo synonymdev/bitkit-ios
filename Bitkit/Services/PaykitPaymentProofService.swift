@@ -2299,22 +2299,6 @@ actor PaykitPaymentProofService {
         }
     }
 
-    static func isDefiniteOnchainPreBroadcastFailure(_ error: Error) -> Bool {
-        let underlyingError = (error as? AppError)?.underlyingError ?? error
-        if underlyingError as? PaykitPaymentRequestError == .requestExpired {
-            return true
-        }
-        if let serviceError = underlyingError as? CustomServiceError {
-            switch serviceError {
-            case .nodeNotSetup, .nodeNotStarted:
-                return true
-            default:
-                return false
-            }
-        }
-        return false
-    }
-
     private static func endpoint(_ identifier: String, supports kind: PaykitPaymentProofKind) -> Bool {
         guard let methodId = PublicPaykitService.MethodId(rawValue: identifier) else { return false }
         switch kind {
