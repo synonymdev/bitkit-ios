@@ -1898,6 +1898,7 @@
 "wallet__onchain_retry_construction" = "Esta taxa não pode ser paga com as moedas originais mantendo o valor do destinatário inalterado, ou essas moedas não estão mais disponíveis. Escolha uma taxa menor ou aguarde o pagamento original ser reconhecido. Nenhum pagamento separado foi enviado.";
 "wallet__onchain_retry_unavailable" = "Não foi possível preparar a nova tentativa agora. O pagamento original pode já ter chegado à rede. Verifique sua conexão e tente novamente apenas este pagamento original.";
 "wallet__send_retry_not_sent" = "Esta tentativa não foi enviada. Seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.";
+"wallet__send_server_unreachable" = "O Bitkit não conseguiu se conectar ao servidor. Nada foi enviado. Por favor, tente novamente.";
 "wallet__send_fee_increased_title" = "Taxa de rede alterada";
 "wallet__send_fee_increased" = "A taxa de rede agora é de {amount}, mais alta do que a exibida inicialmente. Nada foi enviado. Deslize novamente para confirmar.";
 "wallet__send_amount_changed_title" = "Valor alterado";

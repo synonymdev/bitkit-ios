@@ -26,7 +26,17 @@ func sendFailureMessage(for error: Error) -> String {
         return requestError.localizedDescription
     }
 
+    if isUnsentWithoutServer(error) {
+        return t("wallet__send_server_unreachable")
+    }
+
     return fallbackMessage
+}
+
+/// Nothing left savings, because the server could not be reached. Only a send refused before its broadcast says so for sure.
+func isUnsentWithoutServer(_ error: Error) -> Bool {
+    guard case let OnchainSendAttemptError.preDispatch(reason) = error else { return false }
+    return OnchainError.of(reason)?.kind == .connection
 }
 
 /// Also when the refusal is wrapped in another error.

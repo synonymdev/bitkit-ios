@@ -1897,6 +1897,7 @@
 "wallet__onchain_retry_construction" = "Tej opłaty nie można pokryć z oryginalnych monet bez zmiany kwoty dla odbiorcy lub te monety nie są już dostępne. Wybierz niższą stawkę opłaty lub poczekaj, aż oryginalna płatność zostanie rozpoznana. Nie wysłano osobnej płatności.";
 "wallet__onchain_retry_unavailable" = "Nie udało się teraz przygotować ponowienia. Oryginalna płatność mogła już dotrzeć do sieci. Sprawdź połączenie i ponów tylko tę oryginalną płatność.";
 "wallet__send_retry_not_sent" = "Ta próba nie została wysłana. Pierwsza płatność może jeszcze dojść do skutku. Sprawdź ponownie, zanim zapłacisz w inny sposób.";
+"wallet__send_server_unreachable" = "Bitkit nie mógł połączyć się z serwerem. Nic nie zostało wysłane. Spróbuj ponownie.";
 "wallet__send_fee_increased_title" = "Opłata sieciowa się zmieniła";
 "wallet__send_fee_increased" = "Opłata sieciowa wynosi teraz {amount} i jest wyższa niż pokazana na początku. Nic nie zostało wysłane. Przesuń ponownie, aby potwierdzić.";
 "wallet__send_amount_changed_title" = "Kwota się zmieniła";

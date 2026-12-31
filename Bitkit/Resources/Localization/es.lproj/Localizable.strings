@@ -1779,6 +1779,7 @@
 "wallet__onchain_retry_construction" = "Esta comisión no se puede pagar con las monedas originales sin cambiar la cantidad del destinatario, o esas monedas ya no están disponibles. Elija una tasa de comisión más baja o espere a que se reconozca el pago original. No se envió ningún pago aparte.";
 "wallet__onchain_retry_unavailable" = "No se pudo preparar el reintento en este momento. Es posible que el pago original ya haya llegado a la red. Compruebe su conexión y reintente solo este pago original.";
 "wallet__send_retry_not_sent" = "Este intento no se envió. Su primer pago aún puede completarse. Compruébelo de nuevo antes de pagar de otra forma.";
+"wallet__send_server_unreachable" = "Bitkit no ha podido conectar con el servidor. No se ha enviado nada. Por favor, inténtalo de nuevo.";
 "wallet__send_fee_increased_title" = "La comisión de red ha cambiado";
 "wallet__send_fee_increased" = "La comisión de red es ahora de {amount}, más alta que la mostrada al principio. No se ha enviado nada. Deslice de nuevo para confirmar.";
 "wallet__send_amount_changed_title" = "El importe ha cambiado";

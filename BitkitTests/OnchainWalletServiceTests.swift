@@ -2977,6 +2977,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var stopHold: Hold?
     var syncError: Error?
     var syncHold: Hold?
+    /// Runs when a sync has its answer and has not returned it yet.
+    var onSyncAnswered: (() async -> Void)?
     var fullScanError: Error?
     /// As a call that ends with its task: the service must not run the scan in its caller's.
     var failsScanWhenCancelled = false
@@ -3202,7 +3204,13 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         // What a sync finds is stored with its events, also when the sync fails after that
         addEvents(syncEvents)
         syncEvents = []
-        return try call("sync") { state in
+        let result = try answerSync()
+        await onSyncAnswered?()
+        return result
+    }
+
+    private func answerSync() throws -> OnchainSyncResult {
+        try call("sync") { state in
             if let syncError {
                 throw syncError
             }
