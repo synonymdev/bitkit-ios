@@ -1632,7 +1632,6 @@
 "wallet__boost_error_no_change" = "Ce paiement a envoyé toutes ses pièces, ses frais ne peuvent donc pas être augmentés.";
 "wallet__boost_fee_added" = "{amount} de plus que maintenant";
 "wallet__boost_fee_changed" = "Les frais ont changé, rien n'a donc été envoyé. Vérifiez les nouveaux frais et glissez à nouveau.";
-"wallet__send_fee_error_max" = "Impossible d'augmenter davantage les frais. Sinon, cela dépasserait la moitié du solde d'entrée actuel.";
 "wallet__payment_received" = "Bitcoin reçus";
 "wallet__receipt_failed" = "Échec de l'envoi du reçu";
 "wallet__receipt_sending" = "Envoi du reçu";

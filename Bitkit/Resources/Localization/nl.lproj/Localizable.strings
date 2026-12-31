@@ -1627,7 +1627,6 @@
 "wallet__boost_error_no_change" = "Deze betaling heeft al haar munten verzonden, dus de kosten kunnen niet worden verhoogd.";
 "wallet__boost_fee_added" = "{amount} meer dan nu";
 "wallet__boost_fee_changed" = "De kosten zijn gewijzigd, dus er is niets verzonden. Controleer de nieuwe kosten en veeg opnieuw.";
-"wallet__send_fee_error_max" = "Kan de vergoeding niet verder verhogen. Anders overschrijdt het de helft van het huidige invoersaldo.";
 "wallet__payment_received" = "Bitcoin Ontvangen";
 "wallet__receipt_failed" = "Ontvangstbewijs verzenden mislukt";
 "wallet__receipt_sending" = "Ontvangstbewijs verzenden";

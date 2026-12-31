@@ -1618,7 +1618,6 @@
 "wallet__boost_error_no_change" = "This payment sent all of its coins, so its fee cannot be raised.";
 "wallet__boost_fee_added" = "{amount} more than now";
 "wallet__boost_fee_changed" = "The fee changed, so nothing was sent. Check the new fee and swipe again.";
-"wallet__send_fee_error_max" = "Unable to increase the fee any further. Otherwise, it will exceed half the current input balance.";
 "wallet__payment_received" = "Received Bitcoin";
 "wallet__receipt_failed" = "Receipt failed";
 "wallet__receipt_sending" = "Sending receipt";

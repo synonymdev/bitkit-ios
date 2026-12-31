@@ -1596,7 +1596,6 @@
 "wallet__boost_error_no_change" = "Questo pagamento ha inviato tutte le sue monete, quindi la sua commissione non può essere aumentata.";
 "wallet__boost_fee_added" = "{amount} in più rispetto a ora";
 "wallet__boost_fee_changed" = "La commissione è cambiata, quindi non è stato inviato nulla. Controlla la nuova commissione e scorri di nuovo.";
-"wallet__send_fee_error_max" = "Impossibile aumentare ulteriormente la commissione. Altrimenti supererebbe meta' del saldo corrente.";
 "wallet__payment_received" = "Bitcoin ricevuti";
 "wallet__receipt_failed" = "Invio della ricevuta non riuscito";
 "wallet__receipt_sending" = "Invio della ricevuta";

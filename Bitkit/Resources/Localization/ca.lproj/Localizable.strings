@@ -1512,7 +1512,6 @@
 "wallet__boost_error_no_change" = "Aquest pagament va enviar totes les seves monedes, així que la seva comissió no es pot apujar.";
 "wallet__boost_fee_added" = "{amount} més que ara";
 "wallet__boost_fee_changed" = "La comissió ha canviat, així que no s'ha enviat res. Revisa la nova comissió i torna a desplaçar.";
-"wallet__send_fee_error_max" = "No es pot augmentar més la tarifa. Altrament, superarà la meitat del saldo d'entrada actual.";
 "wallet__payment_received" = "Rebut Bitcoin";
 "wallet__receipt_failed" = "No s'ha pogut enviar el rebut";
 "wallet__receipt_sending" = "S'està enviant el rebut";

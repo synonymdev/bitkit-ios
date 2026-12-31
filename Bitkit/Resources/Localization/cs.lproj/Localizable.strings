@@ -1621,7 +1621,6 @@
 "wallet__boost_error_no_change" = "Tato platba odeslala všechny své mince, takže její poplatek nelze zvýšit.";
 "wallet__boost_fee_added" = "o {amount} více než nyní";
 "wallet__boost_fee_changed" = "Poplatek se změnil, proto nebylo nic odesláno. Zkontrolujte nový poplatek a přejeďte znovu.";
-"wallet__send_fee_error_max" = "Poplatek nelze dále zvýšit. Jinak by přesáhl polovinu aktuálního vstupního zůstatku.";
 "wallet__payment_received" = "bitcoin přijatý";
 "wallet__receipt_failed" = "Odeslání potvrzení selhalo";
 "wallet__receipt_sending" = "Odesílání potvrzení";

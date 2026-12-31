@@ -1351,7 +1351,6 @@
 "wallet__boost_error_no_change" = "Este pagamento enviou todas as suas moedas, por isso a sua taxa não pode ser aumentada.";
 "wallet__boost_fee_added" = "{amount} a mais do que agora";
 "wallet__boost_fee_changed" = "A taxa mudou, por isso nada foi enviado. Verifique a nova taxa e deslize novamente.";
-"wallet__send_fee_error_max" = "Não é possível aumentar a taxa mais. Caso contrário, excederá metade do saldo de entrada atual.";
 "wallet__payment_received" = "Bitcoin Recebido";
 "wallet__receipt_failed" = "Falha ao enviar o recibo";
 "wallet__receipt_sending" = "A enviar recibo";

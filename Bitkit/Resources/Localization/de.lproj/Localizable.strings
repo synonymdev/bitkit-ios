@@ -1619,7 +1619,6 @@
 "wallet__boost_error_no_change" = "Diese Zahlung hat alle ihre Coins gesendet, daher kann ihre Gebühr nicht erhöht werden.";
 "wallet__boost_fee_added" = "{amount} mehr als jetzt";
 "wallet__boost_fee_changed" = "Die Gebühr hat sich geändert, daher wurde nichts gesendet. Prüfe die neue Gebühr und wische erneut.";
-"wallet__send_fee_error_max" = "Die Gebühr kann nicht weiter erhöht werden. Andernfalls würde sie mehr als die Hälfte des aktuellen Eingabeguthabens überschreiten.";
 "wallet__payment_received" = "Bitcoin empfangen";
 "wallet__receipt_failed" = "Beleg konnte nicht gesendet werden";
 "wallet__receipt_sending" = "Beleg wird gesendet";

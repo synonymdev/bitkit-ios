@@ -131,28 +131,15 @@ final class BoostFeeTests: XCTestCase {
 
     // MARK: - Limits
 
-    func testAFeeAboveHalfOfThePaymentIsShownWithoutASwipe() async {
+    func testTheAmountOfThePaymentLimitsNoFee() async {
+        wallet.cpfpRate = { _, _ in 9 }
         for type in [PaymentType.sent, .received] {
-            wallet.cpfpRate = { _, _ in 9 }
-            let fee = makeFee(type, value: 2 * 141 * 10)
+            let fee = makeFee(type, value: 1000)
             await fee.open { 9 }
-            XCTAssertTrue(fee.isReady)
-            fee.raise()
-            await settle()
-            XCTAssertEqual(fee.rate, 10)
-            XCTAssertTrue(fee.isReady, "Half of the payment is allowed")
-            XCTAssertFalse(fee.canRaise)
+            XCTAssertEqual(fee.totalSats, 1269)
+            XCTAssertTrue(fee.isReady && fee.canRaise)
+            XCTAssertNil(fee.note)
             fee.close()
-            await settle()
-
-            let above = makeFee(type, value: 2 * 141 * 9 - 2)
-            await above.open { 9 }
-            XCTAssertEqual(above.totalSats, 1269)
-            XCTAssertFalse(above.isReady)
-            XCTAssertEqual(above.note, t("wallet__send_fee_error_max"))
-            let swiped = await above.swiped()
-            XCTAssertNil(swiped)
-            above.close()
             await settle()
         }
     }
@@ -163,6 +150,14 @@ final class BoostFeeTests: XCTestCase {
         XCTAssertEqual(sent.rate, 500)
         XCTAssertFalse(sent.canRaise)
         sent.close()
+        await settle()
+
+        wallet.cpfpRate = { _, _ in 1200 }
+        let received = makeFee(.received, value: 10_000_000)
+        await received.open { 600 }
+        XCTAssertEqual(received.rate, 1000)
+        XCTAssertFalse(received.canRaise)
+        received.close()
         await settle()
 
         // A lowest rate above it is the one rate that can be chosen

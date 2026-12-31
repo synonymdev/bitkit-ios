@@ -83,17 +83,12 @@ final class BoostFee: ObservableObject {
         max(isReceived ? 1000 : 500, minRate)
     }
 
-    /// The whole fee is at most half of the payment.
-    private var maxSats: UInt64 {
-        activity.value / 2
-    }
-
     var canLower: Bool {
         !isSending && rate > minRate
     }
 
     var canRaise: Bool {
-        !isSending && rate > 0 && rate < maxRate && (totalSats ?? 0) < maxSats
+        !isSending && rate > 0 && rate < maxRate
     }
 
     // MARK: - The sheet
@@ -278,8 +273,8 @@ final class BoostFee: ObservableObject {
         prepared = made
         totalSats = made.feeSats
         addedSats = paidSats.flatMap { made.feeSats > $0 ? made.feeSats - $0 : nil }
-        isReady = made.feeSats <= maxSats
-        note = isReady ? reason : t("wallet__send_fee_error_max")
+        isReady = true
+        note = reason
     }
 
     private func fail(_ error: Error) {

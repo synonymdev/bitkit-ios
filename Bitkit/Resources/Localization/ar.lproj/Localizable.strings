@@ -1278,7 +1278,6 @@
 "wallet__boost_error_no_change" = "أرسلت هذه الدفعة كل عملاتها، لذلك لا يمكن رفع رسومها.";
 "wallet__boost_fee_added" = "{amount} أكثر من الآن";
 "wallet__boost_fee_changed" = "تغيرت الرسوم، لذلك لم يُرسل شيء. تحقق من الرسوم الجديدة واسحب مرة أخرى.";
-"wallet__send_fee_error_max" = "تعذر زيادة الرسوم أكثر. وإلا ستتجاوز نصف رصيد الإدخال الحالي.";
 "wallet__payment_received" = "تم استلام Bitcoin";
 "wallet__receipt_failed" = "فشل إرسال الإيصال";
 "wallet__receipt_sending" = "جارٍ إرسال الإيصال";
