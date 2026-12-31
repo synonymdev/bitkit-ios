@@ -351,6 +351,22 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(wallet.totalOnchainSats, 0)
     }
 
+    func testASecondTapOnRetryDoesNothingWhileTheFirstRuns() async {
+        let wallet = makeWallet()
+        let hold = Hold()
+        var retries = 0
+        let retry: () async -> Void = {
+            retries += 1
+            await hold.wait()
+        }
+        let first = wallet.retryPaymentOnce(retry)
+        XCTAssertNil(wallet.retryPaymentOnce(retry))
+        hold.release()
+        await first?.value
+        XCTAssertEqual(retries, 1)
+        XCTAssertFalse(wallet.isRetryingLightningPayment, "The next failure can be tried again")
+    }
+
     /// An update from a version with ldk-node leaves its files, which only a wipe deletes.
     func testTheWipeDeletesTheFilesOfLdkNode() async throws {
         let walletIndex = 97

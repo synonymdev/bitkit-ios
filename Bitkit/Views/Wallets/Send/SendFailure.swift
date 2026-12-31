@@ -189,16 +189,7 @@ struct SendFailure: View {
     }
 
     private func retryPayment() {
-        guard !wallet.isRetryingLightningPayment else { return }
-        wallet.isRetryingLightningPayment = true
-
-        Task { @MainActor in
-            defer {
-                wallet.isRetryingLightningPayment = false
-            }
-
-            await onRetryReady()
-        }
+        wallet.retryPaymentOnce(onRetryReady)
     }
 
     private func contactSupport() {

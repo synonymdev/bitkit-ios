@@ -462,6 +462,17 @@ class WalletViewModel: ObservableObject {
         await runSparkStart(walletIndex: walletIndex)
     }
 
+    /// A second tap on the retry button does nothing while the first one runs.
+    @discardableResult
+    func retryPaymentOnce(_ retry: @escaping () async -> Void) -> Task<Void, Never>? {
+        guard !isRetryingLightningPayment else { return nil }
+        isRetryingLightningPayment = true
+        return Task {
+            defer { isRetryingLightningPayment = false }
+            await retry()
+        }
+    }
+
     /// The invoices of contacts that were paid are replaced, without waiting for Savings.
     func replacePaidContactInvoices() async {
         guard isPaykitUIActive, !isWipeUnderWay else { return }
