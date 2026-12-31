@@ -771,6 +771,57 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    /// A code whose invoice names no amount and whose address asks for 6,007 sats. 3,000 are entered, Savings is picked on
+    /// Amount, and Confirm goes back to Spending before Back.
+    func testBackFromConfirmAmountShowsWhatTheSourcePickedTherePays() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        SettingsViewModel.shared.coinSelectionMethod = .autopilot
+        let wallet = ControlledSendWallet(operation: .fee)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: 0,
+            timestampSeconds: UInt64(Date().timeIntervalSince1970), expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        wallet.selectedFeeRateSatsPerVByte = 2
+        let navigation = SendConfirmationTestNavigation()
+        navigation.path = []
+        navigation.flow.rootOverride = .amount
+        let keypad = navigation.flow.amountInput(for: app.sendStateGeneration)
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets,
+            path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation
+        )
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        try await navigation.waitForAppearance(.amount)
+
+        // What Amount does as Savings is picked there, and its Continue
+        wallet.sendAmountSats = 3000
+        SendAmountView.selectWallet(of: .savings, app: app, wallet: wallet)
+        try keypad.updateFromSats(XCTUnwrap(app.takeSwitchedAmount()), currency: currency)
+        XCTAssertEqual(keypad.amountSats, 6007)
+        navigation.flow.amountNavigationPath.wrappedValue.append(.confirm)
+        try await navigation.waitForAppearance(.confirm)
+        app.payFromSpending(wallet)
+        XCTAssertEqual(wallet.sendAmountSats, 3000)
+
+        navigation.path.removeLast()
+        try await navigation.waitForAppearance(.amount)
+
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(keypad.amountSats, 3000)
+        XCTAssertEqual(wallet.sendAmountSats, 3000)
+    }
+
     func testSwitchingFromLightningBackToSavingsLoadsTheRateOfTheSpeedItNames() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -2206,9 +2257,13 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     NavigationStack(path: $navigation.path) {
                         Group {
                             if navigation.flow.rootOverride == .amount {
-                                SendAmountView(navigationPath: navigation.flow.amountNavigationPath, hwSend: hwSend)
-                                    .onAppear { navigation.visibleRoutes.insert(.amount) }
-                                    .onDisappear { navigation.visibleRoutes.remove(.amount) }
+                                SendAmountView(
+                                    navigationPath: navigation.flow.amountNavigationPath,
+                                    hwSend: hwSend,
+                                    amountViewModel: navigation.flow.amountInput(for: app.sendStateGeneration)
+                                )
+                                .onAppear { navigation.visibleRoutes.insert(.amount) }
+                                .onDisappear { navigation.visibleRoutes.remove(.amount) }
                             } else if confirmationIsRoot {
                                 confirmation
                                     .onAppear { navigation.visibleRoutes.insert(.confirm) }

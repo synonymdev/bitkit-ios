@@ -248,6 +248,8 @@ class AppViewModel: ObservableObject {
     private var leavingLightning: UUID?
     /// What was entered on Spending for the scanned code, before Savings or a hardware wallet took its address's amount.
     private var enteredSpendingSats: UInt64?
+    /// The amount another source brought to the review, until Amount shows it.
+    private var switchedAmountSats: UInt64?
     /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
     /// reads it again.
     @Published private(set) var contactPaymentAwaitsNode = false
@@ -1819,9 +1821,7 @@ extension AppViewModel {
         if unifiedInvoiceOnLightning != nil {
             enteredSpendingSats = wallet.sendAmountSats
         }
-        if let amountSats = onchainAmountSats(wallet.sendAmountSats) {
-            wallet.restoreScannedSendAmount(amountSats)
-        }
+        switchAmount(to: onchainAmountSats(wallet.sendAmountSats), in: wallet)
         selectedWalletToPayFrom = .onchain
         if hasExpiredInvoice {
             scannedLightningInvoice = nil
@@ -1830,10 +1830,21 @@ extension AppViewModel {
 
     /// Moves the payment to Spending, for the amount it pays.
     func payFromSpending(_ wallet: WalletViewModel) {
-        if let amountSats = spendingAmountSats(wallet.sendAmountSats) {
-            wallet.restoreScannedSendAmount(amountSats)
-        }
+        switchAmount(to: spendingAmountSats(wallet.sendAmountSats), in: wallet)
         selectedWalletToPayFrom = .lightning
+    }
+
+    private func switchAmount(to amountSats: UInt64?, in wallet: WalletViewModel) {
+        guard let amountSats, amountSats != wallet.sendAmountSats else { return }
+        wallet.restoreScannedSendAmount(amountSats)
+        switchedAmountSats = amountSats
+    }
+
+    /// The amount Amount has to show for the source picked last, there or on Confirm. Nil once it was taken, so that an amount
+    /// typed since stays.
+    func takeSwitchedAmount() -> UInt64? {
+        defer { switchedAmountSats = nil }
+        return switchedAmountSats
     }
 
     /// Asked before a code moves to Savings or a hardware wallet. It doesn't where its invoice was sent before, and they are no
@@ -2164,6 +2175,7 @@ extension AppViewModel {
         scannedOnchainInvoice = nil
         wasSentBefore = false
         enteredSpendingSats = nil
+        switchedAmountSats = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
         contactLnurlPayload = nil
