@@ -75,9 +75,10 @@ struct OnchainCoreSend: Sendable {
         )
     }
 
-    /// A send of the original coins, and of no other, to an address of this wallet. Every transaction of the payment
-    /// spends those coins, so none can confirm once this one does. It pays more than each of them, so it replaces
-    /// one a server still holds.
+    /// A send of the original coins, and of no other, to an address of this wallet. It shares a coin with every version of
+    /// the payment, those of the journal and those bitkit-core made of them, so none can confirm once this one does. It
+    /// pays more than each of them, so it replaces one a server still holds. When it does not share one, or when nothing
+    /// tells what a version spends, it is refused: that version could confirm beside it.
     ///
     /// The rate starts just above the payment's highest and follows what bitkit-core answers:
     /// - `ReplacementFeeTooLow` names a rate, since bitkit-core counts every transaction it handed out on these coins
@@ -89,8 +90,15 @@ struct OnchainCoreSend: Sendable {
     ///   in turns.
     func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        var spentByVersions: [Set<OnchainOutpoint>] = []
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt) else { throw OnchainSendAbandonError.mayStillConfirm }
+            spentByVersions.append(spent)
+        }
         let highestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0))
-        let candidateFee = OnchainSendAttemptService.highestCandidateFee(attempt)
+        let candidateFee = max(OnchainSendAttemptService.highestCandidateFee(attempt), versions.compactMap { view.fee(of: $0) }.max() ?? 0)
         let address = try await cancelAddress(attempt)
         // The lowest rate that may be asked, raised when bitkit-core names one
         var floor = OnchainWalletService.feeRate(satsPerVByte: highestRate + 1).satPerKwu
@@ -119,11 +127,15 @@ struct OnchainCoreSend: Sendable {
                 continue
             }
             let release = prepared(built, deadline: nil)
-            if OnchainSendAttemptService.releaseOutbids(release, attempt) {
+            let spendsOnlyOriginals = OnchainSendAttempt.coins(release.inputs).isSubset(of: attempt.originalCoins)
+            let conflicts = attempt.conflicts(release.inputs, withEvery: spentByVersions)
+            if spendsOnlyOriginals, conflicts, let fee = release.miningFeeSats, fee > candidateFee {
                 return release
             }
             await release.release()
-            guard let fee = release.miningFeeSats, fee > 0 else { break }
+            guard spendsOnlyOriginals, let fee = release.miningFeeSats, fee > 0 else { break }
+            // A higher rate only leaves out more coins
+            guard conflicts else { throw OnchainSendAbandonError.mayStillConfirm }
             // The same transaction at the rate whose fee is just above the best-paying candidate's
             let (scaled, overflow) = (candidateFee + 1).multipliedReportingOverflow(by: rate)
             guard !overflow else { break }
@@ -131,6 +143,15 @@ struct OnchainCoreSend: Sendable {
             floor = max(floor, rate)
         }
         throw OnchainSendAttemptError.retryConstruction
+    }
+
+    /// What the version `txid` spends, nil when neither the journal nor the wallet tells it.
+    private func inputs(of txid: String, in attempt: OnchainSendAttempt) async -> Set<OnchainOutpoint>? {
+        await attempt.inputs(of: txid, stored: storedInputs(txid))
+    }
+
+    private func storedInputs(_ txid: String) async -> [OnchainOutpoint]? {
+        await storedDetails(txid)?.inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }
     }
 
     /// How often a cancel is built before it gives up. Each round follows one answer of bitkit-core.
@@ -424,6 +445,10 @@ private struct WalletView {
 
     func transaction(_ txid: String) -> OnchainWalletTransaction? {
         transactions[txid.lowercased()]
+    }
+
+    func fee(of txid: String) -> UInt64? {
+        row(txid)?.feeSats ?? transaction(txid)?.feeSats
     }
 
     /// `txids` in their order, then every record that replaces one of them: a replacement the journal did not get to

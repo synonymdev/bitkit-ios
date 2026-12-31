@@ -755,6 +755,111 @@ final class OnchainCoreSendTests: XCTestCase {
         XCTAssertEqual(release.cancels, wallet.prepares.count)
     }
 
+    private var otherCoin: OnchainOutpoint {
+        OnchainOutpoint(txid: parent, vout: 1)
+    }
+
+    /// A payment of `coin` and `otherCoin` whose second version spends only `coin`.
+    private func attemptWithSmallerVersion() -> OnchainSendAttempt {
+        var attempt = attempt(candidates: [original, second], rates: [2, 5], fees: [500, 700], isMaxAmount: true)
+        attempt.isAmountFixed = false
+        attempt.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [coin, otherCoin], satsPerVbyte: 2, paymentIdentity: nil, candidateTxids: [original, second],
+            candidateFeeRates: [original: 2, second: 5], candidateFeeSats: [original: 500, second: 700],
+            candidateAmounts: [original: 1234, second: 1000], candidateInputs: [original: [coin, otherCoin], second: [coin]]
+        )
+        return attempt
+    }
+
+    private func assertCancelRefused(_ attempt: OnchainSendAttempt, _ message: String = "", file: StaticString = #filePath,
+                                     line: UInt = #line) async
+    {
+        do {
+            _ = try await send.prepareCancel(attempt)
+            XCTFail("built a cancel: \(message)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? OnchainSendAbandonError, .mayStillConfirm, "\(error) \(message)", file: file, line: line)
+        }
+    }
+
+    func testACancelThatLeavesOutTheCoinAVersionSpendsIsRefusedAndFreed() async throws {
+        let release = FakePreparedSend()
+        release.coins = [otherCoin.core]
+        release.fee = 900
+        wallet.onPrepare = { _ in release }
+        await assertCancelRefused(attemptWithSmallerVersion())
+        XCTAssertEqual(release.cancels, 1)
+        XCTAssertEqual(wallet.prepares.count, 1, "A higher rate only leaves out more coins")
+
+        // The one that shares it is enough, also without the other coin
+        let sharing = FakePreparedSend()
+        sharing.coins = [coin.core]
+        sharing.fee = 900
+        wallet.onPrepare = { _ in sharing }
+        let prepared = try await send.prepareCancel(attemptWithSmallerVersion())
+        XCTAssertTrue(OnchainSendAttemptService.releaseOutbids(prepared, attemptWithSmallerVersion()))
+        XCTAssertEqual(sharing.cancels, 0)
+    }
+
+    func testACancelIsRefusedWhenNothingTellsWhatAVersionSpends() async throws {
+        var unknown = attemptWithSmallerVersion()
+        unknown.recoveryContext?.candidateInputs?[second] = nil
+        await assertCancelRefused(unknown, "a version of the journal")
+        XCTAssertTrue(wallet.prepares.isEmpty)
+
+        // The wallet's own record of it is enough
+        store(second, spends: [coin], outputs: [])
+        let release = FakePreparedSend()
+        release.coins = [coin.core, otherCoin.core]
+        release.fee = 900
+        wallet.onPrepare = { _ in release }
+        _ = try await send.prepareCancel(unknown)
+
+        // A replacement the journal did not get to store
+        wallet.broadcastRecords = [row(second, .dropped), row(third, .dropped, kind: .feeBump, replaces: second)]
+        await assertCancelRefused(unknown, "a version only bitkit-core knows")
+
+        // The journal and the wallet differ
+        wallet.broadcastRecords = []
+        store(second, spends: [otherCoin], outputs: [])
+        await assertCancelRefused(attemptWithSmallerVersion(), "two answers")
+    }
+
+    func testACancelAfterARestoreSpendsEveryOriginalCoin() async throws {
+        var restored = attemptWithSmallerVersion()
+        restored.restoredFromBackup = true
+        let release = FakePreparedSend()
+        release.coins = [coin.core]
+        release.fee = 900
+        wallet.onPrepare = { _ in release }
+        await assertCancelRefused(restored)
+        release.coins = [coin.core, otherCoin.core]
+        let prepared = try await send.prepareCancel(restored)
+        XCTAssertTrue(OnchainSendAttemptService.releaseOutbids(prepared, restored))
+        XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(
+            Bitkit.PreparedOnchainSend(
+                txid: prepared.txid, inputs: [coin], recipientAmountSats: 1, miningFeeSats: 900, broadcast: { .unknown(txid: "") }
+            ), restored
+        ), "The journal checks it again")
+    }
+
+    func testACancelPaysMoreThanAVersionOnlyTheWalletKnows() async throws {
+        wallet.broadcastRecords = [row(second, .dropped), row(third, .dropped, kind: .feeBump, replaces: second, fee: 1500)]
+        store(third, spends: [coin], outputs: [])
+        let fees: [UInt64] = [1500, 1501]
+        var built: [FakePreparedSend] = []
+        wallet.onPrepare = { [coin] _ in
+            let release = FakePreparedSend()
+            release.coins = [coin.core]
+            release.fee = fees[min(built.count, 1)]
+            built.append(release)
+            return release
+        }
+        let prepared = try await send.prepareCancel(attemptWithSmallerVersion())
+        XCTAssertEqual(prepared.miningFeeSats, 1501)
+        XCTAssertEqual(built.first?.cancels, 1)
+    }
+
     func testCancelIsAllowedForEveryMixOfDroppedAndUntrackedTransactions() async throws {
         let parents = [FakeOnchainWallet.transaction(parent, confirmed: true)]
         let cases: [(rows: [OnchainPendingBroadcast], listed: [OnchainWalletTransaction], allowed: Bool)] = [

@@ -48,6 +48,20 @@ extension OnchainSendAttempt {
         Self.coins(recoveryContext?.inputs ?? [])
     }
 
+    /// Whether a new version or a cancel that spends `inputs` shares a coin with every version, so that only one of them
+    /// can confirm. `inputs` are those of the prepared transaction: a send of everything leaves out a coin that is not
+    /// worth its fee. `versions` are the coins of each version, nil for one that is unknown. After a restore another phone
+    /// can have made one that is not even listed. Each spends at least one original coin, so only a transaction that
+    /// spends all of them is sure to conflict with those.
+    func conflicts(_ inputs: [OnchainOutpoint], withEvery versions: [Set<OnchainOutpoint>?]) -> Bool {
+        let spent = Self.coins(inputs)
+        guard !spent.isDisjoint(with: originalCoins) else { return false }
+        if restoredFromBackup == true || versions.contains(where: { $0 == nil }) {
+            guard originalCoins.isSubset(of: spent) else { return false }
+        }
+        return versions.compactMap { $0 }.allSatisfy { !$0.isDisjoint(with: spent) }
+    }
+
     /// Adds what the new version `prepared` pays and spends, before it is listed. The first time this is kept in an older
     /// attempt, its versions get the one amount they all pay, and the first its coins; what a later one spends is read
     /// from the wallet.

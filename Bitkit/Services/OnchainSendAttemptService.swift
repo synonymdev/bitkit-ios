@@ -426,11 +426,12 @@ struct OnchainSendPendingContext: Hashable {
 actor OnchainSendAttemptService {
     static let shared = OnchainSendAttemptService()
 
-    /// A release must spend at least one of the original's coins, and pay more than any candidate, so it replaces a
-    /// candidate a node may still hold.
+    /// A release must share a coin with every version of the payment and pay more than any, so it replaces a version a
+    /// node may still hold. Only the journal is read here: next to a version it cannot tell, every original coin is
+    /// needed.
     static func releaseOutbids(_ prepared: PreparedOnchainSend, _ attempt: OnchainSendAttempt) -> Bool {
-        guard let recovery = attempt.recoveryContext, let fee = prepared.miningFeeSats,
-              !Set(recovery.inputs).isDisjoint(with: prepared.inputs)
+        guard let fee = prepared.miningFeeSats,
+              attempt.conflicts(prepared.inputs, withEvery: attempt.orderedCandidates.map { attempt.inputs(of: $0) })
         else { return false }
         return fee > highestCandidateFee(attempt)
     }
