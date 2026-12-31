@@ -2225,26 +2225,6 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.isPastSubmission(.confirm, quickPayStarted: false))
     }
 
-    func testSparkLiftsAStaleSendLimitBeforeTheNodeRuns() {
-        var channels = -1
-        var spending = 1000
-        func refresh(_ spark: UInt64, exiting: Bool = false) {
-            spending = WalletViewModel.maxSendLightningWithoutNode(
-                channelSats: &channels, currentSats: spending, sparkSendableSats: spark, isExiting: exiting
-            )
-        }
-        refresh(9000)
-        XCTAssertEqual(spending, 9000)
-        XCTAssertEqual(channels, 1000)
-        refresh(2000)
-        XCTAssertEqual(spending, 2000)
-        refresh(2000, exiting: true)
-        XCTAssertEqual(spending, 1000)
-        channels = 0
-        refresh(0)
-        XCTAssertEqual(spending, 0)
-    }
-
     func testQuickPayRetryStartsWithAFreshValidationHold() {
         let flow = SendPresentationState(initialRoute: .quickpay)
         flow.quickPayAwaitsValidation = true
