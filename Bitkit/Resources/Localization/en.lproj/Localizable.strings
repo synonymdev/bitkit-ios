@@ -579,6 +579,8 @@
 "other__pay_insufficient_savings_amount_description" = "₿ {amount} more needed to pay this Bitcoin invoice.";
 "other__pay_insufficient_spending_description" = "More ₿ needed to pay this Lightning invoice.";
 "other__pay_insufficient_spending_amount_description" = "₿ {amount} more needed to pay this Lightning invoice.";
+"other__pay_self_invoice_title" = "Cannot Pay Own Invoice";
+"other__pay_self_invoice_description" = "This invoice was created by your own wallet. Share it with someone else to receive a payment.";
 "other__swipe" = "Swipe To Confirm";
 "other__scan_err_decoding" = "Decoding Error";
 "other__scan_err_interpret_title" = "Unable To Interpret Provided Data";

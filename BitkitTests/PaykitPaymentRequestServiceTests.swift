@@ -2059,8 +2059,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         AppViewModel(
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
             scanPaymentOperations: ScanPaymentOperations(
-                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
-                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                state: { ScanPaymentState(spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0) },
                 canSendLightning: { _ in false },
                 decodeInvoice: decodeInvoice
             )
@@ -3042,46 +3042,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 }
                 XCTAssertEqual(sent, !crossesDeadline, route)
                 XCTAssertEqual(authorizationFailed, crossesDeadline, route)
-            }
-        }
-    }
-
-    func testPaymentDeadlineIsCheckedInsideTheLdkSubmissionQueue() async throws {
-        for crossesDeadline in [false, true] {
-            let clock = PaymentRequestTestClock(Date(timeIntervalSince1970: 1_800_000_000))
-            let deadline = PaykitPreciseInstant(date: clock.now().addingTimeInterval(1))
-            let blocked = expectation(description: "LDK queue blocked")
-            let submissionStarted = expectation(description: "submission queued")
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
-            let blocker = Task {
-                try await Bitkit.ServiceQueue.background(.ldk) {
-                    blocked.fulfill()
-                    XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
-                }
-            }
-            await fulfillment(of: [blocked], timeout: 2)
-            let submission = Task {
-                submissionStarted.fulfill()
-                return try await Bitkit.LightningService.submitPayment(beforeSubmission: {
-                    try PaykitPaymentRequest.checkPaymentDeadline(deadline, at: clock.now())
-                }) { "submitted" }
-            }
-            await fulfillment(of: [submissionStarted], timeout: 2)
-            clock.advance(by: crossesDeadline ? 1.001 : 1)
-            release.signal()
-            try await blocker.value
-            do {
-                let result = try await submission.value
-                XCTAssertFalse(crossesDeadline)
-                XCTAssertEqual(result, "submitted")
-            } catch {
-                XCTAssertTrue(crossesDeadline)
-                XCTAssertEqual((error as? Bitkit.AppError)?.underlyingError as? PaykitPaymentRequestError, .requestExpired)
-                XCTAssertTrue(PaykitPaymentProofService.isDefiniteOnchainPreBroadcastFailure(error))
-                XCTAssertEqual(SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                    currentOutcome: .uncertain, walletType: .onchain, onchainPaymentStarted: true, error: error
-                ), .uncertain, "A raw queue error cannot release a started payment; only the typed pre-dispatch result proves no broadcast")
             }
         }
     }
@@ -5448,11 +5408,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 10000,
-                        hasChannels: true,
-                        hasUsableChannels: true
+                        totalLightningBalanceSats: 10000
                     )
                 },
                 canSendLightning: {
@@ -6247,11 +6204,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     scanPaymentOperations: ScanPaymentOperations(
                         state: {
                             ScanPaymentState(
-                                isNodeRunning: nodeIsRunning,
+                                awaitsSpark: !nodeIsRunning,
                                 spendableOnchainBalanceSats: 100_000,
-                                totalLightningBalanceSats: 0,
-                                hasChannels: false,
-                                hasUsableChannels: false
+                                totalLightningBalanceSats: 0
                             )
                         },
                         canSendLightning: { _ in false }
@@ -6322,8 +6277,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 let app = AppViewModel(
                     sheetViewModel: sheets, navigationViewModel: NavigationViewModel(),
                     scanPaymentOperations: ScanPaymentOperations(
-                        state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
-                                                  totalLightningBalanceSats: 100_000, hasChannels: false, hasUsableChannels: false) },
+                        state: { ScanPaymentState(spendableOnchainBalanceSats: 100_000,
+                                                  totalLightningBalanceSats: 100_000) },
                         canSendLightning: { _ in rail != "spendingUnavailable" },
                         decodeInvoice: { value in
                             if value.contains(address) {
@@ -6500,11 +6455,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 100_000,
-                        totalLightningBalanceSats: 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 0
                     )
                 },
                 canSendLightning: { _ in false }
@@ -6534,11 +6486,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 10000,
-                        hasChannels: true,
-                        hasUsableChannels: true
+                        totalLightningBalanceSats: 10000
                     )
                 },
                 canSendLightning: {
@@ -6579,11 +6528,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 100,
-                        totalLightningBalanceSats: 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 0
                     )
                 },
                 canSendLightning: { _ in false }

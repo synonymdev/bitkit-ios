@@ -570,6 +570,8 @@
 "other__pay_insufficient_savings_amount_description" = "Es necessiten ₿ {amount} més per pagar aquesta factura de Bitcoin.";
 "other__pay_insufficient_spending_description" = "Es necessiten més ₿ per pagar aquesta factura Lightning.";
 "other__pay_insufficient_spending_amount_description" = "Es necessiten ₿ {amount} més per pagar aquesta factura Lightning.";
+"other__pay_self_invoice_title" = "No pots pagar la teva pròpia factura";
+"other__pay_self_invoice_description" = "Aquesta factura l'ha creat la teva pròpia cartera. Comparteix-la amb una altra persona per rebre un pagament.";
 "other__swipe" = "Desplaça per confirmar";
 "other__scan_err_decoding" = "Error de descodificació";
 "other__scan_err_not_payable_msg" = "Aquest codi QR no sembla contenir dades de pagament.";

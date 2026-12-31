@@ -520,6 +520,8 @@
 "other__pay_insufficient_savings_amount_description" = "تحتاج ₿ {amount} إضافية لدفع فاتورة Bitcoin هذه.";
 "other__pay_insufficient_spending_description" = "تحتاج المزيد من ₿ لدفع فاتورة Lightning هذه.";
 "other__pay_insufficient_spending_amount_description" = "تحتاج ₿ {amount} إضافية لدفع فاتورة Lightning هذه.";
+"other__pay_self_invoice_title" = "لا يمكن دفع فاتورتك الخاصة";
+"other__pay_self_invoice_description" = "أُنشئت هذه الفاتورة بواسطة محفظتك. شاركها مع شخص آخر لاستلام دفعة.";
 "other__scan_err_decoding" = "خطأ في فك التشفير";
 "other__lnurl_pay_error" = "تعذر الدفع (LNURL)";
 "other__lnurl_pay_error_no_capacity" = "لا توجد سعة إرسال كافية لإكمال طلب lnurl-pay.";

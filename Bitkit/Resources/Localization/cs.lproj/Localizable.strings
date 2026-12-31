@@ -589,6 +589,8 @@
 "other__pay_insufficient_savings_amount_description" = "Potřeba ₿ {amount} více k zaplacení této bitcoinové faktury.";
 "other__pay_insufficient_spending_description" = "K zaplacení této lightningové faktury je potřeba více ₿.";
 "other__pay_insufficient_spending_amount_description" = "Potřeba ₿ {amount} více k zaplacení této lightningové faktury.";
+"other__pay_self_invoice_title" = "Nelze zaplatit vlastní fakturu";
+"other__pay_self_invoice_description" = "Tuto fakturu vytvořila vaše vlastní peněženka. Sdílejte ji s někým jiným, abyste obdrželi platbu.";
 "other__swipe" = "Přejetím potvrďte";
 "other__scan_err_decoding" = "Chyba dekódování";
 "other__scan_err_interpret_title" = "Nelze interpretovat poskytnutá data";

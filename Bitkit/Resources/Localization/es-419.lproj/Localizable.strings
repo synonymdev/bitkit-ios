@@ -590,6 +590,8 @@
 "other__pay_insufficient_savings_amount_description" = "₿ {amount} más necesarios para pagar esta factura.";
 "other__pay_insufficient_spending_description" = "Se necesitan más ₿ para pagar esta factura Lightning.";
 "other__pay_insufficient_spending_amount_description" = "₿ {amount} más necesarios para pagar esta factura Lightning.";
+"other__pay_self_invoice_title" = "No puede pagar su propia factura";
+"other__pay_self_invoice_description" = "Esta factura fue creada por su propia billetera. Compártala con otra persona para recibir un pago.";
 "other__swipe" = "Deslizar para confirmar";
 "other__scan_err_decoding" = "Error de descodificación";
 "other__scan_err_interpret_title" = "Incapaz de Interpretar los Datos Proporcionados";

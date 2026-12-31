@@ -545,6 +545,8 @@
 "other__pay_insufficient_savings_amount_description" = "Χρειάζονται ₿ {amount} περισσότερα για να πληρώσετε αυτό το τιμολόγιο Bitcoin.";
 "other__pay_insufficient_spending_description" = "Χρειάζονται περισσότερα ₿ για να πληρώσετε αυτό το τιμολόγιο Lightning.";
 "other__pay_insufficient_spending_amount_description" = "Χρειάζονται ₿ {amount} περισσότερα για να πληρώσετε αυτό το τιμολόγιο Lightning.";
+"other__pay_self_invoice_title" = "Δεν μπορείς να πληρώσεις δικό σου τιμολόγιο";
+"other__pay_self_invoice_description" = "Αυτό το τιμολόγιο δημιουργήθηκε από το δικό σου πορτοφόλι. Μοιράσου το με κάποιον άλλον για να λάβεις πληρωμή.";
 "other__scan_err_decoding" = "Σφάλμα Αποκωδικοποίησης";
 "other__lnurl_pay_error" = "Αδυναμία Πληρωμής (LNURL)";
 "other__lnurl_pay_error_no_capacity" = "Δεν υπάρχει αρκετή εξερχόμενη/αποστολής χωρητικότητα για να ολοκληρωθεί το αίτημα lnurl-pay.";

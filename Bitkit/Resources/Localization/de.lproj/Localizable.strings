@@ -587,6 +587,8 @@
 "other__pay_insufficient_savings_amount_description" = "₿ {amount} mehr erforderlich, um diese Bitcoin-Rechnung zu bezahlen.";
 "other__pay_insufficient_spending_description" = "Mehr ₿ erforderlich, um diese Lightning-Rechnung zu bezahlen.";
 "other__pay_insufficient_spending_amount_description" = "₿ {amount} mehr erforderlich, um diese Lightning-Rechnung zu bezahlen.";
+"other__pay_self_invoice_title" = "Eigene Rechnung nicht bezahlbar";
+"other__pay_self_invoice_description" = "Diese Rechnung wurde von deinem eigenen Wallet erstellt. Teile sie mit jemand anderem, um eine Zahlung zu erhalten.";
 "other__swipe" = "Swipe zum Bestätigen";
 "other__scan_err_decoding" = "Decodierungsfehler";
 "other__scan_err_interpret_title" = "Bereitgestellte Daten können nicht interpretiert werden";

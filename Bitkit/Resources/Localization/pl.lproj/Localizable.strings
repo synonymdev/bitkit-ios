@@ -589,6 +589,8 @@
 "other__pay_insufficient_savings_amount_description" = "Potrzeba ₿ {amount} więcej do opłacenia tej faktury Bitcoin.";
 "other__pay_insufficient_spending_description" = "Za mało ₿, aby opłacić tę fakturę Lightning.";
 "other__pay_insufficient_spending_amount_description" = "Potrzeba ₿ {amount} więcej do opłacenia tej faktury Lightning.";
+"other__pay_self_invoice_title" = "Nie można opłacić własnej faktury";
+"other__pay_self_invoice_description" = "Ta faktura została utworzona przez Twój własny portfel. Udostępnij ją komuś innemu, aby otrzymać płatność.";
 "other__swipe" = "Przesuń, aby potwierdzić";
 "other__scan_err_decoding" = "Błąd dekodowania";
 "other__scan_err_interpret_title" = "Nie można zinterpretować dostarczonych danych";

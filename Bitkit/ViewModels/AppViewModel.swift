@@ -106,29 +106,16 @@ enum ManualEntryValidationResult: Equatable {
     case insufficientSavings
     case insufficientSpending
     case expiredLightningOnly
+    case ownInvoice
     /// A Lightning node id or LNURL channel request, which asks for a connection Bitkit does not open.
     case unsupportedConnection
 }
 
 struct ScanPaymentState {
-    let isNodeRunning: Bool
+    /// Spark can still become ready, so what it can pay isn't known yet.
+    var awaitsSpark = false
     let spendableOnchainBalanceSats: UInt64
     let totalLightningBalanceSats: UInt64
-    let hasChannels: Bool
-    let hasUsableChannels: Bool
-    /// Spark sends Lightning without channels.
-    var hasChannelFreeRail = false
-    /// Channels known from the last time the node ran, so a wallet without any is known before the node starts.
-    var hasKnownChannels = true
-    /// What the channels can send, usable or not, so a channel whose peer is briefly offline is waited for only when it
-    /// could pay.
-    var channelOutboundSats: UInt64 = 0
-
-    /// The stored count is written each time the node publishes its channels. Before the first such run on this
-    /// install (a fresh install or a restore) it is missing, and the wallet may still have channels.
-    static func mayHaveChannels(publishedChannels: [ChannelDetails]?, storedChannelCount: Int?) -> Bool {
-        publishedChannels?.isEmpty == false || (storedChannelCount ?? 1) > 0
-    }
 }
 
 struct ScanPaymentOperations {
@@ -138,6 +125,8 @@ struct ScanPaymentOperations {
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
+    /// Whether this wallet made the invoice.
+    var isOwnInvoice: (_ bolt11: String) async -> Bool = { await LightningService.shared.isOwnInvoice($0) }
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
     static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
@@ -149,20 +138,11 @@ struct ScanPaymentOperations {
     static func live(lightningService: LightningService) -> ScanPaymentOperations {
         ScanPaymentOperations(
             state: {
-                let channels = lightningService.channels
-                return ScanPaymentState(
-                    isNodeRunning: lightningService.status?.isRunning == true,
+                ScanPaymentState(
+                    awaitsSpark: SparkManager.shared.isAwaited,
                     spendableOnchainBalanceSats: OnchainWallets.reading(node: lightningService).lastBalance?.spendableSats ?? 0,
                     totalLightningBalanceSats: (lightningService.balances?.totalLightningBalanceSats ?? 0)
-                        + (lightningService.channelFreeRail?.balanceSats ?? 0),
-                    hasChannels: channels?.isEmpty == false,
-                    hasUsableChannels: channels?.contains(where: \.isUsable) == true,
-                    hasChannelFreeRail: lightningService.channelFreeRail?.isReady == true,
-                    hasKnownChannels: ScanPaymentState.mayHaveChannels(
-                        publishedChannels: channels,
-                        storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
-                    ),
-                    channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
+                        + (lightningService.channelFreeRail?.balanceSats ?? 0)
                 )
             },
             canSendLightning: lightningService.canSend
@@ -647,6 +627,8 @@ class AppViewModel: ObservableObject {
                 description: t("other__scan__error__expired"),
                 accessibilityIdentifier: "ExpiredLightningToast"
             )
+        case .ownInvoice:
+            showOwnInvoiceToast()
         case .unsupportedConnection:
             showConnectionUnsupportedToast()
         case .valid, .empty:
@@ -1178,32 +1160,24 @@ extension AppViewModel {
                        contactPaymentContext?.incomingPaymentRequest?
                            .acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
-                        let nodeIsRunning = paymentState.isNodeRunning
                         let lightningAmount = try contactPaymentContext?.incomingPaymentRequest?
                             .payment(using: .bitcoinLightningBolt11).amount.atomic ?? lightningInvoice.amountSatoshis
+                        // Paying the wallet's own invoice is a payment to itself, so the code is paid on-chain.
+                        let isOwnInvoice = await scanPaymentOperations.isOwnInvoice(lightningInvoice.bolt11)
+                        try ensureScannedDataHandlingOwnership(
+                            handlingId,
+                            claimedContactPaymentContext: claimedContactPaymentContext,
+                            isCurrentScan: isCurrentScanGeneration
+                        )
 
-                        if nodeIsRunning {
-                            // Node is running → we have fresh balances; validate immediately.
-                            // Prefer lightning; if insufficient or no channels/capacity, fall back to onchain.
-                            let canSendLightning = scanPaymentOperations.canSendLightning(lightningAmount)
-
-                            if canSendLightning {
+                        // Read after the last await: while Spark connects, the send sheet waits for it and decides.
+                        let paymentState = scanPaymentOperations.state()
+                        if isOwnInvoice || !paymentState.awaitsSpark {
+                            if !isOwnInvoice, scanPaymentOperations.canSendLightning(lightningAmount) {
                                 handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice, onchainInvoice: invoice)
                                 return
                             }
 
-                            // Channels exist but none are usable (e.g. peer offline) and they could pay once it is
-                            // back: still prefer lightning. The send sheet shows the sync overlay and either proceeds
-                            // over lightning when the peer reconnects or falls back to onchain after its timeout.
-                            if paymentState.hasChannels, !paymentState.hasUsableChannels,
-                               paymentState.channelOutboundSats >= max(1, lightningAmount)
-                            {
-                                handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice, onchainInvoice: invoice)
-                                return
-                            }
-
-                            // Lightning insufficient for any other reason (no channels at all, or
-                            // usable channels without capacity).
                             // Fall back to onchain and validate onchain balance immediately.
                             let onchainBalance = max(
                                 paymentState.spendableOnchainBalanceSats,
@@ -1223,16 +1197,6 @@ extension AppViewModel {
                             return
                         }
 
-                        // Without channels only Spark pays Lightning, and the node starting cannot change that
-                        if Self.onlySparkCanPayAndCannot(
-                            paymentState,
-                            canSendLightning: scanPaymentOperations.canSendLightning(lightningAmount)
-                        ), !scanPaymentOperations.hasOpenQuickPay(lightningInvoice.paymentHash.hex) {
-                            handleScannedOnchainInvoice(invoice)
-                            return
-                        }
-
-                        // Node not running: proceed with lightning; validation/fallback will happen in SendSheet after sync.
                         handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice, onchainInvoice: invoice)
                         return
                     }
@@ -1314,36 +1278,28 @@ extension AppViewModel {
                 throw PaykitPaymentRequestError.amountMismatch
             }
 
-            // If node is running, we can check for channels and validate immediately
-            if paymentState.isNodeRunning, !tracksOpenQuickPay {
-                let paymentAmount = requestedAmount ?? invoice.amountSatoshis
-                // If user has no channels at all, they can never pay a pure lightning invoice.
-                // Show insufficient spending toast and do not navigate to the send flow.
-                if !paymentState.hasChannels, !paymentState.hasChannelFreeRail {
-                    showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
+            if !tracksOpenQuickPay {
+                let isOwnInvoice = await scanPaymentOperations.isOwnInvoice(invoice.bolt11)
+                try ensureScannedDataHandlingOwnership(
+                    handlingId,
+                    claimedContactPaymentContext: claimedContactPaymentContext,
+                    isCurrentScan: isCurrentScanGeneration
+                )
+                guard !isOwnInvoice else {
+                    didRejectScannedPayment = true
+                    showOwnInvoiceToast()
                     return
                 }
 
-                // If channels are usable or Spark can pay, validate capacity immediately
-                if paymentState.hasUsableChannels || paymentState.hasChannelFreeRail {
-                    guard scanPaymentOperations.canSendLightning(paymentAmount) else {
-                        showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
-                        return
-                    }
+                // Read after the last await: while Spark connects, the send sheet waits for it and decides.
+                let paymentState = scanPaymentOperations.state()
+                let paymentAmount = requestedAmount ?? invoice.amountSatoshis
+                guard paymentState.awaitsSpark || scanPaymentOperations.canSendLightning(paymentAmount) else {
+                    showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
+                    return
                 }
             }
 
-            // Without channels only Spark pays, so its refusal does not wait for the node
-            let paymentAmount = requestedAmount ?? invoice.amountSatoshis
-            if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
-                paymentState,
-                canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
-            ), !scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex) {
-                showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
-                return
-            }
-
-            // Proceed with lightning payment (validation will happen in SendSheet if node not ready)
             handleScannedLightningInvoice(invoice, bolt11: uri)
         case let .lnurlPay(data: lnurlPayData):
             Logger.debug("LNURL: \(lnurlPayData)")
@@ -1477,10 +1433,13 @@ extension AppViewModel {
         ))
     }
 
-    /// A wallet without channels pays Lightning only through Spark, which runs without the node. When Spark is ready and
-    /// cannot pay, waiting for the node changes nothing, so the decision is made before it starts.
-    nonisolated static func onlySparkCanPayAndCannot(_ state: ScanPaymentState, canSendLightning: Bool) -> Bool {
-        !state.isNodeRunning && state.hasChannelFreeRail && !state.hasKnownChannels && !canSendLightning
+    private func showOwnInvoiceToast() {
+        toast(
+            type: .error,
+            title: t("other__pay_self_invoice_title"),
+            description: t("other__pay_self_invoice_description"),
+            accessibilityIdentifier: "SelfPaymentToast"
+        )
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
@@ -1498,7 +1457,7 @@ extension AppViewModel {
         }
 
         let paymentState = scanPaymentOperations.state()
-        guard paymentState.isNodeRunning else {
+        guard !paymentState.awaitsSpark else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
             return
         }
@@ -1522,8 +1481,8 @@ extension AppViewModel {
         lnurlPayData = data
     }
 
-    /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount of at
-    /// least a sat, so a withdrawal under a sat, or a fixed amount with a part of a sat, waits for the node's channels.
+    /// Whether Spark takes an LNURL withdrawal: it receives any whole-sat amount of at least a sat, so not one under a sat
+    /// or a fixed amount with a part of a sat.
     static func isWithdrawReceivedOnRail(_ data: LnurlWithdrawData, isRailReady: Bool) -> Bool {
         isRailReady && data.maxWithdrawable >= Env.msatsPerSat
             && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
@@ -1531,7 +1490,7 @@ extension AppViewModel {
 
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {
         let isRailReady = lightningService.channelFreeRail?.isReady == true && !SparkManager.shared.isExiting
-        guard lightningService.status?.isRunning == true || Self.isWithdrawReceivedOnRail(data, isRailReady: isRailReady) else {
+        guard isRailReady else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
             return
         }
@@ -1545,9 +1504,7 @@ extension AppViewModel {
             return
         }
 
-        // Spark receives without inbound liquidity, so only a channel-only wallet can lack the capacity.
-        let lightningBalance = lightningService.balances?.totalLightningBalanceSats ?? 0
-        if lightningService.channelFreeRail?.isReady != true, lightningBalance < max(1, data.minWithdrawableSat) {
+        guard Self.isWithdrawReceivedOnRail(data, isRailReady: isRailReady) else {
             toast(
                 type: .warning,
                 title: t("other__lnurl_withdr_error"),
@@ -1560,12 +1517,6 @@ extension AppViewModel {
     }
 
     private func handleLnurlAuth(_ data: LnurlAuthData, lnurl: String) {
-        // Check if lightning service is running
-        guard lightningService.status?.isRunning == true else {
-            toast(type: .error, title: "Lightning not running", description: "Please try again later.")
-            return
-        }
-
         showScannedRouteSheet(.lnurlAuth, data: LnurlAuthConfig(lnurl: lnurl, authData: data))
     }
 
@@ -1894,6 +1845,8 @@ extension AppViewModel {
             } else if invoice.isExpired {
                 // Priority 2: Expired invoice (only after balance check passes)
                 result = .expiredLightningOnly
+            } else if await scanPaymentOperations.isOwnInvoice(invoice.bolt11) {
+                result = .ownInvoice
             }
 
         case let .onChain(invoice):
@@ -1921,6 +1874,9 @@ extension AppViewModel {
                 // Has lightning fallback - check if lightning is viable
                 canPayLightning = lnNetworkMatch && !lightningInvoice.isExpired &&
                     (lightningInvoice.amountSatoshis == 0 || spendingBalanceSats >= Int(lightningInvoice.amountSatoshis))
+                if canPayLightning {
+                    canPayLightning = await !scanPaymentOperations.isOwnInvoice(lightningInvoice.bolt11)
+                }
             }
 
             if !canPayLightning {

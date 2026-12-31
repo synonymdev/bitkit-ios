@@ -162,8 +162,7 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
             navigationViewModel: NavigationViewModel(),
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
-                    ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 1_000_000,
-                                     hasChannels: true, hasUsableChannels: true)
+                    ScanPaymentState(spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 1_000_000)
                 },
                 canSendLightning: { _ in true },
                 decodeInvoice: { _ in

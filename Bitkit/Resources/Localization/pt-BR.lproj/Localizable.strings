@@ -589,6 +589,8 @@
 "other__pay_insufficient_savings_amount_description" = "Você precisa de mais ₿ {amount} para pagar este invoice";
 "other__pay_insufficient_spending_description" = "Mais ₿ necessário para pagar esta fatura Lightning.";
 "other__pay_insufficient_spending_amount_description" = "Você precisa de mais ₿ {amount} para pagar este invoice";
+"other__pay_self_invoice_title" = "Não É Possível Pagar o Próprio Invoice";
+"other__pay_self_invoice_description" = "Este invoice foi criado pela sua própria carteira. Compartilhe-o com outra pessoa para receber um pagamento.";
 "other__swipe" = "Arrastar Para Confirmar";
 "other__scan_err_decoding" = "Erro de Decodificação";
 "other__scan_err_interpret_title" = "Incapaz de Interpretar os Dados Fornecidos";

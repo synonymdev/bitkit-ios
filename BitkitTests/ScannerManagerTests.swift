@@ -838,11 +838,9 @@ final class ScannerManagerTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: runningNodeBalanceSats != nil,
+                        awaitsSpark: runningNodeBalanceSats == nil,
                         spendableOnchainBalanceSats: runningNodeBalanceSats ?? 0,
-                        totalLightningBalanceSats: runningNodeBalanceSats ?? 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: runningNodeBalanceSats ?? 0
                     )
                 },
                 canSendLightning: { _ in false },

@@ -587,6 +587,8 @@
 "other__pay_insufficient_savings_amount_description" = "₿ {amount} meer nodig om deze Bitcoin factuur te betalen.";
 "other__pay_insufficient_spending_description" = "Meer ₿ nodig om deze Lightning factuur te betalen.";
 "other__pay_insufficient_spending_amount_description" = "₿ {amount} meer nodig om deze Lightning factuur te betalen.";
+"other__pay_self_invoice_title" = "Kan eigen factuur niet betalen";
+"other__pay_self_invoice_description" = "Deze factuur is aangemaakt door uw eigen wallet. Deel hem met iemand anders om een betaling te ontvangen.";
 "other__swipe" = "Veeg Om Te Bevestigen";
 "other__scan_err_decoding" = "Decoderingsfout";
 "other__scan_err_interpret_title" = "De Ingevoerde Data Kan Niet Worden Gedecodeerd";

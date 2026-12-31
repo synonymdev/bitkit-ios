@@ -586,6 +586,8 @@
 "other__pay_insufficient_savings_amount_description" = "Для оплаты этого биткойн-счёта нужно ещё ₿ {amount}.";
 "other__pay_insufficient_spending_description" = "Для оплаты этого Лайтнинг-счёта нужно больше ₿.";
 "other__pay_insufficient_spending_amount_description" = "Для оплаты этого Лайтнинг-счёта нужно ещё ₿ {amount}.";
+"other__pay_self_invoice_title" = "Нельзя Оплатить Свой Счёт";
+"other__pay_self_invoice_description" = "Этот счёт создан вашим собственным кошельком. Поделитесь им с кем-нибудь, чтобы получить платёж.";
 "other__swipe" = "Подтвердить";
 "other__scan_err_decoding" = "Ошибка Декодирования";
 "other__scan_err_interpret_title" = "Не Удалось Интерпретировать Предоставленные Данные";
