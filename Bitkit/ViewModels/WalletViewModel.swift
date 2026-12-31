@@ -229,6 +229,9 @@ class WalletViewModel: ObservableObject {
 
     /// Whether an emergency exit moves Spark's balance to savings; tests pass their own.
     var isSparkExiting: () -> Bool = { SparkManager.shared.isExiting }
+
+    /// Has the Paykit feed read at once; tests pass their own.
+    var readPaykitFeed: () -> Void = { PaykitWalletService.readFeedNow() }
     /// What a running exit still brings to Savings; tests pass their own.
     var sparkExitInTransfer: () -> (transferId: String, sats: UInt64)? = { SparkExitManager.shared.inTransfer }
 
@@ -2195,6 +2198,8 @@ class WalletViewModel: ObservableObject {
     }
 
     func refreshAfterPaymentReceived(paymentHash: String) async {
+        // A payment request's proof can have been read before its money was recorded, and the next read of the feed can be long after.
+        readPaykitFeed()
         await refreshAndSyncState()
         try? await refreshBip21(reportsError: false)
         // A paid public invoice is dropped once the channels are read again, so the next one goes to the rail their
