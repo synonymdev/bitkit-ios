@@ -76,19 +76,23 @@ struct SendContactSelectView: View {
 
         do {
             let includesUsdt = settings.isUsdtEnabled
-            let lookup = Task { try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: includesUsdt) }
-            self.lookup = lookup
-            let payment = try await lookup.value
-            guard isCurrent() else { return }
+            guard let (payment, payAgain) = try await PaymentNavigationHelper.askingToPayAgain(in: app, isCurrent: isCurrent, { agreed in
+                let lookup = Task {
+                    try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: includesUsdt, agreed: agreed)
+                }
+                self.lookup = lookup
+                return try await lookup.value
+            }) else { return }
             switch payment {
             case let .open(destinations):
                 _ = await openContactPayment(
-                    publicKey: contact.publicKey, destinations: destinations, presentationID: presentationID, isCurrent: isCurrent
+                    publicKey: contact.publicKey, destinations: destinations, payAgain: payAgain, presentationID: presentationID,
+                    isCurrent: isCurrent
                 )
             case let .failure(messageKey):
                 PaymentNavigationHelper.tellContactNotOpened(.warning, t(messageKey), in: app)
-            case .earlierUnclear:
-                PaymentNavigationHelper.tellEarlierUnclear(contact.publicKey, in: app)
+            case .earlierOpen:
+                return
             }
         } catch is CancellationError {
             // The user left the picker.
@@ -105,11 +109,13 @@ struct SendContactSelectView: View {
     private func openContactPayment(
         publicKey: String,
         destinations: [PaykitDestination],
+        payAgain: PaykitPayAgainConsent?,
         presentationID: UUID?,
         isCurrent: () -> Bool
     ) async -> Bool {
         guard let presentationID, currentVisit() != nil else { return false }
-        let contactPaymentContext = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+        var contactPaymentContext = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+        contactPaymentContext.payAgain = payAgain
         onBeforeClaim()
         guard app.claimContactPaymentContext(contactPaymentContext) else { return false }
         onContextClaimed(contactPaymentContext.id)

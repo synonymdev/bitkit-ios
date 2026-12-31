@@ -39,7 +39,14 @@ struct ContactPaymentContext: Equatable {
     /// The wallet's first choice first. Each carries what it is paid: a request's price, or for a contact the amount asked for
     /// last, the smallest one until the user entered it.
     var destinations: [PaykitDestination]
+    /// What the user agreed to before a payment to a contact with earlier ones still open.
+    var payAgain: PaykitPayAgainConsent?
     private let toastRemovals = ToastWindowManager.paymentToastRemovals
+
+    /// `payAgain` as long as it stands: until the app locks or the identity that pays leaves.
+    var agreedPayAgain: PaykitPayAgain? {
+        payAgain.flatMap { isPayerSignedIn && $0.isBeforeLock() ? $0.again : nil }
+    }
 
     /// Whether the identity that pays hasn't left since it chose to, after which nothing says how its payment ended any more.
     var isPayerSignedIn: Bool {
@@ -239,6 +246,11 @@ class AppViewModel: ObservableObject {
         didSet { tellUnshownEnds() }
     }
 
+    /// Asks whether to pay a contact while an earlier payment to it can still go through.
+    @Published private(set) var payAgainPrompt: PayAgainPrompt?
+    private var payAgainAnswer: CheckedContinuation<Bool, Never>?
+    private var payAgainEnds: AnyCancellable?
+
     private(set) var didRejectScannedPayment = false
     /// Whether the invoice of the scanned code was sent before, as last asked. The code is then only reviewed over Lightning,
     /// where the swipe shows the earlier payment. While it can't be told, which is nil, the code stays there too, but Savings
@@ -315,6 +327,7 @@ class AppViewModel: ObservableObject {
         appLockGeneration += 1
         appLocks.withLock { $0 += 1 }
         isLocked = true
+        answerPayAgain(false)
     }
 
     func noteAppUnlocked() {
@@ -987,6 +1000,70 @@ extension AppViewModel {
 
     func hideToast() {
         ToastWindowManager.shared.hideToast()
+    }
+}
+
+// MARK: Paying a contact with an earlier payment still open
+
+extension AppViewModel {
+    /// Asks on the screen in front whether to pay beside the payments `again` names. Nil unless the user goes on, also once one of them
+    /// went through or all ended, the app locks or the identity leaves. The answer pays nothing.
+    func agreesToPayAgain(_ again: PaykitPayAgain, host: PaykitRequestsHost = PaykitWalletRequests.shared) async -> PaykitPayAgainConsent? {
+        let prompt = PayAgainPrompt(again: again, presentationID: sheetViewModel.activeSheetConfiguration?.presentationID)
+        let isBeforeLock = lockCheck()
+        let goesOn = await withTaskCancellationHandler {
+            await withCheckedContinuation { answer in
+                answerPayAgain(false)
+                guard !Task.isCancelled, !isLocked else { return answer.resume(returning: false) }
+                payAgainAnswer = answer
+                payAgainPrompt = prompt
+                // Also asks at once, as one can have ended since `again` was read.
+                payAgainEnds = host.paymentEnds.map { _ in false }.merge(with: ToastWindowManager.paymentToastsRemoved.map { _ in true })
+                    .receive(on: DispatchQueue.main).prepend(false)
+                    .sink { [weak self] isPayerGone in
+                        let earlier = host.earlierPayments(again)
+                        let isOver = !earlier.isEmpty && (earlier.contains(.paid) || !earlier.contains(.submitting))
+                        if isPayerGone || isOver {
+                            self?.answerPayAgain(false)
+                        }
+                    }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard self?.payAgainPrompt?.id == prompt.id else { return }
+                self?.answerPayAgain(false)
+            }
+        }
+        return goesOn && isBeforeLock() ? PaykitPayAgainConsent(again: again, isBeforeLock: isBeforeLock) : nil
+    }
+
+    /// Ends `payAgainPrompt`. Only its button that goes on says yes.
+    func answerPayAgain(_ goesOn: Bool) {
+        let answer = payAgainAnswer
+        payAgainAnswer = nil
+        payAgainEnds = nil
+        if payAgainPrompt != nil {
+            payAgainPrompt = nil
+        }
+        answer?.resume(returning: goesOn)
+    }
+
+    /// The review of `context` paid nothing for `earlier`. Once the user agrees, its next swipe pays.
+    func askToPayAgain(
+        _ earlier: PaykitEarlierPaymentOpen, for context: ContactPaymentContext, host: PaykitRequestsHost = PaykitWalletRequests.shared
+    ) async {
+        guard ownsContactPaymentContext(context), !leavePayingAgain(host: host) else { return }
+        contactPaymentContext?.payAgain = nil
+        guard let agreed = await agreesToPayAgain(earlier.again, host: host), ownsContactPaymentContext(context) else { return }
+        contactPaymentContext?.payAgain = agreed
+    }
+
+    /// Closes a Send that would pay beside an earlier payment once that went through, which the app tells by itself.
+    @discardableResult
+    func leavePayingAgain(host: PaykitRequestsHost = PaykitWalletRequests.shared) -> Bool {
+        guard let agreed = contactPaymentContext?.payAgain?.again, host.earlierPayments(agreed).contains(.paid) else { return false }
+        sheetViewModel.hideSheetIfActive(.send, reason: "An earlier payment to the contact went through")
+        return true
     }
 }
 

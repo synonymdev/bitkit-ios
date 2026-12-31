@@ -92,15 +92,17 @@ struct PaykitSend {
 
     /// Pays `plan`. `isShown` tells whether the screen that pays is still there to show the end; without it the app says it
     /// instead. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's details are
-    /// others than those reviewed, or the request ended.
+    /// others than those reviewed, or the request ended. Also `PaykitEarlierPaymentOpen`, for `AppViewModel.askToPayAgain`.
     func result(of plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
             payment = try await PaykitDispatchWait.$isShown.withValue({ isShown() }) {
                 if let request = context.incomingPaymentRequest {
-                    try await host.pay(request, plan: plan)
+                    return try await host.pay(request, plan: plan)
                 } else {
-                    try await host.payContact(context.publicKey, plan: plan)
+                    var plan = plan
+                    plan.payAgain = context.agreedPayAgain
+                    return try await host.payContact(context.publicKey, plan: plan)
                 }
             }
         } catch {

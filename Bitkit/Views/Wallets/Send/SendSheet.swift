@@ -1077,6 +1077,7 @@ struct SendSheet: View {
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
+        .modifier(PayAgainAlert(presentationID: config.presentationID, canLeave: { isCurrentPresentation && !hasSubmittedPayment }))
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
@@ -2437,6 +2438,9 @@ struct SendSheet: View {
         } catch is PaykitDestinationChanged {
             await reviewChangedDestination(context)
             // Resets the swipe, so the details now shown get their own swipe.
+            throw CancellationError()
+        } catch let earlier as PaykitEarlierPaymentOpen {
+            await app.askToPayAgain(earlier, for: context)
             throw CancellationError()
         }
     }

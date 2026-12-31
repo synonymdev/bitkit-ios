@@ -1830,6 +1830,10 @@
 "wallet__payment_request_needs_check" = "Es posible que este pago ya se haya realizado.";
 "wallet__payment_request_paid" = "Tu pago se completó.";
 "wallet__payment_request_failed" = "Tu pago no se completó. No se envió nada.";
+"wallet__contact_pay_again_check" = "Ver la actividad";
+"wallet__contact_pay_again_continue" = "Continuar de todos modos";
+"wallet__contact_pay_again_text" = "Su pago anterior a este contacto todavía podría completarse. Si envía otro pago, podría pagar dos veces.";
+"wallet__contact_pay_again_title" = "Pago anterior pendiente";
 "wallet__contact_pay_clock_behind" = "El reloj de tu dispositivo está atrasado. Corrígelo e inténtalo de nuevo.";
 "wallet__contact_pay_refused" = "Este pago no se puede hacer en este momento. No se envió nada.";
 "subscriptions__active" = "Activa";

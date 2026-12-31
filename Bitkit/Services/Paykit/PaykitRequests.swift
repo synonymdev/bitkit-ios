@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 import Paykit
@@ -645,7 +646,12 @@ protocol PaykitRequestsHost: Sendable {
     func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void>
     /// Why `payContact` pays the contact nothing now, nil when it can.
     func contactHold(_ publicKey: String) -> PaykitContactHold?
-    /// Pays a contact without a request exactly as the user approved it, one payment at a time.
+    /// How the payments that `again` names did so far; none while that can't be read.
+    func earlierPayments(_ again: PaykitPayAgain) -> [PaykitMethodAttempt.State]
+    /// Sends once a payment has another end than before.
+    var paymentEnds: AnyPublisher<Void, Never> { get }
+    /// Pays a contact without a request exactly as the user approved it, one payment at a time. Throws `PaykitEarlierPaymentOpen` while
+    /// earlier ones are open that its `payAgain` doesn't name.
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
 
@@ -799,6 +805,14 @@ extension PaykitRequestsHost {
 
     func contactHold(_: String) -> PaykitContactHold? {
         nil
+    }
+
+    func earlierPayments(_: PaykitPayAgain) -> [PaykitMethodAttempt.State] {
+        []
+    }
+
+    var paymentEnds: AnyPublisher<Void, Never> {
+        Empty().eraseToAnyPublisher()
     }
 
     func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {

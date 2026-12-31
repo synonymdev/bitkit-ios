@@ -305,26 +305,25 @@ struct PaymentNavigationHelper {
         )
     }
 
-    /// Says that nothing told how an earlier payment to the contact ended. It counts as told only once the user who made it can read it
-    /// on the screen, so not behind the PIN or in the background, and then the contact can be paid again.
-    static func tellEarlierUnclear(
-        _ publicKey: String, in app: AppViewModel, host: PaykitWalletRequests = .shared,
-        isActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
-    ) {
-        guard let payer = host.identity, !ToastWindowManager.areToastsDisabled() else { return }
-        Haptics.notify(.warning)
-        ToastWindowManager.shared.showToast(Toast(
-            type: .warning, title: t("slashtags__error_pay_title"), description: t("usdt__error_sent_earlier"),
-            accessibilityIdentifier: "PaymentRequestContactUnclearToast"
-        )) {
-            guard isActive(), !app.isLocked else { return }
-            Task { await host.noteToldUnclear(contact: publicKey, by: payer) }
-        }
-    }
-
     /// Says that what a contact lists couldn't be read, or that nothing says yet where it can be paid.
     static func tellContactUnread(_ error: Error, in app: AppViewModel) {
         tellContactNotOpened(.warning, (error as? PaykitSendRefused)?.message ?? t("slashtags__error_pay_not_opened_msg"), in: app)
+    }
+
+    /// What `resolve` finds, and what the user agreed to for it. Asks while earlier payments to the contact are open, which `resolve` says
+    /// before it looks anything up. Nil when the user doesn't go on, or `isCurrent` says that they left.
+    static func askingToPayAgain(
+        in app: AppViewModel, host: PaykitRequestsHost = PaykitWalletRequests.shared, isCurrent: () -> Bool,
+        _ resolve: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment
+    ) async throws -> (PaykitContactPayment, PaykitPayAgainConsent?)? {
+        var agreed: PaykitPayAgainConsent?
+        while true {
+            let payment = try await resolve(agreed?.again)
+            guard isCurrent() else { return nil }
+            guard case let .earlierOpen(again) = payment else { return (payment, agreed) }
+            agreed = await app.agreesToPayAgain(again, host: host)
+            guard agreed != nil, isCurrent() else { return nil }
+        }
     }
 
     static func openPrivateContactPayment(
@@ -334,7 +333,7 @@ struct PaymentNavigationHelper {
         settings: SettingsViewModel,
         alternativeOnchainBalanceSats: UInt64,
         isCurrent: @escaping () -> Bool = { true },
-        resolvePayment: () async throws -> PaykitContactPayment,
+        resolvePayment: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment,
         present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
         func canContinue() -> Bool {
@@ -343,11 +342,13 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            let result = try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment() }
-            guard canContinue() else { return }
+            guard let (result, payAgain) = try await askingToPayAgain(in: app, isCurrent: canContinue, { agreed in
+                try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment(agreed) }
+            }) else { return }
             switch result {
             case let .open(destinations):
-                let context = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+                var context = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+                context.payAgain = payAgain
                 guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
                 var didHandOff = false
                 defer {
@@ -382,8 +383,8 @@ struct PaymentNavigationHelper {
 
             case let .failure(messageKey):
                 tellContactNotOpened(.warning, t(messageKey), in: app)
-            case .earlierUnclear:
-                tellEarlierUnclear(publicKey, in: app)
+            case .earlierOpen:
+                return
             }
         } catch is CancellationError {
             return

@@ -144,7 +144,11 @@ struct HwSendSignView: View {
                 app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
                 return
             }
-            let contact = send.contact
+            var contact = send.contact
+            // The user can have agreed to it on this screen.
+            if let shown = app.contactPaymentContext, shown.id == contact?.id {
+                contact?.payAgain = shown.payAgain
+            }
             // Where a Paykit payment that may have gone out is followed, once its broadcast had no clear answer, or what says why its
             // request is over.
             var openRoute: SendRoute?
@@ -198,6 +202,10 @@ struct HwSendSignView: View {
                 // The transaction signed for the old address is gone with its refusal, so the new one is signed anew.
                 guard let contact else { return }
                 await onDestinationChanged(contact)
+            } catch let earlier as PaykitEarlierPaymentOpen {
+                if let contact {
+                    await app.askToPayAgain(earlier, for: contact)
+                }
             } catch is HwPassphraseError {
                 hwSend.requestPassphrase()
             } catch let error as HwTransferError {
