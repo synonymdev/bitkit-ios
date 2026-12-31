@@ -687,7 +687,7 @@ actor PaykitAllowanceExecutor {
         for attempt in history.occurrences.flatMap(\.attempts) {
             // Throws while a restore runs and until Spark lists its payments, so a restore reconciles only once both can answer.
             if let outcome = try await verifiedOutcome(for: attempt, identity: identity) {
-                outcomes += Self.outcomeReports(of: attempt, outcome)
+                outcomes.append(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: outcome))
             }
         }
         let reconciled = try await sdk.reconcileAllowanceAccounting(
@@ -788,20 +788,12 @@ actor PaykitAllowanceExecutor {
         if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
             return .notLookedUp
         }
-        for step in Self.outcomeReports(of: attempt, outcome).dropLast() {
-            _ = try await sdk.recordPaymentOutcome(step)
+        if attempt.status == .prepared, outcome == .succeeded {
+            // The SDK refuses to go from prepared to succeeded here. A reconciliation makes prepared attempts unknown itself
+            _ = try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: .unknown))
         }
         try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
         return .settled
-    }
-
-    /// The SDK refuses to go from prepared to succeeded, and one refusal fails a whole reconciliation. By way of unknown it
-    /// takes it.
-    private static func outcomeReports(
-        of attempt: Paykit.PaymentAttemptRecord, _ outcome: Paykit.PaymentOutcome
-    ) -> [Paykit.PaymentOutcomeReport] {
-        let steps: [Paykit.PaymentOutcome] = attempt.status == .prepared && outcome == .succeeded ? [.unknown, outcome] : [outcome]
-        return steps.map { Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: $0) }
     }
 
     /// The SDK's block codes for a request over an amount, count or period limit, as on Android.

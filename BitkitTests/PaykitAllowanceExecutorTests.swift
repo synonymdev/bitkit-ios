@@ -2708,7 +2708,6 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
 
         let reconciliation = await harness.sdk.reconciliations.first
         XCTAssertEqual(reconciliation?.outcomes, [
-            Paykit.PaymentOutcomeReport(attemptId: "prepared-paid", outcome: .unknown),
             Paykit.PaymentOutcomeReport(attemptId: "prepared-paid", outcome: .succeeded),
             Paykit.PaymentOutcomeReport(attemptId: "paid", outcome: .succeeded),
             Paykit.PaymentOutcomeReport(attemptId: "failed", outcome: .failed),
@@ -4368,7 +4367,6 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
 
     func reconcileAllowanceAccounting(_ reconciliation: Paykit.AllowanceAccountingReconciliation) async throws -> Paykit.AllowanceAccountingState {
         log.append("reconcileAllowanceAccounting")
-        try refuseUnissued(reconciliation.outcomes)
         reconciliations.append(reconciliation)
         let reconciled = Paykit.AllowanceAccountingState(
             revision: (reconciliation.expectedRevision ?? 0) + 1,
@@ -4494,7 +4492,8 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
         return gate
     }
 
-    /// As the SDK does: "Unissued payment cannot be reported as settled".
+    /// As the SDK does: "Unissued payment cannot be reported as settled". Not in a reconciliation, which makes prepared
+    /// attempts unknown before it applies the outcomes.
     private func refuseUnissued(_ reports: [Paykit.PaymentOutcomeReport]) throws {
         var prepared = Set((accountingState?.history.occurrences ?? []).flatMap(\.attempts).filter { $0.status == .prepared }.map(\.attemptId))
         for report in reports {
