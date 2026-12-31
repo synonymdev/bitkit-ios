@@ -430,7 +430,10 @@ final class SendConfirmationViewTests: XCTestCase {
 
         // Refused before the broadcast for another reason
         XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.insufficientFunds))), old)
-        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.refused(reason: "reason")))), old)
+        XCTAssertEqual(
+            sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.refused(reason: "reason")))),
+            t("wallet__onchain_rejected"), "which says that nothing was sent either"
+        )
         // The payment may be out
         XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.unresolved), old)
         XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.outcomeNotSaved), old)
