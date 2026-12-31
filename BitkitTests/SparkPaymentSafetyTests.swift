@@ -265,20 +265,32 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertTrue(SparkManager.readsBitkitChain(network: .regtest, chainServiceUrl: "http://127.0.0.1:3002"))
     }
 
-    func testSavingsAreReadOnTheSavedServerWhileTheNodeIsStopped() {
+    func testSavingsAreReadOnTheSavedServer() {
         let chain = "http://\(Env.e2eLocalHost):23090/api"
         let electrum = "tcp://\(Env.e2eLocalHost):60001"
-        for (node, saved, reads): (String?, String, Bool) in [
-            (nil, electrum, true), (nil, "tcp://other.example:60001", false), (electrum, "tcp://other.example:60001", true),
-            ("tcp://other.example:60001", electrum, false),
-        ] {
+        for (saved, reads) in [(electrum, true), ("tcp://other.example:60001", false)] {
             XCTAssertEqual(
-                SparkManager.readsSavingsChain(
-                    fixtureURL: chain, nodeElectrumURL: node, savedElectrumURL: saved, hardwareElectrumURL: electrum
-                ),
-                reads, "\(node ?? "no node"), \(saved)"
+                SparkManager.readsSavingsChain(fixtureURL: chain, savedElectrumURL: saved, hardwareElectrumURL: electrum), reads, saved
             )
         }
+    }
+
+    /// The next foreground or network return tries again, as after any start that failed.
+    func testSparkDoesNotStartWhileItMayNotAndOwesTheStart() async throws {
+        let spark = SparkManager.shared
+        try XCTSkipUnless(spark.isSupported)
+        let mayStart = spark.mayStart
+        defer { spark.mayStart = mayStart }
+        var asked = 0
+        spark.mayStart = {
+            asked += 1
+            return false
+        }
+        await spark.start(walletIndex: 97)
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(spark.hasStartFailed)
+        XCTAssertFalse(spark.hasConnectFailed)
+        XCTAssertFalse(spark.isReady)
     }
 
     func testASendSparkFailedWhileTheAppWasClosedIsReleasedAtTheNextSync() {
