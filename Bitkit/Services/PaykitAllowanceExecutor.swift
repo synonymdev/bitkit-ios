@@ -687,7 +687,7 @@ actor PaykitAllowanceExecutor {
         for attempt in history.occurrences.flatMap(\.attempts) {
             // Throws while a restore runs and until Spark lists its payments, so a restore reconciles only once both can answer.
             if let outcome = try await verifiedOutcome(for: attempt, identity: identity) {
-                outcomes.append(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: outcome))
+                outcomes += Self.outcomeReports(of: attempt, outcome)
             }
         }
         let reconciled = try await sdk.reconcileAllowanceAccounting(
@@ -735,29 +735,18 @@ actor PaykitAllowanceExecutor {
                     switch attempt.status {
                     case .prepared:
                         // A ledger saved before the handoff still says prepared; the journal knows it was sent.
-                        guard attempt.epoch == state.epoch, !(journalStages[attempt.attemptId].map(Self.sentStages.contains) ?? false),
-                              !mayHaveBeenSentUnrecorded(attemptId: attempt.attemptId, identity: identity)
-                        else { continue }
+                        guard attempt.epoch == state.epoch else { continue }
+                        // It may have been sent without a trace here. A payment that shows up settles it, else it stays open.
+                        if mayHaveBeenSentUnrecorded(attemptId: attempt.attemptId, identity: identity) {
+                            try await settleWhenKnown(attempt, identity: identity)
+                            continue
+                        }
+                        guard !(journalStages[attempt.attemptId].map(Self.sentStages.contains) ?? false) else { continue }
                         try await record(attemptId: attempt.attemptId, outcome: .failed, identity: identity)
                     case .submitted, .unknown:
-                        let verified: Paykit.PaymentOutcome?
-                        do {
-                            verified = try await verifiedOutcome(for: attempt, identity: identity)
-                        } catch {
-                            // Left as it is until Spark can answer; recovery runs again once it is ready.
-                            continue
+                        if try await settleWhenKnown(attempt, identity: identity) == .stillOpen, attempt.status == .submitted {
+                            try await record(attemptId: attempt.attemptId, outcome: .unknown, identity: identity)
                         }
-                        guard let outcome = verified else {
-                            if attempt.status == .submitted {
-                                try await record(attemptId: attempt.attemptId, outcome: .unknown, identity: identity)
-                            }
-                            continue
-                        }
-                        // Left open when the proof could not be removed, so the next recovery tries again.
-                        if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
-                            continue
-                        }
-                        try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
                     case .succeeded, .failed:
                         // Reconciliation can settle an attempt the journal still shows as open.
                         let outcome: Paykit.PaymentOutcome = attempt.status == .succeeded ? .succeeded : .failed
@@ -776,6 +765,43 @@ actor PaykitAllowanceExecutor {
         } catch {
             Logger.warn("Paykit allowance recovery failed: \(error)", context: "PaykitAllowance")
         }
+    }
+
+    private enum Settling {
+        case settled
+        /// Nothing says yet what became of it.
+        case stillOpen
+        /// Spark cannot answer yet, or the proof could not be removed. The next recovery tries again.
+        case notLookedUp
+    }
+
+    /// Records the outcome of an attempt that was or may have been sent, once a payment on record or Spark tells it.
+    @discardableResult
+    private func settleWhenKnown(_ attempt: Paykit.PaymentAttemptRecord, identity: String) async throws -> Settling {
+        let verified: Paykit.PaymentOutcome?
+        do {
+            verified = try await verifiedOutcome(for: attempt, identity: identity)
+        } catch {
+            return .notLookedUp
+        }
+        guard let outcome = verified else { return .stillOpen }
+        if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
+            return .notLookedUp
+        }
+        for step in Self.outcomeReports(of: attempt, outcome).dropLast() {
+            _ = try await sdk.recordPaymentOutcome(step)
+        }
+        try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
+        return .settled
+    }
+
+    /// The SDK refuses to go from prepared to succeeded, and one refusal fails a whole reconciliation. By way of unknown it
+    /// takes it.
+    private static func outcomeReports(
+        of attempt: Paykit.PaymentAttemptRecord, _ outcome: Paykit.PaymentOutcome
+    ) -> [Paykit.PaymentOutcomeReport] {
+        let steps: [Paykit.PaymentOutcome] = attempt.status == .prepared && outcome == .succeeded ? [.unknown, outcome] : [outcome]
+        return steps.map { Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: $0) }
     }
 
     /// The SDK's block codes for a request over an amount, count or period limit, as on Android.
