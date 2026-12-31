@@ -1,5 +1,6 @@
 @testable import Bitkit
 import struct BitkitCore.LightningInvoice
+import struct BitkitCore.OnChainInvoice
 import BreezSdkSpark
 import LDKNode
 import os
