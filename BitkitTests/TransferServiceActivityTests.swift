@@ -893,7 +893,7 @@ final class TransferServiceActivityTests: XCTestCase {
             _ = try await attempts.send(
                 using: AttemptNodeMock(result: result), address: "bcrt1qoriginal", amountSats: 4321, satsPerVbyte: 2, utxosToSpend: nil,
                 isMaxAmount: false, orderId: isTransfer ? "original-order" : nil,
-                followupContext: .init(feeSats: 123, feeRate: 2, tags: [], contact: contact, createdAt: 100),
+                followupContext: .init(feeSats: 123, feeRate: 2, tags: ["earlier"], contact: contact, createdAt: 100),
                 transferContext: isTransfer ? .init(clientBalanceSats: 3333, txTotalSats: 4444, preTransferOnchainSats: 10000) : nil
             )
             let original = try XCTUnwrap(store.snapshot().first)
@@ -903,18 +903,24 @@ final class TransferServiceActivityTests: XCTestCase {
                 let wallet = makeWallet(attempts: attempts)
                 let app = AppViewModel()
                 app.contactPaymentContext = heldBackContext
+                let sheets = SheetViewModel()
+                sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+                // The sheet that sent it, then one that was opened for another payment
+                let isOwnPayment = opening == 1
                 var path: [SendRoute] = []
                 let view = SendPendingScreen(
                     paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
                     routingCacheResetAttempted: false, attemptService: attempts,
-                    ordinaryPendingContext: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid),
+                    ordinaryPendingContext: .init(
+                        attemptId: original.id, walletId: original.walletId, txid: original.txid, isOwnPayment: isOwnPayment
+                    ),
                     navigationPath: Binding(get: { path }, set: { path = $0 })
                 )
                 .environment(PaykitPaymentRequestManager())
                 .environmentObject(CurrencyViewModel()).environmentObject(SettingsViewModel.shared)
                 .environmentObject(ActivityListViewModel()).environmentObject(app)
                 .environmentObject(NavigationViewModel()).environmentObject(PubkyProfileManager())
-                .environmentObject(SheetViewModel()).environmentObject(wallet)
+                .environmentObject(sheets).environmentObject(wallet)
                 let window = UIWindow(frame: UIScreen.main.bounds)
                 window.rootViewController = UIHostingController(rootView: view)
                 window.isHidden = false
@@ -931,9 +937,12 @@ final class TransferServiceActivityTests: XCTestCase {
                 // Longer than the screen waits before it looks again
                 try await Task.sleep(nanoseconds: 2_500_000_000)
                 XCTAssertEqual(
-                    path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: Bitkit.WalletScope.default, requestId: nil)] : [],
+                    path, opensSent ? [.recoveredSuccess(
+                        paymentId: txid, walletId: Bitkit.WalletScope.default, requestId: nil, isOwnPayment: isOwnPayment
+                    )] : [],
                     "\(known), opening \(opening)"
                 )
+                XCTAssertEqual(sheets.activeSheetConfiguration == nil, isTransfer, "\(known): only a transfer closes the sheet")
                 XCTAssertNil(app.contactPaymentContext(forPendingPaymentHash: txid), "\(known)")
                 XCTAssertEqual(app.contactPaymentContext, heldBackContext, "\(known)")
             }
@@ -941,6 +950,17 @@ final class TransferServiceActivityTests: XCTestCase {
                 let saved = try await activity.getOnchainActivityByTxId(txid: txid)
                 XCTAssertEqual(saved?.value, 4321)
                 XCTAssertEqual(saved?.contact, PubkyPublicKeyFormat.normalized(contact), "\(known)")
+                let tags = try await activity.tags(forActivity: txid)
+                XCTAssertEqual(tags, ["earlier"], "\(known)")
+                // Only the swipe that sent it makes it the sheet's own
+                for sentTxid in [txid, nil] {
+                    let route = await SendConfirmationView.onchainPendingRoute(txid: sentTxid, requestId: nil, using: attempts)
+                    guard case let .onchainPending(context) = route else {
+                        XCTAssertNil(sentTxid, "\(known)")
+                        continue
+                    }
+                    XCTAssertEqual(context.isOwnPayment, sentTxid != nil, "\(known)")
+                }
             }
         }
 
