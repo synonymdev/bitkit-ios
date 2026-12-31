@@ -763,6 +763,10 @@ class BackupService {
             } else if error is WalletBackupSnapshotError {
                 outcome = .snapshotChanged
                 Logger.warn("Wallet backup deferred after three changing snapshots", context: "BackupService")
+            } else if error is OnchainSendInProgress {
+                // Tried again until the send ends: the backup must not stay without the attempt
+                outcome = .busy
+                Logger.debug("Wallet backup deferred until an on-chain send ends", context: "BackupService")
             } else if Self.isTemporaryBackupFailure(error) ||
                 ((category == .wallet || category == .metadata) && profileAdmission.isTransientBackupCaptureFailure(error))
             {

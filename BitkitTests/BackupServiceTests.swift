@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Combine
+import os
 import Paykit
 import VssRustClientFfi
 import XCTest
@@ -1416,6 +1417,34 @@ final class BackupServiceTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+    }
+
+    /// A backup that meets a send under way is tried again by itself, without another change of the wallet's data.
+    func testAWalletBackupDuringASendIsRepeatedUntilTheSendEnds() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captures = OSAllocatedUnfairLock(initialState: 0)
+        let uploaded = expectation(description: "Wallet uploaded")
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { _ in
+                let count = captures.withLock { $0 += 1; return $0 }
+                guard count > 2 else { throw OnchainSendInProgress() }
+                return Data("{}".utf8)
+            },
+            uploadBackup: { key, _ in
+                if key == BackupCategory.wallet.rawValue {
+                    uploaded.fulfill()
+                }
+            },
+            waitForBackupDelay: {}
+        )
+        service.markBackupRequired(category: .wallet)
+        await fulfillment(of: [uploaded], timeout: 5)
+        await service.scheduledBackupTask(for: .wallet)?.value
+        XCTAssertEqual(captures.withLock { $0 }, 3)
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
     }
 
     func testCancelledWalletCaptureDoesNotUploadOrRetry() async throws {
