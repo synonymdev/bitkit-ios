@@ -320,6 +320,80 @@ final class OnchainEventActivityTests: XCTestCase {
         }
     }
 
+    /// The first version of a boosted payment is mined. Each of these replacements names it.
+    func testAPaymentMinedInsteadOfItsReplacementIsNoBoost() async throws {
+        let first = Self.txid(88)
+        let second = Self.txid(89)
+        try await applyBoost(of: first, by: second)
+        try await apply([Self.firstVersion(first, isMined: true), Self.event(second, .replaced(conflicts: [first]), own: true)])
+        try await assertSentWithItsOwnFee(first, insteadOf: second, isMarked: true)
+    }
+
+    func testAPaymentMinedInsteadOfAReplacementThatWasDroppedIsNoBoost() async throws {
+        let first = Self.txid(84)
+        let second = Self.txid(85)
+        try await applyBoost(of: first, by: second)
+        try await apply([Self.firstVersion(first, isMined: true)])
+        // A row that is built here is not built again when only the replacement changes
+        let isChild = await activity.isCpfpChildTransaction(txId: first)
+        XCTAssertFalse(isChild)
+        try await apply([Self.event(second, .evicted, own: true)])
+        try await assertSentWithItsOwnFee(first, insteadOf: second, isMarked: false)
+    }
+
+    func testAPaymentMinedAfterItsVersionsChangedPlacesTwiceIsNoBoost() async throws {
+        let first = Self.txid(86)
+        let second = Self.txid(87)
+        try await applyBoost(of: first, by: second)
+        try await apply([Self.firstVersion(first), Self.event(second, .replaced(conflicts: [first]), own: true)])
+        try await apply([Self.secondVersion(second), Self.event(first, .replaced(conflicts: [second]), own: true)])
+        try await apply([Self.firstVersion(first, isMined: true), Self.event(second, .replaced(conflicts: [first]), own: true)])
+        try await assertSentWithItsOwnFee(first, insteadOf: second, isMarked: false)
+    }
+
+    func testAnIncomingPaymentMinedInsteadOfItsReplacementIsNoBoost() async throws {
+        let first = Self.txid(90)
+        let second = Self.txid(91)
+        try await apply([Self.received(first)])
+        try await apply([Self.received(second), Self.event(first, .replaced(conflicts: [second]))])
+        try await apply([Self.confirmed(first), Self.event(second, .evicted)])
+        let mined = try await stored(first)
+        XCTAssertTrue(mined.doesExist && !mined.isBoosted && mined.txType == .received)
+        let isChild = await activity.isCpfpChildTransaction(txId: first)
+        XCTAssertFalse(isChild)
+    }
+
+    private static func firstVersion(_ txid: String, isMined: Bool = false) -> OnchainWalletEvent {
+        isMined ? confirmed(txid, sent: 100_000, received: 59440, fee: 560, own: true)
+            : received(txid, sent: 100_000, received: 59440, fee: 560, own: true)
+    }
+
+    private static func secondVersion(_ txid: String) -> OnchainWalletEvent {
+        received(txid, sent: 100_000, received: 58600, fee: 1400, own: true)
+    }
+
+    private func applyBoost(of first: String, by second: String) async throws {
+        try await apply([Self.firstVersion(first)])
+        try await apply([Self.secondVersion(second), Self.event(first, .replaced(conflicts: [second]), own: true)])
+    }
+
+    /// `isMarked`: whether bitkit-core marked the mined version as boosted, by the version that is gone.
+    private func assertSentWithItsOwnFee(
+        _ txid: String, insteadOf gone: String, isMarked: Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let mined = try await stored(txid)
+        let other = try await stored(gone)
+        XCTAssertTrue(mined.doesExist && mined.confirmed && mined.txType == .sent, file: file, line: line)
+        XCTAssertEqual(mined.isBoosted, isMarked, file: file, line: line)
+        XCTAssertFalse(other.doesExist, file: file, line: line)
+        XCTAssertEqual(other.boostTxIds, [txid], file: file, line: line)
+        XCTAssertEqual([mined.value, mined.fee], [40000, 560], file: file, line: line)
+        for version in [txid, gone] {
+            let isChild = await activity.isCpfpChildTransaction(txId: version)
+            XCTAssertFalse(isChild, file: file, line: line)
+        }
+    }
+
     // MARK: - Activities of a released version
 
     func testBothPathsStoreTheSameNumbersForTheSameTransaction() async throws {

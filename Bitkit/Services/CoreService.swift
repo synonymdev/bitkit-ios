@@ -459,13 +459,21 @@ class ActivityService {
         }
     }
 
+    /// Whether `txId` is the child that boosts an incoming payment. A replacement names what it replaced in the same list,
+    /// also when that one is mined after all. The types tell them apart whatever was written first: a child is sent, and
+    /// only an incoming payment names one.
     func isCpfpChildTransaction(txId: String, walletId: String = WalletScope.default) async -> Bool {
         guard await getTxIdsInBoostTxIds(walletId: walletId).contains(txId),
-              let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId)
+              let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId),
+              activity.doesExist, !activity.isBoosted, activity.txType == .sent,
+              let others = try? await get(filter: .onchain, walletId: walletId)
         else {
             return false
         }
-        return activity.doesExist && !activity.isBoosted
+        return others.contains {
+            guard case let .onchain(other) = $0 else { return false }
+            return other.txType == .received && other.boostTxIds.contains(txId)
+        }
     }
 
     init(
