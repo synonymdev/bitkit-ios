@@ -4554,6 +4554,36 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
     }
 
+    func testARequestHasEndedOnlyInAnEndStateOfPaykitWhileNothingPaysIt() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-15T08:00:00Z"))
+        let states: [(PaymentRequestLifecycleState, hasEnded: Bool)] = [
+            (.proofSubmitted, true), (.proposalExpired, true), (.rejected, true), (.canceled, true),
+            (.proposed, false), (.accepted, false), (.recoveryRequired, false),
+        ]
+        for (state, hasEnded) in states {
+            let record = try paymentRequestRecord(state: state)
+            let id = PaykitPaymentRequest.ID(paymentRequestId: record.paymentRequestId, counterparty: record.counterparty)
+            let clock = PaymentRequestTestClock(now)
+            let idle = paymentRequestManager(sdk: PaymentRequestSdkMock(records: [record]), clock: clock)
+            XCTAssertEqual(idle.endedRequestIds, [])
+            await idle.refresh()
+            XCTAssertEqual(idle.endedRequestIds, hasEnded ? [id] : [], "\(state)")
+
+            let paying = paymentRequestManager(
+                sdk: PaymentRequestSdkMock(records: [record]), clock: clock, inFlightPaymentRequestIds: [id]
+            )
+            await paying.refresh()
+            XCTAssertEqual(paying.endedRequestIds, [], "\(state)")
+
+            // Shown as paid, but its proof is not delivered yet
+            let paidHere = paymentRequestManager(
+                sdk: PaymentRequestSdkMock(records: [record]), clock: clock, completedPaymentProofKinds: [id: .lightning]
+            )
+            await paidHere.refresh()
+            XCTAssertEqual(paidHere.endedRequestIds, [], "\(state)")
+        }
+    }
+
     func testOneTimeHistoryKeepsPaymentProofKind() throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-15T08:00:00Z"))
         let cases: [(PublicPaykitService.MethodId, PaykitPaymentProofKind)] = [

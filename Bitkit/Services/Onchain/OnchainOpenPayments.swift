@@ -404,20 +404,21 @@ final class OnchainOpenPayments: @unchecked Sendable {
 
     /// Notes that only the user pays the request, for one that cannot be marked so at Paykit now.
     func notePaidByHand(_ requestId: PaykitPaymentRequest.ID) {
-        changeNotes(Self.requestsPaidByHandKey) { (notes: inout [PaykitPaymentRequest.ID]) in
+        changeNotes(Self.requestsPaidByHandKey, keepsUnreadable: true) { (notes: inout [PaykitPaymentRequest.ID]) in
             if !notes.contains(requestId) {
                 notes.append(requestId)
             }
         }
     }
 
-    func isPaidByHand(_ requestId: PaykitPaymentRequest.ID) -> Bool {
-        lock.withLock { (notes(Self.requestsPaidByHandKey) as [PaykitPaymentRequest.ID]).contains(requestId) }
+    /// Throws when the notes cannot be read: each request may then be one the user took over.
+    func isPaidByHand(_ requestId: PaykitPaymentRequest.ID) throws -> Bool {
+        try lock.withLock { try (storedNotes(Self.requestsPaidByHandKey) as [PaykitPaymentRequest.ID]).contains(requestId) }
     }
 
     /// Forgets the notes of requests that have `ended`. One that is only being paid can come back, so its note stays.
     func forgetPaidByHand(_ ended: Set<PaykitPaymentRequest.ID>) {
-        changeNotes(Self.requestsPaidByHandKey) { (notes: inout [PaykitPaymentRequest.ID]) in
+        changeNotes(Self.requestsPaidByHandKey, keepsUnreadable: true) { (notes: inout [PaykitPaymentRequest.ID]) in
             notes.removeAll(where: ended.contains)
         }
     }
@@ -431,16 +432,22 @@ final class OnchainOpenPayments: @unchecked Sendable {
     }
 
     private func notes<Note: Decodable>(_ key: String) -> [Note] {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Note].self, from: $0) } ?? []
+        (try? storedNotes(key)) ?? []
     }
 
-    private func changeNotes<Note: Codable & Equatable>(_ key: String, _ change: (inout [Note]) -> Void) {
+    private func storedNotes<Note: Decodable>(_ key: String) throws -> [Note] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return try JSONDecoder().decode([Note].self, from: data)
+    }
+
+    /// With `keepsUnreadable`, notes that cannot be read are left as they are, so that their reader still finds out.
+    private func changeNotes<Note: Codable & Equatable>(_ key: String, keepsUnreadable: Bool = false, _ change: (inout [Note]) -> Void) {
         lock.withLock {
-            let before: [Note] = notes(key)
-            var after = before
-            change(&after)
-            guard after != before else { return }
             do {
+                let before: [Note] = keepsUnreadable ? try storedNotes(key) : notes(key)
+                var after = before
+                change(&after)
+                guard after != before else { return }
                 try defaults.set(JSONEncoder().encode(after), forKey: key)
             } catch {
                 Logger.error("Failed to store a note of a request: \(OnchainWalletService.redacted(error))", context: Self.context)

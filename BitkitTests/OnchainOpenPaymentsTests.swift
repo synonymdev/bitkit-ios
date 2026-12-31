@@ -730,15 +730,26 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         let february = PaykitPaymentRequest.ID(paymentRequestId: "r1", counterparty: "p", billingPeriodStartsAt: Date(timeIntervalSince1970: 2000))
         payments.notePaidByHand(january)
         payments.notePaidByHand(requestId("r2"))
-        XCTAssertTrue(make().isPaidByHand(january))
-        XCTAssertFalse(payments.isPaidByHand(february))
+        XCTAssertTrue(try make().isPaidByHand(january))
+        XCTAssertFalse(try payments.isPaidByHand(february))
         payments.keepHeldRequests([])
-        XCTAssertTrue(payments.isPaidByHand(january), "it is only being paid, and can come back")
+        XCTAssertTrue(try payments.isPaidByHand(january), "it is only being paid, and can come back")
         payments.forgetPaidByHand([january, february])
-        XCTAssertFalse(payments.isPaidByHand(january))
-        XCTAssertTrue(payments.isPaidByHand(requestId("r2")))
+        XCTAssertFalse(try payments.isPaidByHand(january))
+        XCTAssertTrue(try payments.isPaidByHand(requestId("r2")))
         payments.clear()
-        XCTAssertFalse(make().isPaidByHand(requestId("r2")))
+        XCTAssertFalse(try make().isPaidByHand(requestId("r2")))
+    }
+
+    func testNotesOfRequestsPaidByHandThatCannotBeReadAreNotTakenForNone() {
+        let unreadable = Data("[{".utf8)
+        defaults.set(unreadable, forKey: OnchainOpenPayments.requestsPaidByHandKey)
+        XCTAssertThrowsError(try payments.isPaidByHand(requestId("r1")))
+        payments.notePaidByHand(requestId("r1"))
+        payments.forgetPaidByHand([requestId("r1")])
+        XCTAssertEqual(defaults.data(forKey: OnchainOpenPayments.requestsPaidByHandKey), unreadable)
+        payments.clear()
+        XCTAssertFalse(try payments.isPaidByHand(requestId("r1")))
     }
 
     func testTheOpenTransferIsOneToSpendingAndNoExitFunding() async {

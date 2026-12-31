@@ -1257,8 +1257,16 @@ actor PaykitAllowanceExecutor {
             Logger.info("Kept an incoming request manual: it is left to the user", context: "PaykitAllowance")
             return .manual
         }
-        if openPayments.isPaidByHand(request.id) {
-            return await holdMarked(request, ledger: ledger)
+        do {
+            if try openPayments.isPaidByHand(request.id) {
+                return await holdMarked(request, ledger: ledger)
+            }
+        } catch {
+            Logger.warn(
+                "Deferred an incoming request: the notes of requests paid by hand cannot be read: \(OnchainWalletService.redacted(error))",
+                context: "PaykitAllowance"
+            )
+            return .deferred
         }
         let earlier: OnchainOpenPayment
         do {

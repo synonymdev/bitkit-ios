@@ -935,6 +935,19 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         }
     }
 
+    func testARequestWaitsWhileTheNotesOfThosePaidByHandCannotBeRead() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        harness.notesStore.set(Data("[{".utf8), forKey: OnchainOpenPayments.requestsPaidByHandKey)
+        let result = try await harness.executor.autoPay(
+            Fixtures.paymentRequest(), allowances: [Fixtures.allowance()], identity: Fixtures.identityKey
+        )
+        XCTAssertEqual(result, .deferred)
+        let marked = await harness.sdk.manualOnlyOccurrences
+        XCTAssertEqual(marked, [])
+        XCTAssertTrue(Set(harness.log.entries).isDisjoint(with: Self.admissionCalls), "\(harness.log.entries)")
+    }
+
     /// Nothing is sent then, so the request is not taken over. A payment made anyway takes it over also without the mark.
     func testAMarkThatFailsLeavesTheNoteOnlyOfAPaymentThatIsMade() async throws {
         let request = try Fixtures.paymentRequest()
@@ -957,7 +970,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         for wasPaidByHand in [false, true] {
             if wasPaidByHand {
                 _ = await earlierPayments.payAnyway(question, request: request)
-                XCTAssertTrue(harness.notes.isPaidByHand(request.id))
+                XCTAssertTrue(try harness.notes.isPaidByHand(request.id))
             }
             do {
                 _ = try await earlierPayments.sendAgain(question, insteadOf: request) { _, _ in nil }
@@ -965,7 +978,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
             } catch {
                 XCTAssertTrue(error is AllowanceMockError, "\(error)")
             }
-            XCTAssertEqual(harness.notes.isPaidByHand(request.id), wasPaidByHand)
+            XCTAssertEqual(try harness.notes.isPaidByHand(request.id), wasPaidByHand)
         }
     }
 
@@ -3450,6 +3463,7 @@ private struct AllowanceHarness {
     let lookup: AllowanceLightningLookupMock
     let openPayments = OpenPaymentsSource()
     let notes: OnchainOpenPayments
+    let notesStore = MemoryDefaults()
     let executor: PaykitAllowanceExecutor
 
     init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment()) {
@@ -3457,7 +3471,7 @@ private struct AllowanceHarness {
         payer = AllowancePayerMock(log: log, payment: payment)
         lookup = AllowanceLightningLookupMock(log: log)
         let clock = clock
-        notes = OnchainOpenPayments(environment: openPayments.environment, defaults: MemoryDefaults())
+        notes = OnchainOpenPayments(environment: openPayments.environment, defaults: notesStore)
         executor = PaykitAllowanceExecutor(
             sdk: sdk, store: store, payer: payer, lightningLookup: lookup, openPayments: notes, now: { clock.now() }
         )

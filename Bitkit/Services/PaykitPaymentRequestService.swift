@@ -1425,6 +1425,8 @@ final class PaykitPaymentRequestManager {
     private(set) var silentExpirationTrigger = 0
     private(set) var retainedHardwareRetries: [PaykitPaymentRequest.ID: PendingPaykitPaymentProof] = [:]
     private(set) var historyRequests: [PaykitPaymentRequest] = []
+    /// Requests of the last refresh that Paykit has as paid, expired, rejected or canceled, and that nothing here is paying.
+    private(set) var endedRequestIds: Set<PaykitPaymentRequest.ID> = []
     private(set) var subscriptions: [PaykitSubscription] = []
     private(set) var receivedPaymentContacts = PaykitReceivedPaymentContacts()
     private(set) var eligibleTargets: [PaykitPaymentRequestTarget] = []
@@ -2186,6 +2188,7 @@ final class PaykitPaymentRequestManager {
     }
 
     private static let declinedLifecycleStates: [Paykit.PaymentRequestLifecycleState] = [.rejected, .canceled]
+    private static let endedLifecycleStates = declinedLifecycleStates + [.proofSubmitted, .proposalExpired]
 
     /// Requests the user declined stay marked as presented while the SDK still lists them, so one never pops up again
     /// if a later read reports it as proposed.
@@ -2423,6 +2426,7 @@ final class PaykitPaymentRequestManager {
         pendingRequests = []
         retainedHardwareRetries = [:]
         historyRequests = []
+        endedRequestIds = []
         subscriptions = []
         receivedPaymentContacts = PaykitReceivedPaymentContacts()
         eligibleTargets = []
@@ -2816,6 +2820,10 @@ final class PaykitPaymentRequestManager {
             historyRequests = (oneTimeHistory + recurringHistory).sorted {
                 ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
             }
+            // The states Paykit gave, not the ones shown: a payment that is only complete here can still be taken back
+            endedRequestIds = Set((snapshot.history + recurringRequestsBySubscription.flatMap(\.1))
+                .filter { Self.endedLifecycleStates.contains($0.lifecycleState) }.map(\.id))
+                .subtracting(locallyInFlightRequestIds).subtracting(locallyCompletedRequestIds).subtracting(processingRequestIds)
             let synchronizedRequestIds = Set(pendingRequests.map(\.id))
             if let requestedId = requestedPresentationId, !synchronizedRequestIds.contains(requestedId) {
                 presentationGeneration += 1

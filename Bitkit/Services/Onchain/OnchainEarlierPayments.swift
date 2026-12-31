@@ -175,7 +175,8 @@ struct OnchainEarlierPayments {
         authorize: (_ payment: OnchainSendAgain, _ isApproved: Bool) async throws -> PaykitPreciseInstant?
     ) async throws -> OnchainSendOutcome {
         if let request {
-            let wasPaidByHand = openPayments.isPaidByHand(request.id)
+            // Notes that cannot be read are not changed
+            let wasPaidByHand = (try? openPayments.isPaidByHand(request.id)) ?? true
             do {
                 try await markManualOnly(request)
             } catch {
