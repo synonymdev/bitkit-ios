@@ -1156,9 +1156,15 @@ struct AppScene: View {
         } catch {
             guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return }
             Logger.error(error, context: "Wallet connection recovery")
-            didWalletBackupRestoreFail = true
-            walletIsInitializing = true
+            showStartFailure(isRestore: completingBackupRestore || BackupService.shared.hasPendingWalletRestore())
         }
+    }
+
+    /// Only a restore that failed shows the screen of a failed restore. After any other failure the wallet shows, and the
+    /// next foreground or network return starts it again.
+    private func showStartFailure(isRestore: Bool) {
+        didWalletBackupRestoreFail = isRestore
+        walletIsInitializing = isRestore
     }
 
     private func startAdmittedWallet(completingBackupRestore: Bool, playsErrorHaptic: Bool) async {
@@ -1177,13 +1183,23 @@ struct AppScene: View {
         }
 
         do {
-            let revision = try connectionRecovery.replay()
+            let revision = try connectionRecovery.replayForStart(isRestore: completingBackupRestore)
             try wallet.start()
-            try connectionRecovery.complete(revision: revision, hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
-                                            isRunning: wallet.isStarted)
-            {
-                didWalletBackupRestoreFail = false
-                connectionEditor = nil
+            do {
+                try connectionRecovery.complete(revision: revision, hasPendingRestore: BackupService.shared.hasPendingWalletRestore(),
+                                                isRunning: wallet.isStarted)
+                {
+                    didWalletBackupRestoreFail = false
+                    connectionEditor = nil
+                }
+            } catch {
+                guard !completingBackupRestore else { throw error }
+                try connectionRecovery.checkCurrentOperation()
+                Logger.error(error, context: "Kept the saved connection recovery")
+            }
+            // A record that could not be read never reports the start as ready
+            if !completingBackupRestore, wallet.isStarted, connectionRecovery.canReportStartupFailure() {
+                walletIsInitializing = false
             }
             await activity.refresh()
             // After wallet create/restore, to prevent epoch dates in backup status
@@ -1192,7 +1208,7 @@ struct AppScene: View {
             guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
             if walletIsInitializing == true, connectionRecovery.canReportStartupFailure() {
-                didWalletBackupRestoreFail = true
+                showStartFailure(isRestore: completingBackupRestore)
             }
             if playsErrorHaptic {
                 Haptics.notify(.error)
@@ -1467,18 +1483,18 @@ struct AppScene: View {
     private func retryWalletStart() async -> ConnectionRecoveryService.RetryResult {
         let lifecycle = connectionRecovery.lifecycleID
         restoreFailureMessage = nil
+        let needsRestore = WalletBackupRestoreGate.retryNeedsRestore(
+            isRestoringWallet: wallet.isRestoringWallet,
+            didCompleteRestore: didCompleteWalletBackupRestore,
+            hasPendingRestore: BackupService.shared.hasPendingWalletRestore()
+        )
         do {
             try await connectionRecovery.perform(cancelsWithCaller: false) {
                 do {
                     walletIsInitializing = true
                     didWalletBackupRestoreFail = false
-                    let needsRestore = WalletBackupRestoreGate.retryNeedsRestore(
-                        isRestoringWallet: wallet.isRestoringWallet,
-                        didCompleteRestore: didCompleteWalletBackupRestore,
-                        hasPendingRestore: BackupService.shared.hasPendingWalletRestore()
-                    )
                     if !needsRestore {
-                        _ = try connectionRecovery.replay()
+                        _ = try connectionRecovery.replayForStart(isRestore: false)
                     }
                     if needsRestore || BackupService.shared.hasPendingWalletRestore() {
                         await restoreAdmittedWalletBackupAndStart()
@@ -1486,7 +1502,7 @@ struct AppScene: View {
                         await startAdmittedWallet(completingBackupRestore: false, playsErrorHaptic: true)
                     }
                     try connectionRecovery.checkCurrentOperation()
-                    if connectionRecovery.canReportStartupFailure() {
+                    if needsRestore, connectionRecovery.canReportStartupFailure() {
                         didWalletBackupRestoreFail = true
                         restoreFailureMessage = WalletBackupRestoreGate.retryFailureMessage(
                             restoreFailure: restoreFailureMessage,
@@ -1498,8 +1514,7 @@ struct AppScene: View {
                     }
                 } catch {
                     guard connectionRecovery.canReportOperationFailure() else { return }
-                    walletIsInitializing = true
-                    didWalletBackupRestoreFail = true
+                    showStartFailure(isRestore: needsRestore)
                     app.toast(error)
                 }
             }
@@ -1507,8 +1522,7 @@ struct AppScene: View {
             return .notAdmitted
         } catch {
             guard !Task.isCancelled, connectionRecovery.isCurrentLifecycle(lifecycle) else { return .finished(failure: nil) }
-            walletIsInitializing = true
-            didWalletBackupRestoreFail = true
+            showStartFailure(isRestore: needsRestore)
             Logger.error("Failed to start wallet on retry", context: "AppScene")
             app.toast(error)
             Haptics.notify(.error)

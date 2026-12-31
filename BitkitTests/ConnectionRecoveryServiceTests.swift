@@ -33,6 +33,28 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         defaults = nil
     }
 
+    func testAStartWithoutARestoreGoesOnWhenTheRecordCannotBeRead() async throws {
+        data = Data("nonsense".utf8)
+        let revision = try await service.perform { try self.service.replayForStart(isRestore: false) }
+        XCTAssertNil(revision)
+        XCTAssertEqual(data, Data("nonsense".utf8), "a start must not delete a record it could not read")
+    }
+
+    func testARestoreFailsWhenTheRecordCannotBeRead() async {
+        data = Data("nonsense".utf8)
+        do {
+            _ = try await service.perform { try self.service.replayForStart(isRestore: true) }
+            XCTFail("no error")
+        } catch {}
+    }
+
+    func testAStorageThatCannotBeReadDoesNotStopAStart() async throws {
+        let locked = ConnectionRecoveryService(owner: { self.currentOwner }, load: { throw CocoaError(.fileReadNoPermission) },
+                                               store: { _ in }, clear: {}, defaults: defaults)
+        let revision = try await locked.perform { try locked.replayForStart(isRestore: false) }
+        XCTAssertNil(revision)
+    }
+
     func testStorageFaultSelectorRejectsOnlyItsExactAllowedBoundary() throws {
         for selected in ConnectionRecoveryTestFault.allowed {
             for point in ConnectionRecoveryTestFault.allowed {

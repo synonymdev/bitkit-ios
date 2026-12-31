@@ -225,6 +225,19 @@ final class ConnectionRecoveryService: ObservableObject {
         return record.revision
     }
 
+    /// The server that waits for a restore is only owed to one. Any other start goes on with the server of the settings when
+    /// the record cannot be read. The record stays, as the next start may read it.
+    func replayForStart(isRestore: Bool) throws -> UUID? {
+        do {
+            return try replay()
+        } catch {
+            guard !isRestore else { throw error }
+            try checkCurrentOperation()
+            Logger.error(error, context: "Started without the saved connection recovery")
+            return nil
+        }
+    }
+
     func restoreRequired(
         gate: WalletBackupRestoreGate,
         restore: @escaping (Data?) async throws -> Bool
