@@ -542,6 +542,53 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    /// The first tap may have paid, so its note stays whatever becomes of the next one.
+    func testALaterTapDoesNotTakeBackTheNoteOfAnEarlierOne() async {
+        let source = OpenPaymentsSource()
+        let alice = String(repeating: "y", count: 52)
+        source.drop(String(repeating: "a1", count: 32), coins: [], to: "bcrt1qearlier", contact: alice)
+        let openPayments = OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+        let earlierPayments = OnchainEarlierPayments(openPayments: openPayments)
+        let payment = OnchainNewPayment(address: "bc1qtest", contact: alice, isFromSavings: false)
+
+        // A tap in a review of its own, or in the one before
+        func tap(_ coordinator: HwSendCoordinator, _ flow: EarlierPaymentFlow) async {
+            coordinator.paidAnywayNote = (
+                add: { await flow.notePaidAnyway(payment, request: nil) }, takeBack: { flow.takeBackNote() }
+            )
+            _ = try? await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                paymentDeadline: PaykitPreciseInstant(date: Date().addingTimeInterval(3600))
+            )
+        }
+        func answeredFlow() async -> EarlierPaymentFlow {
+            let flow = EarlierPaymentFlow(earlierPayments: earlierPayments)
+            let asked = flow.alert.$prompt.compactMap { $0 }.sink { _ in Task { @MainActor in flow.alert.answer(.payAnyway) } }
+            defer { asked.cancel() }
+            try? await flow.check(payment, request: nil, review: EarlierPaymentFlow.Review(
+                authorize: { _, _ in nil }, toast: { _, _ in }, contactName: { _ in nil }, amountText: { "\($0)" }, isPaid: { _ in false },
+                authenticate: {}, ensureIsCurrent: {}, showPending: { _, _ in }, showActivity: { _ in }, close: {}
+            ))
+            return flow
+        }
+
+        let funding = MockHwFunding()
+        funding.broadcastError = HwTransferError.broadcastUncertain
+        let first = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+        let flow = await answeredFlow()
+        await tap(first, flow)
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true])
+
+        funding.broadcastNow = { .distantFuture }
+        await tap(first, flow)
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true], "the same review")
+
+        let second = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+        await tap(second, answeredFlow())
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true], "a review of its own")
+        XCTAssertEqual(funding.broadcastCalls, 1)
+    }
+
     func testConfirmedBroadcastCompletesProofBeforeReturningToCancelledCaller() async throws {
         let funding = MockHwFunding()
         let manager = HwWalletManager()

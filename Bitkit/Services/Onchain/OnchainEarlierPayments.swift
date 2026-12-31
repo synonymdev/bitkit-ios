@@ -175,7 +175,16 @@ struct OnchainEarlierPayments {
         authorize: (_ payment: OnchainSendAgain, _ isApproved: Bool) async throws -> PaykitPreciseInstant?
     ) async throws -> OnchainSendOutcome {
         if let request {
-            try await markManualOnly(request)
+            let wasPaidByHand = openPayments.isPaidByHand(request.id)
+            do {
+                try await markManualOnly(request)
+            } catch {
+                // Nothing is sent, so the request is not taken over by this either
+                if !wasPaidByHand {
+                    openPayments.forgetPaidByHand([request.id])
+                }
+                throw error
+            }
         }
         // A payment kept for its new fee can hold the coins of this one
         await attempts.discardHeldCandidate()

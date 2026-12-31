@@ -935,6 +935,40 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         }
     }
 
+    /// Nothing is sent then, so the request is not taken over. A payment made anyway takes it over also without the mark.
+    func testAMarkThatFailsLeavesTheNoteOnlyOfAPaymentThatIsMade() async throws {
+        let request = try Fixtures.paymentRequest()
+        let harness = AllowanceHarness()
+        harness.dropPayment(Self.earlierTxid, to: Fixtures.counterpartyKey)
+        await harness.sdk.setMarkError(AllowanceMockError.unsupported)
+        let backend = ObservingBackend()
+        backend.onSendAgain = { txid, _ in
+            XCTFail("sent")
+            return .accepted(txid: txid)
+        }
+        let earlierPayments = OnchainEarlierPayments(
+            openPayments: harness.notes, wallet: backend, attempts: OnchainSendAttemptService(store: MemoryAttemptStore()),
+            requestOfPayment: { _ in nil }, markManualOnly: { try await harness.executor.markManualOnly($0) }
+        )
+        let asked = await earlierPayments.question(
+            before: OnchainNewPayment(address: "bcrt1qnew", contact: request.counterparty), contactName: { _ in nil }
+        )
+        let question = try XCTUnwrap(asked)
+        for wasPaidByHand in [false, true] {
+            if wasPaidByHand {
+                _ = await earlierPayments.payAnyway(question, request: request)
+                XCTAssertTrue(harness.notes.isPaidByHand(request.id))
+            }
+            do {
+                _ = try await earlierPayments.sendAgain(question, insteadOf: request) { _, _ in nil }
+                XCTFail("sent without the mark")
+            } catch {
+                XCTAssertTrue(error is AllowanceMockError, "\(error)")
+            }
+            XCTAssertEqual(harness.notes.isPaidByHand(request.id), wasPaidByHand)
+        }
+    }
+
     /// Paykit reads a mark without a period as one for every period, and writes a timestamp in its own way.
     func testAMarkCountsForItsPeriodHoweverItIsWritten() async throws {
         let start = "2027-01-01T08:00:00Z"
