@@ -2765,8 +2765,12 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         ])
         let recorded = await harness.sdk.recordedOutcomes
         XCTAssertFalse(recorded.contains { ["unknown", "prepared"].contains($0.attemptId) && $0.outcome == .failed })
+        let payments = await harness.payer.lightningPayments
+        XCTAssertTrue(payments.isEmpty, "Never paid again by itself")
+        let removed = try "removeLightningProof:\(XCTUnwrap(hash["failed"]))"
         let payerCalls = await harness.payer.callCount
-        XCTAssertEqual(payerCalls, 0, "Never paid again by itself")
+        XCTAssertEqual(payerCalls, 1, "Only the unsent proof of the failed payment is removed")
+        XCTAssertTrue(harness.log.entries.contains(removed))
     }
 
     /// The ledger of a backup can be older than the send. An on-chain payment has no hash, so the journal alone tells.

@@ -80,8 +80,18 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Spark can still become ready: it runs here, is not connected and no exit keeps it off. A failed start can be retried.
     var isAwaited: Bool {
-        isSupported && !isReady && !isExiting
+        #if DEBUG
+            if let isAwaitedForTests {
+                return isAwaitedForTests
+            }
+        #endif
+        return isSupported && !isReady && !isExiting
     }
+
+    #if DEBUG
+        /// Replaces `isAwaited`: a unit test has no Spark that connects.
+        var isAwaitedForTests: Bool?
+    #endif
 
     /// The balance Spending and its connections show: 0 during an emergency exit, whose amount shows in transfer to
     /// savings instead.
