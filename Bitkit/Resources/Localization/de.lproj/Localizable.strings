@@ -1611,9 +1611,15 @@
 "wallet__boost_fee_custom" = "Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Lege deine benutzerdefinierte Gebühr unten fest.";
 "wallet__boost_fee_recomended" = "Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Hier ist eine Empfehlung:";
 "wallet__boost_fee_error" = "Wir konnten die Gebühr nicht laden. Bitte versuche es erneut.";
-"wallet__boost_fee_not_set" = "Bitte lege vor dem Beschleunigen einen Gebührensatz fest.";
 "wallet__boost_recomended_button" = "Empfohlene Gebühr verwenden";
 "wallet__boost_swipe" = "Zum Beschleunigen wischen";
+"wallet__boost_error_descendant" = "Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Erhöhe stattdessen die Gebühr der späteren Zahlung.";
+"wallet__boost_error_fee_fixed" = "Bitkit kann die Gebühr dieser Zahlung nicht ändern. Warte, bis sie bestätigt ist.";
+"wallet__boost_error_funds" = "Dein Sparguthaben reicht für diese Gebühr nicht aus. Wähle eine niedrigere Gebühr.";
+"wallet__boost_error_no_change" = "Diese Zahlung hat alle ihre Coins gesendet, daher kann ihre Gebühr nicht erhöht werden.";
+"wallet__boost_fee_added" = "{amount} mehr als jetzt";
+"wallet__boost_fee_changed" = "Die Gebühr hat sich geändert, daher wurde nichts gesendet. Prüfe die neue Gebühr und wische erneut.";
+"wallet__send_fee_error_max" = "Die Gebühr kann nicht weiter erhöht werden. Andernfalls würde sie mehr als die Hälfte des aktuellen Eingabeguthabens überschreiten.";
 "wallet__payment_received" = "Bitcoin empfangen";
 "wallet__receipt_failed" = "Beleg konnte nicht gesendet werden";
 "wallet__receipt_sending" = "Beleg wird gesendet";

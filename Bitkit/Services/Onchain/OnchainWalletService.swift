@@ -1420,14 +1420,12 @@ actor OnchainWalletService: OnchainBackend {
         return true
     }
 
-    func bumpFeeByRbf(
-        txid: String, satsPerVByte: UInt64, handOn: @Sendable (_ txid: String) async throws -> OnchainHandedOn
-    ) async throws -> OnchainSendOutcome {
-        try await readySender().bumpFeeByRbf(txid: txid, satsPerVByte: satsPerVByte, handOn: handOn)
+    func prepareBumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await readySender().prepareBumpFeeByRbf(txid: txid, satsPerVByte: satsPerVByte)
     }
 
-    func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome {
-        try await readySender().accelerateByCpfp(txid: txid, satsPerVByte: satsPerVByte, destination: destination)
+    func prepareAccelerateByCpfp(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await readySender().prepareAccelerateByCpfp(txid: txid, satsPerVByte: satsPerVByte)
     }
 
     func pendingBroadcasts() async throws -> [OnchainBroadcastEntry] {

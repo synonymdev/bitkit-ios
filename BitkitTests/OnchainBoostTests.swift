@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
 
 final class OnchainBoostTests: XCTestCase {
@@ -52,9 +53,7 @@ final class OnchainBoostTests: XCTestCase {
 
     @MainActor
     func testABoostThatWentOutIsNoFailureWhenTheRefreshAfterItFails() async throws {
-        let backend = ObservingBackend()
         let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
-        backend.boost = { outcome }
         let service = activity, id = originalTxid
         let wallet = WalletViewModel(
             transferService: TransferService(lightningService: .shared),
@@ -62,7 +61,7 @@ final class OnchainBoostTests: XCTestCase {
         )
         var refreshError: Error?
         let result = try await BoostSheet.boost {
-            try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: service)
+            try await ActivityListViewModel.boost(activityId: id, prepared: Self.prepared { outcome }, activities: service, handOn: Self.notFollowed)
         } refresh: {
             do {
                 try await wallet.sync()
@@ -74,10 +73,11 @@ final class OnchainBoostTests: XCTestCase {
         XCTAssertNotNil(refreshError)
         XCTAssertEqual(result, outcome)
 
-        backend.boost = { .rejected(txid: id, reason: "refused") }
         do {
             _ = try await BoostSheet.boost {
-                try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: service)
+                try await ActivityListViewModel.boost(
+                    activityId: id, prepared: Self.prepared { .rejected(txid: id, reason: "refused") }, activities: service, handOn: Self.notFollowed
+                )
             }
             refresh: {
                 XCTFail("Nothing went out")
@@ -86,33 +86,56 @@ final class OnchainBoostTests: XCTestCase {
         } catch {}
     }
 
-    /// The sheet asks for the child's rate with the app's fast rate, and what it shows is what the child is made at.
-    func testABoostOfAReceivedPaymentPaysTheRateTheSheetShows() async throws {
+    /// The swipe sends the transaction whose fee the sheet shows, and no other one is made.
+    @MainActor
+    func testTheBoostOfAReceivedPaymentIsTheOneTheSheetShows() async throws {
         let parent = String(repeating: "4", count: 64)
         var received = onchain(txid: parent)
         received.txType = .received
         received.value = 100_000
         try await activity.insert(.onchain(received))
         let backend = ObservingBackend(), txid = replacementTxid
-        backend.boost = { .accepted(txid: txid) }
+        let sent = OSAllocatedUnfairLock(initialState: 0)
+        backend.onPrepareBoost = { _, _ in
+            Self.prepared(txid: txid, feeSats: 4070) {
+                sent.withLock { $0 += 1 }
+                return .accepted(txid: txid)
+            }
+        }
         backend.cpfpRate = { asked, own in
             XCTAssertEqual(asked, parent)
             XCTAssertEqual(own, 3)
             return 37
         }
 
-        var fee = BoostFee(activity: received)
-        try await fee.recommend(BoostFee.recommendation(for: received, fastRate: 3, wallet: backend))
+        let fee = BoostFee(activity: received, wallet: backend)
+        await fee.open { 3 }
         XCTAssertEqual(fee.rate, 37)
-        XCTAssertEqual(fee.totalSats, 37 * 250)
-        _ = try await ActivityListViewModel.boost(activityId: parent, feeRate: fee.rate, wallet: backend, activities: activity)
+        XCTAssertEqual(fee.totalSats, 4070)
+        XCTAssertNil(fee.addedSats, "The parent's fee is not replaced")
+        let swiped = await fee.swiped()
+        let prepared = try XCTUnwrap(swiped)
+        let outcome = try await ActivityListViewModel.boost(activityId: parent, prepared: prepared, activities: activity)
+        XCTAssertEqual(outcome, .accepted(txid: txid))
+        XCTAssertEqual(backend.boosts, ["child 37"])
+        XCTAssertEqual(sent.withLock { $0 }, 1)
+        let boosted = try await activity.getOnchainActivityByTxId(txid: parent)
+        XCTAssertEqual(boosted?.boostTxIds, [txid])
+    }
 
-        fee.edit()
-        fee.raise()
-        XCTAssertEqual(fee.rate, 38)
-        XCTAssertEqual(fee.totalSats, 38 * 250)
-        _ = try await ActivityListViewModel.boost(activityId: parent, feeRate: fee.rate, wallet: backend, activities: activity)
-        XCTAssertEqual(backend.childRates, [37, 38])
+    /// What was prepared is freed when it was not sent, also when it did not get as far as the broadcast.
+    func testABoostThatIsNotSentFreesItsCoins() async throws {
+        let released = OSAllocatedUnfairLock(initialState: false)
+        var prepared = Self.prepared {
+            XCTFail("Nothing may be sent")
+            return .accepted(txid: "")
+        }
+        prepared.release = { released.withLock { $0 = true } }
+        do {
+            _ = try await ActivityListViewModel.boost(activityId: "missing", prepared: prepared, activities: activity)
+            XCTFail("There is no payment to boost")
+        } catch {}
+        XCTAssertTrue(released.withLock { $0 })
     }
 
     func testABoostThatWentOutIsNoFailureWhenItCannotBeRecorded() async throws {
@@ -120,15 +143,22 @@ final class OnchainBoostTests: XCTestCase {
         var received = onchain(txid: parent)
         received.txType = .received
         try await activity.insert(.onchain(received))
-        let backend = ObservingBackend()
         let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
         let activity = activity, id = received.id
-        backend.boost = {
+        let prepared = Self.prepared {
             _ = try await activity.delete(id: id)
             return outcome
         }
-        let result = try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: activity)
+        let result = try await ActivityListViewModel.boost(activityId: id, prepared: prepared, activities: activity)
         XCTAssertEqual(result, outcome)
+    }
+
+    private static let notFollowed: OnchainHandOn = { _ in OnchainHandedOn() }
+
+    private static func prepared(
+        txid: String = String(repeating: "2", count: 64), feeSats: UInt64 = 500, broadcast: @escaping () async throws -> OnchainSendOutcome
+    ) -> PreparedOnchainSend {
+        PreparedOnchainSend(txid: txid, inputs: [], recipientAmountSats: 10000, miningFeeSats: feeSats, broadcast: broadcast)
     }
 
     private func onchain(txid: String) -> OnchainActivity {

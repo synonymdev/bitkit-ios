@@ -1505,8 +1505,14 @@
 "wallet__boost_pending_msg" = "L'impuls està pendent. Els detalls actualitzats de la transacció encara no estan disponibles.";
 "wallet__boost_fee_recomended" = "La teva transacció pot liquidar-se més ràpid si incloues una comissió de xarxa addicional. Aquí tens una recomanació:";
 "wallet__boost_fee_error" = "No hem pogut carregar la tarifa. Torna-ho a provar.";
-"wallet__boost_fee_not_set" = "Estableix una taxa de tarifa abans d'accelerar.";
 "wallet__boost_swipe" = "Llisca per impulsar";
+"wallet__boost_error_descendant" = "Un pagament posterior fa servir el canvi d'aquest. Apuja la comissió d'aquell pagament.";
+"wallet__boost_error_fee_fixed" = "Bitkit no pot canviar la comissió d'aquest pagament. Espera que es confirmi.";
+"wallet__boost_error_funds" = "Els teus estalvis no poden pagar aquesta comissió. Tria'n una de més baixa.";
+"wallet__boost_error_no_change" = "Aquest pagament va enviar totes les seves monedes, així que la seva comissió no es pot apujar.";
+"wallet__boost_fee_added" = "{amount} més que ara";
+"wallet__boost_fee_changed" = "La comissió ha canviat, així que no s'ha enviat res. Revisa la nova comissió i torna a desplaçar.";
+"wallet__send_fee_error_max" = "No es pot augmentar més la tarifa. Altrament, superarà la meitat del saldo d'entrada actual.";
 "wallet__payment_received" = "Rebut Bitcoin";
 "wallet__receipt_failed" = "No s'ha pogut enviar el rebut";
 "wallet__receipt_sending" = "S'està enviant el rebut";

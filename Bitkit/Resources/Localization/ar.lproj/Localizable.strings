@@ -1271,8 +1271,14 @@
 "wallet__boost_pending_msg" = "التعزيز قيد الانتظار. تفاصيل المعاملة المحدثة ليست جاهزة بعد.";
 "wallet__boost_fee_recomended" = "قد تتم تسوية معاملتك بشكل أسرع إذا قمت بتضمين رسوم شبكة إضافية. إليك توصية:";
 "wallet__boost_fee_error" = "تعذر علينا تحميل الرسوم. يرجى المحاولة مرة أخرى.";
-"wallet__boost_fee_not_set" = "يرجى تعيين معدل الرسوم قبل التعزيز.";
 "wallet__boost_swipe" = "اسحب للتعزيز";
+"wallet__boost_error_descendant" = "تستخدم دفعة لاحقة باقي هذه الدفعة. ارفع رسوم تلك الدفعة بدلًا من ذلك.";
+"wallet__boost_error_fee_fixed" = "لا يمكن لـ Bitkit تغيير رسوم هذه الدفعة. انتظر حتى تتأكد.";
+"wallet__boost_error_funds" = "لا تكفي مدخراتك لدفع هذه الرسوم. اختر رسومًا أقل.";
+"wallet__boost_error_no_change" = "أرسلت هذه الدفعة كل عملاتها، لذلك لا يمكن رفع رسومها.";
+"wallet__boost_fee_added" = "{amount} أكثر من الآن";
+"wallet__boost_fee_changed" = "تغيرت الرسوم، لذلك لم يُرسل شيء. تحقق من الرسوم الجديدة واسحب مرة أخرى.";
+"wallet__send_fee_error_max" = "تعذر زيادة الرسوم أكثر. وإلا ستتجاوز نصف رصيد الإدخال الحالي.";
 "wallet__payment_received" = "تم استلام Bitcoin";
 "wallet__receipt_failed" = "فشل إرسال الإيصال";
 "wallet__receipt_sending" = "جارٍ إرسال الإيصال";

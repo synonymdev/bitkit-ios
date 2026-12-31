@@ -30,6 +30,8 @@ struct OnchainError: LocalizedError {
         case parentDropped(txid: String)
         /// The transaction cannot be replaced; a child can speed it up.
         case useCpfp
+        /// The payment sent all of its coins and there is no other one that could pay a higher fee.
+        case nothingForFee
         /// The transaction may open a Lightning channel, so it goes out only as it is.
         case mayFundChannel
         case hasDescendant(txid: String)
@@ -93,7 +95,8 @@ extension OnchainError {
         case let .DroppedBroadcastPaysAddress(txid): .droppedPayment(txid: txid)
         case let .ParentTransactionDropped(parentTxid): .parentDropped(txid: parentTxid)
         case .TransactionMayFundChannel: .mayFundChannel
-        case .TransactionNotOwned, .TransactionNotReplaceable, .NoChangeOutput: .useCpfp
+        case .TransactionNotOwned, .TransactionNotReplaceable: .useCpfp
+        case .NoChangeOutput: .nothingForFee
         case let .TransactionHasDescendant(descendantTxid): .hasDescendant(txid: descendantTxid)
         case .TransactionNotFound, .TransactionAlreadyConfirmed: .gone
         case .Connection, .Timeout, .SyncSuperseded, .SyncFailed: .connection

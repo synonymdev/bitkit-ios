@@ -1619,9 +1619,15 @@
 "wallet__boost_fee_custom" = "Uw transactie kan sneller bevestigd worden als u een hogere vergoeding betaalt. Hieronder kunt u een aangepaste vergoeding instellen. ";
 "wallet__boost_fee_recomended" = "Uw transactie kan sneller bevestigd worden als u een hogere vergoeding betaalt. Hieronder ziet u een voorstel:";
 "wallet__boost_fee_error" = "We konden de vergoeding niet laden. Probeer het opnieuw.";
-"wallet__boost_fee_not_set" = "Stel een vergoedingstarief in voordat u boost.";
 "wallet__boost_recomended_button" = "Voorgestelde Vergoeding";
 "wallet__boost_swipe" = "Veeg Om Te Boosten";
+"wallet__boost_error_descendant" = "Een latere betaling gebruikt het wisselgeld van deze. Verhoog in plaats daarvan de kosten van die betaling.";
+"wallet__boost_error_fee_fixed" = "Bitkit kan de kosten van deze betaling niet wijzigen. Wacht tot de betaling is bevestigd.";
+"wallet__boost_error_funds" = "Je spaargeld is niet genoeg voor deze kosten. Kies lagere kosten.";
+"wallet__boost_error_no_change" = "Deze betaling heeft al haar munten verzonden, dus de kosten kunnen niet worden verhoogd.";
+"wallet__boost_fee_added" = "{amount} meer dan nu";
+"wallet__boost_fee_changed" = "De kosten zijn gewijzigd, dus er is niets verzonden. Controleer de nieuwe kosten en veeg opnieuw.";
+"wallet__send_fee_error_max" = "Kan de vergoeding niet verder verhogen. Anders overschrijdt het de helft van het huidige invoersaldo.";
 "wallet__payment_received" = "Bitcoin Ontvangen";
 "wallet__receipt_failed" = "Ontvangstbewijs verzenden mislukt";
 "wallet__receipt_sending" = "Ontvangstbewijs verzenden";

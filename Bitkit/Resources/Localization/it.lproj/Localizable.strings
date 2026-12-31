@@ -1588,9 +1588,15 @@
 "wallet__boost_fee_custom" = "La transazione può essere regolata più velocemente se include una commissione di rete aggiuntiva. Imposta la tua tariffa personalizzata qui sotto.";
 "wallet__boost_fee_recomended" = "La transazione può essere regolata più velocemente se includi una fee di rete aggiuntiva. Ecco una raccomandazione:";
 "wallet__boost_fee_error" = "Non è stato possibile caricare la commissione. Riprova.";
-"wallet__boost_fee_not_set" = "Imposta un tasso di commissione prima di potenziare.";
 "wallet__boost_recomended_button" = "Utilizza la tariffa suggerita";
 "wallet__boost_swipe" = "Scorri per Potenziare";
+"wallet__boost_error_descendant" = "Un pagamento successivo usa il resto di questo. Aumenta invece la commissione di quel pagamento.";
+"wallet__boost_error_fee_fixed" = "Bitkit non può modificare la commissione di questo pagamento. Attendi la conferma.";
+"wallet__boost_error_funds" = "I tuoi risparmi non bastano per questa commissione. Scegline una più bassa.";
+"wallet__boost_error_no_change" = "Questo pagamento ha inviato tutte le sue monete, quindi la sua commissione non può essere aumentata.";
+"wallet__boost_fee_added" = "{amount} in più rispetto a ora";
+"wallet__boost_fee_changed" = "La commissione è cambiata, quindi non è stato inviato nulla. Controlla la nuova commissione e scorri di nuovo.";
+"wallet__send_fee_error_max" = "Impossibile aumentare ulteriormente la commissione. Altrimenti supererebbe meta' del saldo corrente.";
 "wallet__payment_received" = "Bitcoin ricevuti";
 "wallet__receipt_failed" = "Invio della ricevuta non riuscito";
 "wallet__receipt_sending" = "Invio della ricevuta";

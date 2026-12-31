@@ -1623,9 +1623,15 @@
 "wallet__boost_fee_custom" = "Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Ustaw niestandardową opłatę poniżej.";
 "wallet__boost_fee_recomended" = "Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Oto zalecenie:";
 "wallet__boost_fee_error" = "Nie udało się wczytać opłaty. Spróbuj ponownie.";
-"wallet__boost_fee_not_set" = "Ustaw stawkę opłaty przed przyspieszeniem.";
 "wallet__boost_recomended_button" = "Zastosuj sugerowaną opłatę";
 "wallet__boost_swipe" = "Przesuń, aby przyspieszyć";
+"wallet__boost_error_descendant" = "Późniejsza płatność używa reszty z tej płatności. Zwiększ zamiast tego opłatę tamtej płatności.";
+"wallet__boost_error_fee_fixed" = "Bitkit nie może zmienić opłaty tej płatności. Poczekaj, aż zostanie potwierdzona.";
+"wallet__boost_error_funds" = "Twoje oszczędności nie wystarczą na tę opłatę. Wybierz niższą opłatę.";
+"wallet__boost_error_no_change" = "Ta płatność wysłała wszystkie swoje monety, więc jej opłaty nie można zwiększyć.";
+"wallet__boost_fee_added" = "o {amount} więcej niż teraz";
+"wallet__boost_fee_changed" = "Opłata się zmieniła, więc nic nie zostało wysłane. Sprawdź nową opłatę i przesuń ponownie.";
+"wallet__send_fee_error_max" = "Nie można dalej zwiększyć opłaty. W przeciwnym razie przekroczy połowę obecnego salda wejściowego.";
 "wallet__payment_received" = "Otrzymano Bitcoinów";
 "wallet__receipt_failed" = "Nie udało się wysłać potwierdzenia";
 "wallet__receipt_sending" = "Wysyłanie potwierdzenia";

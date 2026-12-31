@@ -1853,23 +1853,24 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try cpfpRate(parentTxid, ownSatsPerVByte)
     }
 
-    /// What a boost answers. Without it no boost can be made.
-    var boost: (() async throws -> OnchainSendOutcome)?
+    /// The boost of a transaction at a rate. Without it no boost can be made.
+    var onPrepareBoost: ((_ txid: String, _ rate: UInt64) async throws -> PreparedOnchainSend)?
 
-    func bumpFeeByRbf(
-        txid _: String, satsPerVByte _: UInt64, handOn _: @Sendable (_ txid: String) async throws -> OnchainHandedOn
-    ) async throws -> OnchainSendOutcome {
-        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
-        return try await boost()
+    /// What was asked for, as "bump 5" and "child 5".
+    private(set) var boosts: [String] = []
+
+    func prepareBumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await prepareBoost("bump", txid, satsPerVByte)
     }
 
-    /// The rates children were made at.
-    private(set) var childRates: [UInt64] = []
+    func prepareAccelerateByCpfp(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await prepareBoost("child", txid, satsPerVByte)
+    }
 
-    func accelerateByCpfp(txid _: String, satsPerVByte: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
-        childRates.append(satsPerVByte)
-        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
-        return try await boost()
+    private func prepareBoost(_ kind: String, _ txid: String, _ rate: UInt64) async throws -> PreparedOnchainSend {
+        boosts.append("\(kind) \(rate)")
+        guard let onPrepareBoost else { throw OnchainSendAttemptError.retryUnavailable }
+        return try await onPrepareBoost(txid, rate)
     }
 
     /// The wallet's own transactions in no block. Nil when they cannot be read.
