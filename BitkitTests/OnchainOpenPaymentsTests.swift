@@ -367,7 +367,6 @@ final class OnchainOpenPaymentsTests: XCTestCase {
     }
 
     func testTheRulesOfAConflictInTheirOrder() async {
-        source.requests = [one: [requestId("r1")]]
         let elsewhere = "bcrt1qelsewhere"
         let cases: [(String, OnchainNewPayment, OnchainActivity?, OnchainPaymentConflict)] = [
             ("the same request, whatever else differs", .init(address: elsewhere, contact: bob, requestId: requestId("r1")),
@@ -385,6 +384,8 @@ final class OnchainOpenPaymentsTests: XCTestCase {
             ("no activity", .init(address: address, contact: alice), nil, .unknown(open)),
         ]
         for (name, payment, earlier, expected) in cases {
+            // Its payee counts as a contact
+            source.requests = payment.requestId == nil ? [:] : [one: [requestId("r1")]]
             let result = await conflict(payment, earlier: earlier)
             XCTAssertEqual(result, expected, name)
         }
@@ -415,6 +416,23 @@ final class OnchainOpenPaymentsTests: XCTestCase {
         }
         let other = await payments.conflict(with: .init(address: "bcrt1qelsewhere", contact: bob))
         XCTAssertEqual(other, .other)
+    }
+
+    func testThePayeeOfTheRequestOfAnOpenPaymentIsItsContact() async {
+        source.requests = [one: [requestId("r1")]]
+        let elsewhere = "bcrt1qelsewhere"
+        let same = await conflict(.init(address: elsewhere, contact: alice), earlier: activity(one))
+        XCTAssertEqual(same, .same(open))
+        let other = await conflict(.init(address: elsewhere, contact: bob), earlier: activity(one))
+        XCTAssertEqual(other, .other)
+        let unknown = await conflict(.init(address: elsewhere), earlier: activity(one))
+        XCTAssertEqual(unknown, .unknown(open))
+
+        source.requests = [:]
+        source.attempt = attempt([one], requestId: requestId("r1"))
+        await payments.refresh()
+        let ofAttempt = await payments.conflict(with: .init(address: elsewhere, contact: alice))
+        XCTAssertEqual(ofAttempt, .same(payments.list[0]))
     }
 
     func testOfSeveralOpenPaymentsTheSameComesBeforeUnknownBeforeOther() async {

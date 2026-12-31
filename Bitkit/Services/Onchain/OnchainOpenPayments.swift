@@ -196,17 +196,16 @@ final class OnchainOpenPayments: @unchecked Sendable {
     }
 
     private func compare(_ payment: OnchainNewPayment, with open: OnchainOpenPayment, attempt: OnchainSendAttempt?) async -> Comparison {
-        if let requestId = payment.requestId {
-            if attempt?.requestId == requestId {
-                return .same
-            }
-            if await (try? environment.requestIds(Set(open.txids)))?.contains(requestId) == true {
-                return .same
-            }
+        var requestIds = await (try? environment.requestIds(Set(open.txids))) ?? []
+        if let requestId = attempt?.requestId {
+            requestIds.insert(requestId)
+        }
+        if let requestId = payment.requestId, requestIds.contains(requestId) {
+            return .same
         }
         // The address, the contact and the proof can hang on any version of the payment
         var addresses = [attempt?.address].compactMap { $0 }
-        var contacts = [attempt?.followupContext?.contact].compactMap { $0 }
+        var contacts = [attempt?.followupContext?.contact].compactMap { $0 } + requestIds.map(\.counterparty)
         for txid in open.txids {
             guard let activity = try? await environment.activity(txid) else { continue }
             addresses.append(activity.address)
