@@ -11519,6 +11519,40 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         )
     }
 
+    func testTheRequestOfAPaymentIsFoundInAWaitingAndInADeliveredProof() async throws {
+        let id = PaykitPaymentRequest.ID(paymentRequestId: "550e8400-e29b-41d4-a716-446655440000", counterparty: sendAgainPayee)
+        func request(
+            stored: [PendingPaykitPaymentProof] = [], delivered: [String] = [], hasProfile: Bool = true, failsStore: Bool = false
+        ) async throws -> PaykitPaymentRequest.ID? {
+            let store = PaymentProofMemoryStore()
+            await store.seed(stored)
+            if failsStore {
+                await store.failNextLoad()
+            }
+            let proofs = try PaykitPaymentProofService(
+                sdk: PaymentProofSdkMock(identity: hasProfile ? sendAgainPayer : "", records: [sendAgainRecord(delivered: delivered)]),
+                store: store, attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+            )
+            guard let found = try await proofs.requestOfOnchainPayment(sendAgainTxids) else { return nil }
+            XCTAssertTrue(PubkyPublicKeyFormat.matches(found.payer, sendAgainPayer))
+            return found.id
+        }
+        let other = String(repeating: "c3", count: 32)
+
+        var found = try await request(stored: [sendAgainProof(other), sendAgainProof(sendAgainTxids[0].uppercased())])
+        XCTAssertEqual(found, id)
+        found = try await request(delivered: [other, sendAgainTxids[1]])
+        XCTAssertEqual(found, id)
+        found = try await request(stored: [sendAgainProof(other)], delivered: [other])
+        XCTAssertNil(found)
+        found = try await request(delivered: [sendAgainTxids[1]], hasProfile: false)
+        XCTAssertNil(found, "the records belong to a profile")
+        do {
+            _ = try await request(failsStore: true)
+            XCTFail("a store that cannot be read says nothing about the payment")
+        } catch {}
+    }
+
     func testAnOrderAndAnExitThatNoLongerAsksRefuseToSendAPaymentAgain() async throws {
         let manager = PaykitPaymentRequestManager(service: PaykitPaymentRequestService(sdk: PaymentRequestSdkMock(records: [])))
         let proofs = PaykitPaymentProofService(

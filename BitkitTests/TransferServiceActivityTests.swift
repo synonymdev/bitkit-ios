@@ -1765,8 +1765,12 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return entries
     }
 
-    func rebroadcast(txid _: String) async throws -> OnchainRebroadcastOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// What sending a dropped payment again answers. Without it that cannot be done.
+    var onSendAgain: ((String, PaykitPreciseInstant?) throws -> OnchainSendOutcome)?
+
+    func sendAgain(txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
+        guard let onSendAgain else { throw OnchainSendAttemptError.retryUnavailable }
+        return try onSendAgain(txid, deadline)
     }
 
     var onSync: (@MainActor () async -> Void)?

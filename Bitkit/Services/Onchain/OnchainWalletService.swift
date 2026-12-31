@@ -1275,8 +1275,8 @@ actor OnchainWalletService: OnchainBackend {
         try await sender(requireOpen()).pendingBroadcasts()
     }
 
-    func rebroadcast(txid: String) async throws -> OnchainRebroadcastOutcome {
-        try await readySender().rebroadcast(txid: txid)
+    func sendAgain(txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
+        try await readySender().broadcastAgain(txid, deadline: deadline)
     }
 
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {

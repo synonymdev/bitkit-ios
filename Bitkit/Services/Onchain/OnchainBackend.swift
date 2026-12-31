@@ -43,9 +43,11 @@ protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
 
     /// The wallet's own transactions that are in no block yet, with what the server last said of each.
     func pendingBroadcasts() async throws -> [OnchainBroadcastEntry]
-    /// Hands the same signed transaction to the server again. An error means that it was not handed over, unless the
-    /// entry is no longer `dropped`. Only for a tap: nothing sends a payment again by itself.
-    func rebroadcast(txid: String) async throws -> OnchainRebroadcastOutcome
+    /// Hands the same signed transaction of a dropped payment to the server again. Only for a tap: nothing sends a
+    /// payment again by itself.
+    ///
+    /// `PreparedOnchainSendNotSubmitted` means that it was not handed over now, and says nothing about the times before.
+    func sendAgain(txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome
 
     func sync() async throws
 }
