@@ -249,13 +249,21 @@ class ActivityService {
         }
     }
 
+    /// Whether `txId` is the child that boosts another payment, which names it. A replacement names what it replaced in the
+    /// same list, also when that one is mined after all. A replacement of a sent payment that lost is never confirmed, so it
+    /// does not count even before it is marked as gone. The React Native app also boosted sent payments with a child.
     func isCpfpChildTransaction(txId: String, walletId: String = WalletScope.default) async -> Bool {
         guard await getTxIdsInBoostTxIds(walletId: walletId).contains(txId),
-              let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId)
+              let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId),
+              activity.doesExist, !activity.isBoosted,
+              let others = try? await get(filter: .onchain, walletId: walletId)
         else {
             return false
         }
-        return activity.doesExist && !activity.isBoosted
+        return others.contains {
+            guard case let .onchain(other) = $0 else { return false }
+            return other.doesExist && (other.txType == .received || other.confirmed) && other.boostTxIds.contains(txId)
+        }
     }
 
     /// Deletes every activity in every wallet, including paired hardware wallets.
