@@ -433,6 +433,7 @@ final class ScannerManagerTests: XCTestCase {
             ("a plain address", nil, .regtest, false, false),
             ("an invoice", invoice, .regtest, false, true),
             ("an invoice with its scheme", "lightning:\(invoice)", .regtest, false, true),
+            ("an invoice in a Bitkit link", "bitkit://\(invoice)", .regtest, false, true),
             ("an expired invoice", invoice, .regtest, true, true),
             ("an invoice of another network", invoice, .bitcoin, false, false),
             ("an LNURL", "lnurl1dp68gurn8ghj7", .regtest, false, false),

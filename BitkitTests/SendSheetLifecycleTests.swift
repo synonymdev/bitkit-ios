@@ -474,8 +474,8 @@ final class SendSheetLifecycleTests: XCTestCase {
             XCTAssertNil(app.hardwareCodeInvoice, name)
             XCTAssertEqual(app.manualEntryInput, "", name)
             XCTAssertNil(wallet.sendAmountSats, name)
-            XCTAssertEqual(wallet.selectedSpeed, SettingsViewModel.shared.defaultTransactionSpeed, name)
-            XCTAssertNotEqual(wallet.selectedFeeRateSatsPerVByte, HardwareSend.pickedRate, name)
+            XCTAssertEqual(wallet.selectedSpeed, .normal, name)
+            await eventually("\(name): the rate of that speed") { wallet.selectedFeeRateSatsPerVByte == HardwareSend.normalRate }
             XCTAssertEqual(send.tags.selectedTagsArray, [], name)
             XCTAssertEqual(flow.hwSend?.walletId, send.walletId, "\(name): the next code is for the same wallet")
             XCTAssertNotNil(send.sheets.sendSheetItem, name)
@@ -527,6 +527,8 @@ final class SendSheetLifecycleTests: XCTestCase {
             XCTAssertEqual(send.flow.navigationPath, [], name)
             XCTAssertNil(send.wallet.sendAmountSats, name)
             XCTAssertEqual(send.tags.selectedTagsArray, [], name)
+            XCTAssertEqual(send.wallet.selectedSpeed, .normal, name)
+            await eventually("\(name): the rate of that speed") { send.wallet.selectedFeeRateSatsPerVByte == HardwareSend.normalRate }
             answer = .unsent
             try await send.scan(Self.hardwareCode)
             XCTAssertNotNil(app.hardwareCodeInvoice, "\(name): the next code is read")
@@ -557,7 +559,7 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     /// The open Send of a hardware wallet.
     private struct HardwareSend {
-        static let pickedRate: UInt32 = 77
+        static let normalRate: UInt32 = 2
 
         let app: AppViewModel
         let sheets: SheetViewModel
@@ -587,7 +589,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         func openSign() throws -> HwSendSignView.ReviewedSend {
             wallet.sendAmountSats = 1500
             wallet.selectedSpeed = .fast
-            wallet.selectedFeeRateSatsPerVByte = Self.pickedRate
+            wallet.selectedFeeRateSatsPerVByte = 77
             tags.addTagToSelection("coffee")
             let send = try XCTUnwrap(HwSendSignView.ReviewedSend(app: app, wallet: wallet, tags: tags.selectedTagsArray))
             flow.navigationPath.append(.hardwareSign(send))
@@ -615,7 +617,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         }
         operations.earlierPayment = { _, _ in earlier() }
         let (hardware, tags) = try (fundedHardware(sats: 50000), TagManager())
-        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations, hardware: hardware, tags: tags)
+        let rates = Gate()
+        rates.open()
+        let (app, sheets, _, window, wallet) = makeHost(
+            scanPaymentOperations: operations, hardware: hardware, tags: tags, feeRatesAfter: rates
+        )
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        SettingsViewModel.shared.defaultTransactionSpeed = .normal
         // Alerts and navigation transitions need a scene-backed window.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let walletId = try XCTUnwrap(hardware.wallets.first?.id)

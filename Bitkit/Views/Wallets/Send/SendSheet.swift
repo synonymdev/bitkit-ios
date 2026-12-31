@@ -484,8 +484,11 @@ struct SendSheet: View {
             wallet.selectedFeeRateSatsPerVByte = feeRate
             return
         }
-        // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever.
-        flow.feeRateReloadTask = Task { await loadSetupFeeRate(speed: defaultSpeed) }
+        // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever. A link that can't be
+        // read leaves this sheet open with the app's Send no longer its own, and the next code needs the rate then too.
+        flow.feeRateReloadTask = Task {
+            await wallet.loadMissingFeeRate(isCurrentSend: { isCurrentPresentation && !flow.didFinish && !flow.isSubmittingPayment })
+        }
     }
 
     private func canApplyFeeRate(defaultSpeed: TransactionSpeed) -> Bool {
@@ -1359,14 +1362,12 @@ struct SendSheet: View {
         guard codeRefusal != nil else { return }
         app.endHardwareCodeRefusal(in: config.presentationID)
         app.resetManualEntryInput()
+        // Otherwise a link came meanwhile, and what it brings stays
         if ownsSendState {
             app.resetSendState(ownerID: config.presentationID)
-            resetRecipientChoices()
-        } else {
-            // A link came meanwhile, and what it brings stays
-            wallet.clearAmountForNewRecipient()
-            tagManager.clearSelectedTags()
         }
+        // The amount, tags and fee are this Send's also then, as a link's own Send starts without any
+        resetRecipientChoices()
         flow.navigationPath = Array(flow.navigationPath.prefix(while: { $0 == .manual }))
     }
 

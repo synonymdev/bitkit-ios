@@ -1806,7 +1806,8 @@ extension AppViewModel {
 
     /// The invoice of a code for this network, where its Lightning part is one. An LNURL there is not looked up.
     private func bolt11Invoice(of code: OnChainInvoice) async -> LightningInvoice? {
-        guard let bolt11 = code.params?["lightning"]?.removingLightningSchemes(), ScannedPaymentRequest.isBolt11Invoice(bolt11),
+        guard let bolt11 = code.params?["lightning"].map(ScannedPaymentRequest.decoderDispatchInput),
+              ScannedPaymentRequest.isBolt11Invoice(bolt11),
               case let .lightning(invoice) = try? await scanPaymentOperations.decodeInvoice(bolt11),
               !NetworkValidationHelper.isNetworkMismatch(
                   addressNetwork: NetworkValidationHelper.convertNetworkType(invoice.networkType), currentNetwork: Env.network
