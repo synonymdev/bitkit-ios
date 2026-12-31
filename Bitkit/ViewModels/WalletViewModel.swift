@@ -582,9 +582,14 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Onchain Transaction Events
 
-                case .onchainTransactionReceived, .onchainTransactionConfirmed:
+                case .onchainTransactionReceived:
                     Task {
-                        await self.refreshAndSyncState()
+                        await self.refreshAfterOnchainTransaction(isConfirmed: false)
+                    }
+
+                case .onchainTransactionConfirmed:
+                    Task {
+                        await self.refreshAfterOnchainTransaction(isConfirmed: true)
                     }
 
                 case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
@@ -2208,6 +2213,14 @@ class WalletViewModel: ObservableObject {
         if await publicEndpoints.paymentReceived(paymentHash: paymentHash) {
             await publishPublicEndpoints()
         }
+    }
+
+    func refreshAfterOnchainTransaction(isConfirmed: Bool) async {
+        if isConfirmed {
+            // The receipt of a paid request waits for the confirmation, and the next read of the feed can be long after it.
+            readPaykitFeed()
+        }
+        await refreshAndSyncState()
     }
 
     func refreshBip21(forceRefreshBolt11: Bool = false, reportsError: Bool = true) async throws {

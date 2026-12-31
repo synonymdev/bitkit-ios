@@ -414,6 +414,22 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         XCTAssertEqual(feedReads, 1)
     }
 
+    func testOnlyAConfirmedTransactionHasThePaykitFeedReadAtOnce() async {
+        let wallet = GatedReceiveWallet()
+        var feedReads = 0
+        wallet.readPaykitFeed = { feedReads += 1 }
+
+        await wallet.refreshAfterOnchainTransaction(isConfirmed: false)
+
+        XCTAssertEqual(feedReads, 0)
+        XCTAssertEqual(wallet.stateRefreshCount, 1)
+
+        await wallet.refreshAfterOnchainTransaction(isConfirmed: true)
+
+        XCTAssertEqual(feedReads, 1)
+        XCTAssertEqual(wallet.stateRefreshCount, 2)
+    }
+
     func testThePublicInvoiceIsPublishedOnlyOnceTheNextQrShows() async throws {
         let defaults = try makeIsolatedDefaults()
         let paid = PaykitPublicEndpoints.StoredInvoice(bolt11: "ln-public", paymentHash: "paid", expiresAt: UInt64.max)
@@ -552,7 +568,11 @@ private final class GatedReceiveWallet: WalletViewModel {
     var reusableInvoice: Bool?
     var invoiceCreation: (() async throws -> String)?
 
-    override func refreshAndSyncState() async {}
+    private(set) var stateRefreshCount = 0
+    override func refreshAndSyncState() async {
+        stateRefreshCount += 1
+    }
+
     override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
         true
     }
