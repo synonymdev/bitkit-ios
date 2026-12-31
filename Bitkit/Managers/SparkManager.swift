@@ -2291,10 +2291,8 @@ final class SparkManager: ChannelFreeLightningRail {
             withdrewAll: withdrewAllAt != nil,
             isExiting: isExiting
         )
-        let changed = !isReady || Self.balancesChanged(
-            from: SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats),
-            to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
-        )
+        let wasReady = isReady
+        let before = SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats)
         isReady = true
         balanceSats = info.balanceSats
         keptBalanceSats = kept
@@ -2307,7 +2305,9 @@ final class SparkManager: ChannelFreeLightningRail {
             broadcastDeposits[txid] = nil
         }
         applyBroadcastDeposits()
-        if changed {
+        // Compared with the sent deposits counted, so that the banner follows one that was dropped or is back
+        let now = SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats)
+        if !wasReady || Self.balancesChanged(from: before, to: now) {
             onStateChanged?()
         }
         for payment in Self.paymentsToRecordAgain(payments, unsaved: unsavedPayments, recordedWithoutFee: sendsRecordedWithoutFee) {
