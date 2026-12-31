@@ -72,6 +72,12 @@ extension LightningService {
         return isActivityRead && unsent == rails.count ? .unsent : nil
     }
 
+    /// Whether a send of an invoice is kept. One that failed is dropped once the node or Spark shows it. Until then it counts
+    /// too, as its failure can be the one of an earlier attempt.
+    func keepsSend(paymentHash: String) -> Bool {
+        hasRailAttempt(paymentHash: paymentHash) || hasLdkAttempt(paymentHash: paymentHash)
+    }
+
     private func earlierPayment(
         bolt11: String, paymentHash: String, over rail: LightningPaymentRail, asksNode: Bool
     ) async -> EarlierLightningPayment? {

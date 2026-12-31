@@ -2222,7 +2222,8 @@ class LightningService: NodeLifecycleService {
         return inFlight.union(attemptsRecorded(since: mark.records, key: key))
     }
 
-    private func hasRailAttempt(paymentHash: String) -> Bool {
+    /// Whether a send of `paymentHash` over Spark is kept.
+    func hasRailAttempt(paymentHash: String) -> Bool {
         hasAttempt(paymentHash: paymentHash, key: Self.railAttemptsKey)
     }
 
