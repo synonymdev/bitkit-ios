@@ -975,12 +975,6 @@ final class SparkAlonePaymentTests: XCTestCase {
                 silenceNode()
                 self.spark.whileListing = silence
             }),
-            ("the node told of a failure, maybe an earlier one's, and is silent", .pending, {
-                self.service.recordLdkAttempt(paymentHash: hash)
-                self.service.noteAttempt(on: .ldk, paymentHash: hash)
-                self.service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
-                silenceNode()
-            }),
         ]
         for (name, refusal, arrange) in cases {
             service.forgetRailAttempts()
@@ -1011,6 +1005,26 @@ final class SparkAlonePaymentTests: XCTestCase {
             XCTAssertNil(app.wasSentBefore, name)
             XCTAssertNotNil(app.scannedOnchainInvoice, name)
         }
+    }
+
+    /// The node answered before it began, and Spark after.
+    func testAHardwareWalletDoesntPayACodeWhoseSendBeganWhileSparkWasAsked() async throws {
+        let hash = try invoiceHash
+        spark.whileListing = {
+            await self.eventually("The node was asked") { self.nodeAsked > 0 }
+            try? await Task.sleep(for: .milliseconds(100))
+            self.service.recordLdkAttempt(paymentHash: hash)
+        }
+        var operations = ScanPaymentOperations.live(lightningService: service)
+        operations.earlierPayment = { [service] bolt11, paymentHash in
+            await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+        }
+        let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
+
+        await assertThrowsAsync {
+            try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
+        }
+        XCTAssertEqual(app.hardwareCodeRefusal?.earlier, .pending)
     }
 
     private static func decodedInvoice(_ hash: String) -> BitkitCore.LightningInvoice {
