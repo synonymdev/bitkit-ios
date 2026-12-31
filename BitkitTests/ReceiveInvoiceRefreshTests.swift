@@ -1768,7 +1768,6 @@ private final class GatedReceiveWallet: WalletViewModel {
         isLightningReady ?? super.canReceiveLightning
     }
 
-    override func refreshAndSyncState() async {}
     override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
         true
     }

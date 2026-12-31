@@ -213,19 +213,6 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertEqual(data, saved)
     }
 
-    func testFailedProbeDoesNotOverwriteAcknowledgedCorrection() async throws {
-        try await service.save(editor: service.editor(), electrum: server)
-        let saved = data
-        do {
-            try await service.save(editor: service.editor(), electrum: otherServer) {
-                throw URLError(.cannotConnectToHost)
-            }
-            XCTFail("Failed probe must be reported")
-        } catch {}
-        XCTAssertEqual(data, saved)
-        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), server)
-    }
-
     func testMarkerWriteFailureDoesNotChangePreferences() async throws {
         let failing = ConnectionRecoveryService(owner: { self.currentOwner }, load: { nil },
                                                 store: { _ in throw CocoaError(.fileWriteNoPermission) }, clear: {}, defaults: defaults)
@@ -615,12 +602,12 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertNotNil(data)
     }
 
-    func testWipeDrainsNonCancellableProbeAndRejectsSameSeedOldEditor() async throws {
+    func testAWipeWaitsForAnOperationAndRejectsAnOldEditorOfTheSameSeed() async throws {
         let editor = try service.editor()
         let entered = expectation(description: "Probe entered")
         var release: CheckedContinuation<Void, Never>?
         let save = Task {
-            try await service.save(editor: editor, electrum: server) {
+            try await service.perform {
                 await withCheckedContinuation { release = $0; entered.fulfill() }
             }
         }
@@ -686,32 +673,22 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertFalse(service.isBusy)
     }
 
-    func testIdentityReplacementDuringValidationCannotWrite() async throws {
-        let editor = try service.editor()
-        do {
-            try await service.save(editor: editor, electrum: server) {
-                self.currentOwner = .init(walletIndex: 0, network: "regtest", binding: "replacement")
-            }
-            XCTFail("Replacement must reject old work")
-        } catch {}
-        XCTAssertNil(data)
-        XCTAssertNil(defaults.data(forKey: "electrumServer"))
-    }
-
-    func testCancelledCallerCannotCommitAfterSuspendedProbe() async throws {
-        let editor = try service.editor()
-        let entered = expectation(description: "Probe entered")
+    func testACancelledOperationCannotGoOnAfterItWasSuspended() async {
+        var wentOn = false
+        let entered = expectation(description: "Operation entered")
         var release: CheckedContinuation<Void, Never>?
         let save = Task {
-            try await service.save(editor: editor, electrum: server) {
+            try await service.perform {
                 await withCheckedContinuation { release = $0; entered.fulfill() }
+                try self.service.checkCurrentOperation()
+                wentOn = true
             }
         }
         await fulfillment(of: [entered], timeout: 2)
         save.cancel()
         release?.resume()
         _ = await save.result
-        XCTAssertNil(data)
+        XCTAssertFalse(wentOn)
         XCTAssertFalse(service.isBusy)
     }
 

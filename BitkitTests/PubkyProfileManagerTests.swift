@@ -4101,7 +4101,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             startSpark: { _ in },
             syncOnchainWallet: {}
         )
-        try await wallet.start()
+        try wallet.start()
         XCTAssertTrue(wallet.isStarted)
 
         homeserver.finish()
