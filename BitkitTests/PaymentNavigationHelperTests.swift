@@ -1013,10 +1013,42 @@ final class PaymentNavigationHelperTests: XCTestCase {
         await hideToasts()
     }
 
+    func testNoSendOpensOnceAnEarlierPaymentWentThroughWhileTheDetailsWereRead() async throws {
+        let host = AnsweringHost()
+        host.earlier = [.submitting]
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in
+            host.earlier = [.paid]
+            return self.contactPayInvoice
+        }
+        let again = PaykitPayAgain(payer: Data([1]), payee: Data([2]), attemptIds: ["a1"])
+        let opening = Task {
+            await openContactPayment(app: app, host: host) { agreed in
+                agreed == nil ? .earlierOpen(again) : self.contactPayResult
+            } present: { _, _ in XCTFail("Opened Send") }
+        }
+        await eventually("the user is asked") { app.payAgainPrompt != nil }
+
+        try app.answerPayAgain(true, for: XCTUnwrap(app.payAgainPrompt?.id))
+
+        await opening.value
+        XCTAssertEqual(host.earlier, [.paid])
+        XCTAssertNil(app.contactPaymentContext)
+    }
+
     private func openContactPayment(
         app: AppViewModel,
         isCurrent: @escaping () -> Bool = { true },
         resolvePayment: () async throws -> PaykitContactPayment,
+        present: (SendRoute, ContactPaymentContext) -> Void
+    ) async {
+        await openContactPayment(app: app, isCurrent: isCurrent, resolvePayment: { _ in try await resolvePayment() }, present: present)
+    }
+
+    private func openContactPayment(
+        app: AppViewModel,
+        host: PaykitRequestsHost = PaykitWalletRequests.shared,
+        isCurrent: @escaping () -> Bool = { true },
+        resolvePayment: (PaykitPayAgain?) async throws -> PaykitContactPayment,
         present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
         await PaymentNavigationHelper.openPrivateContactPayment(
@@ -1025,8 +1057,9 @@ final class PaymentNavigationHelperTests: XCTestCase {
             currency: CurrencyViewModel(),
             settings: settings,
             alternativeOnchainBalanceSats: 0,
+            host: host,
             isCurrent: isCurrent,
-            resolvePayment: { _ in try await resolvePayment() },
+            resolvePayment: resolvePayment,
             present: present
         )
     }

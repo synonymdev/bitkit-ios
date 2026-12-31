@@ -311,7 +311,7 @@ struct PaymentNavigationHelper {
     }
 
     /// What `resolve` finds, and what the user agreed to for it. Asks while earlier payments to the contact are open, which `resolve` says
-    /// before it looks anything up. Nil when the user doesn't go on, or `isCurrent` says that they left.
+    /// before it looks anything up. Nil when the user doesn't go on, one of those went through meanwhile, or `isCurrent` says that they left.
     static func askingToPayAgain(
         in app: AppViewModel, host: PaykitRequestsHost = PaykitWalletRequests.shared, isCurrent: () -> Bool,
         _ resolve: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment
@@ -320,7 +320,10 @@ struct PaymentNavigationHelper {
         while true {
             let payment = try await resolve(agreed?.again)
             guard isCurrent() else { return nil }
-            guard case let .earlierOpen(again) = payment else { return (payment, agreed) }
+            guard case let .earlierOpen(again) = payment else {
+                let earlier = agreed.map { host.earlierPayments($0.again) } ?? []
+                return earlier.contains(.paid) ? nil : (payment, agreed)
+            }
             agreed = await app.agreesToPayAgain(again, host: host)
             guard agreed != nil, isCurrent() else { return nil }
         }
@@ -332,6 +335,7 @@ struct PaymentNavigationHelper {
         currency: CurrencyViewModel,
         settings: SettingsViewModel,
         alternativeOnchainBalanceSats: UInt64,
+        host: PaykitRequestsHost = PaykitWalletRequests.shared,
         isCurrent: @escaping () -> Bool = { true },
         resolvePayment: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment,
         present: (SendRoute, ContactPaymentContext) -> Void
@@ -342,7 +346,7 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            guard let (result, payAgain) = try await askingToPayAgain(in: app, isCurrent: canContinue, { agreed in
+            guard let (result, payAgain) = try await askingToPayAgain(in: app, host: host, isCurrent: canContinue, { agreed in
                 try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment(agreed) }
             }) else { return }
             switch result {
@@ -375,6 +379,8 @@ struct PaymentNavigationHelper {
 
                 guard canContinue(),
                       app.ownsContactPaymentContext(context),
+                      // An earlier payment can go through while the contact's details are read.
+                      !app.leavePayingAgain(host: host),
                       let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
                 else { return }
                 app.finishContactPaymentPreparation(id: context.id)
