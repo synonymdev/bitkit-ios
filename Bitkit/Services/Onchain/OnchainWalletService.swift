@@ -1231,10 +1231,11 @@ actor OnchainWalletService: OnchainBackend {
     private func isNearPaidAddress(
         _ index: UInt32, of account: OnchainAccount, in wallet: any OnchainWalletHandle, paid: Set<String>
     ) async throws -> Bool {
-        let gap = OnchainWalletFloors.recoveryGap
         guard index <= Self.maxRevealIndex else { return false }
+        let start = index - min(index, OnchainWalletFloors.recoveryGap)
         return try await wallet.addressInfosForAccount(
-            addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: index - gap, count: gap + 1
+            addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: start,
+            count: index - start + 1
         ).contains { paid.contains($0.address) }
     }
 
