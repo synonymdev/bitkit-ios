@@ -67,6 +67,8 @@ extension LightningService {
             case nil: break
             }
         }
+        // One of them can have answered before its payment went through, while the other was still looking.
+        guard !wasReportedPaid(paymentHash: paymentHash) else { return .paid }
         return isActivityRead && unsent == rails.count ? .unsent : nil
     }
 
