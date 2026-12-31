@@ -8,7 +8,7 @@ and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ri
 like one created in Bitkit. While Ring manages it and has not approved Bitkit, Retry opens Ring to ask.
 
 Every journey here needs Paykit UI enabled, the default except on mainnet, which has no Dispatch.
-Without it, Contacts and its screens show Coming Soon (`ComingSoon`).
+Without it, Contacts and its screens show Coming Soon (`ComingSoon`), and so does Contact in Send.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable
@@ -20,15 +20,12 @@ a private connection, and the list is paid once both sides have saved each other
 is behind shows an error. The contact's public endpoints are paid in none of these. It requires two
 disposable identities.
 
-Paying a contact without a request needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to
-true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as
-in every build today, Contact Detail's Pay opens Request or Pay
-with its Pay disabled, Add Contact shows no Pay, Send offers no contact to pay, and
-`contact-pay-private-link-pending.xml` does not apply. iOS has no counterpart of Android's
-`contact-pay-font-scale-recreation.xml`: a Dynamic Type change does not recreate the screen.
+A contact is paid without a request from Contact Detail's Pay, Add Contact's Pay and Contact in Send.
+iOS has no counterpart of Android's `contact-pay-font-scale-recreation.xml`: a Dynamic Type change
+does not recreate the screen.
 
 `save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint
-lookup is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest`).
+lookup is slow, and offers Pay only once a payable endpoint is found.
 
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. Deleted contact screens must not remain in Back history.

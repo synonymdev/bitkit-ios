@@ -73,9 +73,7 @@ step says otherwise.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact
 Detail screen, opened through the `bitkit://contact?pubky=` deeplink; it also needs a third saved
-contact without payment endpoints. The Request or Pay sheet's Pay
-and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit
-release that carries pay-without-request (pubky/paykit-rs#956), without which that Pay is disabled and the picker hidden.
+contact without payment endpoints.
 
 `contact-request-or-pay-compact.xml` uses the same setup on an iPhone SE (3rd generation) simulator
 at the default and accessibility-extra-extra-extra-large Dynamic Type sizes

@@ -26,6 +26,18 @@ final class PaykitFeatureFlagsTests: XCTestCase {
         XCTAssertEqual(PaykitFeatureFlags.isUIAvailable, isBuiltIn, "This build has a Dispatch")
     }
 
+    func testAContactIsPaidWithoutARequestOnlyWherePaykitIsOn() {
+        XCTAssertEqual(PaykitFeatureFlags.canPayWithoutRequest, PaykitFeatureFlags.isUIEnabled)
+        for origin in [nil, "https://dispatch.test"] {
+            XCTAssertEqual(
+                PaykitFeatureFlags.canPayWithoutRequest(dispatchOrigin: origin, isSwitchOn: true),
+                PaykitFeatureFlags.isUIAvailable(dispatchOrigin: origin)
+            )
+            XCTAssertFalse(PaykitFeatureFlags.canPayWithoutRequest(dispatchOrigin: origin, isSwitchOn: false))
+        }
+        XCTAssertFalse(PaykitFeatureFlags.canPayWithoutRequest(dispatchOrigin: nil, isSwitchOn: true), "Mainnet has no Dispatch")
+    }
+
     func testAViewThatReadsTheSwitchFollowsIt() throws {
         let paykit = try PaykitUISwitch(defaults: makeIsolatedDefaults())
         let changes = OSAllocatedUnfairLock(initialState: 0)
