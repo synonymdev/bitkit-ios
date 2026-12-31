@@ -807,7 +807,7 @@ final class CoreOnchainReaderTests: XCTestCase {
     }
 
     /// After an update in place the first sync can end before the import of ldk-node's indexes counts.
-    func testSavingsThatSyncedAndStillCatchUpWaitForTheSyncThatCompletesThem() async {
+    func testSavingsThatSyncedAndStillCatchUpAreWaitedForUntilTheyAreComplete() async {
         snapshotAppDefaultsDomain()
         let source = OnchainReadinessSource()
         source.current.state = .catchingUp
@@ -815,25 +815,64 @@ final class CoreOnchainReaderTests: XCTestCase {
         var syncs = 0
         let wallet = WalletViewModel.reading(from: reader, readiness: source) {
             syncs += 1
-            if syncs == 2 {
-                source.current.state = .ready
+            guard syncs == 1 else { return }
+            // The starter runs the later ones itself
+            Task {
+                source.current.lastSyncAt = Date()
+                try? await Task.sleep(for: .milliseconds(50))
+                source.current.syncedOnce = true
+                try? await Task.sleep(for: .milliseconds(50))
                 reader.set(total: 9000, spendable: 8000)
+                source.current.state = .ready
             }
         }
         wallet.hasSyncedOnchainSinceStart = true
         wallet.spendableOnchainBalanceSats = 0
         let sats = await wallet.savings(atLeast: 5000)
         XCTAssertEqual(sats, 8000)
-        XCTAssertEqual(syncs, 2)
+        XCTAssertEqual(syncs, 1)
         XCTAssertFalse(wallet.savingsMayGrow(to: 9000), "Nothing is owed any more")
         XCTAssertFalse(wallet.awaitsSavingsSync)
+    }
 
-        // Without a server the sync behind it would only fail as well
+    func testSavingsThatNeverCatchUpAreWaitedForUpToTheLimitAndNothingStaysBehind() async throws {
+        snapshotAppDefaultsDomain()
+        let source = OnchainReadinessSource()
         source.current.state = .catchingUp
-        source.current.lastSyncFailed = true
-        syncs = 2
-        _ = await wallet.savings(atLeast: 9000)
-        XCTAssertEqual(syncs, 3)
+        var wallet: WalletViewModel? = .reading(from: FakeOnchainReader(), readiness: source)
+        wallet?.hasSyncedOnchainSinceStart = true
+        wallet?.spendableOnchainBalanceSats = 1000
+        wallet?.savingsWaitLimit = .milliseconds(200)
+        let start = ContinuousClock.now
+        let sats = await wallet?.savings(atLeast: 5000)
+        XCTAssertEqual(sats, 1000)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(200))
+
+        // A wait that goes on would hold the wallet
+        weak var left = wallet
+        wallet = nil
+        for _ in 0 ..< 100 where left != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(left)
+    }
+
+    func testSavingsWhoseSyncFailsAreToldAtOnce() async {
+        snapshotAppDefaultsDomain()
+        let source = OnchainReadinessSource()
+        source.current.state = .catchingUp
+        var syncs = 0
+        let wallet = WalletViewModel.reading(from: FakeOnchainReader(), readiness: source) {
+            syncs += 1
+            source.current.lastSyncFailed = true
+        }
+        wallet.hasSyncedOnchainSinceStart = true
+        wallet.spendableOnchainBalanceSats = 1000
+        let start = ContinuousClock.now
+        let sats = await wallet.savings(atLeast: 5000)
+        XCTAssertEqual(sats, 1000)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertEqual(syncs, 1)
     }
 
     func testWorkIsTriedAgainOnlyWhenASyncCanBringCoins() async throws {

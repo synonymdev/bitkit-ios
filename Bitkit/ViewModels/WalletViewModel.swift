@@ -1905,7 +1905,7 @@ class WalletViewModel: ObservableObject {
     }
 
     /// No sync of this run has ended, or the wallet still catches up: after an update the first sync can end before it
-    /// counts as complete, and the one behind it completes it.
+    /// counts as complete, and the starter runs the next one.
     var awaitsSavingsSync: Bool {
         !hasSyncedOnchainSinceStart || onchainReadiness.current.state == .catchingUp
     }
@@ -1930,17 +1930,17 @@ class WalletViewModel: ObservableObject {
     }
 
     /// The spendable Savings, for an amount that is about to be refused as too high: when they do not cover `sats` and a
-    /// sync can still raise them, it waits for the one that runs, and for the one behind it when the wallet still catches up
-    /// then. `savingsWaitLimit` at most for both.
+    /// sync can still raise them, it waits for the one that runs, and after it until the wallet has caught up.
+    /// `savingsWaitLimit` at most for both.
     func savings(atLeast sats: UInt64) async -> UInt64 {
         guard savingsMayGrow(to: sats) else { return UInt64(max(0, spendableOnchainBalanceSats)) }
         let sync = Task {
             await syncOnchainWallet()
-            if onchainReadiness.current.state == .catchingUp, !onchainReadiness.current.lastSyncFailed {
-                await syncOnchainWallet()
-            }
+            await onchainReadiness.waitWhileCatchingUp()
         }
         guard await sync.value(within: savingsWaitLimit) != nil else {
+            // Nobody waits any more. The sync itself goes on
+            sync.cancel()
             return UInt64(max(0, spendableOnchainBalanceSats))
         }
         await publishSavings()
