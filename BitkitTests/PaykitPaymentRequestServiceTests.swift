@@ -6353,8 +6353,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 )
                 let config = try XCTUnwrap(sheets.sendSheetItem)
                 let wallet = PaymentRequestSendWallet()
-                wallet.channelCount = 0
-                wallet.channels = []
                 wallet.nodeLifecycleState = .stopped
                 let view = SendSheet(config: config)
                     .environment(manager)
@@ -6394,7 +6392,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     func testBelowMinimumQuotedRequestWaitsForSyncBeforeFallback() async throws {
-        snapshotAppDefaults("channelCount")
         let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(
             amount: "0.10", asset: "usd", conversion: .fixed(rates: [ConversionRate(asset: "btc", value: "0.00001")]),
@@ -6407,8 +6404,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
         let wallet = PaymentRequestSendWallet()
         // A persisted channel count would wait for peers instead of exercising the no-channel fallback.
-        wallet.channelCount = 0
-        wallet.channels = []
         let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [
             .init(methodId: onchainMethod, value: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x", min: nil, max: nil, rawPayload: ""),
         ])

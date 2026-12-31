@@ -213,8 +213,6 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         let app = app ?? AppViewModel()
         let sheets = sheets ?? SheetViewModel()
         let wallet = WalletViewModel()
-        wallet.channelCount = 0
-        wallet.channels = []
         wallet.nodeLifecycleState = .running
         let mount = MountState()
         let root = RemountHarness(sheets: sheets, mount: mount)

@@ -208,7 +208,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
                 let session = try XCTUnwrap(profile.currentSession)
                 let wallet = PublicActivityWallet(pubkyProfile: profile)
                 wallet.reservations = store
-                wallet.channels = []
                 let held = expectation(description: "Public \(stage) callback entered")
                 var finish: CheckedContinuation<Void, Never>?
                 let hold = {
@@ -395,7 +394,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         let session = try XCTUnwrap(profile.automaticPaykitSession)
         let wallet = PublicActivityWallet(pubkyProfile: profile)
         wallet.reservations = store
-        wallet.channels = []
         let isCurrent = { profile.automaticPaykitSession == session }
         try await wallet.syncReceivePublicPaykitEndpoints(isSessionCurrent: isCurrent)
         let first = try XCTUnwrap(wallet.publishedAddresses.last)
@@ -590,7 +588,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         let session = try XCTUnwrap(profile.automaticPaykitSession)
         let wallet = PublicActivityWallet(pubkyProfile: profile)
         wallet.reservations = store
-        wallet.channels = []
         wallet.onchainAddress = AddressWallet.address(0)
         let isCurrent = { profile.automaticPaykitSession == session }
         let ordinaryInvoice = "lnbc-ordinary-receive-sentinel"
@@ -651,7 +648,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         let session = try XCTUnwrap(profile.automaticPaykitSession)
         let wallet = PublicActivityWallet(pubkyProfile: profile)
         wallet.reservations = store
-        wallet.channels = []
         wallet.onchainAddress = AddressWallet.address(0)
         let isCurrent = { profile.automaticPaykitSession == session }
         try await wallet.syncReceivePublicPaykitEndpoints(isSessionCurrent: isCurrent)

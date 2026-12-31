@@ -67,7 +67,7 @@ final class WakeRegistrationPolicyTests: XCTestCase {
     @MainActor
     func testRegistrationDoesNothingWithoutAGateway() async {
         let inputs = WakeRegistrationInputs(
-            isNodeReady: true, pushToken: "00ff", authorizationStatus: .authorized, notificationsEnabled: true, pubkyPublicKey: nil
+            isWalletReady: true, pushToken: "00ff", authorizationStatus: .authorized, notificationsEnabled: true, pubkyPublicKey: nil
         )
 
         let result = await WakeManager.shared.registerIfAllowed(inputs)
@@ -83,7 +83,7 @@ private let pubkySecret = String(repeating: "ab", count: 32)
 final class WakeIdentityResolverTests: XCTestCase {
     private struct ReadFailed: Error {}
 
-    func testAWalletWithoutAProfileRegistersLightningOnly() {
+    func testAWalletWithoutAProfileHasNoIdentity() {
         let selection = WakeIdentityResolver.select(
             profilePublicKey: nil,
             hasStoredIdentity: { false },
@@ -91,7 +91,7 @@ final class WakeIdentityResolverTests: XCTestCase {
             derivePublicKey: { _ in XCTFail("No key is derived without a profile"); return pubkyZ32 }
         )
 
-        XCTAssertEqual(selection, .lightningOnly)
+        XCTAssertEqual(selection, .noIdentity)
     }
 
     func testAProfileStillLoadingSkipsTheAttempt() {
@@ -99,21 +99,21 @@ final class WakeIdentityResolverTests: XCTestCase {
         XCTAssertEqual(select(profilePublicKey: nil, hasStoredIdentity: { throw ReadFailed() }), .skip)
     }
 
-    func testALocalOrRingIdentityAddsPubky() {
+    func testALocalOrRingIdentityRegistersPubky() {
         for profileKey in ["pubky\(pubkyZ32)", pubkyZ32] {
             for derived in ["pubky\(pubkyZ32)", pubkyZ32] {
                 XCTAssertEqual(
                     select(profilePublicKey: profileKey, derivedPublicKey: derived),
-                    .lightningAndPubky(publicKeyZ32: pubkyZ32, secretKeyHex: pubkySecret),
+                    .pubky(publicKeyZ32: pubkyZ32, secretKeyHex: pubkySecret),
                     "Core wants the 52 bare characters, without Bitkit's pubky prefix"
                 )
             }
         }
     }
 
-    func testASessionWithoutALocalKeyRegistersLightningOnly() {
-        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", secretKeyHex: nil), .lightningOnly)
-        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", secretKeyHex: ""), .lightningOnly)
+    func testASessionWithoutALocalKeyHasNoIdentity() {
+        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", secretKeyHex: nil), .noIdentity)
+        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", secretKeyHex: ""), .noIdentity)
     }
 
     func testAKeyThatCannotBeReadSkipsTheAttempt() {
@@ -124,7 +124,7 @@ final class WakeIdentityResolverTests: XCTestCase {
             derivePublicKey: { _ in pubkyZ32 }
         )
 
-        XCTAssertEqual(selection, .skip, "Registering ln: alone would drop pk: and its grants")
+        XCTAssertEqual(selection, .skip, "Unregistering would drop the grants")
     }
 
     func testAKeyThatCannotBeDerivedSkipsTheAttempt() {
@@ -139,21 +139,7 @@ final class WakeIdentityResolverTests: XCTestCase {
     }
 
     func testAKeyForAnotherPubkyIsNotUsed() {
-        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", derivedPublicKey: otherPubkyZ32), .lightningOnly)
-    }
-
-    func testIdentitiesAreCanonical() {
-        XCTAssertEqual(
-            WakeIdentityResolver.identities(nodeId: "02ABCDEF", selection: .lightningOnly),
-            ["ln:02abcdef"]
-        )
-        XCTAssertEqual(
-            WakeIdentityResolver.identities(
-                nodeId: "02abcdef",
-                selection: .lightningAndPubky(publicKeyZ32: pubkyZ32, secretKeyHex: pubkySecret)
-            ),
-            ["ln:02abcdef", "pk:\(pubkyZ32)"]
-        )
+        XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", derivedPublicKey: otherPubkyZ32), .noIdentity)
     }
 
     private func select(
@@ -239,6 +225,7 @@ final class WakeRegistrarTests: XCTestCase {
     private var record = WakeRegistrationRecord()
     private var sent: [WakeRegistrationRequest] = []
     private var serverInfoCalls = 0
+    private var removals = 0
     private var credentials: WakeCredentials!
     private var nowSecs = WakeRegistrarTests.now
 
@@ -442,6 +429,76 @@ final class WakeRegistrarTests: XCTestCase {
         XCTAssertNil(WakeManager.registeredInstall(gatewayUrl: nil, record: sent, credentials: credentials))
     }
 
+    // MARK: - From the node's identity to Pubky alone
+
+    private static let refusal = WakeError.GatewayRejected(status: 409, code: "identity_mismatch", detail: "", serverTime: nil, retryAfterSecs: nil)
+
+    func testADeviceRegisteredWithItsNodeChangesToPubkyAlone() async throws {
+        _ = try await register(identities: [Self.lightning, Self.pubky])
+
+        let outcome = try await register(identities: [Self.pubky])
+
+        XCTAssertEqual(outcome, .registered(Self.registration))
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(removals, 0)
+        XCTAssertEqual(record.device?.content.identities, [Self.pubky])
+    }
+
+    func testAChangeTheGatewayRefusesRegistersTheDeviceAnew() async throws {
+        _ = try await register(identities: [Self.lightning, Self.pubky])
+        var attempts = 0
+
+        let outcome = try await register(identities: [Self.pubky], send: {
+            attempts += 1
+            if attempts == 1 {
+                throw Self.refusal
+            }
+            return $0
+        })
+
+        XCTAssertEqual(outcome, .registered(Self.registration))
+        XCTAssertEqual(removals, 1)
+        XCTAssertEqual(sent.map(\.timestamp), [Self.now, Self.now + 1, Self.now + 2])
+        XCTAssertEqual(record.device?.content.identities, [Self.pubky])
+    }
+
+    func testAGatewayThatAlwaysRefusesIsAskedToRemoveTheDeviceOnce() async throws {
+        _ = try await register(identities: [Self.lightning, Self.pubky])
+
+        for sentCount in [3, 4] {
+            do {
+                _ = try await register(identities: [Self.pubky], send: { _ in throw Self.refusal })
+                XCTFail("Registered")
+            } catch {
+                XCTAssertEqual(error as? WakeError, Self.refusal)
+            }
+            XCTAssertEqual(sent.count, sentCount)
+            XCTAssertEqual(removals, 1)
+        }
+    }
+
+    func testAChangeThatFailsForAnotherReasonRemovesNothing() async throws {
+        for status: UInt16 in [429, 503] {
+            record = WakeRegistrationRecord()
+            _ = try await register(identities: [Self.lightning, Self.pubky])
+            let busy = WakeError.GatewayRejected(status: status, code: "busy", detail: "", serverTime: nil, retryAfterSecs: nil)
+            do {
+                _ = try await register(identities: [Self.pubky], send: { _ in throw busy })
+                XCTFail("Registered")
+            } catch {
+                XCTAssertEqual(error as? WakeError, busy)
+            }
+        }
+        // Refused with nothing else changed than the token
+        do {
+            record = WakeRegistrationRecord()
+            _ = try await register(identities: [Self.pubky])
+            _ = try await register(pushToken: String(repeating: "ab", count: 32), identities: [Self.pubky], send: { _ in throw Self.refusal })
+            XCTFail("Registered")
+        } catch {}
+        XCTAssertEqual(removals, 0)
+    }
+
     // MARK: - Helpers
 
     private static let pubky = "pk:47cz1q7hnqtedgwnxt5k5pz5in1ji5oyx7r9fwr3fsc5ojppftry"
@@ -463,6 +520,11 @@ final class WakeRegistrarTests: XCTestCase {
         }
         registrar.loadRegistration = { self.record }
         registrar.saveRegistration = { self.record = $0 }
+        registrar.removeDevice = {
+            self.removals += 1
+            self.record.device = nil
+            self.record.sentToGatewayUrl = nil
+        }
         registrar.now = { self.nowSecs }
         registrar.send = { _, request, _ in
             self.sent.append(request)

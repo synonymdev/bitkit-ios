@@ -607,8 +607,6 @@ final class SendSheetLifecycleTests: XCTestCase {
             app.selectedWalletToPayFrom = .lightning
         }
         let wallet = WalletViewModel()
-        wallet.channelCount = 0
-        wallet.channels = []
         wallet.nodeLifecycleState = .running
         if isEmbedded {
             sheets.showSheet(.subscription)

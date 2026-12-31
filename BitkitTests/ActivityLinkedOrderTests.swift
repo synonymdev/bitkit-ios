@@ -1,22 +1,9 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class ActivityLinkedOrderTests: XCTestCase {
     private let lspNodeId = "03e7156ae33b0a208d0744199163177e909e80176e55d97a2f221ede0f934dd9ad"
-
-    func testAnOpenChannelTakesTheOrderItWasOpenedFor() {
-        let orders = [order(id: "other", fundingTxid: "other"), order(id: "123abc", fundingTxid: "unrelated")]
-
-        XCTAssertEqual(ActivityItemViewModel.linkedOrder(for: ChannelDetails.mock(), orders: orders)?.id, "123abc")
-    }
-
-    func testAnOpenChannelFallsBackToItsShortChannelId() {
-        let orders = [order(id: "other", fundingTxid: "other"), order(id: "match", fundingTxid: "unrelated", shortChannelId: "123456789")]
-
-        XCTAssertEqual(ActivityItemViewModel.linkedOrder(for: ChannelDetails.mock(), orders: orders)?.id, "match")
-    }
 
     func testAClosedChannelTakesTheOrderOfItsFundingBeforeOneOfTheSameNode() {
         let orders = [order(id: "same-node", fundingTxid: "other"), order(id: "match", fundingTxid: "funding")]

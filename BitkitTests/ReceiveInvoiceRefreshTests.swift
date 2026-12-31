@@ -86,7 +86,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testForcedChannelRefreshSurvivesFailedDeletionAndPublicationRetry() async throws {
-        let (profile, wallet) = publicationWallet(route: .channelUsable)
+        let (profile, wallet) = publicationWallet(route: .lightningReady)
         wallet.replaceEmptyPublicInvoice = true
         var published: [String] = []
         do {
@@ -122,7 +122,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
             for firstPublication in FirstPublication.allCases {
                 AdoptedPubkyReference.current = ("startup-test", owner)
                 let profile = StartupPublicationProfile(sourceIsMissing: { _, _ in false })
-                let (_, wallet) = publicationWallet(route: .channelUsable, profile: profile)
+                let (_, wallet) = publicationWallet(route: .lightningReady, profile: profile)
                 profile.clearAuthenticatedStateForTesting()
                 wallet.replaceEmptyPublicInvoice = true
                 PublicPaykitService.setCleanupPending(false)
@@ -189,7 +189,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         for state in State.allCases {
             AdoptedPubkyReference.current = state == .noStoredIdentity ? nil : ("startup-test", owner)
             let profile = StartupPublicationProfile(sourceIsMissing: { _, _ in false })
-            let (_, wallet) = publicationWallet(route: .channelUsable, profile: profile)
+            let (_, wallet) = publicationWallet(route: .lightningReady, profile: profile)
             profile.clearAuthenticatedStateForTesting()
             wallet.replaceEmptyPublicInvoice = true
             wallet.applyPublicEndpoints = { _ in XCTFail("Startup must not publish") }
@@ -226,7 +226,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testOlderPublicInvoiceCreationCannotRestoreForcedInvalidation() async throws {
-        let (profile, wallet) = publicationWallet(route: .channelUsable)
+        let (profile, wallet) = publicationWallet(route: .lightningReady)
         wallet.stubPublicEndpoints = false
         let creation = PublicationGate("Public invoice creation")
         wallet.invoiceCreation = {
@@ -259,7 +259,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         for duringCreation in [false, true] {
             for invalidations in duringCreation ? [1, 2] : [1] {
-                let (profile, wallet) = publicationWallet(route: .channelUsable)
+                let (profile, wallet) = publicationWallet(route: .lightningReady)
                 wallet.stubPublicEndpoints = false
                 UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
                 UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
@@ -339,7 +339,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         for invalidatesRetry in [false, true] {
-            let (profile, wallet) = publicationWallet(route: .channelUsable)
+            let (profile, wallet) = publicationWallet(route: .lightningReady)
             wallet.stubPublicEndpoints = false
             let session = try XCTUnwrap(profile.automaticPaykitSession)
             var preparations = 0
@@ -381,7 +381,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
-        let (profile, wallet) = publicationWallet(route: .channelUsable)
+        let (profile, wallet) = publicationWallet(route: .lightningReady)
         wallet.stubPublicEndpoints = false
         wallet.invoiceCreation = { Self.invoiceWithRouteHints }
         wallet.beforeReceiveAddress = {
@@ -401,7 +401,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
 
     func testInvoiceSupersessionDoesNotRetryCreationOrDecodeFailures() async throws {
         for failsCreation in [false, true] {
-            let (_, wallet) = publicationWallet(route: .channelUsable)
+            let (_, wallet) = publicationWallet(route: .lightningReady)
             wallet.stubPublicEndpoints = false
             var creations = 0
             wallet.invoiceCreation = {
@@ -433,7 +433,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         for heldCreation in [1, 2] {
-            let (profile, wallet) = publicationWallet(route: .channelUsable)
+            let (profile, wallet) = publicationWallet(route: .lightningReady)
             wallet.stubPublicEndpoints = false
             UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
             UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
@@ -492,7 +492,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         for refreshIfNeeded in [false, true] {
             for invoice in ["ln-public", ""] {
-                let (profile, wallet) = publicationWallet(route: .channelUsable)
+                let (profile, wallet) = publicationWallet(route: .lightningReady)
                 wallet.publicPaykitBolt11 = invoice
                 wallet.publicEndpointAddress = "bcrt1qreceive"
                 PublicPaykitService.setCleanupPending(false)
@@ -521,7 +521,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     func testForcedChannelRefreshDoesNotInvalidateWithoutEligibleIdentityAndSharing() async throws {
         enum State: CaseIterable { case signedOut, restoring, sharingDisabled, lightningDisabled, cancelled }
         for state in State.allCases {
-            let (profile, wallet) = publicationWallet(route: .channelUsable)
+            let (profile, wallet) = publicationWallet(route: .lightningReady)
             PublicPaykitService.setCleanupPending(false)
             switch state {
             case .signedOut: profile.clearAuthenticatedStateForTesting()
@@ -549,7 +549,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     func testSuspendedPublicInvoiceCreationCannotMutateChangedOwnerOrSharing() async throws {
         enum State: CaseIterable { case replaced, sameKeyNewSession, sharingDisabled, uiDisabled, cancelled }
         for state in State.allCases {
-            let (profile, wallet) = publicationWallet(route: .channelUsable)
+            let (profile, wallet) = publicationWallet(route: .lightningReady)
             wallet.stubPublicEndpoints = false
             let creation = PublicationGate("Public invoice creation")
             wallet.invoiceCreation = {
@@ -586,7 +586,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
 
     func testLatePublicSnapshotRestoresPendingAfterReplacementWasAcknowledged() async throws {
         for forceRefresh in [false, true] {
-            let (profile, wallet) = publicationWallet(route: .channelUsable)
+            let (profile, wallet) = publicationWallet(route: .lightningReady)
             let session = try XCTUnwrap(profile.automaticPaykitSession)
             let preparation = PublicationGate("Older endpoint snapshot")
             wallet.afterPublicEndpointSnapshot = {
@@ -625,7 +625,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         for restoresSharing in [false, true] {
             for replacesInvoice in [false, true] {
-                let (profile, wallet) = publicationWallet(route: .channelUsable)
+                let (profile, wallet) = publicationWallet(route: .lightningReady)
                 let session = try XCTUnwrap(profile.automaticPaykitSession)
                 UserDefaults.standard.set(restoresSharing, forKey: PublicPaykitService.publishingEnabledKey)
                 PublicPaykitService.setCleanupPending(!replacesInvoice)
@@ -765,7 +765,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
             try await deletion.value
             XCTAssertEqual(events, ["published", "removed"], "\(route)")
             XCTAssertTrue(endpoints.isEmpty)
-            XCTAssertEqual(wallet.publicationRefreshModes, [route == .channelUsable])
+            XCTAssertEqual(wallet.publicationRefreshModes, [route == .lightningReady])
         }
     }
 
@@ -787,12 +787,12 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         }
         wallet.stubPublicEndpoints = true
         wallet.publicPaykitBolt11 = "ln-public"
-        wallet.usableChannels = route == .channelUsable
+        wallet.isLightningReady = route == .lightningReady
         return (profile, wallet)
     }
 
     private enum AutomaticPublicationRoute: CaseIterable {
-        case receive, channelUsable, channelUnavailable
+        case receive, lightningReady, lightningUnavailable
 
         func refresh(_ wallet: GatedReceiveWallet) async throws {
             switch self {
@@ -801,7 +801,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
                 do {
                     try await wallet.syncReceivePublicPaykitEndpoints(isSessionCurrent: wallet.publicationAdmission)
                 } catch {}
-            case .channelUsable, .channelUnavailable:
+            case .lightningReady, .lightningUnavailable:
                 await wallet.refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "test")
             }
         }
@@ -888,7 +888,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testPaidPublicInvoiceIsReplacedWithoutWaitingForMaintenanceRound() async {
-        let (_, wallet) = publicationWallet(route: .channelUsable)
+        let (_, wallet) = publicationWallet(route: .lightningReady)
         wallet.replaceEmptyPublicInvoice = true
         wallet.publicPaykitBolt11 = "ln-paid"
         wallet.publicPaykitBolt11PaymentHash = "paid-hash"
@@ -908,7 +908,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testUnrelatedPaymentDoesNotSynchronizePublicEndpoints() async {
-        let (_, wallet) = publicationWallet(route: .channelUsable)
+        let (_, wallet) = publicationWallet(route: .lightningReady)
         wallet.publicPaykitBolt11 = "ln-unpaid"
         wallet.publicPaykitBolt11PaymentHash = "unpaid-hash"
         wallet.invoiceAmountSats = 2000
@@ -924,7 +924,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testPaidInvoiceRefreshRetainsOriginalIdentityAdmission() async {
-        let (profile, wallet) = publicationWallet(route: .channelUsable)
+        let (profile, wallet) = publicationWallet(route: .lightningReady)
         wallet.publicPaykitBolt11 = "ln-paid"
         wallet.publicPaykitBolt11PaymentHash = "paid-hash"
         wallet.invoiceAmountSats = 2000
@@ -942,7 +942,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testPaidInvoicePublicationFailureRemainsPendingForMaintenance() async {
-        let (_, wallet) = publicationWallet(route: .channelUsable)
+        let (_, wallet) = publicationWallet(route: .lightningReady)
         wallet.replaceEmptyPublicInvoice = true
         wallet.publicPaykitBolt11 = "ln-paid"
         wallet.publicPaykitBolt11PaymentHash = "paid-hash"
@@ -1566,7 +1566,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
     }
 
     func testLastChannelClosureWithdrawsPublicInvoiceWithoutForegroundRetry() async {
-        let (_, wallet) = publicationWallet(route: .channelUnavailable)
+        let (_, wallet) = publicationWallet(route: .lightningUnavailable)
         wallet.stubPublicEndpoints = false
         UserDefaults.standard.set(false, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         var published = ["ln-public"]
@@ -1775,12 +1775,12 @@ private final class GatedReceiveWallet: WalletViewModel {
     var applyPublicEndpoints: (([PublicPaykitService.Endpoint]) async throws -> Void)?
     var publicationRefreshModes: [Bool] = []
     var publicationAdmission: @MainActor () -> Bool = { false }
-    var usableChannels: Bool?
+    var isLightningReady: Bool?
     let endpointSyncStarted = XCTestExpectation(description: "Public endpoint sync suspended")
     private var endpointSync: CheckedContinuation<Void, Never>?
 
-    override var hasUsableChannels: Bool {
-        usableChannels ?? super.hasUsableChannels
+    override var canReceiveLightning: Bool {
+        isLightningReady ?? super.canReceiveLightning
     }
 
     override func refreshAndSyncState() async {}

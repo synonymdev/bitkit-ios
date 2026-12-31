@@ -47,7 +47,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             }, receiptOperation: { try await admission.withReceiptAttribution($0) })
             let hash = String(repeating: "a", count: 64)
             do {
-                try await activity.syncLdkNodePayments([invoicePayment(hash: hash)])
+                try await activity.recordChannelFreeRailPayment(invoicePayment(hash: hash))
                 XCTFail("Receipt started while wallet admission was closed: \(state)")
             } catch {
                 let underlying = (error as? Bitkit.AppError)?.underlyingError ?? error
@@ -92,7 +92,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                 latestUpdateTimestamp: timestamp
             )
         }
-        try await activity.syncLdkNodePayments([payments[1]])
+        try await activity.recordChannelFreeRailPayment(payments[1])
         var rows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
         guard case let .lightning(baseline) = try XCTUnwrap(rows.first) else { return XCTFail("Missing baseline receipt") }
         XCTAssertEqual(baseline.contact, contact)
@@ -101,15 +101,18 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         defer { admission.release(removal) }
         let hiddenLiveContact = await privateService.contactPublicKey(forPrivateInvoicePaymentHash: hashes[0])
         XCTAssertNil(hiddenLiveContact)
-        try await activity.syncLdkNodePayments([payments[2]])
+        try await activity.recordChannelFreeRailPayment(payments[2])
         try admission.persist(removal)
-        try await activity.syncLdkNodePayments([payments[0], payments[3]])
+        try await activity.recordChannelFreeRailPayment(payments[0])
+        try await activity.recordChannelFreeRailPayment(payments[3])
         let retained = await privateService.state.contacts[contact]
         XCTAssertEqual(retained?.localInvoice?.paymentHash, hashes[0])
         XCTAssertEqual(retained?.receivedInvoicePaymentHashes, Array(hashes.dropFirst()))
         _ = try await privateService.closeAndClear()
         try admission.complete(removal)
-        try await activity.syncLdkNodePayments(payments)
+        for payment in payments {
+            try await activity.recordChannelFreeRailPayment(payment)
+        }
         rows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
         XCTAssertEqual(rows.count, 4)
         for case let .lightning(row) in rows {
@@ -192,7 +195,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             await gate.wait()
             return result
         }, onchainAddresses: nil, receiptOperation: { try await admission.withReceiptAttribution($0) })
-        let syncing = Task { try await activity.syncLdkNodePayments([self.invoicePayment(hash: hash)]) }
+        let syncing = Task { try await activity.recordChannelFreeRailPayment(self.invoicePayment(hash: hash)) }
         await fulfillment(of: [captured], timeout: 5)
         do {
             let removal = try admission.reserve(kind: .removal, id: UUID(), expected: admission.snapshot())
@@ -234,7 +237,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                 let activity = Bitkit.ActivityService()
                 let payment = invoicePayment(hash: hash)
                 if existingRow {
-                    try await activity.syncLdkNodePayments([payment])
+                    try await activity.recordChannelFreeRailPayment(payment)
                 }
                 activity.setPrivatePaykitContactResolvers(invoice: { hash in
                     let result = await service.contactPublicKeyForReceipt(paymentHash: hash)
@@ -246,7 +249,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                     await worker.set(task)
                     try await task.value
                 })
-                let syncing = Task { try await activity.syncLdkNodePayments([payment]) }
+                let syncing = Task { try await activity.recordChannelFreeRailPayment(payment) }
                 await fulfillment(of: [captured], timeout: 5)
                 var wiping: ProfileOperationAdmission.Scope?
                 if wipe {
@@ -276,7 +279,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                     activity.setPrivatePaykitContactResolvers(invoice: { hash in
                         await service.contactPublicKeyForReceipt(paymentHash: hash)
                     }, onchainAddresses: nil, receiptOperation: { try await admission.withReceiptAttribution($0) })
-                    try await activity.syncLdkNodePayments([payment])
+                    try await activity.recordChannelFreeRailPayment(payment)
                     let replacementRows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
                     guard case let .lightning(replacementRow) = try XCTUnwrap(replacementRows.first)
                     else { return XCTFail("Missing replacement receipt") }

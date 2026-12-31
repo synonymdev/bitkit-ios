@@ -1,5 +1,5 @@
 @testable import Bitkit
-import LDKNode
+import BitkitCore
 import XCTest
 
 final class PrivatePaykitBolt11EndpointTests: XCTestCase {
@@ -10,7 +10,7 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
     private static let paymentHash = "baf0f21c83ca70ea6605320f1d79e7f5ad157ca8c2aea4ed0758a95d7adc6a47"
     private static let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
 
-    private var previousNodePayments: (() async -> [LDKNode.PaymentDetails]?)!
+    private var previousStoredActivity: ((String) async throws -> Activity?)!
     private var previousRailSupported: (() async -> Bool)!
 
     override func setUp() {
@@ -18,14 +18,15 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.removeObject(forKey: PrivatePaykitService.cacheStateKey)
         let lightning = Bitkit.LightningService.shared
-        previousNodePayments = lightning.nodePayments
+        previousStoredActivity = lightning.storedActivity
+        lightning.storedActivity = { _ in nil }
         previousRailSupported = lightning.channelFreeRailSupported
         lightning.channelFreeRailSupported = { false }
     }
 
     override func tearDown() {
         let lightning = Bitkit.LightningService.shared
-        lightning.nodePayments = previousNodePayments
+        lightning.storedActivity = previousStoredActivity
         lightning.channelFreeRailSupported = previousRailSupported
         super.tearDown()
     }
@@ -35,7 +36,6 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
         let parsed = try Bolt11.parse(invoice)
         XCTAssertFalse(parsed.hasRouteHints)
         XCTAssertEqual(parsed.paymentHash, Self.paymentHash)
-        Bitkit.LightningService.shared.nodePayments = { [] }
         let service = PrivatePaykitService()
         let endpoint = try bolt11Endpoint(invoice)
         await service.cacheResolvedEndpoints([endpoint], publicKey: Self.publicKey)
@@ -50,11 +50,7 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
     func testAttemptedInvoiceWithoutRouteHintsIsDiscarded() async throws {
         let invoice = Self.invoiceWithoutRouteHints
         let hash = Self.paymentHash
-        let attempt = LDKNode.PaymentDetails(
-            id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: invoice),
-            amountMsat: 1000, feePaidMsat: nil, direction: .outbound, status: .pending, latestUpdateTimestamp: 0
-        )
-        Bitkit.LightningService.shared.nodePayments = { [attempt] }
+        Bitkit.LightningService.shared.storedActivity = { _ in .lightning(StoredLightningPaymentsTests.row(id: hash, status: .pending)) }
         let service = PrivatePaykitService()
         let endpoint = try bolt11Endpoint(invoice)
         await service.cacheResolvedEndpoints([endpoint], publicKey: Self.publicKey)

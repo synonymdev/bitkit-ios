@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import LDKNode
 import XCTest
 
 final class StoredLightningPaymentsTests: XCTestCase {
@@ -19,10 +20,12 @@ final class StoredLightningPaymentsTests: XCTestCase {
         super.tearDown()
     }
 
-    static func row(id: String, status: BitkitCore.PaymentState, txType: PaymentType = .sent, fee: UInt64? = 3) -> LightningActivity {
+    static func row(
+        id: String, status: BitkitCore.PaymentState, txType: PaymentType = .sent, fee: UInt64? = 3, timestamp: UInt64 = 1, preimage: String? = nil
+    ) -> LightningActivity {
         LightningActivity(
             walletId: WalletScope.default, id: id, txType: txType, status: status, value: 1000, fee: fee, invoice: "No invoice",
-            message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+            message: "", timestamp: timestamp, preimage: preimage, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
         )
     }
 
@@ -121,6 +124,82 @@ final class StoredLightningPaymentsTests: XCTestCase {
     func testAReceivedPaymentIsNoSend() async {
         let answer = await status(payments(Self.row(id: hash, status: .succeeded, txType: .received)))
         XCTAssertEqual(answer, "not known")
+    }
+
+    // MARK: - Outcome of a send
+
+    private func spark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
+        [.init(paymentHash: hash.uppercased(), direction: .outbound, status: status, preimage: "spark")]
+    }
+
+    private func outcome(
+        _ row: LightningActivity?, spark: [Bitkit.ChannelFreeRailPayment]?
+    ) async -> Bitkit.StoredLightningPayments.Outcome {
+        await payments(row).outcome(paymentHash: hash.uppercased(), sparkPayments: spark)
+    }
+
+    func testAPaidRowOrAPaymentOfSparkSettlesASend() async {
+        keepNodeSend()
+        let byRow = await outcome(Self.row(id: hash, status: .succeeded, preimage: "row"), spark: nil)
+        let bySpark = await outcome(Self.row(id: hash, status: .failed), spark: spark(.succeeded))
+        let unread = await unreadableRows.outcome(paymentHash: hash, sparkPayments: spark(.succeeded))
+        XCTAssertEqual([byRow, bySpark, unread], [.paid(preimage: "row"), .paid(preimage: "spark"), .paid(preimage: "spark")])
+    }
+
+    func testSparksListDecidesBeforeTheRowUnlessTheNodeSentThePayment() async {
+        let pendingRow = Self.row(id: hash, status: .pending)
+        let failed = await outcome(pendingRow, spark: spark(.failed))
+        let pending = await outcome(Self.row(id: hash, status: .failed), spark: spark(.pending))
+        let row = await outcome(pendingRow, spark: [])
+        let none = await outcome(nil, spark: [])
+        let unavailable = await outcome(nil, spark: nil)
+        XCTAssertEqual([failed, pending, row, none, unavailable], [.failed, .pending, .pending, .notKnown, .unavailable])
+
+        keepNodeSend()
+        let sentByNode = await outcome(nil, spark: spark(.failed))
+        let unread = await unreadableRows.outcome(paymentHash: hash, sparkPayments: [])
+        XCTAssertEqual([sentByNode, unread], [.pending, .pending])
+    }
+
+    func testAFailedRowDecidesOnlyWhereALaterTryWouldBeOnRecord() async {
+        let row = Self.row(id: hash, status: .failed, timestamp: 500)
+        let neverListed = await outcome(row, spark: [])
+        XCTAssertEqual(neverListed, .notKnown)
+
+        payments(nil).noteStart(at: Date(timeIntervalSince1970: 400))
+        payments(nil).noteStart(at: Date(timeIntervalSince1970: 900))
+        let sinceTheStart = await outcome(row, spark: [])
+        XCTAssertEqual(sinceTheStart, .failed, "The first start counts")
+
+        store.set(600, forKey: Bitkit.LightningService.sparkRestoredAtKey)
+        let restored = await outcome(row, spark: [])
+        XCTAssertEqual(restored, .notKnown, "A restore lost what came after it")
+    }
+
+    func testWhichSendsWouldBeOnRecord() {
+        let payments = payments(nil)
+        let date = { Date(timeIntervalSince1970: $0) }
+        XCTAssertFalse(payments.recordsSends(madeAt: date(500)), "Nothing says since when")
+
+        store.set(true, forKey: Bitkit.StoredLightningPayments.nodeSendsSeededKey)
+        payments.noteStart(at: date(1000))
+        XCTAssertTrue(payments.recordsSends(madeAt: date(500)), "The earlier version listed them")
+        store.removeObject(forKey: Bitkit.StoredLightningPayments.nodeSendsSeededKey)
+        XCTAssertFalse(payments.recordsSends(madeAt: date(500)))
+        XCTAssertTrue(payments.recordsSends(madeAt: date(1000)))
+
+        store.set(true, forKey: Bitkit.StoredLightningPayments.nodeSendsSeededKey)
+        store.set(2000, forKey: Bitkit.LightningService.sparkRestoredAtKey)
+        XCTAssertFalse(payments.recordsSends(madeAt: date(1999)), "No backup holds the list")
+        XCTAssertTrue(payments.recordsSends(madeAt: date(2000)))
+    }
+
+    func testOnlyAPaidReceivedRowIsAPaidInvoice() async {
+        let paid = await payments(Self.row(id: hash, status: .succeeded, txType: .received)).isReceived(paymentHash: hash.uppercased())
+        let pending = await payments(Self.row(id: hash, status: .pending, txType: .received)).isReceived(paymentHash: hash)
+        let sent = await payments(Self.row(id: hash, status: .succeeded)).isReceived(paymentHash: hash)
+        let unread = await unreadableRows.isReceived(paymentHash: hash)
+        XCTAssertEqual([paid, pending, sent, unread], [true, false, false, false])
     }
 
     // MARK: - Own invoices
