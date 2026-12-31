@@ -35,6 +35,7 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     private func verifyLateMove(fails: Bool) async {
+        settings.forgetRecoveryServer = { XCTFail("The late answer changed the recovery record of the new wallet") }
         let move = ConnectionGate<Void>()
         setOldElectrumForm()
         let connection = Task {
@@ -60,6 +61,8 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     func testAWipeWaitsForTheMoveBlocksNewAttemptsAndAllowsConnectionsAfterward() async {
+        var forgotTheRecord = false
+        settings.forgetRecoveryServer = { forgotTheRecord = true }
         let move = ConnectionGate<Void>()
         let oldGeneration = settings.serverConnectionGeneration
         setOldElectrumForm()
@@ -90,12 +93,15 @@ final class ServerConnectionResetTests: XCTestCase {
         let staleResult = await connection.value
         XCTAssertTrue(wipeFinished)
         XCTAssertNil(staleResult)
+        XCTAssertNil(settings.electrumConfigService.getStoredServer(), "The late answer saved the server for the new wallet")
+        XCTAssertFalse(forgotTheRecord, "The late answer changed the recovery record of the new wallet")
         clearServerPreferencesAndReset()
         settings.endServerSettingsWipe()
 
         setOldElectrumForm()
         let electrumResult = await settings.connectToElectrumServer(onchain: moving { _ in })
         XCTAssertEqual(electrumResult?.success, true)
+        XCTAssertTrue(forgotTheRecord)
         XCTAssertEqual(settings.electrumConfigService.getStoredServer()?.host, "old.example.com")
         XCTAssertTrue(settings.electrumIsConnected)
         XCTAssertFalse(settings.electrumIsLoading)
