@@ -331,7 +331,7 @@ class AppViewModel: ObservableObject {
         appLockGeneration += 1
         appLocks.withLock { $0 += 1 }
         isLocked = true
-        answerPayAgain(false)
+        endPayAgain(false)
     }
 
     func noteAppUnlocked() {
@@ -1018,7 +1018,7 @@ extension AppViewModel {
         let isBeforeLock = lockCheck()
         let goesOn = await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
-                answerPayAgain(false)
+                endPayAgain(false)
                 guard !Task.isCancelled, !isLocked else { return answer.resume(returning: false) }
                 payAgainAnswer = answer
                 payAgainPrompt = prompt
@@ -1029,7 +1029,7 @@ extension AppViewModel {
                         let earlier = host.earlierPayments(again)
                         let isOver = !earlier.isEmpty && (earlier.contains(.paid) || !earlier.contains(.submitting))
                         if isPayerGone || isOver {
-                            self?.answerPayAgain(false)
+                            self?.answerPayAgain(false, for: prompt.id)
                         }
                     }
                 if payAgainAnswer == nil {
@@ -1038,8 +1038,7 @@ extension AppViewModel {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard self?.payAgainPrompt?.id == prompt.id else { return }
-                self?.answerPayAgain(false)
+                self?.answerPayAgain(false, for: prompt.id)
             }
         }
         guard goesOn, isBeforeLock() else { return nil }
@@ -1048,8 +1047,16 @@ extension AppViewModel {
         return PaykitPayAgainConsent(again: agreed, isBeforeLock: isBeforeLock)
     }
 
-    /// Ends `payAgainPrompt`. Only its button that goes on says yes.
-    func answerPayAgain(_ goesOn: Bool) {
+    /// Ends the question of `promptId`, and not one that took its place. Only its button that goes on says yes. Returns whether it was
+    /// still asked.
+    @discardableResult
+    func answerPayAgain(_ goesOn: Bool, for promptId: UUID) -> Bool {
+        guard payAgainPrompt?.id == promptId else { return false }
+        endPayAgain(goesOn)
+        return true
+    }
+
+    private func endPayAgain(_ goesOn: Bool) {
         let answer = payAgainAnswer
         payAgainAnswer = nil
         payAgainEnds = nil
