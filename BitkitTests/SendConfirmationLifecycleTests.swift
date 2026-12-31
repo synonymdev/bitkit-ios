@@ -710,21 +710,23 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertNil(wallet.selectedUtxos)
     }
 
-    /// A code's address asks for another amount than its invoice. An invoice that has expired is gone after the switch, so a
-    /// failure can't go back to it.
+    /// A code's address asks for another amount than its invoice, or than was entered for an invoice without one. An invoice
+    /// that has expired is gone after the switch, so a failure can't go back to it.
     func testActiveSwitchPreparesUtxosAndStillReportsGenuineErrors() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         for operation in [ControlledSendWallet.Operation.fee, .manualUtxos, .selection] {
-            for (fails, isExpired) in [(false, false), (true, false), (false, true), (true, true)] {
-                let name = "\(operation), fails: \(fails), expired: \(isExpired)"
+            for (fails, isExpired, invoiceSats) in [
+                (false, false, 7000), (true, false, 7000), (true, false, 0), (false, true, 7000), (true, true, 7000),
+            ] as [(Bool, Bool, UInt64)] {
+                let name = "\(operation), fails: \(fails), expired: \(isExpired), invoice: \(invoiceSats)"
                 let wallet = ControlledSendWallet(operation: operation, fails: fails)
                 let app = AppViewModel()
                 let sheets = SheetViewModel()
                 sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
                 app.scannedOnchainInvoice = invoice
                 app.scannedLightningInvoice = LightningInvoice(
-                    bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: 7000,
+                    bolt11: "code-invoice", paymentHash: Data(), amountSatoshis: invoiceSats,
                     timestampSeconds: isExpired ? 0 : UInt64(Date().timeIntervalSince1970), expirySeconds: 3600, isExpired: isExpired,
                     description: nil, networkType: .regtest, payeeNodeId: nil
                 )

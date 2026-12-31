@@ -877,9 +877,6 @@ struct SendAmountView: View {
                 }
             } catch { conversionError = t("wallet__payment_request_rate_unavailable"); return }
         }
-        if source != .spending, let onchainSats = app.onchainAmountSats(amountSats), onchainSats != amountSats {
-            amountViewModel.updateFromSats(onchainSats, currency: currency)
-        }
         continuing.endQuote(app)
         conversionError = nil
         app.paykitUsesUsdt = source == .usdt
@@ -904,6 +901,10 @@ struct SendAmountView: View {
             wallet.sendAmountDraftGeneration = app.sendStateGeneration
         }
         Self.selectWallet(of: source, app: app, wallet: wallet)
+        // A code can ask for another amount from this source
+        if !app.paykitUsesUsdt, let sats = wallet.sendAmountSats, sats != amountSats {
+            amountViewModel.updateFromSats(sats, currency: currency)
+        }
         updateFixedLightningAmount()
     }
 
@@ -925,7 +926,7 @@ struct SendAmountView: View {
         case .usdt:
             break
         case .spending:
-            app.selectedWalletToPayFrom = .lightning
+            app.payFromSpending(wallet)
         case .savings:
             app.payOnchain(from: wallet)
         case .hardware:

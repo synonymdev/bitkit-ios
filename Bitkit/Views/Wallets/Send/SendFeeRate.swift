@@ -16,9 +16,7 @@ struct SendFeeRate: View {
 
     /// Both on-chain and Lightning options exist and the user can pay from either (BIP21 / unified invoice).
     private var canSwitchWallet: Bool {
-        guard !hwSend.isActive, app.scannedOnchainInvoice != nil, app.scannedLightningInvoice != nil else { return false }
-        let amount = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
-        return wallet.canSwitchWalletForUnifiedInvoice(amountSats: amount)
+        !hwSend.isActive && app.canSwitchWallet(wallet)
     }
 
     private var currentCustomFeeRate: UInt32 {
@@ -53,7 +51,7 @@ struct SendFeeRate: View {
         Task { @MainActor in
             do {
                 if speed == .instant {
-                    app.selectedWalletToPayFrom = .lightning
+                    app.payFromSpending(wallet)
                     navigationPath.removeLast()
                 } else {
                     // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
