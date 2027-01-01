@@ -237,7 +237,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             (view as? UITextField).map { [$0] } ?? view.subviews.flatMap { textFields(in: $0) }
         }
         let fields = textFields(in: host.view)
-        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields.count, 1, "The Electrum server")
         XCTAssertTrue(fields.allSatisfy(\.isEnabled), "The original editor must become usable when startup fails")
     }
 
