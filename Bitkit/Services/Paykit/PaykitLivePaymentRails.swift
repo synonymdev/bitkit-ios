@@ -302,8 +302,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             // One it doesn't list can still go out until the invoice expires, unless it came back. One that was paid can be
             // in the activity before Spark lists it.
             var isOver = isComplete
-            if !isOver {
-                isOver = await lightning.hasReturnedRailSend(paymentHash: paymentHash)
+            if !isOver, let previousNumber = attempt.sparkNumberBefore {
+                isOver = await lightning.hasReturnedRailSend(paymentHash: paymentHash, after: previousNumber)
             }
             guard isOver else { return false }
             return await (try? hasPaidActivity(paymentHash)) == false

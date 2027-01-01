@@ -2545,11 +2545,15 @@ private final class SparkStub: Bitkit.ChannelFreeLightningRail {
         false
     }
 
+    func latestSendNumber(paymentHash _: String) -> Int {
+        -1
+    }
+
     func hasKeyedSend(paymentHash _: String) -> Bool {
         false
     }
 
-    func hasReturnedSend(paymentHash _: String) async -> Bool {
+    func hasReturnedSend(paymentHash _: String, after _: Int) async -> Bool {
         false
     }
 }

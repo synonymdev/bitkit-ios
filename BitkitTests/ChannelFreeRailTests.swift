@@ -1159,6 +1159,55 @@ extension ChannelFreeRailTests {
         await assertReachesTheNode()
     }
 
+    func testARetryDropsTheFailureThatStillWaitsForTheAppToHandleIt() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.returnedSends = [hash]
+        let ends = recordEnds(.failed)
+        try await sendInDoubtAfterALeafFailure()
+        service.clearEventCallback()
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertNil(service.railSendHolds[hash])
+
+        await MainActor.run {
+            // Set off the main actor, which is busy until the retry started.
+            let isSet = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                Bitkit.LightningService.shared.setEventCallback { event in
+                    if case let .paymentFailed(_, paymentHash?, _) = event {
+                        ends.failures.append(paymentHash)
+                    }
+                }
+                isSet.signal()
+            }
+            isSet.wait()
+            service.noteAttempt(on: .channelFree, paymentHash: hash)
+        }
+        // Runs after the delivery that setting the callback queued.
+        await Task.detached { await MainActor.run {} }.value
+
+        XCTAssertEqual(ends.failures, [], "the earlier send's failure would end the retry")
+    }
+
+    func testASendSparkReturnedEndsAfterARelaunchThatFindsOnlyItsHold() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.returnedSends = [hash]
+        let ends = recordEnds(.failed)
+        try await sendInDoubtAfterALeafFailure()
+        try simulateRelaunch()
+        // The app stopped after the kept hash went and before the hold did.
+        service.railAttemptsStore.removeObject(forKey: Self.railAttemptsKey)
+        XCTAssertNotNil(service.railSendHolds[hash])
+
+        await service.endExpiredRailSendUncertainties()
+
+        XCTAssertNil(service.railSendHolds[hash], "the invoice stays refused until it expires")
+        XCTAssertEqual(ends.failures, [hash])
+        let ended = try await service.channelFreeRailPayments().filter { $0.paymentHash == hash }
+        XCTAssertEqual(ended, [])
+    }
+
     func testASendSparkReturnedStaysHeldWhileItsRowIsntSavedAsFailed() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
@@ -1206,6 +1255,28 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(ends.failures, [hash])
         XCTAssertTrue(service.beginRailSend(paymentHash: hash), "the retry stays refused once the row ended")
         service.endRailSend(paymentHash: hash)
+    }
+
+    func testARetryNeverStartsBeforeTheFailureOfASendSparkReturnedIsHandled() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.returnedSends = [hash]
+        _ = recordEnds(.failed)
+        try await sendInDoubtAfterALeafFailure()
+        let handled = expectation(description: "the failure was handled")
+        service.setEventCallback { event in
+            guard case .paymentFailed = event else { return }
+            let mark = service.attemptMark
+            XCTAssertFalse(service.beginRailSend(paymentHash: hash), "the failure would end the retry over Spark")
+            XCTAssertNil(try? service.admitSend(paymentHash: hash, on: .ldk, since: mark), "or over the node")
+            handled.fulfill()
+        }
+
+        await service.endExpiredRailSendUncertainties()
+
+        await fulfillment(of: [handled], timeout: 0)
+        XCTAssertNoThrow(try service.admitSend(paymentHash: hash, on: .ldk, since: service.attemptMark))
+        service.endLdkSend(paymentHash: hash)
     }
 
     func testARetryStartedWhileSparksListIsReadForAReturnedSendKeepsItsHold() async throws {
@@ -2488,6 +2559,27 @@ extension ChannelFreeRailTests {
         return (hash, startedAt)
     }
 
+    /// The retry's hold is dated past the failure before it, so only the attempts' numbers tell whose return Spark lists.
+    func testOnlyItsOwnReturnEndsARetryFiveSecondsAfterAFailedAttempt() async throws {
+        let paymentHash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 0, amountSats: 1000, expiresAt: 4_000_000_000, now: 1)
+        let ends = recordEnds(.failed)
+        let (hash, _) = try await sendARetryFiveSecondsAfterAFailedAttempt()
+        let service = Bitkit.LightningService.shared
+        try simulateRelaunch()
+
+        // The retry's own number was lost, so the return Spark shows for the latest one is the earlier attempt's.
+        rail.returnedSends = [hash]
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertNotNil(service.railSendHolds[hash], "the earlier attempt's return ended the retry")
+        XCTAssertEqual(ends.rows, 0)
+
+        rail.returnedNumbers[hash] = 1
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertNil(service.railSendHolds[hash], "the retry's own return left it pending")
+        XCTAssertEqual(ends.failures, [hash])
+    }
+
     func testAFailureOfAnAttemptFiveSecondsBeforeARetryKeepsTheRetryHeld() async throws {
         let (hash, startedAt) = try await sendARetryFiveSecondsAfterAFailedAttempt()
         final class Failures: @unchecked Sendable { var count = 0 }
@@ -3618,16 +3710,23 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     var keyedSends: Set<String> = []
     /// The payment hashes whose latest send Spark lists as returned to the wallet.
     var returnedSends: Set<String> = []
+    /// The number of each invoice's latest attempt Spark knows, its first when absent.
+    var returnedNumbers: [String: Int] = [:]
     /// Runs while Spark's list is read for a returned send.
     var onReturnedRead: (() -> Void)?
+
+    func latestSendNumber(paymentHash: String) -> Int {
+        SparkSendAttempts.latestNumber(paymentHash: paymentHash)
+    }
 
     func hasKeyedSend(paymentHash: String) -> Bool {
         keyedSends.contains(paymentHash.lowercased())
     }
 
-    func hasReturnedSend(paymentHash: String) async -> Bool {
+    func hasReturnedSend(paymentHash: String, after previousNumber: Int) async -> Bool {
         onReturnedRead?()
-        return returnedSends.contains(paymentHash.lowercased())
+        let hash = paymentHash.lowercased()
+        return returnedSends.contains(hash) && returnedNumbers[hash] ?? 0 > previousNumber
     }
 
     func receive(amountSats: UInt64?, description: String, expirySecs: UInt32) async throws -> String {

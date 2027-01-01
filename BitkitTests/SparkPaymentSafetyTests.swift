@@ -278,7 +278,7 @@ final class SparkPaymentSafetyTests: XCTestCase {
 
     func testOnlyASendsOwnFailedTransferWithoutAnInvoiceReadsAsReturned() {
         let returned = returnedPayment()
-        let isReturned = { SparkManager.isReturnedSend($0, id: "key-0", paymentHash: "hash") }
+        let isReturned = { SparkManager.isReturnedSend($0, id: "key-0", nextId: "key-1", paymentHash: "hash") }
 
         XCTAssertTrue(isReturned([returned]))
         XCTAssertTrue(isReturned([
@@ -296,8 +296,10 @@ final class SparkPaymentSafetyTests: XCTestCase {
             ("another method", [returnedPayment(method: .spark)]),
             ("listed twice", [returned, returned]),
             ("listed with an invoice", [lightningPayment(type: .send, status: .failed, id: "key-0")]),
-            ("another attempt pending", [returned, lightningPayment(type: .send, status: .pending, hash: "HASH", id: "key-1")]),
-            ("another attempt paid", [returned, lightningPayment(type: .send, status: .completed, id: "key-1")]),
+            ("another attempt pending", [returned, lightningPayment(type: .send, status: .pending, hash: "HASH", id: "another")]),
+            ("another attempt paid", [returned, lightningPayment(type: .send, status: .completed, id: "another")]),
+            ("the next key pending without its invoice", [returned, returnedPayment(id: "key-1", status: .pending)]),
+            ("the next key paid without its invoice", [returned, returnedPayment(id: "key-1", status: .completed)]),
         ]
         for (name, payments) in conflicts {
             XCTAssertFalse(isReturned(payments), name)
@@ -419,6 +421,12 @@ extension SparkPaymentSafetyTests {
             SparkManager.hasSynced(after: nil, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: nil),
             "a list no wallet sync filled was read as complete"
         )
+    }
+
+    func testAnEarlierRunsSyncDoesntCountAfterAPartialOneOfThisRun() {
+        // This run connected at 2000 and was told of a partial sync, so the sync time can still be the earlier run's.
+        XCTAssertFalse(SparkManager.hasSynced(after: 2000 - 1, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: 1999))
+        XCTAssertTrue(SparkManager.hasSynced(after: 2000 - 1, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: 2000))
     }
 }
 

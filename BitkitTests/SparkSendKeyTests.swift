@@ -67,6 +67,38 @@ final class SparkSendKeyTests: XCTestCase {
         XCTAssertEqual(SparkSendAttempts.next(paymentHash: paymentHash, secret: secret, failedIds: failed), 2)
     }
 
+    func testAnAttemptIsSavedBeforeItsSendGoesOut() throws {
+        let suite = "SparkSendKeyTests"
+        let store = try XCTUnwrap(SavingDefaults(suiteName: suite))
+        SparkSendAttempts.store = store
+        defer {
+            SparkSendAttempts.store = .standard
+            store.removePersistentDomain(forName: suite)
+        }
+
+        XCTAssertTrue(SparkSendAttempts.set(paymentHash: paymentHash, attempt: 1, amountSats: 1000, expiresAt: 2000, now: 1000))
+        XCTAssertNotNil(store.savedAttempts)
+        XCTAssertEqual(store.savedAttempts, store.data(forKey: "sparkSendAttempts"))
+
+        store.canSave = false
+        XCTAssertFalse(SparkSendAttempts.set(paymentHash: paymentHash, attempt: 2, amountSats: 1000, expiresAt: 2000, now: 1000))
+    }
+
+    func testTheLatestNumberTellsALaterAttemptFromOneBeforeIt() {
+        XCTAssertEqual(SparkSendAttempts.latestNumber(paymentHash: paymentHash), -1)
+
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 0, amountSats: 1000, expiresAt: 2000, now: 1000)
+        XCTAssertEqual(SparkSendAttempts.latestNumber(paymentHash: paymentHash.uppercased()), 0)
+    }
+
+    func testOnlyASendUnderANewKeyIsRefusedWhenItsAttemptIsntSaved() {
+        XCTAssertThrowsError(try Bitkit.SparkManager.checkAttemptIsSaved(false, isReusedKey: false)) {
+            XCTAssertTrue($0 is Bitkit.ChannelFreeRailSendRefused, "read as submitted, the invoice would stay refused until it expires")
+        }
+        XCTAssertNoThrow(try Bitkit.SparkManager.checkAttemptIsSaved(false, isReusedKey: true), "refusing it would end the first send's hold")
+        XCTAssertNoThrow(try Bitkit.SparkManager.checkAttemptIsSaved(true, isReusedKey: false))
+    }
+
     func testAnExpiredInvoicesAttemptIsDropped() {
         let secret = SparkSendKey.secret(seed: seed)
         SparkSendAttempts.set(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 1500, now: 1000)
@@ -253,4 +285,16 @@ final class SparkSendKeyTests: XCTestCase {
     }
 
     private let leafSelectionFailure = SdkError.SparkError("Tree service error: generic error: Failed to select leaves after all retries")
+}
+
+/// Keeps what the attempts were when they were last saved.
+private final class SavingDefaults: UserDefaults {
+    private(set) var savedAttempts: Data?
+    var canSave = true
+
+    override func synchronize() -> Bool {
+        guard canSave else { return false }
+        savedAttempts = data(forKey: "sparkSendAttempts")
+        return super.synchronize()
+    }
 }

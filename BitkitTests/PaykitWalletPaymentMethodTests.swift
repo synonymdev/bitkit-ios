@@ -2340,6 +2340,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(earlierOnly, .pending, "The failure Spark lists is the earlier attempt's, so the retry stays open")
         XCTAssertEqual(answered, .pending)
         XCTAssertEqual(store.saved.first?.sparkAttemptsBefore, 1)
+        XCTAssertEqual(store.saved.first?.sparkNumberBefore, -1)
         XCTAssertEqual(store.saved.first?.lightningSentOn, .spark)
 
         rails.sparkAttemptCount = 2
