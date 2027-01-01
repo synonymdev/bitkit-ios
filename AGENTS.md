@@ -217,9 +217,10 @@ When addressing review feedback on any PR, release PRs included, PR babysitters 
 Bitkit iOS is a native Swift implementation of a Bitcoin and Lightning Network wallet. This is a work-in-progress repository that is **NOT** the live production app. The production app uses React Native and is at github.com/synonymdev/bitkit.
 
 This app integrates with:
-- **BitkitCore** (Rust-based core library) for Bitcoin operations and the on-chain wallet
+- **LDK Node** (Lightning Development Kit) for Lightning Network functionality
+- **BitkitCore** (Rust-based core library) for Bitcoin operations
 - **Electrum/Esplora** for blockchain data
-- **Spark** (Breez SDK) for the Spending balance and Lightning payments (see `Docs/Spark.md` and `Docs/SparkExit.md`). Blocktank no longer opens channels; the app makes no order or CJIT request and only reads the orders saved on the device. Fee rates still come from Blocktank
+- **Spark** (Breez SDK) for the Spending balance (see `Docs/Spark.md` and `Docs/SparkExit.md`). Blocktank no longer opens channels; the app makes no order or CJIT request and only reads the orders saved on the device. Fee rates still come from Blocktank
 
 ## Prerequisites
 
@@ -322,7 +323,7 @@ xcrun devicectl device process launch --device $DEVICE_ID to.bitkit --console
 2. Select your device from the destination dropdown
 3. Press Cmd+R to build and run
 
-**Note:** The project includes a "Remove Static Framework Stubs" build phase that removes the empty `vss_rust_client_ffiFFI.framework` from the app bundle. It is a static UniFFI library (linked at compile time), not a dynamic framework; leaving the stub breaks install and TestFlight validation.
+**Note:** The project includes a "Remove Static Framework Stubs" build phase that removes empty `LDKNodeFFI.framework` and `vss_rust_client_ffiFFI.framework` from the app bundle. These are static UniFFI libraries (linked at compile time), not dynamic frameworks; leaving the stubs breaks install and TestFlight validation.
 
 ### After Bumping a Rust/UniFFI Dependency
 
@@ -331,7 +332,7 @@ xcrun devicectl device process launch --device $DEVICE_ID to.bitkit --console
 just clean modules
 ```
 
-Bumping `bitkit-core`, `paykit` or `vss-rust-client-ffi` changes the size of the generated FFI header, which invalidates Xcode's `.pcm` cache and fails the build with `file '...FFI.h' has been modified since the module file '....pcm' was built`, cascading into misleading `cannot find 'uniffi_*_checksum_func_*' in scope` errors. See the README Troubleshooting section for how to tell this apart from a genuinely stale SPM binary artifact — the two produce the same `cannot find checksum func` symptom but need very different fixes.
+Bumping `bitkit-core`, `ldk-node`, `paykit` or `vss-rust-client-ffi` changes the size of the generated FFI header, which invalidates Xcode's `.pcm` cache and fails the build with `file '...FFI.h' has been modified since the module file '....pcm' was built`, cascading into misleading `cannot find 'uniffi_*_checksum_func_*' in scope` errors. See the README Troubleshooting section for how to tell this apart from a genuinely stale SPM binary artifact — the two produce the same `cannot find checksum func` symptom but need very different fixes.
 
 ### Code Formatting
 ```bash
@@ -423,7 +424,7 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 ┌─────────────────▼───────────────────────────────┐
 │              Services                           │
 │  - CoreService (BitkitCore bridge)              │
-│  - LightningService (Lightning over Spark)      │
+│  - LightningService (LDK Node)                  │
 │  - SparkManager (Breez Spark SDK)               │
 │  - TransferService, CurrencyService             │
 └─────────────────┬───────────────────────────────┘
@@ -431,6 +432,7 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 ┌─────────────────▼───────────────────────────────┐
 │         External Dependencies                   │
 │  - BitkitCore (Rust): Bitcoin operations        │
+│  - LDKNode: Lightning Network operations        │
 │  - BreezSdkSpark: the Spark Spending balance    │
 │  - Electrum/Esplora: Blockchain data            │
 └─────────────────────────────────────────────────┘
@@ -445,12 +447,12 @@ This project follows **modern SwiftUI patterns** and explicitly **AVOIDS traditi
 
 **Services Layer:**
 - `CoreService`: Bridge to BitkitCore (Rust), handles Bitcoin operations and activity storage
-- `LightningService`: Lightning payments and invoices over Spark (`ChannelFreeLightningRail`), and the checks that no invoice is paid twice
+- `LightningService`: Manages LDK Node lifecycle, Lightning operations, channel management; routes Lightning payments and invoices the channels cannot handle to Spark (`ChannelFreeLightningRail`)
 - `TransferService`: Orchestrates Bitcoin/Lightning transfers (send/receive)
 - `TransferStorage`: Persists pending transfer state
 - `CurrencyService`: Currency conversion and exchange rates
-- `ElectrumConfigService`: Backend configuration
-- `ServiceQueue`: Queue system for background operations (`.core`, `.backup` and others)
+- `ElectrumConfigService`, `RgsConfigService`: Backend configuration
+- `ServiceQueue`: Queue system for background operations (`.core`, `.ldk` queues)
 
 **Managers:**
 - `SessionManager`: User session state
@@ -486,12 +488,17 @@ While the project is transitioning away from traditional ViewModels, these still
 
 ### Service Queue Pattern
 
-Operations that interact with `CoreService` must use `ServiceQueue`:
+Operations that interact with `CoreService` or `LightningService` must use `ServiceQueue`:
 
 ```swift
 // For BitkitCore operations
 try await ServiceQueue.background(.core) {
     // Core operations here
+}
+
+// For LDK Node operations
+try await ServiceQueue.background(.ldk) {
+    // Lightning operations here
 }
 ```
 
@@ -500,6 +507,11 @@ try await ServiceQueue.background(.core) {
 Work that uses the network and must not stop when the user closes the app (checking a USDT transfer after it was sent) runs in a detached `Task` wrapped in `BackgroundTime.during(_:_:)`, which asks iOS for background running time (`beginBackgroundTask`), never in a view's or view model's task that ends with the screen. Work that must run again later while the app stays closed is scheduled with `BGTaskScheduler`, as `SparkExitManager` does.
 
 ### State Management Patterns
+
+**Node Lifecycle:**
+The Lightning node has distinct lifecycle states tracked via `NodeLifecycleState`:
+- `.notStarted` → `.initializing` → `.running` → `.stopped`
+- Error states: `.errorStarting(String)`
 
 **Transfer Tracking:**
 New feature (`TransferTrackingManager`) tracks pending transfers to handle edge cases where transfers are initiated but not completed.
@@ -510,10 +522,12 @@ New feature (`TransferTrackingManager`) tracks pending transfers to handle edge 
 
 - Use proper Bitcoin/Lightning terminology in code and naming
 - All Bitcoin/Lightning operations belong in the service layer, never in views
+- The app uses `StateLocker` to prevent concurrent Lightning operations (`.lightning` lock)
 - Keychain is used for sensitive data (mnemonics, passphrases)
 
 ### Network Configuration
 
+- The app currently runs on **regtest only** (see `LightningService.swift:92` guard)
 - VSS (Versioned Storage Service) authentication is not yet implemented
 - Electrum/Esplora server URLs are configurable via `Env`
 - E2E builds use local Electrum backend via `E2E_BUILD` compilation flag (override with `E2E_BACKEND`/`E2E_NETWORK` build settings)
@@ -662,8 +676,9 @@ investigate, not a bug report on its own.
 ### Working with Lightning
 
 1. All Lightning operations go through `LightningService.shared`
-2. Listen to payment events via `wallet.addOnEvent(id:)` pattern
-3. Sync activity list after Lightning events
+2. Lock the Lightning state with `StateLocker.lock(.lightning)` for critical operations
+3. Listen to LDK events via `wallet.addOnEvent(id:)` pattern
+4. Sync activity list after Lightning events
 
 ### Working with Bitcoin
 
