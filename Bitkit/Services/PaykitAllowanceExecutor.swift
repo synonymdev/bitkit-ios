@@ -910,7 +910,7 @@ actor PaykitAllowanceExecutor {
         }
         let sdk = sdk
         let counterparty = entry.requestId.counterparty
-        Task.detached {
+        WalletSessions.shared.launch {
             _ = try? await sdk.processOutboundPrivateMessages(counterparty: counterparty)
         }
     }
@@ -1207,12 +1207,13 @@ actor PaykitAllowanceExecutor {
                 identity: identity
             )
         } catch {
-            if acceptanceSentRequestIds.remove(request.id) == nil {
+            // A wiped wallet sends nothing more.
+            if acceptanceSentRequestIds.remove(request.id) == nil, !WalletSession.isCallerEnded {
                 _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
             }
             throw error
         }
-        if acceptanceSentRequestIds.remove(request.id) == nil, result != .started {
+        if acceptanceSentRequestIds.remove(request.id) == nil, result != .started, !WalletSession.isCallerEnded {
             _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
         }
         return result

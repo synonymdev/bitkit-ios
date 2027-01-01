@@ -146,7 +146,7 @@ enum PubkySwapsRouteService {
     }
 
     private static func advanceInBackground(swapId: String) {
-        Task.detached {
+        WalletSessions.shared.launch {
             do {
                 let confirmed = try await pollClaim(
                     swapId: swapId, interval: confirmationPollInterval, timeout: confirmationTimeout, untilConfirmed: true
@@ -168,6 +168,8 @@ enum PubkySwapsRouteService {
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
         while true {
             try Task.checkCancellation()
+            // Before the secrets are read, which are the next wallet's once this one is wiped.
+            try WalletSession.requireCallerActive()
             let (mnemonic, passphrase) = try secrets()
             let state: PubkySwapRouteState?
             do {

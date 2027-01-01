@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BreezSdkSpark
+import LDKNode
 import XCTest
 
 final class WalletSessionTests: XCTestCase {
@@ -157,6 +158,41 @@ final class WalletSessionTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is PreparedOnchainSendNotSubmitted)
         }
+    }
+
+    func testALightningSendRefusedByAWipeCountsAsNotSent() {
+        XCTAssertTrue(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.WalletSessionEnded()))
+        XCTAssertTrue(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.AppError(error: Bitkit.WalletSessionEnded())))
+    }
+
+    func testAnEventOfAWipedWalletIsNotDelivered() async throws {
+        let sessions = Bitkit.WalletSessions()
+        let event = LDKNode.Event.paymentReceived(paymentId: "aa", paymentHash: "aa", amountMsat: 1000, customRecords: [])
+        var delivered = 0
+
+        try await sessions.bound {
+            _ = await Bitkit.LightningService.shared.deliverEvent(event, onEvent: { _ in delivered += 1 })
+            sessions.end()
+            _ = await Bitkit.LightningService.shared.deliverEvent(event, onEvent: { _ in delivered += 1 })
+        }
+
+        XCTAssertEqual(delivered, 1)
+    }
+
+    @MainActor
+    func testALateSparkOptimizationOfAWipedWalletLeavesNothing() async throws {
+        let key = "sparkOptimizationActivityAt"
+        let previous = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        let sessions = Bitkit.WalletSessions()
+
+        try await sessions.bound {
+            sessions.end()
+            SparkManager.shared.noteOptimization(.cancelled)
+        }
+
+        XCTAssertNil(UserDefaults.standard.object(forKey: key))
     }
 
     func testALateRetryKeyOfAWipedWalletIsNotKept() async throws {

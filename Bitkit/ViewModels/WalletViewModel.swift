@@ -485,14 +485,14 @@ class WalletViewModel: ObservableObject {
                     self.invalidateReceiveInvoice()
                     let rotatedPublicInvoice = self.isPaykitUIActive && self.rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAfterPaymentReceived(
                             paymentHash: paymentHash, rotatedPublicInvoice: rotatedPublicInvoice, isSessionCurrent: isSessionCurrent
                         )
                     }
                 case .channelReady:
                     self.invalidateReceiveInvoice()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         try? await self.refreshBip21(reportsError: false)
                         await self.refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "channel-ready refresh")
@@ -508,14 +508,14 @@ class WalletViewModel: ObservableObject {
 
                 case let .channelClosed(channelId, _, _, reason):
                     self.invalidateReceiveInvoice()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
                 // MARK: Onchain Transaction Events
 
                 case let .onchainTransactionReceived(_, details):
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(
@@ -526,7 +526,7 @@ class WalletViewModel: ObservableObject {
                     }
 
                 case let .onchainTransactionConfirmed(_, _, _, _, details):
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(
@@ -537,7 +537,7 @@ class WalletViewModel: ObservableObject {
                     }
 
                 case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
@@ -554,7 +554,7 @@ class WalletViewModel: ObservableObject {
                     self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
                     Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         // Only once the refresh has published the synced Savings balance
                         if syncType == .onchainWallet, self.nodeLifecycleState == .running {
@@ -566,7 +566,7 @@ class WalletViewModel: ObservableObject {
                 // MARK: Balance Events
 
                 case .balanceChanged:
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                     }
                 default:

@@ -1601,6 +1601,25 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(stages, [.submitted], "Recovery after a kill here finds an unsent attempt and fails it")
     }
 
+    func testAPaymentStoppedByAWipeIsRecordedUnsentAndSendsNoAcceptance() async throws {
+        defer { Bitkit.WalletSessions.shared.open() }
+        let harness = AllowanceHarness()
+        let gate = await harness.payer.holdLightning()
+        await harness.payer.setLightningError(Bitkit.WalletSessionEnded())
+        let request = try Fixtures.paymentRequest()
+
+        let payment = Task { await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey) }
+        await Self.waitUntil { harness.log.entries.contains("payLightning") }
+        Bitkit.WalletSessions.shared.end()
+        gate.open()
+        let result = await payment.value
+
+        XCTAssertEqual(result, .manual)
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes, [Paykit.PaymentOutcomeReport(attemptId: AllowanceSdkMock.automaticAttemptId, outcome: .failed)])
+        XCTAssertFalse(harness.log.entries.contains("processOutboundPrivateMessages"))
+    }
+
     func testUncertainLightningSubmissionErrorKeepsTheReservation() async throws {
         let harness = AllowanceHarness()
         await harness.payer.setLightningError(AllowanceMockError.unsupported)

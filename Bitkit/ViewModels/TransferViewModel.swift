@@ -450,7 +450,7 @@ class TransferViewModel: ObservableObject {
             return try await savingsClose.value
         }
         let channels = channelsToClose
-        let session = WalletSessions.shared.current
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
         let run = Task {
             try await WalletSessions.shared.within(session) {
                 await withdrawSelectedSpark()

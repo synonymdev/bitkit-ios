@@ -1785,6 +1785,7 @@ struct SendConfirmationView: View {
         do {
             // The quote must deliver the amount the user confirmed.
             guard quote.deliveredSat == wallet.sendAmountSats else { throw PaykitPaymentRequestError.amountMismatch }
+            try WalletSession.requireCallerActive()
             let payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
             Logger.info("Committed Pubky Swaps route \(payment.swapId) to \(payment.destinationAddress)", context: "SendConfirmation")
             guard case let .lightning(holdInvoice) = try await decode(invoice: payment.invoice) else {
@@ -1846,10 +1847,10 @@ struct SendConfirmationView: View {
             guard case let .paymentFailed(_, failedHash, _) = event, failedHash == paymentHash else { return }
             claim.cancel()
         }
-        Task { @MainActor in
+        WalletSessions.shared.launch { @MainActor in
             defer { wallet.removeOnEvent(id: eventId) }
             do {
-                let claimTxid = try await claim.value
+                let claimTxid = try await withTaskCancellationHandler { try await claim.value } onCancel: { claim.cancel() }
                 Logger.info("Claimed Pubky Swaps route \(payment.swapId) in \(claimTxid)", context: "SendConfirmation")
                 // The claim pays the contact's address: the wallet's own record of the payment is the hold invoice's debit.
                 await syncContactForActivity(paymentId: paymentHash, contactPaymentContext: contactPaymentContext)

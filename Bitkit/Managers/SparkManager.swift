@@ -336,7 +336,8 @@ final class SparkManager: ChannelFreeLightningRail {
         spends.release()
     }
 
-    private func noteOptimization(_ event: AutoOptimizationEvent) {
+    func noteOptimization(_ event: AutoOptimizationEvent) {
+        guard !WalletSession.isCallerEnded else { return }
         switch event {
         case .started, .roundCompleted:
             isOptimizing = true
@@ -351,7 +352,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func noteOptimizationCutShort() {
-        guard isOptimizing else { return }
+        guard isOptimizing, !WalletSession.isCallerEnded else { return }
         isOptimizing = false
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.optimizationActivityKey)
     }
@@ -858,9 +859,9 @@ final class SparkManager: ChannelFreeLightningRail {
             do {
                 return try await send()
             } catch {
-                // A failed try can have committed a transfer before Spark selected leaves again, so an expiry or a
-                // short balance on a retry, which would read as nothing sent, ends with the leaf failure instead.
-                if retries > 0, expiredInvoiceRefusal(error) != nil || Self.isShortBalance(error) {
+                // A failed try can have committed a transfer before Spark selected leaves again, so an expiry, a short
+                // balance or a wipe on a retry, which would read as nothing sent, ends with the leaf failure instead.
+                if retries > 0, expiredInvoiceRefusal(error) != nil || Self.isShortBalance(error) || error is WalletSessionEnded {
                     throw SdkError.SparkError("Failed to select leaves after all retries")
                 }
                 guard isLeafSelectionFailure(error), retries < leafSelectionRetries else { throw error }
@@ -2714,6 +2715,7 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Returns whether the payment's activity is saved; a failed write is kept in `unsavedPayments` for the next refresh.
     @discardableResult
     private func recordActivity(_ payment: Payment) async -> Bool {
+        guard !WalletSession.isCallerEnded else { return true }
         if payment.paymentType == .send, payment.orchestraOrder != nil {
             return await recordCrossChainActivity(payment)
         }
@@ -2749,6 +2751,8 @@ final class SparkManager: ChannelFreeLightningRail {
             unsavedPayments.remove(payment.id)
             return true
         } catch {
+            // A wiped wallet's payment is not kept for the next wallet to record.
+            guard !WalletSession.isCallerEnded else { return true }
             Logger.error("Failed to record Spark payment '\(payment.id)': \(error)", context: "SparkManager")
             unsavedPayments.insert(payment.id)
             return false
@@ -2760,7 +2764,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let generation = connectGeneration
         let sourcePubkey = await sparkIdentityPubkey()
         // A wipe while the identity was read leaves the wiped wallet's payment out of the new wallet's activity.
-        guard generation == connectGeneration, !isWiping,
+        guard generation == connectGeneration, !isWiping, !WalletSession.isCallerEnded,
               let record = SparkCrossChain.record(of: payment, sourcePubkey: sourcePubkey)
         else { return true }
         if Self.sats(payment.fees) == 0 {
@@ -2782,6 +2786,8 @@ final class SparkManager: ChannelFreeLightningRail {
             unsavedPayments.remove(payment.id)
             return true
         } catch {
+            // A wiped wallet's payment is not kept for the next wallet to record.
+            guard !WalletSession.isCallerEnded else { return true }
             Logger.error("Failed to record Spark cross-chain payment '\(payment.id)': \(error)", context: "SparkManager")
             unsavedPayments.insert(payment.id)
             return false

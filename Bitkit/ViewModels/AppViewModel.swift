@@ -2113,7 +2113,7 @@ extension AppViewModel {
 
         let sats = UInt64(amountSats)
 
-        Task {
+        WalletSessions.shared.launch { @MainActor [self] in
             // 500ms delay so the activity is written to the DB before the dedup/filter checks read it.
             try? await Task.sleep(nanoseconds: 500_000_000)
 
@@ -2128,7 +2128,7 @@ extension AppViewModel {
             }
 
             let shouldShow = await CoreService.shared.activity.shouldShowReceivedSheet(txid: txid, value: sats)
-            guard shouldShow else { return }
+            guard shouldShow, !WalletSession.isCallerEnded else { return }
 
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
@@ -2202,7 +2202,7 @@ extension AppViewModel {
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
         case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
-            Task {
+            WalletSessions.shared.launch { @MainActor [self] in
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
                         return
@@ -2210,6 +2210,7 @@ extension AppViewModel {
                     await CoreService.shared.activity.markActivityAsSeen(id: paymentId)
                 }
 
+                guard !WalletSession.isCallerEnded else { return }
                 await MainActor.run {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
                     sheetViewModel.showSheet(
@@ -2226,7 +2227,7 @@ extension AppViewModel {
             // Only relevant for channels to external nodes
             break
         case .channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _):
-            _ = Task {
+            WalletSessions.shared.launch { @MainActor [self] in
                 if await shouldShowFirstChannelReadyToast() {
                     toast(
                         type: .lightning,
@@ -2240,7 +2241,7 @@ extension AppViewModel {
         case .channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _):
             break
         case let .paymentSuccessful(paymentId, paymentHash, paymentPreimage, feePaidMsat):
-            Task {
+            WalletSessions.shared.launch { @MainActor in
                 await PaykitPaymentProofService.shared.completeLightningPayment(
                     paymentHash: paymentHash,
                     preimage: paymentPreimage,
@@ -2280,7 +2281,7 @@ extension AppViewModel {
             )
             let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
             if let paymentHash = paymentHash ?? paymentId {
-                Task {
+                WalletSessions.shared.launch { @MainActor in
                     await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
                     await PaykitAllowanceExecutor.shared.lightningPaymentSettled(paymentHash: paymentHash, succeeded: false)
                 }
@@ -2333,7 +2334,7 @@ extension AppViewModel {
             }
         case let .onchainTransactionReplaced(txid, conflicts):
             Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
-            Task {
+            WalletSessions.shared.launch { @MainActor [self] in
                 if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
                     await MainActor.run {
                         toast(
@@ -2363,7 +2364,7 @@ extension AppViewModel {
                 accessibilityIdentifier: "TransactionUnconfirmedToast"
             )
         case let .onchainTransactionEvicted(txid):
-            Task {
+            WalletSessions.shared.launch { @MainActor [self] in
                 let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
 
                 await MainActor.run {
@@ -2400,7 +2401,7 @@ extension AppViewModel {
             // After mnemonic restore, prune empty address types once sync has completed
             if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
                 SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                restorePruneTask = Task { @MainActor in
+                restorePruneTask = WalletSessions.shared.launch { @MainActor in
                     // 30s delay after sync
                     guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
                     await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
@@ -2412,8 +2413,8 @@ extension AppViewModel {
             if let allWalletsSyncedHeight,
                beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: lightningService.walletOnchainSyncedHeight)
             {
-                Task { @MainActor in
-                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
+                WalletSessions.shared.launch { @MainActor [self] in
+                    await completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
                 }
             }
 

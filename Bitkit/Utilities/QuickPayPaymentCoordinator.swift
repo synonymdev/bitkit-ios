@@ -448,6 +448,11 @@ final class QuickPayPaymentCoordinator {
     }
 
     private func handleDispatchError(_ error: Error, op: InFlightOp) async {
+        // The wipe took the payment's record and screen, so nothing is left to settle.
+        guard !WalletSession.isCallerEnded else {
+            removeOp(op)
+            return
+        }
         let attached = op.presentation
         if Self.isHardReject(error) {
             store.releaseBound(paymentHash: op.invoiceHash)
