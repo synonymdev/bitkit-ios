@@ -28,6 +28,17 @@ final class LocalizationPluralTests: XCTestCase {
         }
     }
 
+    func testPaymentRequestBadgeUsesTheSelectedLanguagesPluralRules() {
+        selectLanguage("en")
+        XCTAssertEqual(tPlural("wallet__payment_requests_count", arguments: ["count": 1]), "1 payment request")
+        XCTAssertEqual(tPlural("wallet__payment_requests_count", arguments: ["count": 2]), "2 payment requests")
+
+        selectLanguage("ru")
+        XCTAssertEqual(tPlural("wallet__payment_requests_count", arguments: ["count": 21]), "21 запрос на оплату")
+        XCTAssertEqual(tPlural("wallet__payment_requests_count", arguments: ["count": 22]), "22 запроса на оплату")
+        XCTAssertEqual(tPlural("wallet__payment_requests_count", arguments: ["count": 25]), "25 запросов на оплату")
+    }
+
     func testRussianAndPolishUseDifferentRulesForTwentyOne() {
         selectLanguage("ru")
         XCTAssertEqual(tPlural("wallet__activity_input", arguments: ["count": 21]), "ВВОД")

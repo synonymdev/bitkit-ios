@@ -1777,7 +1777,7 @@
 "wallet__payment_request_mismatch" = "Platební údaje neodpovídaly žádosti. Platba byla zrušena.";
 "wallet__payment_requests" = "Žádosti o platbu";
 "wallet__payment_requests_pending_count" = "Čekající: {count}";
-"wallet__payment_requests_count" = "Žádosti o platbu: {count}";
+"wallet__payment_requests_count" = "{count, plural, one {# žádost o platbu} few {# žádosti o platbu} many {# žádosti o platbu} other {# žádostí o platbu}}";
 "wallet__payment_requests_review" = "Zkontrolujte každou žádost a poté ji zaplaťte nebo odmítněte.";
 "wallet__payment_request_dismiss" = "Odmítnout";
 "wallet__payment_requests_not_now" = "Teď ne";

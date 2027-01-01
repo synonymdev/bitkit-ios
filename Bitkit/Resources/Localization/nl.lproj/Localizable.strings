@@ -1783,7 +1783,7 @@
 "wallet__payment_request_mismatch" = "De betaalgegevens kwamen niet overeen met het verzoek. Betaling geannuleerd.";
 "wallet__payment_requests" = "Betaalverzoeken";
 "wallet__payment_requests_pending_count" = "{count} openstaand";
-"wallet__payment_requests_count" = "{count} betaalverzoeken";
+"wallet__payment_requests_count" = "{count, plural, one {# betaalverzoek} other {# betaalverzoeken}}";
 "wallet__payment_requests_review" = "Bekijk elk verzoek en betaal of negeer het.";
 "wallet__payment_request_dismiss" = "Negeren";
 "wallet__payment_requests_not_now" = "Niet nu";

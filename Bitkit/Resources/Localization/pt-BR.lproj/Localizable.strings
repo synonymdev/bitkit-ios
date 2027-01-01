@@ -1788,7 +1788,7 @@
 "wallet__payment_request_mismatch" = "Os dados de pagamento não corresponderam à solicitação. Pagamento cancelado.";
 "wallet__payment_requests" = "Solicitações de Pagamento";
 "wallet__payment_requests_pending_count" = "{count} pendentes";
-"wallet__payment_requests_count" = "{count} solicitações de pagamento";
+"wallet__payment_requests_count" = "{count, plural, one {# solicitação de pagamento} many {# solicitações de pagamento} other {# solicitações de pagamento}}";
 "wallet__payment_requests_review" = "Revise cada solicitação e depois pague ou dispense.";
 "wallet__payment_request_dismiss" = "Dispensar";
 "wallet__payment_requests_not_now" = "Agora Não";
