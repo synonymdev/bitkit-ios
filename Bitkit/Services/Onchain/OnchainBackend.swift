@@ -227,8 +227,8 @@ final class OnchainBroadcastOnce: @unchecked Sendable {
 
     func run(_ broadcast: @escaping @Sendable () async throws -> OnchainSendOutcome) async throws -> OnchainSendOutcome {
         let task = lock.withLock {
-            if let task {
-                return task
+            if let running = self.task {
+                return running
             }
             let started = Task { try await broadcast() }
             self.task = started
