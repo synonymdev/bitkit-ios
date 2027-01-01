@@ -247,10 +247,12 @@ class AppViewModel: ObservableObject {
     }
 
     /// A check for the moment a QuickPay payment is submitted, which can come after waits that outlast a lock and runs
-    /// off the main actor: it throws once the app has locked since this call.
+    /// off the main actor: it throws once the app has locked since QuickPay was chosen, as `didLockSinceQuickPayWasChosen`,
+    /// or since this call when it was not.
     func quickPaySubmissionCheck() -> @Sendable () throws -> Void {
         let appLocks = appLocks
-        let seen = Self.count(appLocks)
+        // `noteAppLocked` raises both counters together
+        let seen = quickPayChosenAtLockGeneration ?? Self.count(appLocks)
         return {
             if Self.count(appLocks) != seen {
                 throw SendStoppedBeforeSubmission()
