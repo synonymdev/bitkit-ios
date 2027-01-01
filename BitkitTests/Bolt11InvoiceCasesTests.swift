@@ -22,7 +22,8 @@ final class Bolt11InvoiceCasesTests: XCTestCase {
     }
 
     /// Text that is no invoice, or an unusual one. Of the refused ones, ldk-node read "simnet", a network Bitkit has not,
-    /// and "zero amount". Of the others, it refused "leading zeros, payee named", which is correctly signed.
+    /// "zero amount", "zero with multiplier" and "high S". Of the others, it refused "leading zeros, payee named", which is
+    /// correctly signed.
     func testOnlyTheseUnusualInvoicesAreRead() async throws {
         var read: [String: UInt64] = [:]
         for text in try Self.fixture().other {
