@@ -413,6 +413,60 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(additions.reservedReceiveIndexCeilings, ["nativeSegwit": 12], "The other phone's ceiling, not the merged maximum")
     }
 
+    /// One phone's upload: it merges the other's `stored` copy, and returns what is stored then. `paid` is the highest index
+    /// that received coins, which v3.2.1 does not write.
+    private func upload(
+        paid: UInt32?, reservations: PrivatePaykitAddressReservationStore, defaults: UserDefaults, stored: Data?
+    ) async throws -> Data {
+        let base = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk")
+        let build: @Sendable () async throws -> Data = {
+            var reserved = await reservations.backupSnapshot() ?? [:]
+            reserved["nativeSegwit"] = [reserved["nativeSegwit"], paid].compactMap { $0 }.max()
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: base) as? [String: Any])
+            json["privatePaykitHighestReservedReceiveIndexByAddressType"] = reserved.isEmpty ? nil : reserved
+            return try JSONSerialization.data(withJSONObject: json)
+        }
+        let writes = WrittenCopies()
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { _ in try await build() },
+            putMerged: { _, _, merge, build in
+                if let stored {
+                    try await merge(stored)
+                }
+                return try await writes.add(build())
+            },
+            applyWalletAdditions: { try await BackupService.applyMergedWallet($0, reservations: reservations, defaults: defaults) }
+        )
+        let outcome = await service.triggerBackup(category: .wallet)
+        XCTAssertTrue(outcome == .completed)
+        let copies = await writes.copies
+        return try XCTUnwrap(copies.last)
+    }
+
+    /// The first phone has this version and the second one v3.2.1.
+    func testTwoPhonesOnOneSeedDoNotChangeEachOthersReceiveAddressWithoutEnd() async throws {
+        let phones = try [makeIsolatedDefaults(), makeIsolatedDefaults()]
+        let stores = phones.map { PrivatePaykitAddressReservationStore(defaults: $0) }
+        var stored: Data?
+        var changes = [0, 0]
+        func takeTurns(_ count: Int, paid: UInt32?) async throws {
+            for turn in 0 ..< count {
+                let phone = turn % 2
+                phones[phone].set("bcrt1qshown", forKey: "onchainAddress")
+                stored = try await upload(paid: phone == 0 ? paid : nil, reservations: stores[phone], defaults: phones[phone], stored: stored)
+                changes[phone] += phones[phone].string(forKey: "onchainAddress") == nil ? 1 : 0
+            }
+        }
+
+        try await takeTurns(6, paid: nil)
+        XCTAssertEqual(changes, [0, 0], "nothing was paid")
+        try await takeTurns(10, paid: 8)
+        XCTAssertEqual(changes, [1, 1], "once for the payment")
+        let last = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(stored))
+        XCTAssertEqual(last.privatePaykitHighestReservedReceiveIndexByAddressType, ["nativeSegwit": 8])
+    }
+
     func testAReservedIndexZeroCountsWhenThisPhoneHasNone() async throws {
         let local = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk-mine")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: local) as? [String: Any])

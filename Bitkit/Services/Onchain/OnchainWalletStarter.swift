@@ -20,6 +20,7 @@ protocol OnchainStarterWallet: Sendable {
     func waitForRunningImport() async -> Bool
     func applyReservations() async throws
     func extendWatchOnlyLookAhead() async throws
+    func recordPaidIndexes() async
     func serverUrl() async throws -> String
     func addressBalanceSats(address: String, electrumUrl: String) async throws -> UInt64
 
@@ -547,6 +548,9 @@ final class OnchainWalletStarter: ObservableObject {
         syncTask = nil
         startTimer()
         if didSucceed {
+            // After all that shows what the sync found
+            await wallet.recordPaidIndexes()
+            guard session == self.session else { return }
             await startScanAfterImport(session)
         }
     }
