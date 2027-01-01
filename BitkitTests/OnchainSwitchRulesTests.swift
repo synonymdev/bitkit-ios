@@ -14,12 +14,17 @@ final class OnchainSwitchRulesTests: XCTestCase {
     /// The wallet's open waits for the restore, so the restore must not wait for the wallet. This sees what the two files name.
     /// The one exception behind them is `OnchainActivityRestore`, which holds the event pump's turn while it merges
     /// (`OnchainWalletService.whileNoEventIsApplied`): that opens nothing and waits for no open.
+    /// Three calls are allowed by name: they read and write the record of the address indexes and need no open wallet, see
+    /// `OnchainRestoredIndexTests.testTheIndexesAreKeptWhileTheRestoreKeepsTheWalletClosed`.
     func testTheRestoreOfABackupNamesNoOnchainWallet() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         for name in ["Services/BackupService.swift", "Services/VssBackupClient.swift"] {
             let source = try String(contentsOf: root.appendingPathComponent("Bitkit/\(name)"), encoding: .utf8)
             for line in source.components(separatedBy: .newlines) {
-                let code = line.components(separatedBy: "//")[0]
+                var code = line.components(separatedBy: "//")[0]
+                for call in ["keepRestoredIndexes(", "receiveIndexesForBackup(", "reservedIndexesForBackup("] {
+                    code = code.replacingOccurrences(of: "OnchainWalletService.shared.\(call)", with: "")
+                }
                 XCTAssertNil(
                     code
                         .range(of: "\\bOnchainWallet(s|Service|Starter|Wiring)\\b|\\breconcileReservedIndexesWithLdk\\b",
