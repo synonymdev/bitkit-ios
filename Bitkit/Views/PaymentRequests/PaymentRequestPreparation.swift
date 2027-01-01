@@ -60,11 +60,23 @@ final class PaymentRequestPreparation {
         identity != nil && identity == self.identity
     }
 
+    /// The PIN screen covers a read-only review. A scan in progress still ends as soon as the scene resigns active.
+    func isCurrent(
+        isSceneActive: Bool, isUnlocked: Bool, identity: String?, app: AppViewModel, sheets: SheetViewModel
+    ) -> Bool {
+        (isSceneActive && isUnlocked || unfundedSource != nil && (isUnlocked || isSuspendedForAppLock)) &&
+            !app.showDrawer && ownsSheet(sheets) &&
+            visibleRequest(identity: identity, paymentContext: app.contactPaymentContext) != nil
+    }
+
     func showUnfundedRequest(_ source: WalletType, identity: String?, app: AppViewModel, sheets: SheetViewModel) -> Bool {
-        guard !Task.isCancelled, ownsSheet(sheets), let paymentContext,
+        guard !Task.isCancelled, unfundedSource == nil, ownsSheet(sheets), let paymentContext,
               let request = visibleRequest(identity: identity, paymentContext: app.contactPaymentContext),
               paymentContext.incomingPaymentRequest?.id == request.id, request.isPayable, !request.isPastExpiry,
               request.period == nil, firstPayment == nil, !app.paykitUsesUsdt else { return false }
+        // A route or estimate begun before this review must not replace it or report a second refusal.
+        app.paykitRoutingGeneration += 1
+        resolvedRoute = nil
         unfundedSource = source
         return true
     }
@@ -103,7 +115,7 @@ final class PaymentRequestPreparation {
     }
 
     func suspendForAppLock(sheets: SheetViewModel) {
-        guard resolvedRoute != nil, ownsSheet(sheets) else { return }
+        guard resolvedRoute != nil || unfundedSource != nil, ownsSheet(sheets) else { return }
         isSuspendedForAppLock = true
     }
 
@@ -116,6 +128,10 @@ final class PaymentRequestPreparation {
         app: AppViewModel,
         sheets: SheetViewModel
     ) -> Bool {
+        if unfundedSource != nil {
+            return isSuspendedForAppLock && !isSubmittingPayment && !isHardwarePayment && ownsSheet(sheets) &&
+                visibleRequest(identity: identity, paymentContext: app.contactPaymentContext) != nil
+        }
         let route = path.last ?? root
         let reviewRoute = route == .pin ? path.dropLast().last ?? root : route
         guard isSuspendedForAppLock, reviewRoute == .confirm,

@@ -137,6 +137,7 @@ struct AppScene: View {
     @State private var checkAfterPayments = PaykitReadAfterPayments()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
+    @State private var pendingReviewNotice: (identity: String, obstacle: PaymentRequestObstacle)?
     @State private var allowanceMessage = PaykitAllowanceMessage()
 
     private var nodeRestarter: NodeRestarter {
@@ -336,7 +337,7 @@ struct AppScene: View {
                     ringAnswerBehindLock = nil
                     // First, as the others wait behind it.
                     showPendingAllowanceMessage()
-                    showPendingExpiryToast()
+                    showPendingRequestToasts()
                     showPendingProfileUpdateToast()
                     showPendingSubscriptionsEndedToast()
                     Task { await hwWalletManager.reconnectOnForeground() }
@@ -402,7 +403,7 @@ struct AppScene: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 showPendingAllowanceMessage(isActive: phase == .active)
-                showPendingExpiryToast()
+                showPendingRequestToasts()
                 showPendingProfileUpdateToast()
                 showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
@@ -508,6 +509,14 @@ struct AppScene: View {
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
+                if paymentRequestPreparation.unfundedSource != nil, paymentRequestPreparation.ownsSheet(sheets),
+                   let identity = PaykitWalletService.openWalletIdentity, paymentRequestPreparation.matchesIdentity(identity),
+                   paymentRequestPreparation.paymentContext == app.contactPaymentContext,
+                   let request = paymentRequestPreparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: Date())
+                {
+                    pendingReviewNotice = (identity, paymentRequests.obstacleClosingReview(of: request))
+                    showPendingRequestToasts()
+                }
                 endPaymentRequestPreparation(paymentRequestPreparation)
             }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
@@ -1921,9 +1930,10 @@ struct AppScene: View {
     }
 
     private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
-        isSceneActive && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
-            !app.showDrawer && preparation.ownsSheet(sheets) &&
-            preparation.visibleRequest(identity: PaykitWalletService.openWalletIdentity, paymentContext: app.contactPaymentContext) != nil
+        PaykitFeatureFlags.isUIEnabled && preparation.isCurrent(
+            isSceneActive: isSceneActive, isUnlocked: isPinVerified || !settings.pinEnabled,
+            identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets
+        )
     }
 
     private var isPaymentRequestPreparationInvalid: Bool {
@@ -1956,14 +1966,22 @@ struct AppScene: View {
         let openRequestId = app.contactPaymentContext?.incomingPaymentRequest?.id
         guard paymentRequests.expired.contains(where: { $0 != openRequestId }) else { return }
         hasPendingExpiryToast = true
-        showPendingExpiryToast()
+        showPendingRequestToasts()
     }
 
-    /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.
-    private func showPendingExpiryToast() {
-        guard hasPendingExpiryToast, scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
-        hasPendingExpiryToast = false
-        PaymentRequestObstacle.expired.toast(in: app)
+    /// Wait for both the app and its owner to return before saying why a request closed.
+    private func showPendingRequestToasts() {
+        guard scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
+        if let notice = pendingReviewNotice {
+            pendingReviewNotice = nil
+            if PaykitWalletService.openWalletIdentity == notice.identity {
+                notice.obstacle.toast(in: app)
+            }
+        }
+        if hasPendingExpiryToast {
+            hasPendingExpiryToast = false
+            PaymentRequestObstacle.expired.toast(in: app)
+        }
     }
 
     /// Tells what an Allowance did in the app, at once or when it is next in front and unlocked.

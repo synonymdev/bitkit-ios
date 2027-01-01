@@ -23,7 +23,12 @@ struct SendConfirmationView: View {
     let requestPinCheck: () async -> Bool
     let routingCacheResetAttempted: Bool
     var preparingRequest: PaykitIncomingRequest?
-    var unfundedSource: WalletType?
+    /// A fee or balance check can finish during a route lookup or authentication. Read the current review even in an older task.
+    var requestPreparation: PaymentRequestPreparation?
+    private var unfundedSource: WalletType? {
+        requestPreparation?.unfundedSource
+    }
+
     @Binding var isAmountReviewRequired: Bool
     var amountIsRoot = false
     /// True while the send sheet is still loading the fee rate and choosing the funding source.
@@ -516,7 +521,7 @@ struct SendConfirmationView: View {
 
             PaymentRequestHeldNote(request: oneOffPaymentRequest)
 
-            if showDetails {
+            if showDetails, unfundedSource == nil {
                 if let route = app.paykitSwapRoute, let quote = route.quote {
                     swapRouteView(route, quote: quote)
                 } else if let route = app.paykitRoute, let totalFeeSat = route.totalFeeSat {
@@ -534,7 +539,8 @@ struct SendConfirmationView: View {
                     PaymentRequestSummary(
                         contactName: contactPaymentContact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(request.payee),
                         note: oneOffPaymentRequestNote,
-                        accentColor: accentColor
+                        accentColor: accentColor,
+                        showsFullNote: unfundedSource != nil
                     )
                     .padding(.bottom, 16)
                 }
@@ -701,13 +707,14 @@ struct SendConfirmationView: View {
 
     /// Asks the router again once the wallet can pay from something else than when it found no way.
     private func routeAgain() async {
-        guard isAwaitingRoute || isRouteRefused else { return }
+        guard unfundedSource == nil, isAwaitingRoute || isRouteRefused else { return }
         guard isTopScreen else {
             // Asked once this screen shows again.
             routedWallet = nil
             return
         }
         await routeContactPaymentOnConfirm(isAgain: true)
+        guard unfundedSource == nil else { return }
         if !isRouteRefused {
             await prepareRoutedPayment()
         }
@@ -1325,6 +1332,7 @@ struct SendConfirmationView: View {
             }
         }
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
+        guard unfundedSource == nil else { throw CancellationError() }
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1871,6 +1879,7 @@ struct SendConfirmationView: View {
         guard let context = app.contactPaymentContext, app.paykitSwapRoute == nil, !app.paykitUsesUsdt, !hwSend.isActive,
               !isSubmittingPayment else { return }
         let request = context.incomingPaymentRequest
+        guard unfundedSource == nil else { return }
         if sourceChanged {
             hasSwitchedSource = true
             isRouteWaitOver = false
@@ -1908,7 +1917,7 @@ struct SendConfirmationView: View {
                 )
                 // The user can have picked another source meanwhile. Spending asks for its own route then. A hardware wallet
                 // keeps paying, and Savings is asked for its route already, for when it is picked again.
-                guard app.selectedWalletToPayFrom == .onchain else { return }
+                guard unfundedSource == nil, app.selectedWalletToPayFrom == .onchain else { return }
                 if startsOnSpending, !hasSwitchedSource, !hwSend.isActive {
                     skipNextSourceReroute = true
                     app.selectedWalletToPayFrom = .lightning

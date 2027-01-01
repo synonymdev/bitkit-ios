@@ -400,7 +400,8 @@ struct SendSheet: View {
     }
 
     private var shouldDismissUnavailableRequest: Bool {
-        guard let request = flow.incomingPaymentRequest else { return false }
+        // AppScene owns the read-only review even if it never reached setup.
+        guard config.preparation?.unfundedSource == nil, let request = flow.incomingPaymentRequest else { return false }
         return Self.shouldDismissUnavailableRequest(
             root: currentRoot,
             path: flow.navigationPath,
@@ -1196,7 +1197,11 @@ struct SendSheet: View {
         .task(id: config.preparation?.resolvedRoute) {
             if let preparation = config.preparation {
                 preparation.appeared()
-                guard preparation.unfundedSource == nil, let route = preparation.resolvedRoute,
+                if preparation.unfundedSource != nil {
+                    preparation.isSuspendedForAppLock = false
+                    return
+                }
+                guard let route = preparation.resolvedRoute,
                       preparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
                 else { return }
                 preparation.isSuspendedForAppLock = false
@@ -1700,6 +1705,7 @@ struct SendSheet: View {
 
     /// Says why the payment can't be made now that the node runs, unless reading it did already.
     private func closeHeldPayment(_ context: ContactPaymentContext, error: Error?) {
+        guard config.preparation?.unfundedSource == nil else { return }
         if context.incomingPaymentRequest != nil {
             if error == nil, let source = app.unfundedSource, keepUnfundedRequest(source) {
                 return
@@ -1925,6 +1931,7 @@ struct SendSheet: View {
     private func showPaymentSetupFailure(
         title: String, description: String, accessibilityIdentifier: String, unfundedSource: WalletType? = nil
     ) {
+        guard config.preparation?.unfundedSource == nil else { return }
         app.toast(
             type: .error,
             title: title,
@@ -2179,8 +2186,8 @@ struct SendSheet: View {
     }
 
     private func isCurrentIncomingRequest(_ requestId: PaykitIncomingRequest.ID) -> Bool {
-        !Task.isCancelled
-            && sheets.activeSheetConfiguration?.id == .send
+        !Task.isCancelled && isCurrentPresentation && config.preparation?.unfundedSource == nil
+            && !hasSubmittedPayment && !paymentRequests.isOver(requestId)
             && flow.incomingPaymentRequest?.id == requestId
             && app.contactPaymentContext?.incomingPaymentRequest?.id == requestId
     }
@@ -2201,6 +2208,20 @@ struct SendSheet: View {
         hasSyncedSavings && route?.offersSparkLeg != true
     }
 
+    /// The fee estimate captures the balance before it reads the coins. Repeat once if the first sync overtook it.
+    static func requestSavingsEstimate(
+        hasSynced: () -> Bool, estimate: () async throws -> UInt64
+    ) async throws -> (available: UInt64, synced: Bool) {
+        let synced = hasSynced()
+        let available = try await estimate()
+        if !synced, hasSynced() {
+            try Task.checkCancellation()
+            let updated = try await estimate()
+            return (updated, true)
+        }
+        return (available, synced)
+    }
+
     private func selectHardwareFundingSourceIfNeeded(
         amountSats: UInt64,
         requestId: PaykitIncomingRequest.ID
@@ -2216,19 +2237,29 @@ struct SendSheet: View {
               let satsPerVByte = wallet.selectedFeeRateSatsPerVByte
         else { return true }
 
+        func isCurrent() -> Bool {
+            isCurrentIncomingRequest(requestId) && app.selectedWalletToPayFrom == .onchain &&
+                app.scannedOnchainInvoice?.address == invoice.address && wallet.selectedFeeRateSatsPerVByte == satsPerVByte
+        }
         let savingsAvailable: UInt64?
+        let synced: Bool
         do {
-            savingsAvailable = try await wallet.calculateMaxSendableAmount(
-                address: invoice.address,
-                satsPerVByte: satsPerVByte
-            )
+            let result = try await Self.requestSavingsEstimate(hasSynced: { wallet.hasSyncedOnchainSinceStart }) {
+                guard isCurrent() else { throw CancellationError() }
+                return try await wallet.calculateMaxSendableAmount(
+                    address: invoice.address, satsPerVByte: satsPerVByte, isCurrentSend: isCurrent
+                )
+            }
+            savingsAvailable = result.available
+            synced = result.synced
         } catch is CancellationError {
             return false
         } catch {
             savingsAvailable = nil
+            synced = false
             Logger.error(error, context: "SendSheet failed to estimate Savings availability")
         }
-        guard isCurrentIncomingRequest(requestId) else { return false }
+        guard isCurrent() else { return false }
         if let savingsAvailable, savingsAvailable >= amountSats {
             return true
         }
@@ -2251,7 +2282,7 @@ struct SendSheet: View {
                         sats: amountSats,
                         satsPerVByte: UInt64(satsPerVByte)
                     )
-                    guard isCurrentIncomingRequest(requestId) else { return false }
+                    guard isCurrent() else { return false }
                     hwSend.selectWallet(
                         hardwareWallet.walletId,
                         initialAvailableSats: balance > fee ? balance - fee : 0
@@ -2272,7 +2303,7 @@ struct SendSheet: View {
                     // much it can cover, for the insufficient-funds check.
                     Logger.warn("Hardware wallet cannot compose the request: \(error)", context: "SendSheet")
                 }
-                guard isCurrentIncomingRequest(requestId) else { return false }
+                guard isCurrent() else { return false }
             }
             do {
                 let available = try await hwWalletManager.maxSpendableFunding(
@@ -2287,7 +2318,7 @@ struct SendSheet: View {
                 hasUnavailableSource = true
                 Logger.error(error, context: "SendSheet failed to estimate hardware availability")
             }
-            guard isCurrentIncomingRequest(requestId) else { return false }
+            guard isCurrent() else { return false }
         }
         if let source = hardwareSources
             .filter({ $0.available >= amountSats })
@@ -2303,7 +2334,7 @@ struct SendSheet: View {
         // A failed estimate is not proof of insufficient funds. Keep the sheet open so the normal
         // confirmation path can retry instead of rejecting a payable request.
         guard !hasUnavailableSource, Self.rejectsUnfundedOnchainRequest(
-            route: app.paykitRoute, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart
+            route: app.paykitRoute, hasSyncedSavings: synced && wallet.hasSyncedOnchainSinceStart
         ) else { return true }
         let maximumAvailable = max(savingsAvailable ?? 0, hardwareSources.map(\.available).max() ?? 0)
         _ = validateOnchainBalance(
@@ -2374,7 +2405,7 @@ struct SendSheet: View {
                 requestPinCheck: requestPinCheck,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
-                unfundedSource: config.preparation?.unfundedSource,
+                requestPreparation: config.preparation,
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
                 isSetupPending: isConfirmSetupPending,
