@@ -1008,11 +1008,23 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         }
         let lookup = Task { await service.namedRetryFeeRate(using: sender, attempt: original, satsPerVbyte: 2, mayPayLess: false) }
         await fulfillment(of: [asked], timeout: 5)
-        sender.onPrepare = { XCTAssertEqual(sender.releases, [retryTxid], "built over the coins of the look") }
+        // The retry that goes first is held until the other one has ended, else the two could run one after the other
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        sender.onPrepare = {
+            XCTAssertEqual(sender.releases, [retryTxid], "built over the coins of the look")
+            for await _ in ends {}
+        }
 
         let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
+        let refused = expectation(description: "one of the two is refused")
         let retries = (0 ..< 2).map { _ in
-            Task { try? await service.retrySamePayment(using: sender, context: context, satsPerVbyte: 2, authorize: { _, _ in }) }
+            Task {
+                let outcome = try? await service.retrySamePayment(using: sender, context: context, satsPerVbyte: 2, authorize: { _, _ in })
+                if outcome == nil {
+                    refused.fulfill()
+                }
+                return outcome
+            }
         }
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(sender.broadcasts, broadcasts)
@@ -1020,6 +1032,8 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
 
         let named = await lookup.value
         XCTAssertNil(named)
+        await fulfillment(of: [refused], timeout: 5)
+        end.finish()
         var outcomes: [OnchainSendOutcome?] = []
         for retry in retries {
             await outcomes.append(retry.value)
