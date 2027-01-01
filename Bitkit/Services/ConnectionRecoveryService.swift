@@ -283,8 +283,10 @@ final class ConnectionRecoveryService: ObservableObject {
 
     /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start. One that this
     /// version cannot read goes too: a version that can read it would undo the choice, and it blocks a restore and the
-    /// connection settings of the recovery screen until then.
-    func serverWasChosen() {
+    /// connection settings of the recovery screen until then. A restore that is still owed needs the record, so it stays for
+    /// it. No screen offers the change then.
+    func serverWasChosen(hasPendingRestore: Bool) {
+        guard !hasPendingRestore else { return }
         do {
             if try load() != nil {
                 try clear()

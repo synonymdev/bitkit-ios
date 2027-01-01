@@ -159,7 +159,9 @@ class SettingsViewModel: NSObject, ObservableObject {
     let electrumConfigService: ElectrumConfigService
     private static let rgsServerKey = "rapidGossipSyncUrl"
     /// A test replaces it, as it writes to the keychain.
-    var forgetRecoveryServer: @MainActor () -> Void = { ConnectionRecoveryService.shared.serverWasChosen() }
+    var forgetRecoveryServer: @MainActor () -> Void = {
+        ConnectionRecoveryService.shared.serverWasChosen(hasPendingRestore: BackupService.shared.hasPendingWalletRestore())
+    }
 
     // MARK: - Settings Keys Configuration (for backup/restore)
 
