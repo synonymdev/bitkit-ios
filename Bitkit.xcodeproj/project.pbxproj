@@ -861,6 +861,8 @@
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
+					"-framework",
+					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit.notification;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -895,6 +897,8 @@
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
+					"-framework",
+					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit.notification;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1065,6 +1069,8 @@
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
+					"-framework",
+					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1120,6 +1126,8 @@
 				OTHER_LDFLAGS = (
 					"-framework",
 					CoreBluetooth,
+					"-framework",
+					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = to.bitkit;
 				PRODUCT_NAME = "$(TARGET_NAME)";
