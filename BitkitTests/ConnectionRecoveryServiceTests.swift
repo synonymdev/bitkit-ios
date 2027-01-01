@@ -102,6 +102,41 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: "electrumServer"))
     }
 
+    /// A corrupt record, one of a later version with and without a server, and one of another wallet.
+    func testNothingDeletesOrReplacesARecordThatCannotBeRead() async throws {
+        let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
+        let other: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "other"]
+        let chosen: [String: Any] = ["host": "localhost", "port": 50001, "protocolType": "tcp"]
+        let editor = try service.editor()
+        let records: [(version: Int, owner: [String: Any], electrum: [String: Any]?)] = [
+            (0, owner, nil), (2, owner, nil), (2, owner, chosen), (1, other, chosen),
+        ]
+        for (version, recordOwner, electrum) in records {
+            var record: [String: Any] = ["version": version, "owner": recordOwner, "revision": UUID().uuidString]
+            record["electrum"] = electrum
+            let unreadable = try version == 0 ? Data("nonsense".utf8) : JSONSerialization.data(withJSONObject: record)
+            data = unreadable
+
+            service.serverWasChosen()
+            XCTAssertEqual(data, unreadable, "chosen on the Electrum screen, version \(version)")
+
+            XCTAssertThrowsError(try service.editor(), "version \(version)")
+            do {
+                try await service.save(editor: editor, electrum: server)
+                XCTFail("saved over version \(version)")
+            } catch {}
+            XCTAssertEqual(data, unreadable, "saved by the editor, version \(version)")
+
+            try await service.perform {
+                XCTAssertNil(try self.service.replayForStart(isRestore: false))
+                XCTAssertThrowsError(try self.service.complete(revision: nil, hasPendingRestore: false, isRunning: true))
+                XCTAssertThrowsError(try self.service.mergeRestoredSettings([:]))
+            }
+            XCTAssertEqual(data, unreadable, "after a start, version \(version)")
+            XCTAssertNil(defaults.data(forKey: "electrumServer"))
+        }
+    }
+
     func testAServerChosenOnTheElectrumScreenDropsTheRecordThatWasLeft() async throws {
         try await service.save(editor: service.editor(), electrum: server)
         ElectrumConfigService(defaults: defaults).saveServerConfig(otherServer)
