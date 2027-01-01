@@ -279,6 +279,35 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
+    func testAPaykitPaymentSparkReturnedEndsInItsJournalWhileItsInvoiceIsValid() async throws {
+        let service = Bitkit.LightningService.shared
+        let now = try payableDate
+        service.now = { now }
+        service.railSendExpired = { _ in .failed }
+        listNodePayment(nil)
+        spark.syncedAt = UInt64(now.timeIntervalSince1970)
+        spark.hasKeyedSends = true
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        let method = method()
+        _ = try? await plans.during(plan) { try await method.pay(payment: payment) }
+
+        let open = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(open, .pending)
+
+        await service.endExpiredRailSendUncertainties()
+        let unreturned = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(unreturned, .pending)
+
+        spark.hasReturnedSends = true
+        let held = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(held, .pending, "Its send is still held")
+
+        await service.endExpiredRailSendUncertainties()
+        let ended = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(ended, .failed)
+        XCTAssertEqual(spark.sends, 0, "Ending a payment never sends it again")
+    }
+
     func testAPaymentPendingOnASendScreenOutlastsAPaykitAttemptOfItsInvoice() async throws {
         let now = try payableDate
         Bitkit.LightningService.shared.now = { now }
@@ -1100,6 +1129,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sends = 0
     /// Whether each send went out under a derived key.
     var hasKeyedSends = false
+    /// Whether Spark lists its latest send as returned to the wallet.
+    var hasReturnedSends = false
     /// What the operators show of a send of any invoice.
     var sendStatus: LDKNode.PaymentStatus?
     /// Runs as the operators are asked for it.
@@ -1173,5 +1204,9 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
 
     func hasKeyedSend(paymentHash _: String) -> Bool {
         hasKeyedSends
+    }
+
+    func hasReturnedSend(paymentHash _: String) async -> Bool {
+        hasReturnedSends
     }
 }

@@ -741,6 +741,26 @@ final class SparkManager: ChannelFreeLightningRail {
         SparkSendAttempts.latest(paymentHash: paymentHash) != nil
     }
 
+    nonisolated func hasReturnedSend(paymentHash: String) async -> Bool {
+        guard let attempt = SparkSendAttempts.latest(paymentHash: paymentHash), let secret = await sendKeySecret,
+              let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments
+        else { return false }
+        let id = SparkSendKey.key(secret: secret, paymentHash: paymentHash, attempt: attempt)
+        return Self.isReturnedSend(payments, id: id, paymentHash: paymentHash)
+    }
+
+    /// Whether `payments` show the send of `paymentHash` Spark made as `id` as returned. Spark lists a transfer that came
+    /// back before its invoice was paid as failed, under the send's key but without the invoice, and never resumes it.
+    nonisolated static func isReturnedSend(_ payments: [Payment], id: String, paymentHash: String) -> Bool {
+        let own = payments.filter { $0.id == id }
+        guard own.count == 1, let send = own.first, send.paymentType == .send, send.method == .lightning,
+              send.status == .failed, send.details == nil
+        else { return false }
+        return !payments.compactMap(railPayment).contains {
+            $0.direction == .outbound && $0.status != .failed && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
+        }
+    }
+
     nonisolated func receive(amountSats: UInt64?, description: String, expirySecs: UInt32) async throws -> String {
         let method = ReceivePaymentMethod.bolt11Invoice(
             description: description,
@@ -2598,9 +2618,9 @@ final class SparkManager: ChannelFreeLightningRail {
         return result
     }
 
-    /// Writes the Activity row of a send Spark never settled once its invoice expired: Spark's own attempt of it, not one
-    /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
-    /// nil when it wasn't.
+    /// Writes the Activity row of a send Spark returned or never settled until its invoice expired: Spark's own attempt of
+    /// it, not one listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the
+    /// status saved, nil when it wasn't.
     private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
         let generation = connectGeneration
         guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments,

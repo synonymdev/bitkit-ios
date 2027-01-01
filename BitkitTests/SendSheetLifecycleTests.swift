@@ -2548,6 +2548,10 @@ private final class SparkStub: Bitkit.ChannelFreeLightningRail {
     func hasKeyedSend(paymentHash _: String) -> Bool {
         false
     }
+
+    func hasReturnedSend(paymentHash _: String) async -> Bool {
+        false
+    }
 }
 
 private final class NoopWatcher: OnChainWatcherServicing, @unchecked Sendable {

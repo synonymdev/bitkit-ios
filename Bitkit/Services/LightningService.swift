@@ -36,6 +36,9 @@ protocol ChannelFreeLightningRail: AnyObject {
     func mayPayBySparkTransfer(bolt11: String, sats: UInt64?) async throws -> Bool
     /// Whether this build sent the invoice with `paymentHash` under a derived key, so a retry under that key can't pay twice.
     func hasKeyedSend(paymentHash: String) -> Bool
+    /// Whether Spark lists this build's latest send of the invoice with `paymentHash`, by its derived key, as returned to
+    /// the wallet before it was paid, and no other send of the invoice that is pending or paid.
+    func hasReturnedSend(paymentHash: String) async -> Bool
 }
 
 @MainActor
@@ -396,6 +399,8 @@ class LightningService: NodeLifecycleService {
     private var railSendsInFlight: Set<String> = []
     /// How many rail sends of each invoice started, so a check can tell one started since it read.
     private var railSendStarts: [String: Int] = [:]
+    /// The returned sends whose row is being ended, which no retry of the invoice may start beside.
+    private var railSendsReturning: Set<String> = []
     /// Per payment hash, the latest time Spark dated a failed attempt of it, from its list or its events, so a send's
     /// start is saved after it and that failure never reads as the send's own.
     private var railFailureCreatedAt: [String: UInt64] = [:]
@@ -2824,11 +2829,59 @@ class LightningService: NodeLifecycleService {
         return didEnd || eventCallbackLock.withLock { uncertainRailSendFailedAt()[hash] == nil }
     }
 
-    /// Ends the sends Spark never settled whose invoice expired since, once a sync after the grace reached Spark.
+    /// Ends the held send of `hash` once Spark lists it as returned, which is final while its invoice is still valid too.
+    /// The invoice can be paid again, so no retry starts while the send's row ends, which would be the retry's by then. It
+    /// stays held while that row isn't saved as failed.
+    private func endReturnedRailSend(hash: String) async {
+        // A retry in Spark's send call holds the invoice before it keeps its own key, so Spark would be asked of an earlier
+        // send.
+        let held = eventCallbackLock.withLock { () -> (startedAt: Int, starts: Int)? in
+            guard !railSendsInFlight.contains(hash), let startedAt = uncertainRailSendFailedAt()[hash] else { return nil }
+            return (startedAt, railSendStarts[hash] ?? 0)
+        }
+        guard let held, let rail = channelFreeRail ?? channelFreePaymentHistory, let record = railSendExpired,
+              await rail.hasReturnedSend(paymentHash: hash)
+        else { return }
+        let isTaken = eventCallbackLock.withLock {
+            guard uncertainRailSendFailedAt()[hash] == held.startedAt, reportedPaidFees[hash] == nil,
+                  !railSendsInFlight.contains(hash), railSendStarts[hash] ?? 0 == held.starts
+            else { return false }
+            return railSendsReturning.insert(hash).inserted
+        }
+        guard isTaken else { return }
+        defer { _ = eventCallbackLock.withLock { railSendsReturning.remove(hash) } }
+        guard await record(hash) == .failed, !wasReportedPaid(paymentHash: hash),
+              endRailSendUncertainty(paymentHash: hash, startedAt: held.startedAt)
+        else { return }
+        releaseRailAttempt(paymentHash: hash)
+        Logger.info("Ended '\(hash)', which Spark returned", context: "LightningService")
+        deliverChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+    }
+
+    /// Whether Spark returned the last send of the invoice with `paymentHash` and none is held or in Spark's send call, so
+    /// nothing of it can still go out. Spark lists such a send without its invoice, so the rail's payments lack it.
+    func hasReturnedRailSend(paymentHash: String) async -> Bool {
+        let hash = paymentHash.lowercased()
+        func startsWhileNoneIsOpen() -> Int? {
+            eventCallbackLock.withLock {
+                guard !railSendsInFlight.contains(hash), uncertainRailSendFailedAt()[hash] == nil else { return nil }
+                return railSendStarts[hash] ?? 0
+            }
+        }
+        guard let starts = startsWhileNoneIsOpen(), let rail = channelFreeRail ?? channelFreePaymentHistory,
+              await rail.hasReturnedSend(paymentHash: hash)
+        else { return false }
+        return startsWhileNoneIsOpen() == starts
+    }
+
+    /// Ends the sends Spark never settled that it returned, or whose invoice expired since, once a sync after the grace
+    /// reached Spark.
     func endExpiredRailSendUncertainties() async {
         let hashes = eventCallbackLock.withLock { Array(uncertainRailSendFailedAt().keys) }
         for hash in hashes {
-            _ = await railSyncedSinceUncertainSend(paymentHash: hash)
+            if await !railSyncedSinceUncertainSend(paymentHash: hash) {
+                await endReturnedRailSend(hash: hash)
+            }
         }
     }
 
@@ -2860,7 +2913,7 @@ class LightningService: NodeLifecycleService {
         guard let paymentHash else { return true }
         let hash = paymentHash.lowercased()
         return eventCallbackLock.withLock {
-            guard railSendsInFlight.insert(hash).inserted else { return false }
+            guard !railSendsReturning.contains(hash), railSendsInFlight.insert(hash).inserted else { return false }
             railSendStarts[hash, default: 0] += 1
             return true
         }
