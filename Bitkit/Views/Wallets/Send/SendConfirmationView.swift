@@ -1409,7 +1409,7 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             } catch is CoinGoneOnReview {
                 try app.ensurePaysReviewed(of: reviewedGeneration)
-                try await askWithOtherCoins(of: reviewedGeneration, reviewedFeeSats: reviewedFeeSats)
+                try await askWithOtherCoins(of: reviewedGeneration, swipe: swipe, reviewedFeeSats: reviewedFeeSats)
                 if isAutomatic {
                     showManualConfirmation(reason: "a coin of the payment is gone")
                     return
@@ -1503,7 +1503,7 @@ struct SendConfirmationView: View {
 
     /// Nothing was sent, as a coin of the payment was spent meanwhile. Coins that the app picked are picked again and shown
     /// with their fee for a new swipe. Coins the user picked stay.
-    private func askWithOtherCoins(of reviewedGeneration: UUID, reviewedFeeSats: UInt64) async throws {
+    private func askWithOtherCoins(of reviewedGeneration: UUID, swipe: SendSwipe, reviewedFeeSats: UInt64) async throws {
         Logger.info("Asking again, a coin of the payment is gone", context: "SendConfirmation")
         let isCurrentSend = { app.sendStateGeneration == reviewedGeneration }
         // The answer was for the coins that are gone
@@ -1519,7 +1519,7 @@ struct SendConfirmationView: View {
             )
             return
         }
-        if try await showShrunkMaximum(of: reviewedGeneration) {
+        if try await showShrunkMaximum(of: reviewedGeneration, swipe: swipe) {
             return
         }
         do {
