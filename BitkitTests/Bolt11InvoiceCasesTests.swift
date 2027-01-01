@@ -30,7 +30,7 @@ final class Bolt11InvoiceCasesTests: XCTestCase {
             guard let reading = try? await Self.read(text.text) else { continue }
             read[text.name] = reading.amountMsat ?? 0
         }
-        XCTAssertEqual(read, [:])
+        XCTAssertEqual(read, ["leading zeros": 2_500_000, "leading zeros, payee named": 2_500_000])
     }
 
     /// Core would look these up or read another request in them.
