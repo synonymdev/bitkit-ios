@@ -848,8 +848,7 @@ actor PaykitAllowanceExecutor {
         guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attempt.attemptId }) else {
             return nil
         }
-        // The lists can lack a send made before the restore, so only a listed success settles an attempt from before it.
-        let unpaid: Paykit.PaymentOutcome? = restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false ? nil : .failed
+        let unpaid: Paykit.PaymentOutcome? = isFromBackup(entry) ? nil : .failed
         switch entry.stage {
         case .prepared, .submitted:
             // The live journal is written before the node call, but a restored snapshot may predate the send,
@@ -898,8 +897,7 @@ actor PaykitAllowanceExecutor {
     }
 
     private func record(attemptId: String, outcome reported: Paykit.PaymentOutcome, identity: String) async throws {
-        // A wiped wallet can't tell whether an earlier send paid the request, and a failure would let it be paid again.
-        let outcome = reported == .failed && WalletSession.isCallerEnded ? .unknown : reported
+        let outcome = reported == .failed && mayBePaid(attemptId: attemptId, identity: identity) ? .unknown : reported
         try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: outcome))
         // A settlement and recovery can both record one failure; only the call that ends the attempt releases its list.
         let entry = applyJournalOutcome(attemptId: attemptId, outcome: outcome, identity: identity, onlyIfOpen: outcome == .failed)
@@ -907,6 +905,20 @@ actor PaykitAllowanceExecutor {
             sendQueuedAcceptance(of: entry)
             await releaseConsumedPaymentList(of: entry, identity: identity)
         }
+    }
+
+    /// Whether another send may have paid the request of an attempt reported failed. A wiped wallet can't tell, nor can a
+    /// restored one for an attempt sent before the restore, and a failure would let the request be paid again.
+    private func mayBePaid(attemptId: String, identity: String) -> Bool {
+        if WalletSession.isCallerEnded {
+            return true
+        }
+        return localState(identity: identity).journal.contains { $0.attemptId == attemptId && $0.stage != .prepared && isFromBackup($0) }
+    }
+
+    /// The wallet's payment lists can lack a send made before the restore, so only a listed success settles such an attempt.
+    private func isFromBackup(_ entry: PaykitAllowanceLocalState.JournalEntry) -> Bool {
+        restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false
     }
 
     /// No proof follows a failed automatic payment, so the acceptance queued for it is sent now, whichever path recorded

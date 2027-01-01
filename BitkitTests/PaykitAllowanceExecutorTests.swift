@@ -2028,6 +2028,24 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         }
     }
 
+    func testALateFailureLeavesAnAttemptFromBeforeTheRestoreOpen() async throws {
+        let startedAt = Int(Fixtures.now.timeIntervalSince1970)
+        for (restoredAt, outcome) in [(startedAt + 60, Paykit.PaymentOutcome.unknown), (startedAt - 60, .failed)] {
+            let harness = AllowanceHarness(restoredAt: restoredAt)
+            await harness.executor.activate(identity: Fixtures.identityKey)
+            try harness.store.seed(PaykitAllowanceLocalState(journal: [
+                Self.journalEntry(
+                    attemptId: "restored", request: Fixtures.paymentRequest(), stage: .sent, paymentHash: AllowanceHarness.paymentHash
+                ),
+            ]), identity: Fixtures.identityKey)
+
+            await harness.executor.lightningPaymentSettled(paymentHash: AllowanceHarness.paymentHash, succeeded: false)
+
+            let outcomes = await harness.sdk.recordedOutcomes
+            XCTAssertEqual(outcomes.map(\.outcome), [outcome], "Restored at \(restoredAt), started at \(startedAt)")
+        }
+    }
+
     func testPaymentListIsNotConsumedWhenItsVersionCannotBeJournaled() async {
         let harness = AllowanceHarness()
         await harness.payer.failSavesOnListRead(harness.store)
