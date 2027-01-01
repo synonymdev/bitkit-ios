@@ -485,6 +485,8 @@
 "onboarding__slide4_text" = "Lass uns dein Wallet erstellen. Bitte beachte, dass Bitkit mobile Software ist. <accent>Lass nicht dein gesamtes Geld in Bitkit.</accent>";
 "onboarding__new_wallet" = "Neues Wallet";
 "onboarding__restore" = "Wiederherstellen";
+"onboarding__error_wallet_exists" = "Auf diesem Telefon ist bereits eine Wallet eingerichtet. Es wurde nichts geändert.";
+"onboarding__error_wallet_locked" = "Die Wallet kann gerade nicht geändert werden. Es wurde nichts gespeichert. Bitte versuche es erneut.";
 "onboarding__restore_wallet" = "Wallet wiederherstellen";
 "onboarding__advanced_setup" = "Fortgeschrittenes Setup";
 "onboarding__advanced" = "Fortgeschritten";
@@ -794,6 +796,7 @@
 "security__wipe_gate_title" = "Bitkit wird zurückgesetzt";
 "security__wipe_gate_text" = "Bitkit löscht die Wallet-Daten auf diesem Gerät. Lass die App geöffnet, bis der Vorgang abgeschlossen ist.";
 "security__wipe_gate_failed" = "Bitkit konnte das Löschen der Wallet-Daten nicht abschließen und versucht es erneut. Du kannst es jetzt erneut versuchen oder die Logs für den Support exportieren.";
+"security__wipe_gate_setup_running" = "Es wird noch eine Wallet eingerichtet, daher wurde nichts gelöscht. Bitte versuche es gleich noch einmal.";
 "security__wipe_gate_step" = "Schritt {step} von {total}";
 "security__wipe_gate_blocked_title" = "Bitkit ist gesperrt";
 "security__wipe_gate_blocked_text" = "Bitkit kann seinen Sicherheitsstatus nicht überprüfen. Versuche es erneut oder exportiere die Logs für den Support.";
@@ -852,7 +855,7 @@
 "profile__auth_error_signup_code_rejected" = "Der Homeserver hat diesen Registrierungscode nicht akzeptiert. Versuche es erneut oder verwende einen anderen Registrierungslink.";
 "wallet__onchain_abandon" = "Abgelaufene Zahlung stornieren";
 "wallet__onchain_abandon_note" = "Die Zahlungsanforderung ist nicht mehr aktiv. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";
-"wallet__onchain_abandon_checking" = "Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.";
+"wallet__onchain_abandon_checking" = "Das Netzwerk wird geprüft. Das kann bis zu einer Minute dauern.";
 "wallet__onchain_abandon_done" = "Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.";
 "wallet__onchain_abandon_refused" = "Diese Zahlung könnte das Netzwerk noch erreichen und kann deshalb nicht storniert werden.";
 "wallet__onchain_abandon_pending" = "Die Stornierung wurde gesendet, aber noch nicht bestätigt. Öffne diese Zahlung später erneut, um die Stornierung abzuschließen.";
@@ -1054,6 +1057,7 @@
 "settings__adv__monitored_address_types" = "Überwachte Adress-Typen";
 "settings__adv__addr_type_failed_title" = "Fehlgeschlagen";
 "settings__adv__addr_type_change_failed_desc" = "Der Adresstyp konnte nicht geändert werden. Bitte versuche es erneut.";
+"settings__adv__addr_type_node_starting" = "Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.";
 "settings__adv__addr_type_applying" = "Änderungen werden übernommen…";
 "settings__adv__addr_type_changed_title" = "Adresstyp geändert";
 "settings__adv__addr_type_changed_desc" = "Es werden jetzt {type}-Adressen verwendet.";
@@ -1100,6 +1104,7 @@
 "migration__title" = "Wallet-Migration";
 "migration__headline" = "WALLET\n<accent>MIGRATION</accent>";
 "migration__description" = "Bitte warten Sie, während Ihre alten Wallet-Daten in diese neue Bitkit-Version migriert werden...";
+"migration__passphrase_unreadable" = "Deine Bitcoin sind sicher, aber Bitkit konnte das Passwort (die Passphrase) deiner alten Wallet nicht lesen. Stelle deine Wallet mit deiner Wiederherstellungsphrase und deinem Passwort wieder her.";
 "migration__network_required_title" = "Netzwerkprobleme erkannt";
 "migration__network_required_msg" = "Bitte stelle sicher, dass du eine stabile Internetverbindung hast. Während des Verbindungsversuchs werden Daten möglicherweise falsch angezeigt.";
 "settings__adv__suggestions_reset" = "Vorschläge zurücksetzen";
@@ -1881,10 +1886,20 @@
 "wallet__onchain_retry_note" = "Sende {amount} sats erneut an {address} mit denselben ursprünglichen Coins. Der Empfängerbetrag bleibt unverändert. Gib den Netzwerkgebührensatz in sat/vB ein. Dadurch kann keine separate Zahlung entstehen.";
 "wallet__onchain_retry_construction" = "Diese Gebühr kann nicht aus den ursprünglichen Coins bezahlt werden, ohne den Empfängerbetrag zu ändern, oder diese Coins sind nicht mehr verfügbar. Wähle einen niedrigeren Gebührensatz oder warte, bis die ursprüngliche Zahlung erkannt wird. Es wurde keine separate Zahlung gesendet.";
 "wallet__onchain_retry_unavailable" = "Die Wiederholung konnte gerade nicht vorbereitet werden. Die ursprüngliche Zahlung hat das Netzwerk möglicherweise bereits erreicht. Überprüfe deine Verbindung und wiederhole nur diese ursprüngliche Zahlung.";
+"wallet__send_retry_not_sent" = "Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf anderem Weg zahlst.";
+"wallet__send_server_unreachable" = "Bitkit konnte den Server nicht erreichen. Es wurde nichts gesendet. Bitte versuche es erneut.";
 "wallet__send_fee_increased_title" = "Netzwerkgebühr geändert";
 "wallet__send_fee_increased" = "Die Netzwerkgebühr beträgt jetzt {amount} und ist höher als zuerst angezeigt. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
+"wallet__send_amount_changed_title" = "Betrag geändert";
+"wallet__send_amount_changed" = "Vom Sparguthaben können jetzt {amount} gesendet werden, nicht der zuerst angezeigte Betrag. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
 "wallet__send_fee_candidate_unavailable" = "Die geprüfte Transaktion kann nicht mehr gesendet werden. Es wurde nichts gesendet. Überprüfe die Zahlung und versuche es erneut.";
-"wallet__onchain_retry_invalid_fee" = "Gib einen ganzzahligen Gebührensatz von 1 bis 4.294.967.295 sat/vB ein.";
+"wallet__send_max_still_scanning" = "Bitkit prüft noch deine früheren Zahlungen. Wenn weitere Ersparnisse gefunden werden, kannst du sie später senden.";
+"wallet__onchain_cancel_wait" = "Deine Bitcoin sind sicher. Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet und storniere diese Zahlung, wenn das abgeschlossen ist.";
+"wallet__onchain_keep_open" = "Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet, bis das abgeschlossen ist.";
+"wallet__onchain_unavailable" = "Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Starte Bitkit neu, um es erneut zu versuchen.";
+"wallet__onchain_unavailable_storage" = "Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Gib etwas Speicherplatz frei und starte Bitkit neu.";
+"wallet__onchain_catching_up" = "Deine Bitcoin sind sicher. Dein Sparkonto wird noch synchronisiert. Danach kannst du vom Sparkonto senden.";
+"wallet__onchain_retry_invalid_fee" = "Gib einen ganzzahligen Gebührensatz von 1 bis {max} sat/vB ein.";
 "wallet__onchain_retry_max_note" = "Sende {amount} sats erneut an {address} mit denselben ursprünglichen Coins und dem ursprünglichen Gebührensatz von {fee} sat/vB. „Alles senden“ lässt keine Coins für eine höhere Gebühr übrig, ohne den Empfängerbetrag zu verringern. Der Betrag bleibt unverändert. Dadurch kann keine separate Zahlung entstehen.";
 "usdt__address" = "Empfängeradresse";
 "usdt__amount" = "Betrag";

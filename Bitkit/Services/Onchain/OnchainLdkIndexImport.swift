@@ -79,10 +79,6 @@ enum OnchainLdkImportError: Error, Equatable {
     }
 }
 
-/// ldk-node may have handed out addresses of the account, and how far it went has not been read yet. Its next address
-/// could be one of those. `OnchainWalletService.sync` and `importLdkIndexes` read it; that needs the VSS server.
-struct OnchainWalletImportPending: Error, Equatable {}
-
 extension OnchainAccount {
     /// The secondary namespace ldk-node keeps the account's wallet data under: the address type for account 0, and
     /// `<type>_<n>` for account `n` from 1 (ldk-node `src/config.rs`).

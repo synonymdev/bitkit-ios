@@ -471,6 +471,8 @@
 "onboarding__slide4_text" = "Creem la teva cartera. Tingues en compte que Bitkit és programari mòbil. <accent>No guardis tots els teus diners a Bitkit.</accent>";
 "onboarding__new_wallet" = "Nova cartera";
 "onboarding__restore" = "Restaurar";
+"onboarding__error_wallet_exists" = "Aquest telèfon ja té una cartera. No s'ha canviat res.";
+"onboarding__error_wallet_locked" = "Ara mateix no es pot canviar la cartera. No s'ha desat res. Torna-ho a provar.";
 "onboarding__restore_wallet" = "Restaurar cartera";
 "onboarding__advanced_setup" = "Configuració avançada";
 "onboarding__advanced" = "Avançat";
@@ -761,6 +763,7 @@
 "security__wipe_gate_title" = "Restablint Bitkit";
 "security__wipe_gate_text" = "Bitkit està eliminant les dades de la cartera d'aquest dispositiu. Mantén l'aplicació oberta fins que acabi.";
 "security__wipe_gate_failed" = "Bitkit no ha pogut acabar d'eliminar les dades de la cartera i ho tornarà a provar. Pots tornar-ho a provar ara o exportar els registres per al suport.";
+"security__wipe_gate_setup_running" = "Encara s'està configurant una cartera, així que no s'ha eliminat res. Torna-ho a provar d'aquí a un moment.";
 "security__wipe_gate_step" = "Pas {step} de {total}";
 "security__wipe_gate_blocked_title" = "Bitkit està bloquejat";
 "security__wipe_gate_blocked_text" = "Bitkit no pot verificar el seu estat de seguretat. Torna-ho a provar o exporta els registres per al suport.";
@@ -808,7 +811,7 @@
 "profile__auth_error_signup_code_rejected" = "L'homeserver no ha acceptat aquest codi de registre. Torna-ho a provar o utilitza un altre enllaç de registre.";
 "wallet__onchain_abandon" = "Cancel·la el pagament caducat";
 "wallet__onchain_abandon_note" = "La sol·licitud d'aquest pagament ja no està activa. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.";
-"wallet__onchain_abandon_checking" = "S'està comprovant la xarxa. Això pot trigar fins a 30 segons.";
+"wallet__onchain_abandon_checking" = "S'està comprovant la xarxa. Això pot trigar fins a un minut.";
 "wallet__onchain_abandon_done" = "S'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.";
 "wallet__onchain_abandon_refused" = "Aquest pagament encara podria arribar a la xarxa i, per tant, no es pot cancel·lar.";
 "wallet__onchain_abandon_pending" = "La cancel·lació s'ha enviat, però encara no s'ha confirmat. Torna a obrir aquest pagament més endavant per completar la cancel·lació.";
@@ -1005,6 +1008,7 @@
 "settings__adv__monitored_address_types" = "Tipus d'adreça supervisats";
 "settings__adv__addr_type_failed_title" = "Error";
 "settings__adv__addr_type_change_failed_desc" = "No s'ha pogut canviar el tipus d'adreça. Torna-ho a provar.";
+"settings__adv__addr_type_node_starting" = "El node Lightning s'està iniciant. Torna-ho a provar d'aquí a un moment.";
 "settings__adv__addr_type_applying" = "Aplicant els canvis…";
 "settings__adv__addr_type_changed_title" = "Tipus d'adreça canviat";
 "settings__adv__addr_type_changed_desc" = "Ara s'utilitzen adreces {type}.";
@@ -1046,6 +1050,7 @@
 "migration__title" = "Migració de cartera";
 "migration__headline" = "MIGRANT\n<accent>CARTERA</accent>";
 "migration__description" = "Si us plau, espera mentre les dades de la teva cartera antiga es migren a aquesta nova versió de Bitkit...";
+"migration__passphrase_unreadable" = "Els teus bitcoins estan segurs, però Bitkit no ha pogut llegir la frase de pas de la teva cartera antiga. Restaura la cartera amb la frase de recuperació i la frase de pas.";
 "migration__network_required_title" = "S'han detectat problemes de xarxa";
 "migration__network_required_msg" = "Assegura't que tens una connexió a Internet estable. És possible que les dades es mostrin incorrectament mentre s'intenta connectar.";
 "settings__adv__suggestions_reset" = "Restablir suggeriments";
@@ -1758,10 +1763,20 @@
 "wallet__onchain_retry_note" = "Reintentar {amount} sats a {address} amb les mateixes monedes originals. L'import del destinatari no canvia. Introdueix la taxa de tarifa de xarxa en sat/vB. Això no pot crear un pagament separat.";
 "wallet__onchain_retry_construction" = "Aquesta tarifa no es pot pagar amb les monedes originals mantenint l'import del destinatari, o aquestes monedes ja no estan disponibles. Tria una taxa de tarifa més baixa o espera que es reconegui el pagament original. No s'ha enviat cap pagament separat.";
 "wallet__onchain_retry_unavailable" = "Ara mateix no s'ha pogut preparar el reintent. És possible que el pagament original ja hagi arribat a la xarxa. Comprova la connexió i reintenta només aquest pagament original.";
+"wallet__send_retry_not_sent" = "Aquest intent no s'ha enviat. El teu primer pagament encara es pot completar. Torna-ho a comprovar abans de pagar d'una altra manera.";
+"wallet__send_server_unreachable" = "Bitkit no ha pogut connectar amb el servidor. No s'ha enviat res. Si us plau, torna-ho a provar.";
 "wallet__send_fee_increased_title" = "La tarifa de xarxa ha canviat";
 "wallet__send_fee_increased" = "La tarifa de xarxa ara és de {amount}, més alta que la mostrada inicialment. No s'ha enviat res. Torna a desplaçar per confirmar.";
+"wallet__send_amount_changed_title" = "L'import ha canviat";
+"wallet__send_amount_changed" = "Els estalvis ara poden enviar {amount}, no el que es va mostrar inicialment. No s'ha enviat res. Torna a desplaçar per confirmar.";
 "wallet__send_fee_candidate_unavailable" = "La transacció que has revisat ja no es pot enviar. No s'ha enviat res. Revisa el pagament i torna-ho a provar.";
-"wallet__onchain_retry_invalid_fee" = "Introdueix una taxa de tarifa sencera entre 1 i 4.294.967.295 sat/vB.";
+"wallet__send_max_still_scanning" = "Bitkit encara està comprovant els teus pagaments anteriors. Si troba més estalvis, els podràs enviar més tard.";
+"wallet__onchain_cancel_wait" = "Els teus bitcoins estan segurs. Bitkit està comprovant els teus pagaments anteriors. Mantén l'aplicació oberta i cancel·la aquest pagament quan acabi.";
+"wallet__onchain_keep_open" = "Bitkit està comprovant els teus pagaments anteriors. Mantén l'aplicació oberta fins que acabi.";
+"wallet__onchain_unavailable" = "Ara mateix no es poden obrir els teus estalvis. Els teus bitcoins estan segurs. Reinicia Bitkit per tornar-ho a provar.";
+"wallet__onchain_unavailable_storage" = "Ara mateix no es poden obrir els teus estalvis. Els teus bitcoins estan segurs. Allibera espai d'emmagatzematge i reinicia Bitkit.";
+"wallet__onchain_catching_up" = "Els teus bitcoins estan segurs. Els teus estalvis encara s'estan sincronitzant. Podràs enviar des d'estalvis quan acabi.";
+"wallet__onchain_retry_invalid_fee" = "Introdueix una taxa de tarifa sencera entre 1 i {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Reintentar {amount} sats a {address} amb les mateixes monedes originals i la taxa de tarifa original de {fee} sat/vB. Enviar-ho tot no deixa monedes per a una tarifa més alta sense reduir l'import del destinatari. L'import no canvia. Això no pot crear un pagament separat.";
 "usdt__address" = "Adreça del destinatari";
 "usdt__amount" = "Import";

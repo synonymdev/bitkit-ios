@@ -1,5 +1,39 @@
 import SwiftUI
 
+/// What the user can enter on the amount screen of a transfer from savings.
+struct SpendingAmountLimit: Equatable {
+    /// What arrives when all savings are sent. Nil until it is known, and when there is no price for that.
+    private(set) var maximumSats: UInt64?
+    private var hasFailed = false
+
+    mutating func calculated(_ sats: UInt64) {
+        maximumSats = sats
+        hasFailed = false
+    }
+
+    /// A send of everything has no price, as with too many coins for one transaction. A smaller amount can still have one,
+    /// which Continue asks for.
+    mutating func failed() {
+        maximumSats = nil
+        hasFailed = true
+    }
+
+    /// Nil until the maximum was asked for.
+    func limitSats(spendableSats: Int) -> UInt64? {
+        maximumSats ?? (hasFailed ? UInt64(max(0, spendableSats)) : nil)
+    }
+
+    func allows(_ amountSats: UInt64, spendableSats: Int) -> Bool {
+        guard let limit = limitSats(spendableSats: spendableSats) else { return false }
+        return amountSats > 0 && amountSats <= limit
+    }
+
+    /// Whether the amount is sent as everything that savings hold.
+    func isMaximum(_ amountSats: UInt64) -> Bool {
+        maximumSats.map { amountSats >= $0 } ?? false
+    }
+}
+
 struct SpendingAmount: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var currency: CurrencyViewModel
@@ -8,9 +42,10 @@ struct SpendingAmount: View {
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(SparkTransferFlow.self) private var flow
 
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @State private var amountViewModel = AmountInputViewModel()
     @State private var isCalculatingMax = true
-    @State private var maxTransferAmount: UInt64?
+    @State private var limit = SpendingAmountLimit()
     @State private var maxAttempt = 0
     @State private var isPricing = false
 
@@ -19,12 +54,16 @@ struct SpendingAmount: View {
     }
 
     private var isValidAmount: Bool {
-        guard let max = maxTransferAmount else { return false }
-        return amountSats > 0 && amountSats <= max
+        limit.allows(amountSats, spendableSats: wallet.spendableOnchainBalanceSats)
+    }
+
+    private var limitSats: UInt64? {
+        limit.limitSats(spendableSats: wallet.spendableOnchainBalanceSats)
     }
 
     /// Inputs the max depends on: a new balance or a retry restarts the calculation.
     private struct MaxCalcInputs: Equatable {
+        let isRefused: Bool
         let spendableOnchainBalanceSats: Int
         let attempt: Int
     }
@@ -57,6 +96,8 @@ struct SpendingAmount: View {
             .padding(.top, 32)
             .padding(.bottom, 16)
 
+            SavingsNotReadyNote()
+
             Divider()
 
             Spacer()
@@ -64,7 +105,7 @@ struct SpendingAmount: View {
             NumberPad(
                 type: amountViewModel.getNumberPadType(currency: currency),
                 errorKey: amountViewModel.errorKey,
-                isDisabled: isCalculatingMax || maxTransferAmount == nil
+                isDisabled: isCalculatingMax || limitSats == nil || onchain.current.sendRefusal != nil
             ) { key in
                 amountViewModel.handleNumberPadInput(key, currency: currency)
             }
@@ -85,7 +126,11 @@ struct SpendingAmount: View {
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
         .onAppear { flow.beginIfBroadcast() }
-        .task(id: MaxCalcInputs(spendableOnchainBalanceSats: wallet.spendableOnchainBalanceSats, attempt: maxAttempt)) {
+        .task(id: MaxCalcInputs(
+            isRefused: onchain.current.sendRefusal != nil,
+            spendableOnchainBalanceSats: wallet.spendableOnchainBalanceSats,
+            attempt: maxAttempt
+        )) {
             isCalculatingMax = true
             await calculateMaxTransferAmount()
             if !Task.isCancelled {
@@ -94,7 +139,7 @@ struct SpendingAmount: View {
         }
         // The confirm screen's fees switch the display unit, so the kept amount follows it on the way back.
         .onAppear { amountViewModel.refreshDisplay(currency: currency) }
-        .onChange(of: maxTransferAmount) { updateInputCap() }
+        .onChange(of: limitSats) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { onMaxExceeded() }
     }
 
@@ -106,7 +151,7 @@ struct SpendingAmount: View {
                 ProgressView()
                     .scaleEffect(0.7)
             }
-        } else if let max = maxTransferAmount {
+        } else if let max = limit.maximumSats {
             AvailableAmount(
                 label: t("wallet__send_available"),
                 amount: Int(max),
@@ -124,19 +169,19 @@ struct SpendingAmount: View {
     }
 
     private func updateInputCap() {
-        amountViewModel.maxAmountOverride = maxTransferAmount
+        amountViewModel.maxAmountOverride = limitSats
     }
 
     private func onMaxExceeded() {
-        if let max = maxTransferAmount {
-            amountViewModel.updateFromSats(max, currency: currency)
+        if let limitSats {
+            amountViewModel.updateFromSats(limitSats, currency: currency)
         }
         app.toast(
             type: .warning,
             title: t("lightning__spending_amount__error_max__title"),
             description: t(
                 "lightning__spending_amount__error_max__description",
-                variables: ["amount": CurrencyFormatter.formatSats(maxTransferAmount ?? 0)]
+                variables: ["amount": CurrencyFormatter.formatSats(limitSats ?? 0)]
             ),
             visibilityTime: Toast.visibilityTimeShort,
             accessibilityIdentifier: "SpendingAmountExceededToast"
@@ -155,26 +200,26 @@ struct SpendingAmount: View {
             }
 
             NumberPadActionButton(text: t("lightning__spending_amount__quarter")) {
-                guard let cap = maxTransferAmount else { return }
+                guard let cap = limitSats else { return }
                 let quarter = UInt64(max(0, wallet.spendableOnchainBalanceSats)) / 4
                 amountViewModel.updateFromSats(min(quarter, cap), currency: currency)
             }
-            .disabled(maxTransferAmount == nil)
+            .disabled(limitSats == nil)
             .accessibilityIdentifier("SpendingAmountQuarter")
 
             NumberPadActionButton(text: t("common__max")) {
-                guard let max = maxTransferAmount else { return }
+                guard let max = limit.maximumSats else { return }
                 amountViewModel.updateFromSats(max, currency: currency)
             }
-            .disabled(maxTransferAmount == nil)
+            .disabled(limit.maximumSats == nil)
             .accessibilityIdentifier("SpendingAmountMax")
         }
     }
 
     /// Prices the transfer first, so an amount below the claim minimum stays here with a toast, as on Android.
     private func onContinue() async {
-        guard let max = maxTransferAmount, isValidAmount, !isPricing else { return }
-        flow.start(amountSats: amountSats, isMaxAmount: amountSats >= max)
+        guard isValidAmount, !isPricing else { return }
+        flow.start(amountSats: amountSats, isMaxAmount: limit.isMaximum(amountSats))
         isPricing = true
         defer { isPricing = false }
         let shownPath = navigation.path
@@ -190,8 +235,8 @@ struct SpendingAmount: View {
 
     /// The most savings can send to the Spark deposit address after the fast-rate network fee for sending all of it.
     private func calculateMaxTransferAmount() async {
-        guard wallet.spendableOnchainBalanceSats > 0 else {
-            maxTransferAmount = 0
+        guard onchain.current.sendRefusal == nil, wallet.spendableOnchainBalanceSats > 0 else {
+            limit.calculated(0)
             return
         }
         do {
@@ -202,11 +247,11 @@ struct SpendingAmount: View {
             let rate = TransactionSpeed.fast.getFeeRate(from: feeRates)
             let max = try await wallet.calculateMaxSendableAmount(address: address, satsPerVByte: rate)
             guard !Task.isCancelled else { return }
-            maxTransferAmount = max
+            limit.calculated(max)
         } catch {
             Logger.warn("Failed to estimate the most a transfer to spending can send: \(error)", context: "SpendingAmount")
             guard !Task.isCancelled else { return }
-            maxTransferAmount = nil
+            limit.failed()
         }
     }
 }

@@ -8,8 +8,8 @@ struct OnchainCoreSend: Sendable {
     let wallet: any OnchainWalletHandle
     /// Whether `wallet` is still the wallet the service has open.
     let isOpen: @Sendable () async -> Bool
-    /// An address of the wallet for the cancel of one attempt: a new one at the first call, the same one after.
-    let cancelAddress: @Sendable (_ attemptId: UUID) async throws -> String
+    /// An address of the wallet for the cancel of one attempt, the same one at every call.
+    let cancelAddress: @Sendable (_ attempt: OnchainSendAttempt) async throws -> String
     /// The inputs and outputs the event pump stored for a transaction, nil when it stored none.
     let storedDetails: @Sendable (_ txid: String) async -> BitkitCore.TransactionDetails?
     /// What earlier searches for a confirmed spender already read.
@@ -76,7 +76,7 @@ struct OnchainCoreSend: Sendable {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
         let highestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0))
         let candidateFee = OnchainSendAttemptService.highestCandidateFee(attempt)
-        let address = try await cancelAddress(attempt.id)
+        let address = try await cancelAddress(attempt)
         // The lowest rate that may be asked, raised when bitkit-core names one
         var floor = OnchainWalletService.feeRate(satsPerVByte: highestRate + 1).satPerKwu
         var rate = OnchainWalletService.feeRate(satsPerVByte: highestRate + 2).satPerKwu
@@ -143,7 +143,7 @@ struct OnchainCoreSend: Sendable {
             await boost.release()
             throw notSent
         } catch {
-            Logger.warn("Boost \(boost.txid) has no known outcome: \(error)", context: "OnchainCoreSend")
+            Logger.warn("A boost has no known outcome: \(OnchainWalletService.redacted(error))", context: "OnchainCoreSend")
             return .unknown(txid: boost.txid)
         }
     }
@@ -174,8 +174,8 @@ struct OnchainCoreSend: Sendable {
     /// - the call did not reach bitkit-core's `broadcast`;
     /// - bitkit-core answers `Rejected`, which it does only for the only copy it ever sent, after taking the
     ///   transaction out of the wallet;
-    /// - `broadcast` threw, and a read right after it, on this wallet while it is still the open one, finds neither a
-    ///   broadcast record nor a transaction with the ID. bitkit-core writes both in one write before it hands the
+    /// - `broadcast` threw, and a read right after it, on this wallet while it is the open one before and after the
+    ///   read, finds neither a broadcast record nor a transaction with the ID. bitkit-core writes both in one write before it hands the
     ///   transaction over.
     /// Any other error leaves the outcome unknown. The error's case is never taken as proof: a read is.
     private func broadcast(
@@ -195,7 +195,8 @@ struct OnchainCoreSend: Sendable {
             if case OnchainWalletError.PreparedSendAlreadyBroadcast = error {
                 throw error
             }
-            guard await isOpen(), await walletKnowsNothing(of: txid) else { throw error }
+            // Asked again after the read: the wallet may have been closed or replaced since
+            guard await isOpen(), await walletKnowsNothing(of: txid), await isOpen() else { throw error }
             throw PreparedOnchainSendNotSubmitted(underlying: error)
         }
         switch result {
@@ -247,10 +248,12 @@ struct OnchainCoreSend: Sendable {
 
     /// Whether no transaction of the payment can still be at the server, read after a sync the caller made. One with
     /// a record must be `Dropped`. One without a record must not be listed; for it the transactions its coins came
-    /// from must be listed, which shows that the wallet's view covers those coins.
+    /// from must be listed, which shows that the wallet's view covers those coins. Throws
+    /// when the wallet was closed or replaced during the read: the coins are given back on this answer.
     func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { return false }
         let view = try await WalletView(wallet)
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
         var hasUntracked = false
         for txid in view.candidates(of: attempt.orderedCandidates) {
             if let row = view.row(txid) {
@@ -304,10 +307,11 @@ struct OnchainCoreSend: Sendable {
     }
 
     /// The children among the wallet's broadcast records with the transactions their inputs spend, for the link from
-    /// a boosted transaction to its child. A child without stored details is left for a later call.
+    /// a boosted transaction to its child. A child without stored details is left for a later call, and one
+    /// that the network dropped is none any more.
     func cpfpChildren() async throws -> [(child: String, parents: Set<String>)] {
         var children: [(child: String, parents: Set<String>)] = []
-        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp {
+        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp && row.state != .dropped {
             guard let details = await storedDetails(row.txid) else { continue }
             // bitkit-core builds a child from the outputs of its one parent and nothing else. A child whose inputs
             // name several transactions is not one it built that way, and is linked to none of them.

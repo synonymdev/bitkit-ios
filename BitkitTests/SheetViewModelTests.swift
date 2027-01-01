@@ -53,6 +53,45 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertEqual(sheets.sendSheetItem?.initialRoute, .lnurlPayConfirm)
     }
 
+    /// A scanned withdrawal, or any other sheet the user asked for, opens although a payment arrives before it.
+    func testAReceivedTransactionDoesNotTakeThePlaceOfASheetThatWaits() async throws {
+        for waiting in [SheetID.lnurlWithdraw, .lnurlAuth, .send] {
+            let sheets = SheetViewModel()
+            sheets.showSheet(.scanner)
+            sheets.showSheet(waiting, data: waiting == .send ? SendConfig(view: .options) : nil)
+            sheets.showSheet(.receivedTx)
+            XCTAssertNil(sheets.activeSheetConfiguration, waiting.rawValue)
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, waiting)
+            XCTAssertFalse(sheets.isReplacingSheet)
+        }
+    }
+
+    func testASheetThatOpensByItselfDoesNotDropASendThatWaits() async throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.scanner)
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        sheets.showSheet(.connectionClosed)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+    }
+
+    func testAReceivedTransactionThatWaitsGivesWayToANewerSheet() async throws {
+        for newer in [SheetID.connectionClosed, .send] {
+            let sheets = SheetViewModel()
+            sheets.showSheet(.receive)
+            sheets.showSheet(.receivedTx)
+            sheets.showSheet(newer, data: newer == .send ? SendConfig(view: .options) : nil)
+            for _ in 0 ..< 15 {
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNotEqual(sheets.activeSheetConfiguration?.id, .receivedTx)
+            }
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, newer)
+            XCTAssertFalse(sheets.isReplacingSheet)
+            XCTAssertNil(sheets.replacingSheetID)
+        }
+    }
+
     func testReceivedTransactionCanReplaceOnlyReceive() {
         let sheets = SheetViewModel()
         XCTAssertTrue(sheets.canPresentReceivedTx)

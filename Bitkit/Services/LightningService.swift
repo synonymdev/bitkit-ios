@@ -132,8 +132,6 @@ class LightningService: NodeLifecycleService {
 
     /// The node a start was last tried on, which a node that is only built is not.
     private weak var startTriedNode: Node?
-    /// The node a Paykit Server account loader is running for.
-    private weak var watchOnlyAccountsLoadNode: Node?
 
     private var node: Node? {
         setupLock.withLock { configuredNode?.node }
@@ -281,10 +279,6 @@ class LightningService: NodeLifecycleService {
     /// Writes the Activity row of a rail send Spark never settled once its invoice expired: from Spark's own attempt of it
     /// when listed, otherwise by failing the stored pending row. Returns the status saved, nil when the row wasn't.
     var railSendExpired: ((String) async -> PaymentStatus?)?
-    var onchainTransactionConfirmed: (@Sendable (String) async -> Void)?
-    var onchainTransactionReceived: (@Sendable (String) async -> Void)?
-    typealias OnchainActivityCompletion = @MainActor () async -> Void
-    @MainActor var onchainActivityWillPersist: (() -> OnchainActivityCompletion?)?
 
     var syncStatusChangedPublisher: AnyPublisher<UInt64, Never> {
         syncStatusChangedSubject.eraseToAnyPublisher()
@@ -531,6 +525,10 @@ class LightningService: NodeLifecycleService {
     /// (`WalletViewModel`); the notification extension has no server settings and keeps the defaults.
     var savedServerUrls: () -> (electrum: String?, rgs: String?) = { (nil, nil) }
 
+    /// Right before every start of a node, which may write to VSS. The app sets it (`WalletViewModel`); the notification
+    /// extension never opens the on-chain wallet and leaves it out.
+    var beforeNodeStarts: (_ walletIndex: Int) async -> Void = { _ in }
+
     /// Restarts the node with the previous stored configuration (recovery method)
     /// This is called when a config change fails to restore the node to a working state
     private func restartWithPreviousConfig(stopsBefore: Int) async throws {
@@ -622,6 +620,8 @@ class LightningService: NodeLifecycleService {
     /// Pass onEvent when being used in the background to listen for payments, channels, closes, etc
     /// - Parameter onEvent: Triggered on any LDK node event
     func start(onEvent: (@MainActor (NodeEvent) -> Void)? = nil) async throws {
+        // It can take seconds, so the node is asked for after it
+        await beforeNodeStarts(currentWalletIndex)
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -651,17 +651,8 @@ class LightningService: NodeLifecycleService {
             if !Self.isAlreadyRunning(error) {
                 await endEventLoop(of: node, onlyIf: startedLoop)
             }
-            #if !BITKIT_NOTIFICATION_EXTENSION
-                if Self.isAlreadyRunning(error) {
-                    loadWatchOnlyAccountsInBackground(into: node)
-                }
-            #endif
             throw error
         }
-
-        #if !BITKIT_NOTIFICATION_EXTENSION
-            loadWatchOnlyAccountsInBackground(into: node)
-        #endif
 
         await refreshChannelCache()
         await refreshCache()
@@ -1105,49 +1096,7 @@ class LightningService: NodeLifecycleService {
     }
 
     #if !BITKIT_NOTIFICATION_EXTENSION
-        func reconcileWatchOnlyAccounts() async throws {
-            try await WatchOnlyAccountManager.shared.reconcileTracking()
-        }
-
         static let watchOnlyAccountsLoadRetryDelay: Duration = .seconds(15)
-
-        /// Loads the Paykit Server accounts into `node`, which is built without them so its start does not grow with their
-        /// number, unloads the ones the store dropped, then syncs the wallet so their funds and activity show. Each attempt
-        /// holds background time, which keeps the load going when the app closes right after start. A transient failure is
-        /// retried while `node` runs; an xpub the node rejects is not.
-        private func loadWatchOnlyAccountsInBackground(into node: Node) {
-            // A repeated start of a running node keeps the loader it already has.
-            let isLoading = setupLock.withLock {
-                defer { watchOnlyAccountsLoadNode = node }
-                return watchOnlyAccountsLoadNode === node
-            }
-            guard !isLoading else { return }
-            let walletIndex = currentWalletIndex
-            Task.detached { [weak self, weak node] in
-                defer {
-                    self?.setupLock.withLock {
-                        if self?.watchOnlyAccountsLoadNode === node {
-                            self?.watchOnlyAccountsLoadNode = nil
-                        }
-                    }
-                }
-                // Read under the lifecycle lock, so an approval that began before the node ran has saved its tracking.
-                guard let snapshot = try? await WatchOnlyAccountManager.shared.reconciliationSnapshot(),
-                      snapshot.managedAccounts.contains(where: { $0.walletIndex == walletIndex })
-                else { return }
-                let walletRecords = snapshot.accounts.filter { $0.walletIndex == walletIndex }
-                let hasAccountsToLoad = !((try? Self.watchOnlyAccountConfigs(records: walletRecords)) ?? []).isEmpty
-                await Self.loadWatchOnlyAccounts(
-                    isCurrent: { [weak self, weak node] in node != nil && self?.node === node },
-                    reconcile: { [weak self] in try await self?.reconcileWatchOnlyAccounts() },
-                    sync: {
-                        [weak self] in if hasAccountsToLoad {
-                            try await self?.sync()
-                        }
-                    }
-                )
-            }
-        }
 
         static func loadWatchOnlyAccounts(
             isCurrent: () -> Bool,
@@ -1586,7 +1535,7 @@ class LightningService: NodeLifecycleService {
             throw NodeError.NotRunning(message: "Node not set up")
         }
 
-        Logger.info("Sending \(sats) sats to \(address) with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
+        Logger.info("Sending \(sats) sats with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
         try await Self.waitForWalletSync()
 
         do {
@@ -2772,6 +2721,15 @@ extension LightningService {
         node != nil
     }
 
+    /// A node is being built, was built and not started yet, or is being replaced. It has read the address types already, or
+    /// is about to, so a change of them can pass it by.
+    var isStarting: Bool {
+        if hasPendingRestart {
+            return true
+        }
+        return setupLock.withLock { isSettingUp || (configuredNode != nil && configuredNode?.node !== startTriedNode) }
+    }
+
     var hasPendingRestart: Bool {
         restartLock.withLock { pendingRestarts > 0 }
     }
@@ -2966,6 +2924,13 @@ extension LightningService {
         return (selectedType, monitoredTypes)
     }
 
+    /// The funding outputs of the channels the node had since it started. A closed one stays until its record is written.
+    @MainActor var knownFundingOutputs: [(channelId: String, txid: String, vout: UInt32)] {
+        channelCache.values.compactMap { channel in
+            channel.fundingTxo.map { (channel.channelId.description, $0.txid.description, $0.vout) }
+        }
+    }
+
     @MainActor var channelCacheCount: Int {
         channelCache.count
     }
@@ -3131,24 +3096,6 @@ extension LightningService {
         return []
     }
 
-    func deliverEvent(_ event: Event, onEvent: (@MainActor (NodeEvent) -> Void)?) async -> OnchainActivityCompletion? {
-        let completion: OnchainActivityCompletion? = switch event {
-        case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
-             .onchainTransactionReorged, .onchainTransactionEvicted:
-            // Capture ownership before raw delivery or asynchronous activity processing can replace the session.
-            await MainActor.run { onchainActivityWillPersist?() }
-        default:
-            nil
-        }
-        await onEvent?(NodeEvent(ldk: event))
-        return completion
-    }
-
-    func persistOnchainActivity(completion: OnchainActivityCompletion?, operation: () async throws -> Void) async throws {
-        try await operation()
-        await completion?()
-    }
-
     /// Polls instead of awaiting `nextEventAsync()`: that call cannot be cancelled and never returns once its node stops, so it would keep
     /// the stopped node, its runtime and this loop alive. The loop ends once `node` is no longer the current node.
     /// Returns the loop it started, or nil when `node` is no longer the configured node.
@@ -3206,7 +3153,7 @@ extension LightningService {
                 }
 
                 // Read per event, so a callback set or cleared after the loop started applies to the next event.
-                let onchainActivityCompletion = await deliverEvent(event, onEvent: self.eventCallbackLock.withLock { self.storedEventCallback })
+                await self.eventCallbackLock.withLock { self.storedEventCallback }?(NodeEvent(ldk: event))
 
                 switch event {
                 case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
@@ -3257,14 +3204,14 @@ extension LightningService {
                         )
                 // Payment claimable doesn't need activity update - it's still pending
                 // The payment will be updated when it succeeds or fails via paymentSuccessful/paymentFailed events
-                case let .channelPending(channelId, userChannelId, formerTemporaryChannelId, counterpartyNodeId, fundingTxo):
+                case let .channelPending(channelId, userChannelId, formerTemporaryChannelId, counterpartyNodeId, _):
                     Logger.info(
-                        "⏳ Channel pending: channelId: \(channelId) userChannelId: \(userChannelId) formerTemporaryChannelId: \(formerTemporaryChannelId) counterpartyNodeId: \(counterpartyNodeId) fundingTxo: \(fundingTxo)"
+                        "⏳ Channel pending: channelId: \(channelId) userChannelId: \(userChannelId) formerTemporaryChannelId: \(formerTemporaryChannelId) counterpartyNodeId: \(counterpartyNodeId)"
                     )
                     await refreshChannelCache()
-                case let .channelReady(channelId, userChannelId, counterpartyNodeId, fundingTxo):
+                case let .channelReady(channelId, userChannelId, counterpartyNodeId, _):
                     Logger.info(
-                        "👐 Channel ready: channelId: \(channelId) userChannelId: \(userChannelId) counterpartyNodeId: \(counterpartyNodeId ?? "?") fundingTxo: \(fundingTxo != nil ? "\(fundingTxo!.txid):\(fundingTxo!.vout)" : "nil")"
+                        "👐 Channel ready: channelId: \(channelId) userChannelId: \(userChannelId) counterpartyNodeId: \(counterpartyNodeId ?? "?")"
                     )
                 case let .channelClosed(channelId, userChannelId, counterpartyNodeId, reason):
                     let reasonString = reason.map { String(describing: $0) } ?? ""
@@ -3293,68 +3240,10 @@ extension LightningService {
 
                 // MARK: New Onchain Transaction Events
 
-                case let .onchainTransactionReceived(txid, details):
-                    Logger.info("📥 Onchain transaction received: txid=\(txid) amountSats=\(details.amountSats)")
-                    Task {
-                        await self.onchainTransactionReceived?(txid)
-                        do {
-                            try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
-                                try await CoreService.shared.activity.handleOnchainTransactionReceived(txid: txid, details: details)
-                            }
-                        } catch {
-                            Logger.error("Failed to handle transaction received for \(txid): \(error)", context: "LightningService")
-                        }
-                    }
-                case let .onchainTransactionConfirmed(txid, _, blockHeight, _, details):
-                    Logger.info("✅ Onchain transaction confirmed: txid=\(txid) blockHeight=\(blockHeight) amountSats=\(details.amountSats)")
-                    Task {
-                        if let onchainTransactionConfirmed = self.onchainTransactionConfirmed {
-                            await onchainTransactionConfirmed(txid)
-                        }
-                        do {
-                            try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
-                                try await CoreService.shared.activity.handleOnchainTransactionConfirmed(
-                                    txid: txid,
-                                    details: details
-                                )
-                            }
-                        } catch {
-                            Logger.error("Failed to handle transaction confirmed for \(txid): \(error)", context: "LightningService")
-                        }
-                    }
-                case let .onchainTransactionReplaced(txid, conflicts):
-                    Logger.info("🔄 Onchain transaction replaced (RBF): txid=\(txid) by \(conflicts.count) conflict(s)")
-                    Task {
-                        do {
-                            try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
-                                try await CoreService.shared.activity.handleOnchainTransactionReplaced(txid: txid, conflicts: conflicts)
-                            }
-                        } catch {
-                            Logger.error("Failed to handle transaction replaced for \(txid): \(error)", context: "LightningService")
-                        }
-                    }
-                case let .onchainTransactionReorged(txid):
-                    Logger.warn("⚠️ Onchain transaction reorged (unconfirmed): txid=\(txid)")
-                    Task {
-                        do {
-                            try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
-                                try await CoreService.shared.activity.handleOnchainTransactionReorged(txid: txid)
-                            }
-                        } catch {
-                            Logger.error("Failed to handle transaction reorged for \(txid): \(error)", context: "LightningService")
-                        }
-                    }
-                case let .onchainTransactionEvicted(txid):
-                    Logger.warn("🗑️ Onchain transaction removed from mempool: txid=\(txid)")
-                    Task {
-                        do {
-                            try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
-                                try await CoreService.shared.activity.handleOnchainTransactionEvicted(txid: txid)
-                            }
-                        } catch {
-                            Logger.error("Failed to handle transaction evicted for \(txid): \(error)", context: "LightningService")
-                        }
-                    }
+                case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
+                     .onchainTransactionReorged, .onchainTransactionEvicted:
+                    // Savings are bitkit-core's, which announces its own transactions
+                    break
 
                 // MARK: Sync Events
 

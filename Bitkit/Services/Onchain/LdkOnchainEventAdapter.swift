@@ -35,7 +35,7 @@ struct LdkOnchainEventAdapter {
                 noticeReceived(txid: txid, amountSats: details.amountSats)
             }
         case let .onchainTransactionConfirmed(txid, _, blockHeight, confirmationTime, details):
-            Logger.info("Transaction confirmed: \(txid) at block \(blockHeight)")
+            Logger.info("Transaction confirmed at block \(blockHeight)")
             // A transaction can go straight to confirmed without an earlier received event
             if checks.holdsReceive(txid, details.amountSats, blockHeight, confirmationTime) {
                 break
@@ -46,23 +46,23 @@ struct LdkOnchainEventAdapter {
                 Logger.debug("Skipping received sheet for confirmed-only tx \(txid) confirmed at \(confirmationTime), height \(blockHeight)")
             }
         case let .onchainTransactionReplaced(txid, conflicts):
-            Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
+            Logger.info("Transaction replaced by \(conflicts.count) conflict(s)")
             Task { [effects] in
                 let notice: OnchainEventNotice = await checks.isReceived(txid) ? .receivedReplaced(txid: txid) : .sentReplaced(txid: txid)
                 await MainActor.run { effects.notice(notice) }
             }
         case let .onchainTransactionReorged(txid):
-            Logger.warn("Transaction reorged: \(txid)")
+            Logger.warn("Transaction reorged")
             effects.notice(.unconfirmed(txid: txid))
         case let .onchainTransactionEvicted(txid):
             Task { [effects] in
                 let wasReplaced = await checks.wasReplaced(txid)
                 await MainActor.run {
                     if wasReplaced {
-                        Logger.info("Transaction \(txid) was replaced, skipping evicted toast", context: "AppViewModel")
+                        Logger.info("A transaction was replaced, skipping evicted toast", context: "AppViewModel")
                         return
                     }
-                    Logger.warn("Transaction removed from mempool: \(txid)")
+                    Logger.warn("Transaction removed from mempool")
                     effects.notice(.removed(txid: txid))
                 }
             }

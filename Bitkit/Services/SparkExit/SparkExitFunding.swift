@@ -755,16 +755,18 @@ enum SparkExitMath {
     }
 
     /// Savings can pay the fee funding when Spark reads Bitkit's chain, which the payment goes out on
-    /// (`readsBitkitChain`), and its spendable balance covers the funding and the payment's own fee.
-    static func canFundFromSavings(spendableSats: UInt64, fundingSats: UInt64, paymentFeeSats: UInt64, readsBitkitChain: Bool) -> Bool {
-        readsBitkitChain && fundingSats > 0 && spendableSats >= fundingSats.saturatingAdd(paymentFeeSats)
+    /// (`readsBitkitChain`), and the most it can deliver there (`maximumSats`) covers the funding.
+    static func canFundFromSavings(maximumSats: UInt64, fundingSats: UInt64, readsBitkitChain: Bool) -> Bool {
+        readsBitkitChain && fundingSats > 0 && maximumSats >= fundingSats
     }
 
-    /// Savings can pay a higher fee's `totalSats` (its extra funding and that payment's fee) on the same terms: Spark
-    /// reads Bitkit's chain and the spendable balance covers it. A rate with nothing to pay needs no payment.
-    static func canPayFeeBump(totalSats: UInt64?, spendableSats: UInt64, readsBitkitChain: Bool) -> Bool {
-        guard let totalSats else { return false }
-        return totalSats == 0 || (readsBitkitChain && spendableSats >= totalSats)
+    /// Savings can pay a higher fee on the same terms, once its payment is priced: Spark reads Bitkit's chain and the most
+    /// savings can deliver covers the extra funding. A rate with nothing to pay needs no payment.
+    static func canPayFeeBump(_ option: SparkExitFeeBumpOption, maximumSats: UInt64?, readsBitkitChain: Bool) -> Bool {
+        guard let totalSats = option.totalSats, let extraSats = option.extraSats else { return false }
+        guard totalSats > 0 else { return true }
+        guard let maximumSats else { return false }
+        return readsBitkitChain && maximumSats >= extraSats
     }
 }
 

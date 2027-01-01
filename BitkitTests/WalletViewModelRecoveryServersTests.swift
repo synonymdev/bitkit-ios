@@ -30,4 +30,40 @@ final class WalletViewModelRecoveryServersTests: XCTestCase {
         XCTAssertEqual(servers.electrum, custom.fullUrl)
         XCTAssertEqual(servers.rgs, "https://rgs.example.com/snapshot")
     }
+
+    /// What the index in VSS says of a restored wallet holds until a node can write one of its own. A restart after a
+    /// server change starts the node without the wallet view model.
+    func testEveryStartOfTheNodeIsToldToTheOnchainWalletFirst() async {
+        let lightningService = Bitkit.LightningService.shared
+        let previous = lightningService.beforeNodeStarts
+        defer { lightningService.beforeNodeStarts = previous }
+        var starts: [Int] = []
+        lightningService.beforeNodeStarts = { starts.append($0) }
+        do {
+            try await lightningService.start()
+            XCTFail("no node is set up")
+        } catch {}
+        XCTAssertEqual(starts, [lightningService.currentWalletIndex])
+    }
+
+    func testWalletViewModelTellsTheOnchainWalletOfTheStart() async {
+        let lightningService = Bitkit.LightningService.shared
+        let previous = lightningService.beforeNodeStarts
+        let previousServers = lightningService.savedServerUrls
+        defer {
+            lightningService.beforeNodeStarts = previous
+            lightningService.savedServerUrls = previousServers
+        }
+        var isDefault = false
+        lightningService.beforeNodeStarts = { _ in isDefault = true }
+        _ = WalletViewModel(
+            lightningService: lightningService,
+            transferService: TransferService(lightningService: lightningService),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager()
+        )
+        // A wallet nobody has: nothing is written
+        await lightningService.beforeNodeStarts(9999)
+        XCTAssertFalse(isDefault)
+    }
 }

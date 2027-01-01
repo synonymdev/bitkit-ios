@@ -2392,12 +2392,14 @@ extension ChannelFreeRailTests {
         let payable = SendSheet.sparkCanPay(amountSats: 99750, isReady: true, balanceSats: 100_000)
         XCTAssertFalse(
             SendSheet.waitsForNode(
-                isNodeRunning: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: payable
+                isNodeRunning: false, paysFromSavings: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false,
+                sparkCanPay: payable
             ),
             "A Lightning payment Spark can pay waited for the node to start"
         )
         XCTAssertFalse(SendSheet.waitsForNode(
-            isNodeRunning: false, isLightningPayment: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: payable
+            isNodeRunning: false, paysFromSavings: false, isLightningPayment: true, hasAnyChannels: false, hasUsableChannels: false,
+            sparkCanPay: payable
         ))
 
         let unpayable = [
@@ -2407,17 +2409,24 @@ extension ChannelFreeRailTests {
         ]
         for sparkCanPay in unpayable {
             XCTAssertTrue(SendSheet.waitsForNode(
-                isNodeRunning: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: sparkCanPay
+                isNodeRunning: false, paysFromSavings: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false,
+                sparkCanPay: sparkCanPay
             ))
         }
+        XCTAssertFalse(SendSheet.waitsForNode(
+            isNodeRunning: false, paysFromSavings: true, isLightningPayment: false, hasAnyChannels: true, hasUsableChannels: false,
+            sparkCanPay: false
+        ), "A payment from savings waited for the node")
         XCTAssertTrue(SendSheet.waitsForNode(
-            isNodeRunning: false, isLightningPayment: false, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: payable
-        ), "An on-chain payment went ahead without the node")
+            isNodeRunning: false, paysFromSavings: false, isLightningPayment: false, hasAnyChannels: true, hasUsableChannels: false,
+            sparkCanPay: payable
+        ), "A payment routed over Lightning went ahead without the node")
         XCTAssertTrue(SendSheet.waitsForNode(
-            isNodeRunning: true, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: false
+            isNodeRunning: true, paysFromSavings: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: false
         ))
         XCTAssertFalse(SendSheet.waitsForNode(
-            isNodeRunning: true, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: payable
+            isNodeRunning: true, paysFromSavings: false, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false,
+            sparkCanPay: payable
         ))
     }
 
@@ -2493,23 +2502,21 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendEnterManuallyView.continueOwnsVisit(isShowing: true, pathAtContinue: [.manual], path: []))
     }
 
-    func testSavingsConfirmEstimatesFromStoredCoinsOnlyWhenTheyCoverTheAmount() {
-        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
-        // A deposit that landed while the app was closed shows only after this run's sync
-        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: false, amountSats: 60000, storedBalanceSats: 50000))
-        XCTAssertTrue(SendSheet.storedCoinsCover(hasSavingsHistory: true, hasSyncedOnchain: true, amountSats: 60000, storedBalanceSats: 50000))
-        XCTAssertFalse(SendSheet.storedCoinsCover(hasSavingsHistory: false, hasSyncedOnchain: false, amountSats: 10000, storedBalanceSats: 50000))
+    func testOnlyAnUnroutedOnchainPaymentIsPaidFromSavings() {
+        XCTAssertTrue(SendSheet.paysFromSavings(isLightningPayment: false, hasOnchainInvoice: true, isRouted: false))
+        XCTAssertFalse(SendSheet.paysFromSavings(isLightningPayment: true, hasOnchainInvoice: true, isRouted: false))
+        XCTAssertFalse(SendSheet.paysFromSavings(isLightningPayment: false, hasOnchainInvoice: false, isRouted: false), "a withdrawal")
+        XCTAssertFalse(SendSheet.paysFromSavings(isLightningPayment: false, hasOnchainInvoice: true, isRouted: true))
     }
 
-    func testSavingsConfirmWaitsBehindTheOverlayUntilTheWalletsFirstSync() {
-        XCTAssertTrue(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: true))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSavingsHistory: false))
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSavingsHistory: false))
-        // An incoming request's Confirm picks its source itself, and may move it to Spark
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, isContactPayment: true))
-        // A funded hardware wallet can be chosen on Confirm before the software sync
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, hasHardwareFunding: true))
+    func testAPaymentFromSavingsIsDecidedWithoutTheNode() {
+        XCTAssertTrue(SendSheet.canValidate(isNodeRunning: false, paysFromSavings: true, channelWaitExpired: false))
+        XCTAssertTrue(SendSheet.canValidate(isNodeRunning: true, paysFromSavings: false, channelWaitExpired: false))
+        XCTAssertTrue(SendSheet.canValidate(isNodeRunning: false, paysFromSavings: false, channelWaitExpired: true))
+        XCTAssertFalse(SendSheet.canValidate(isNodeRunning: false, paysFromSavings: false, channelWaitExpired: false))
+    }
+
+    func testAHardwareWalletCoversOnlyWhatItHolds() {
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
         // A hardware balance short of the send is no way out, so the overlay and its timeout stay
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 500))
@@ -2522,24 +2529,6 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 80000, hardwareFundingSats: 60000))
         // An amount already entered wins over the invoice's
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 80000, invoiceAmountSats: 30000, hardwareFundingSats: 60000))
-    }
-
-    func testAnUnfundableHardwarePreviewKeepsTheSavingsWait() {
-        let probe = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 1)
-        // Pending or funded preview: the hardware wallet stays a way out
-        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: probe, unfundable: nil))
-        // Two 15,060-sat coins clear the floor but can't fund 30,000 with two inputs: the wait and its timeout stay
-        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: probe, unfundable: probe))
-        // A fee rate that loads later previews again behind the wait, so the overlay doesn't flash off
-        let loadedRate = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 1, satsPerVByte: 4)
-        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: loadedRate, unfundable: probe))
-        // A deposit, a wallet that finishes loading or a new amount is a new send, so the hardware wallet is a way out again while it's previewed
-        let deposit = HardwareSendProbe(address: "bcrt1q", amountSats: 30000, hardwareFunding: 2, satsPerVByte: 1)
-        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: deposit, unfundable: probe))
-        let other = HardwareSendProbe(address: "bcrt1q", amountSats: 29000, hardwareFunding: 1, satsPerVByte: 1)
-        XCTAssertTrue(SendSheet.hardwareFundsSend(probe: other, unfundable: probe))
-        // Below the floor there is nothing to preview
-        XCTAssertFalse(SendSheet.hardwareFundsSend(probe: nil, unfundable: nil))
     }
 
     func testHardwareCoverSurvivesAnAmountAtTheUInt64Bound() {
@@ -2557,37 +2546,6 @@ extension ChannelFreeRailTests {
         // A 30,120-sat balance in one coin pays 30,000 with no change at 1 sat/vbyte (fee 120), so From must stay reachable
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30110))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30120))
-    }
-
-    func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
-        let generation = UUID()
-        let settled = SettledContactRoute(generation: generation, source: .onchain)
-        // Confirm still picks the source, and may move it to Spark
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: nil, generation: generation, source: .onchain))
-        XCTAssertTrue(SendSheet.contactRoutePending(
-            hasContactPayment: true, settled: SettledContactRoute(generation: UUID(), source: .onchain), generation: generation, source: .onchain
-        ))
-        // Routed and left on Savings: the overlay and its timeout apply
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: settled, generation: generation, source: .onchain))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
-    }
-
-    func testASpendingSettlementDoesNotHoldASavingsSelection() {
-        let generation = UUID()
-        let spending = SettledContactRoute(generation: generation, source: .lightning)
-        // Savings picked after Spark or a direct Lightning route stays on Confirm until its own route settles: a stored
-        // balance can't vouch for Savings before the first sync, so From stays usable
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
-    }
-
-    func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
-        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .direct))
-        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .leg))
-        // A refusal must stay mounted on Confirm, where its state keeps the swipe off
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .refused))
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .stale))
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: false, outcome: .direct))
     }
 
     func testOnlyTheActiveQuickpayRouteMayStart() {
@@ -2630,36 +2588,15 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.notesMissedValidation(route: .confirm, isScanInFlight: true))
     }
 
-    func testAChannelTimeoutWhoseFallbackWaitsForSavingsShowsConnectionIssues() {
-        // The on-chain fallback waits for the first Savings sync, which may never land while Electrum is unreachable.
-        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
-        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: nil))
-        XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .ready))
-        // A unified invoice moved to Savings: its payable Lightning leg cannot hide the Savings wait
-        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .ready, isWaitingForSavings: true))
-        XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .failed))
-    }
-
-    func testASavingsRefusalWaitsForTheFirstOnchainSync() {
-        XCTAssertTrue(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 0, hasSyncedOnchain: false))
-        XCTAssertTrue(SendSheet.defersSavingsRefusal(invoiceAmount: 0, onchainBalance: 0, hasSyncedOnchain: false))
-        XCTAssertFalse(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 20000, hasSyncedOnchain: false))
-        XCTAssertFalse(SendSheet.defersSavingsRefusal(invoiceAmount: 10000, onchainBalance: 0, hasSyncedOnchain: true))
-    }
-
-    func testManualEntryDoesNotRefuseOnSavingsStoredWhileTheNodeIsDown() {
-        XCTAssertEqual(
-            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 0, hasSyncedSavings: false, isHardwareSend: false),
-            Int.max
-        )
-        XCTAssertEqual(
-            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 500, hasSyncedSavings: true, isHardwareSend: false),
-            500
-        )
-        XCTAssertEqual(
-            AppViewModel.manualEntrySavingsSats(storedSats: 0, hardwareSats: 700, hasSyncedSavings: false, isHardwareSend: true),
-            700
-        )
+    func testOnlyATimeoutThatLeavesTheOverlayUpShowsConnectionIssues() {
+        for stillWaits in [false, true] {
+            XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: nil, stillWaits: stillWaits))
+            // It ends by itself, with the sync or after its own limit
+            XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting, stillWaits: stillWaits))
+            XCTAssertFalse(SendSheet.timeoutShowsConnectionIssues(fallback: .failed, stillWaits: stillWaits))
+            // A target the node cannot pay yet keeps the overlay
+            XCTAssertEqual(SendSheet.timeoutShowsConnectionIssues(fallback: .ready, stillWaits: stillWaits), stillWaits)
+        }
     }
 
     func testSparkPaysAUnifiedInvoiceOnlyFromSpending() {
@@ -2685,7 +2622,8 @@ extension ChannelFreeRailTests {
             hasLightningInvoice: false, hasLnurlPay: true, hasOnchainInvoice: false, paysFromSpending: false
         ))
         XCTAssertFalse(SendSheet.waitsForNode(
-            isNodeRunning: true,
+            isNodeRunning: false,
+            paysFromSavings: true,
             isLightningPayment: SendSheet.isLightningPayment(
                 hasLightningInvoice: true, hasLnurlPay: false, hasOnchainInvoice: true, paysFromSpending: false
             ),
@@ -2724,8 +2662,17 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(holds(channels: [small, second]), "Spending became able to pay it")
         XCTAssertFalse(holds(hardwareCovers: true), "Confirm's From offers the hardware wallet")
         XCTAssertFalse(holds(route: .amount), "Another amount can still be typed")
-        // The hold is what keeps the timeout running, which then shows Connection issues
-        XCTAssertTrue(SendSheet.timeoutShowsConnectionIssues(fallback: .waiting))
+    }
+
+    func testAFallbackIsDecidedWhenSavingsAreCompleteOrTheWaitForThemEnded() {
+        XCTAssertTrue(SendSheet.hasSyncedForFallback(awaitsSync: false, hasSynced: true, hasEndedWait: false))
+        XCTAssertFalse(
+            SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: true, hasEndedWait: false), "Savings still catch up"
+        )
+        XCTAssertTrue(SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: true, hasEndedWait: true))
+        XCTAssertFalse(
+            SendSheet.hasSyncedForFallback(awaitsSync: true, hasSynced: false, hasEndedWait: true), "The first sync decides it"
+        )
     }
 
     func testTheFirstSyncRechecksASpendingReviewTheChannelsNoLongerCover() {
@@ -2812,7 +2759,7 @@ extension ChannelFreeRailTests {
         // The node started while the first attempt was in flight, so its validation never ran
         XCTAssertTrue(SendSheet.revalidatesRetry(
             hasScannedInvoice: true,
-            isNodeRunning: true,
+            canValidate: true,
             hasValidated: false,
             isWaiting: false,
             sparkCanPay: false
@@ -2820,7 +2767,7 @@ extension ChannelFreeRailTests {
         // Spark pays the retry itself
         XCTAssertFalse(SendSheet.revalidatesRetry(
             hasScannedInvoice: true,
-            isNodeRunning: true,
+            canValidate: true,
             hasValidated: false,
             isWaiting: false,
             sparkCanPay: true
@@ -2828,28 +2775,28 @@ extension ChannelFreeRailTests {
         // Already validated, or still waiting for the node, which validates when it is ready
         XCTAssertFalse(SendSheet.revalidatesRetry(
             hasScannedInvoice: true,
-            isNodeRunning: true,
+            canValidate: true,
             hasValidated: true,
             isWaiting: false,
             sparkCanPay: false
         ))
         XCTAssertFalse(SendSheet.revalidatesRetry(
             hasScannedInvoice: true,
-            isNodeRunning: false,
+            canValidate: false,
             hasValidated: false,
             isWaiting: true,
             sparkCanPay: false
         ))
         XCTAssertFalse(SendSheet.revalidatesRetry(
             hasScannedInvoice: true,
-            isNodeRunning: true,
+            canValidate: true,
             hasValidated: false,
             isWaiting: true,
             sparkCanPay: false
         ))
         XCTAssertFalse(SendSheet.revalidatesRetry(
             hasScannedInvoice: false,
-            isNodeRunning: true,
+            canValidate: true,
             hasValidated: false,
             isWaiting: false,
             sparkCanPay: false

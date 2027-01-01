@@ -42,6 +42,18 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.abandonNoteKey(send), "wallet__onchain_abandon_exit_note")
     }
 
+    func testARetryIsOfferedAtARateTheWalletCanBuildItAt() {
+        var send = attempt()
+        send.recoveryContext?.candidateFeeRates = nil
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil), 3, "the first transaction paid 2")
+        send.recoveryContext?.candidateFeeRates = ["first": 2, "second": 7]
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil), 8)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 12), 12, "the wallet named it")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5), 8, "a higher one was sent since")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 5000), 999, "the field takes no more")
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil), 1)
+    }
+
     func testPayingAgainOnlyWhileTheExitStillAsks() {
         let send = attempt()
         let asking = SparkExitFundingRelease.Exit(record: record(.awaitingFunding(requiredSats: 5000)), earlier: [])

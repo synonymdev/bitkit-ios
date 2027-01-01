@@ -53,9 +53,8 @@ class ScannerManager: ObservableObject {
     /// A sheet replacement a scan started that has not run yet, so a lock can cancel the route it would open.
     private var pendingRouteReplacement: Int?
 
-    typealias ElectrumScanResult = (success: Bool, host: String, port: String, errorMessage: String?)
     /// Connects to the Electrum server a scan names. Replaceable in tests.
-    var electrumScan: (SettingsViewModel, String) async -> ElectrumScanResult? = { await $0.onElectrumScan($1) }
+    var electrumScan: (SettingsViewModel, String) async -> ElectrumConnectionResult? = { await $0.onElectrumScan($1) }
 
     init(
         nfcReader: NfcPaymentReading? = nil,
@@ -296,8 +295,6 @@ class ScannerManager: ObservableObject {
                 uri,
                 scope: scope,
                 alternativeOnchainBalanceSats: hwWalletManager?.maximumFundingBalanceSats ?? 0,
-                // As in manual entry, the Send sheet decides a Savings refusal once the first sync lands
-                hasSyncedSavings: scope == .onchainPayments || wallet?.hasSyncedOnchainSinceStart != false,
                 sendPresentationID: sheets?.activeSheetConfiguration?.presentationID,
                 isCurrentScan: isCurrent
             )
@@ -567,12 +564,15 @@ class ScannerManager: ObservableObject {
 
         if let result {
             if result.success {
-                app?.toast(
-                    type: .success,
-                    title: t("settings__es__server_updated_title"),
-                    description: t("settings__es__server_updated_message", variables: ["host": result.host, "port": result.port]),
-                    accessibilityIdentifier: "ElectrumUpdatedToast"
-                )
+                // Of the server in use the screen shows whether it is connected
+                if !result.wasInUse {
+                    app?.toast(
+                        type: .success,
+                        title: t("settings__es__server_updated_title"),
+                        description: t("settings__es__server_updated_message", variables: ["host": result.host, "port": result.port]),
+                        accessibilityIdentifier: "ElectrumUpdatedToast"
+                    )
+                }
             } else {
                 app?.toast(
                     type: .warning,

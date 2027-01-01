@@ -56,6 +56,8 @@ struct SendPendingScreen: View {
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
+    @State private var scanHold: UUID?
 
     @State private var foundActivity: Activity?
     @State private var onchainAttempt: OnchainSendAttempt?
@@ -65,6 +67,8 @@ struct SendPendingScreen: View {
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
     @State private var retryFeeRate = ""
+    /// The lowest rate the wallet named when it refused a retry of `attemptId`.
+    @State private var refusedRetry: (attemptId: UUID, minimum: UInt64)?
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -165,7 +169,8 @@ struct SendPendingScreen: View {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
-                    retryFeeRate = String(onchainAttempt?.recoveryContext?.satsPerVbyte ?? 1)
+                    let minimum = refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0.minimum : nil }
+                    retryFeeRate = String(Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum))
                     showingRetryConfirmation = true
                 }
                 .accessibilityIdentifier("RetryOriginalOnchainPayment")
@@ -208,13 +213,13 @@ struct SendPendingScreen: View {
             }
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
-                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= 999 else {
-                    app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
+                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= Self.maxRetryFeeRate else {
+                    app.toast(type: .warning, title: Self.invalidRetryFeeText(max: Self.maxRetryFeeRate))
                     return
                 }
                 Task { await retryOriginalPayment(feeRate: rate) }
             }
-            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
+            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= Self.maxRetryFeeRate } != true)
         } message: {
             Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
                 "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
@@ -246,7 +251,16 @@ struct SendPendingScreen: View {
         .onChange(of: isReviewingRecovery, initial: true) { _, reviewing in
             updatePaymentReview(reviewing)
         }
+        .onChange(of: abandonableAttempt != nil, initial: true) { _, isOffered in
+            // The scan that makes the wallet ready is not held back: it is what makes the cancel possible
+            releaseScanHold()
+            if isOffered {
+                scanHold = onchain.requests.holdScan(.cancel)
+            }
+        }
+        .keepsScreenAwake(abandonableAttempt != nil && onchain.current.cancelRefusal != nil)
         .onDisappear {
+            releaseScanHold()
             finishRetryApproval(false)
             updatePaymentReview(false)
         }
@@ -435,7 +449,7 @@ struct SendPendingScreen: View {
             }
             let feeLimits = await wallet.getFeeLimits()
             guard feeRate > 0, feeRate <= feeLimits.maxFee else {
-                app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
+                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: feeLimits.maxFee))
                 return
             }
             // Capture the original request deadline without mutating its proof before authentication.
@@ -489,9 +503,48 @@ struct SendPendingScreen: View {
             // A positive original observation may have won while authentication awaited.
             try? await refreshOriginalOutcome(context: context)
         } catch {
+            if case let OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte) = error {
+                refusedRetry = (original.id, minSatsPerVByte)
+            }
             try? await refreshOriginalOutcome(context: context)
-            app.toast(OnchainError.of(error) != nil ? OnchainSendAttemptError.retryUnavailable : error)
+            app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
         }
+    }
+
+    private func releaseScanHold() {
+        guard let scanHold else { return }
+        onchain.requests.releaseScan(scanHold)
+        self.scanHold = nil
+    }
+
+    private static let maxRetryFeeRate: UInt32 = 999
+
+    /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
+    /// names the rate when that is not enough. A send of everything is retried at its own rate, which the user cannot change.
+    static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?) -> UInt32 {
+        guard let attempt, let recovery = attempt.recoveryContext else { return 1 }
+        guard !attempt.isMaxAmount else { return recovery.satsPerVbyte }
+        let highest = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)
+        return UInt32(min(max(UInt64(highest) + 1, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+    }
+
+    private static func invalidRetryFeeText(max: UInt32) -> String {
+        t("wallet__onchain_retry_invalid_fee", variables: ["max": String(max)])
+    }
+
+    /// Why a retry was not sent. It never says that nothing was sent: the first payment may still go through.
+    static func retryRefusalText(_ error: Error, readiness: OnchainReadiness) -> String {
+        if let refusal = readiness.sendRefusal {
+            return refusal
+        }
+        if case OnchainSendAttemptError.preDispatch = error {
+            return readiness.refusal(t("wallet__send_retry_not_sent"))
+        }
+        if case OnchainSendAttemptError.retryConstruction = error {
+            return readiness.refusal(error.localizedDescription)
+        }
+        return OnchainError.of(error) != nil ? OnchainSendAttemptError.retryUnavailable.localizedDescription : AppViewModel
+            .toastDescription(for: error)
     }
 
     /// Returns whether to check again later. Transfers do not come back once unavailable, so one check decides a
@@ -508,6 +561,11 @@ struct SendPendingScreen: View {
 
     private func abandonExpiredPayment() async {
         guard !abandoningOnchain, let attempt = abandonableAttempt else { return }
+        if let refusal = onchain.current.cancelRefusal {
+            // Nothing is asked of the wallet: what it knows now cannot show that the payment never went out
+            app.toast(type: .info, title: t("wallet__onchain_abandon"), description: refusal, accessibilityIdentifier: "CancelWaitsToast")
+            return
+        }
         abandoningOnchain = true
         defer { abandoningOnchain = false }
         do {
@@ -539,7 +597,11 @@ struct SendPendingScreen: View {
         } catch OnchainSendAbandonError.releasePending {
             app.toast(type: .info, title: t("wallet__onchain_abandon_pending"))
         } catch {
-            Logger.warn("Could not release on-chain payment \(attempt.txid ?? ""): \(error)", context: "SendPendingScreen")
+            Logger.warn("Could not release on-chain payment: \(error)", context: "SendPendingScreen")
+            // A scan that began since: the payment stays as it is, and the server is not the reason
+            if error is OnchainScanRunning {
+                return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)
+            }
             app.toast(error)
         }
     }

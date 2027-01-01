@@ -46,6 +46,9 @@ struct OnchainError: LocalizedError {
     }
 
     var errorDescription: String? {
+        if underlying is OnchainWalletScanOwed || underlying is OnchainWalletNotOpen {
+            return underlying?.localizedDescription
+        }
         if let underlying {
             return AppError(error: underlying).errorDescription
         }
@@ -102,7 +105,7 @@ extension OnchainError {
         case let error as OnchainError: error
         case let error as OnchainWalletError: OnchainError(core: error)
         case let error as NodeError: OnchainError(ldk: error)
-        case is OnchainWalletNotOpen, is OnchainWalletScanOwed, is OnchainWalletImportPending: OnchainError(.notReady, underlying: error)
+        case is OnchainWalletNotOpen, is OnchainWalletScanOwed, is OnchainReservedIndexesUnreadable: OnchainError(.notReady, underlying: error)
         default: nil
         }
     }

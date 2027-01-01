@@ -180,11 +180,8 @@ struct InitializingWalletView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
+        .keepsScreenAwake()
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
             timer?.invalidate()
             if !shouldStopAnimation {
                 shouldStopAnimation = true

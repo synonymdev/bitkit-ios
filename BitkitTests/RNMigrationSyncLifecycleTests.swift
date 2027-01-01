@@ -10,14 +10,15 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         snapshotAppDefaults("pendingRestoreActivitySeenSince", "pendingRestoreAddressTypePrune")
         SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-        // Post-migration sync waits for every on-chain wallet; the test target compiles its own `LightningService`.
-        Bitkit.LightningService.shared.recordOnchainSync(.onchainWallet, height: 1, hasAdditionalWallets: false)
+        // The sync after an import waits for Savings and for the node
+        savings.current.syncedOnce = true
+        let service = Bitkit.LightningService.shared
+        let oldStatus = service.status
+        addTeardownBlock { @MainActor in service.setCachedStatusForTesting(oldStatus) }
+        service.setCachedStatusForTesting(FakeOnchainReader.status(lastOnchainSync: nil, isRunning: true))
     }
 
-    override func tearDown() {
-        Bitkit.LightningService.shared.resetOnchainSyncs()
-        super.tearDown()
-    }
+    private let savings = OnchainReadinessSource()
 
     private final class Gate {
         let entered = XCTestExpectation(description: "migration operation suspended")
@@ -111,29 +112,86 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         XCTAssertEqual(reloaded.pendingRemoteBoosts, ["new-parent": "new-child"])
     }
 
-    func testPostMigrationSyncWaitsForTheExtraWalletsPass() throws {
-        let suite = "RNMigrationExtraWallets.\(UUID().uuidString)"
+    func testPostMigrationSyncWaitsForSavingsAndTheNodeInEitherOrder() async throws {
+        for nodeIsLast in [false, true] {
+            let suite = "RNMigrationReadiness.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let migrations = Bitkit.MigrationsService(userDefaults: defaults)
+            migrations.needsPostMigrationSync = true
+            let savings = OnchainReadinessSource()
+            let gate = Gate()
+            var steps: [String] = []
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), migrations: migrations,
+                postMigrationSyncOperations: PostMigrationSyncOperations(
+                    waitForRunningImport: {
+                        steps.append("import")
+                        await gate.suspend()
+                    },
+                    syncPayments: { steps.append("payments") }, markActivitiesSeen: {}, reapplyMetadata: { _ in }
+                ),
+                onchainReadiness: savings
+            )
+            let service = Bitkit.LightningService.shared
+            service.setCachedStatusForTesting(FakeOnchainReader.status(lastOnchainSync: nil, isRunning: !nodeIsLast))
+            let synced = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 100))
+            if nodeIsLast {
+                savings.current.syncedOnce = true
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertNil(app.postMigrationSyncTask)
+                service.setCachedStatusForTesting(FakeOnchainReader.status(lastOnchainSync: nil, isRunning: true))
+                app.handleNodeEvent(synced)
+            } else {
+                app.handleNodeEvent(synced)
+                XCTAssertNil(app.postMigrationSyncTask)
+                savings.current.syncedOnce = true
+            }
+            await fulfillment(of: [gate.entered], timeout: 2)
+            XCTAssertEqual(steps, ["import"], "A running read of the node's addresses still brings history")
+            // Stops the task before its cleanup, which would touch the host's RN files.
+            migrations.invalidatePendingRetries()
+            gate.resume()
+            await app.postMigrationSyncTask?.value
+            XCTAssertEqual(steps, ["import"])
+            XCTAssertTrue(migrations.needsPostMigrationSync)
+        }
+    }
+
+    /// The screen does not wait for a server that does not answer. What the import still needs is done after the next sync.
+    func testAFailedFirstSyncEndsTheImportScreenAndKeepsItsWork() async throws {
+        let suite = "RNMigrationFailedSync.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let migrations = Bitkit.MigrationsService(userDefaults: defaults)
         migrations.needsPostMigrationSync = true
+        migrations.isShowingMigrationLoading = true
+        let savings = OnchainReadinessSource()
+        let gate = Gate()
         let app = AppViewModel(
-            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
-            migrations: migrations,
-            postMigrationSyncOperations: PostMigrationSyncOperations(syncPayments: {}, markActivitiesSeen: {}, reapplyMetadata: { _ in })
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), migrations: migrations,
+            postMigrationSyncOperations: PostMigrationSyncOperations(
+                waitForRunningImport: { await gate.suspend() }, syncPayments: {}, markActivitiesSeen: {}, reapplyMetadata: { _ in }
+            ),
+            onchainReadiness: savings
         )
-        let lightning = Bitkit.LightningService.shared
-        lightning.resetOnchainSyncs()
+        Bitkit.LightningService.shared.setCachedStatusForTesting(FakeOnchainReader.status(lastOnchainSync: nil, isRunning: true))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(migrations.isShowingMigrationLoading, "Nothing failed yet")
 
-        lightning.recordOnchainSync(.onchainWallet, height: 100, hasAdditionalWallets: true)
-        app.handleNodeEvent(.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 100)))
+        savings.current.lastSyncFailed = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(migrations.isShowingMigrationLoading)
+        XCTAssertTrue(migrations.needsPostMigrationSync)
         XCTAssertNil(app.postMigrationSyncTask)
 
-        lightning.recordOnchainSync(.additionalOnchainWallets, height: 98, hasAdditionalWallets: true)
-        app.handleNodeEvent(.ldk(.syncCompleted(syncType: .additionalOnchainWallets, syncedBlockHeight: 98)))
-        XCTAssertNotNil(app.postMigrationSyncTask)
+        savings.current.lastSyncFailed = false
+        savings.current.syncedOnce = true
+        await fulfillment(of: [gate.entered], timeout: 2)
         // Stops the task before its cleanup, which would touch the host's RN files.
         migrations.invalidatePendingRetries()
+        gate.resume()
+        await app.postMigrationSyncTask?.value
     }
 
     func testOverlappingSyncEventsCompleteOnceAndBackgroundRetryLeavesNewReceiveUnseen() async throws {
@@ -174,7 +232,7 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         )
         let app = AppViewModel(
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
-            migrations: migrations, postMigrationSyncOperations: operations
+            migrations: migrations, postMigrationSyncOperations: operations, onchainReadiness: savings
         )
         let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
         app.handleNodeEvent(event)
@@ -230,7 +288,7 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
                     await gate.suspend()
                     finishedWrite = true
                 }
-            )
+            ), onchainReadiness: savings
         )
         let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
         app.handleNodeEvent(event)
@@ -276,7 +334,7 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
                     retryCount += 1
                     await migrations.retryPendingMetadata { Set($0.keys) }
                 }
-            )
+            ), onchainReadiness: savings
         )
         let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
         app.handleNodeEvent(event)

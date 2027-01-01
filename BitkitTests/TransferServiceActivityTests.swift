@@ -236,12 +236,6 @@ final class TransferServiceActivityTests: XCTestCase {
             )
             XCTFail("New ordinary payment reused old acceptance")
         } catch {}
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         let wallet = makeWallet(attempts: restarted)
         wallet.sendAmountSats = 9999
         var path: [SendRoute] = []
@@ -298,12 +292,6 @@ final class TransferServiceActivityTests: XCTestCase {
                                                         preTransferOnchainSats: 1300, originalOrderFeeSats: 200)
         )
         try await attempts.record(.unknown(txid: txid), attemptId: id)
-        let received = Bitkit.LightningService.shared.onchainTransactionReceived
-        let confirmed = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionReceived = received
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmed
-        }
         let wallet = makeWallet(attempts: attempts)
         var path: [SendRoute] = []
         let context = OnchainSendPendingContext(attemptId: id, walletId: walletId, txid: txid)
@@ -433,12 +421,6 @@ final class TransferServiceActivityTests: XCTestCase {
             .init(identity: identity, requestId: requestId, transactionId: txid, walletId: walletId),
             activeIdentity: identity
         )
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
         wallet.sendAmountSats = 9999
         let profile = PubkyProfileManager()
@@ -501,12 +483,6 @@ final class TransferServiceActivityTests: XCTestCase {
             _ = try await SendSuccess.findRecoveredActivity(paymentId: "absent", walletId: originalWallet)
             XCTFail("Recovery used another transaction")
         } catch {}
-        let confirmed = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let received = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmed
-            Bitkit.LightningService.shared.onchainTransactionReceived = received
-        }
         let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
         wallet.sendAmountSats = 20000
         var draftReads = 0
@@ -554,12 +530,6 @@ final class TransferServiceActivityTests: XCTestCase {
         await service.reconcile()
         await sdk.suspendIdentityStatus()
         await sdk.setIdentityAvailable(false)
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
         let otherIdentity = "pubky" + String(repeating: "x", count: 52)
         let contexts = [(otherIdentity, walletId, txid), (identity, "trezor:other", txid),
@@ -681,12 +651,6 @@ final class TransferServiceActivityTests: XCTestCase {
 
     @MainActor
     func testReceivedEventPreservesCompletedOrdinaryContactEdits() async throws {
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         let original = "pubky" + String(repeating: "y", count: 52)
         let reassigned = "pubky" + String(repeating: "x", count: 52)
         for (index, editedContact) in [String?.none, Optional(reassigned)].enumerated() {
@@ -707,7 +671,7 @@ final class TransferServiceActivityTests: XCTestCase {
             XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
             try await activity.setContact(editedContact, forActivity: txid)
             let wallet = makeWallet(attempts: OnchainSendAttemptService(store: store))
-            await Bitkit.LightningService.shared.onchainTransactionReceived?(txid.uppercased())
+            await wallet.onchainRouterActions(notice: { _ in }).settle([txid.uppercased()])
             let saved = try await activity.getOnchainActivityByTxId(txid: txid)
             XCTAssertEqual(
                 saved?.contact,
@@ -749,12 +713,6 @@ final class TransferServiceActivityTests: XCTestCase {
         )
         let savingsStore = HardwarePendingSavingsSpy()
         let attempts = OnchainSendAttemptService(store: savingsStore)
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         // The spy belongs to Pending, so wallet startup's independent transfer recovery
         // cannot be mistaken for a lookup made by the screen.
         let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
@@ -831,12 +789,6 @@ final class TransferServiceActivityTests: XCTestCase {
 
     @MainActor
     func testReceivedExactRequestAndOrderObservationPromotesBeforeConfirmation() async throws {
-        let confirmed = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let received = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmed
-            Bitkit.LightningService.shared.onchainTransactionReceived = received
-        }
         for isOrder in [false, true] {
             for refused in [false, true] {
                 transferDefaults.removeObject(forKey: "transfers")
@@ -859,10 +811,10 @@ final class TransferServiceActivityTests: XCTestCase {
                 let backend = ObservingBackend()
                 let wallet = makeWallet(attempts: service, backend: backend)
                 backend.known.insert(String(repeating: "ef", count: 32))
-                await Bitkit.LightningService.shared.onchainTransactionReceived?(String(repeating: "ef", count: 32))
+                await wallet.onchainRouterActions(notice: { _ in }).settle([String(repeating: "ef", count: 32)])
                 XCTAssertNotEqual(store.snapshot().first?.status, .accepted)
                 backend.known.insert(txid)
-                await Bitkit.LightningService.shared.onchainTransactionReceived?(txid)
+                await wallet.onchainRouterActions(notice: { _ in }).settle([txid])
                 XCTAssertEqual(
                     store.snapshot().first?.status,
                     .accepted,
@@ -912,12 +864,6 @@ final class TransferServiceActivityTests: XCTestCase {
 
     @MainActor
     func testNativeExactObservationFinishesUnknownAndRejectedOrdinaryActivityAndAck() async throws {
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
         for (index, status) in [OnchainSendOutcome.unknown(txid: String(repeating: "ab", count: 32)),
                                 .rejected(txid: String(repeating: "cd", count: 32), reason: "fixture refusal")].enumerated()
         {
@@ -932,12 +878,11 @@ final class TransferServiceActivityTests: XCTestCase {
             let restarted = OnchainSendAttemptService(store: store)
             let backend = ObservingBackend()
             let wallet = makeWallet(attempts: restarted, backend: backend)
-            XCTAssertNotNil(Bitkit.LightningService.shared.onchainTransactionReceived, "App observation callback must be installed")
             backend.known.insert(String(repeating: "ef", count: 32))
-            await Bitkit.LightningService.shared.onchainTransactionReceived?(String(repeating: "ef", count: 32))
+            await wallet.onchainRouterActions(notice: { _ in }).settle([String(repeating: "ef", count: 32)])
             XCTAssertEqual(store.snapshot().first?.localFollowupComplete, false)
             backend.known.insert(txid)
-            await Bitkit.LightningService.shared.onchainTransactionReceived?(txid.uppercased())
+            await wallet.onchainRouterActions(notice: { _ in }).settle([txid.uppercased()])
             XCTAssertEqual(store.snapshot().first?.status, .accepted)
             XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
             let saved = try await activity.getOnchainActivityByTxId(txid: txid)
@@ -1237,6 +1182,353 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertEqual(onchain.fee, 500, "fee must be preserved")
     }
 
+    /// Savings hold 10000 sats, 700 of them in coins that cost more in fee than they hold.
+    private static func quoteWithDustCoins(_ satsPerVByte: UInt64) -> Bitkit.OnchainSendAllQuote {
+        Bitkit.OnchainSendAllQuote(
+            feeSats: satsPerVByte * 100, recipientAmountSats: 9300 - satsPerVByte * 100, leftOutInputs: 7, leftOutSats: 700
+        )
+    }
+
+    /// The most that Send, its confirmation and a transfer to spending can move. The balance minus the fee would be more.
+    @MainActor
+    func testTheMaximumLeavesOutCoinsThatCostMoreThanTheyHold() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let backend = ObservingBackend()
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        wallet.spendableOnchainBalanceSats = 10000
+
+        let maximum = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3)
+        XCTAssertEqual(maximum, 9000)
+
+        // Nothing is worth its fee, or there is nothing
+        for error: OnchainWalletError in [.UneconomicalOutputs, .InsufficientFunds] {
+            backend.sendAllQuote = { _ in throw error }
+            let none = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3)
+            XCTAssertEqual(none, 0, "\(error)")
+        }
+        backend.sendAllQuote = nil
+        do {
+            _ = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3)
+            XCTFail("A maximum that cannot be read is not 0")
+        } catch {}
+    }
+
+    /// An exit's fees or a request: too many coins for one transaction say nothing of a payment that needs a few of them.
+    @MainActor
+    func testAFixedAmountIsPayableWhereASendOfEverythingIsNot() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let backend = ObservingBackend()
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        func canPay(_ sats: UInt64) async throws -> Bool {
+            try await wallet.canPayFromSavings(address: "bcrt1qto", amountSats: sats, satsPerVByte: 3)
+        }
+        backend.paymentFee = { _ in 300 }
+        var isPayable = false
+        for error in [OnchainWalletError.TransactionTooLarge, .TooManyUnconfirmedAncestors] {
+            backend.sendAllQuote = { _ in throw error }
+            isPayable = try await canPay(5000)
+            XCTAssertTrue(isPayable, "\(error)")
+            do {
+                let quote = try await wallet.quoteSendAll(address: "bcrt1qto", satsPerVByte: 3)
+                XCTFail("Savings that cannot all go at once are not empty: \(quote)")
+            } catch {}
+        }
+
+        // bitkit-core prices an amount that lacks only its fee as a send of everything
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        isPayable = try await canPay(9000)
+        XCTAssertTrue(isPayable)
+        isPayable = try await canPay(9001)
+        XCTAssertFalse(isPayable)
+
+        backend.paymentFee = { _ in throw OnchainWalletError.InsufficientFunds }
+        isPayable = try await canPay(5000)
+        XCTAssertFalse(isPayable)
+        backend.paymentFee = nil
+        do {
+            _ = try await canPay(5000)
+            XCTFail("A price that cannot be read is no refusal")
+        } catch {}
+    }
+
+    /// The choice between savings and spending counts all that is spendable while a send of everything has no price.
+    @MainActor
+    func testSavingsWithoutAMaximumAreChosenByTheirBalance() async {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let backend = ObservingBackend()
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        wallet.spendableOnchainBalanceSats = 10000
+        wallet.selectedFeeRateSatsPerVByte = 3
+        for error in [OnchainWalletError.TransactionTooLarge, .TooManyUnconfirmedAncestors] {
+            backend.sendAllQuote = { _ in throw error }
+            let sats = await wallet.savingsSendableSats(address: "bcrt1qto")
+            XCTAssertEqual(sats, 10000, "\(error)")
+            XCTAssertFalse(SendConfirmationView.requestStartsOnSpending(savingsSendableSats: sats, amountSats: 9500, offersSparkLeg: true))
+        }
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let priced = await wallet.savingsSendableSats(address: "bcrt1qto")
+        XCTAssertEqual(priced, 9000)
+    }
+
+    /// The wallet leaves a coin out that cannot go yet, and refuses a send that names it.
+    @MainActor
+    func testASendOfEverythingNamesOnlyCoinsTheUserPicked() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let backend = ObservingBackend()
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 9000)
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte, wallet.isMaxAmountSend) = (9000, 3, true)
+
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, listSpendable: { [coin] })
+        XCTAssertEqual(wallet.selectedUtxos, [coin])
+        XCTAssertNil(wallet.coinsForSendingAll)
+        _ = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3, coins: wallet.coinsForSendingAll)
+
+        wallet.selectedUtxos = [coin]
+        XCTAssertEqual(wallet.coinsForSendingAll, [coin.outpoint])
+        _ = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3, coins: wallet.coinsForSendingAll)
+        XCTAssertEqual(backend.quotedCoins, [nil, [coin.outpoint]])
+    }
+
+    @MainActor
+    func testAHigherSpeedPicksAutomaticCoinsAgainAndLeavesTheUsers() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let coins = [0, 1].map { OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: $0), valueSats: 5500) }
+        let backend = ObservingBackend()
+        backend.coinsAtRate = { $0 > 3 ? coins : [coins[0]] }
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (5000, 3)
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound)
+        XCTAssertEqual(wallet.selectedUtxos, [coins[0]])
+
+        // The fee screen prices the higher speed with the coins it will need, and changes nothing
+        var priced = try await wallet.coins(atRate: 9, algorithm: .branchAndBound)
+        XCTAssertEqual(priced, coins)
+        XCTAssertEqual(wallet.selectedUtxos, [coins[0]])
+
+        wallet.selectedFeeRateSatsPerVByte = 9
+        do {
+            try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound, isCurrentSend: { false })
+            XCTFail("Another send took over")
+        } catch is CancellationError {}
+        XCTAssertEqual(wallet.selectedUtxos, [coins[0]])
+        try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound)
+        XCTAssertEqual(wallet.selectedUtxos, coins)
+
+        // The same rate picks nothing again
+        var picks = 0
+        backend.coinsAtRate = { _ in
+            picks += 1
+            return []
+        }
+        try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound)
+        XCTAssertEqual(picks, 0)
+
+        try await wallet.pickCoins([coins[1]], address: "bcrt1qto")
+        wallet.selectedFeeRateSatsPerVByte = 20
+        try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound)
+        XCTAssertEqual(wallet.selectedUtxos, [coins[1]])
+        priced = try await wallet.coins(atRate: 30, algorithm: .branchAndBound)
+        XCTAssertEqual(priced, [coins[1]])
+    }
+
+    /// The selector reserves a taproot output, about 12 vB more than a payment to a segwit address needs.
+    @MainActor
+    func testAnAmountJustBelowTheMaximumOfADearerSpeedKeepsItsPrice() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 6300)
+        let backend = ObservingBackend()
+        backend.coinsAtRate = { rate in
+            guard 5000 + 153 * rate <= coin.valueSats else { throw OnchainSendAttemptError.retryUnavailable }
+            return [coin]
+        }
+        backend.paymentFee = { _ in 141 * 9 }
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (5000, 3)
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound)
+
+        let priced = try await wallet.coins(atRate: 9, algorithm: .branchAndBound)
+        XCTAssertEqual(priced, [coin])
+
+        wallet.selectedFeeRateSatsPerVByte = 9
+        try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound)
+        XCTAssertEqual(wallet.selectedUtxos, [coin])
+        let fee = try await wallet.calculateTotalFee(
+            address: "bcrt1qto", amountSats: 5000, satsPerVByte: 9, utxosToSpend: wallet.selectedUtxos
+        )
+        XCTAssertEqual(fee, 1269)
+
+        // A cancelled pick is not taken for one that found nothing
+        backend.coinsAtRate = { _ in throw CancellationError() }
+        do {
+            _ = try await wallet.coins(atRate: 10, algorithm: .branchAndBound)
+            XCTFail("The pick was cancelled")
+        } catch is CancellationError {}
+        wallet.selectedFeeRateSatsPerVByte = 10
+        do {
+            try await wallet.pickAutomaticCoinsForNewRate(algorithm: .branchAndBound)
+            XCTFail("The pick was cancelled")
+        } catch is CancellationError {}
+    }
+
+    /// Another speed is offered when the coins of the send cover it.
+    @MainActor
+    func testOnlyCoinsTheUserPickedLimitTheSpeeds() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: ObservingBackend())
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 9000)
+        XCTAssertNil(wallet.coinsLimitingTheSend(.manual), "None picked yet")
+
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte, wallet.isMaxAmountSend) = (5000, 3, false)
+        try await wallet.pickCoins([coin], address: "bcrt1qto")
+        XCTAssertEqual(wallet.coinsLimitingTheSend(.manual), [coin.outpoint])
+        XCTAssertNil(wallet.coinsLimitingTheSend(.autopilot), "The app's own choice for the old speed")
+
+        wallet.isMaxAmountSend = true
+        XCTAssertEqual(wallet.coinsLimitingTheSend(.manual), [coin.outpoint])
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, listSpendable: { [coin] })
+        XCTAssertNil(wallet.coinsLimitingTheSend(.autopilot), "Everything goes, and no coin is named")
+    }
+
+    /// A coin smaller than the fee is left out: the rest still covers the maximum of all coins, but not its fee.
+    @MainActor
+    func testAMaximumOfPickedCoinsIsWhatTheyDeliver() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats")
+        let backend = ObservingBackend()
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 9300)
+        (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte, wallet.isMaxAmountSend) = (9200, 3, true)
+        try await wallet.pickCoins([coin], address: "bcrt1qto")
+        XCTAssertEqual(wallet.sendAmountSats, 9000)
+        XCTAssertTrue(wallet.isMaxAmountSend)
+        XCTAssertEqual(wallet.selectedUtxos, [coin])
+        XCTAssertEqual(wallet.coinsForSendingAll, [coin.outpoint])
+        XCTAssertEqual(backend.quotedCoins, [[coin.outpoint]])
+        // The amount is again the maximum that Confirm and the send ask for
+        let maximum = try await wallet.calculateMaxSendableAmount(address: "bcrt1qto", satsPerVByte: 3, coins: wallet.coinsForSendingAll)
+        XCTAssertEqual(maximum, wallet.sendAmountSats)
+
+        (wallet.sendAmountSats, wallet.isMaxAmountSend) = (5000, false)
+        try await wallet.pickCoins([coin], address: "bcrt1qto")
+        XCTAssertEqual(wallet.sendAmountSats, 5000, "A typed amount stays")
+
+        (wallet.sendAmountSats, wallet.isMaxAmountSend) = (9200, true)
+        do {
+            try await wallet.pickCoins([], address: "bcrt1qto", isCurrentSend: { false })
+            XCTFail("The screen was left")
+        } catch is CancellationError {}
+        XCTAssertEqual(wallet.sendAmountSats, 9200)
+        XCTAssertEqual(wallet.selectedUtxos, [coin])
+    }
+
+    @MainActor
+    func testTheMaximumSparkFundingIsWhatArrives() async throws {
+        snapshotAppDefaults("spendableOnchainBalanceSats", "devOverrideFeeEstimates")
+        let backend = ObservingBackend()
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        wallet.spendableOnchainBalanceSats = 10000
+        let estimates = FeeEstimatesManager()
+        estimates.devOverrideFeeEstimates = true
+        let flow = SparkTransferFlow(sentDeposits: SparkSentDeposits(defaults: transferDefaults))
+        flow.start(amountSats: 8300, isMaxAmount: true)
+        var claimed: [UInt64] = []
+
+        let answer = await flow.refreshQuote(
+            wallet: wallet, feeEstimatesManager: estimates, depositAddress: { "bcrt1qspark" },
+            claimFees: {
+                claimed.append($0)
+                return SparkClaimFees(instantMaxSats: 100, laterSats: 50)
+            }
+        )
+
+        let quote = try XCTUnwrap(answer)
+        XCTAssertEqual(quote.networkFeeSats, 1000)
+        XCTAssertEqual(quote.depositSats, 8300, "Spark funding is refused when another amount arrives than this")
+        XCTAssertEqual(claimed, [8300])
+    }
+
+    @MainActor
+    func testAFixedTransferIsPricedWhereASendOfEverythingIsNot() async {
+        snapshotAppDefaults("spendableOnchainBalanceSats", "devOverrideFeeEstimates")
+        let backend = ObservingBackend()
+        backend.paymentFee = { _ in 300 }
+        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()), backend: backend)
+        wallet.spendableOnchainBalanceSats = 10000
+        let estimates = FeeEstimatesManager()
+        estimates.devOverrideFeeEstimates = true
+        let flow = SparkTransferFlow(sentDeposits: SparkSentDeposits(defaults: transferDefaults))
+        func price(_ sats: UInt64) async -> SparkTransferQuote? {
+            flow.start(amountSats: sats, isMaxAmount: false)
+            return await flow.refreshQuote(
+                wallet: wallet, feeEstimatesManager: estimates, depositAddress: { "bcrt1qspark" },
+                claimFees: { _ in SparkClaimFees(instantMaxSats: 100, laterSats: 50) }
+            )
+        }
+        for error in [OnchainWalletError.TransactionTooLarge, .TooManyUnconfirmedAncestors] {
+            backend.sendAllQuote = { _ in throw error }
+            let quote = await price(5000)
+            XCTAssertEqual(quote?.depositSats, 5000, "\(error)")
+            XCTAssertEqual(quote?.networkFeeSats, 300)
+        }
+
+        // An amount that lacks only its fee has the price of a send of everything, which delivers less
+        backend.sendAllQuote = Self.quoteWithDustCoins
+        let covered = await price(8300)
+        XCTAssertNotNil(covered)
+        let short = await price(8301)
+        XCTAssertNil(short)
+        XCTAssertNotNil(flow.quoteError)
+    }
+
+    private func received(_ txid: String, channelId: String? = nil) -> OnchainActivity {
+        OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .received, txId: txid, value: 480, fee: 0, feeRate: 1, address: "bc1q...",
+            confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: channelId != nil, doesExist: true, confirmTimestamp: nil,
+            channelId: channelId, transferTxId: nil, contact: nil, createdAt: 1, updatedAt: 1, seenAt: nil
+        )
+    }
+
+    /// The wallet found the sweep before the node named it. The close is over then.
+    func testASweepWhoseTxidIsKnownLaterIsMarkedThen() async throws {
+        let service = Bitkit.LightningService.shared
+        // No node runs in these tests, so there were none
+        addTeardownBlock { @MainActor in Bitkit.LightningService.shared.setCachedBalancesForTesting(nil) }
+        await service.setCachedBalancesForTesting(FakeOnchainReader.balances(total: 0, spendable: 0, lightning: 0))
+        let (sweep, saved, shared) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        for activity in [received(sweep), received(saved), received(shared, channelId: "first")] {
+            try await self.activity.insert(.onchain(activity))
+        }
+        let transfers = makeService()
+        try await transfers.syncTransferStates()
+        var found = try await activity.getOnchainActivityByTxId(txid: sweep)
+        XCTAssertEqual(found?.isTransfer, false)
+
+        // One is on record and the node stopped since, the others come from the node
+        try Bitkit.TransferStorage(defaults: transferDefaults).insert(Bitkit.Transfer(
+            id: "t", type: .forceClose, amountSats: 500, channelId: "saved-channel", createdAt: 1,
+            sweepShares: [saved: Bitkit.SweepShare(channelSats: 500, totalSats: 500)]
+        ))
+        await service.setCachedBalancesForTesting(FakeOnchainReader.balances(total: 0, spendable: 0, lightning: 0, sweeps: [
+            .broadcastAwaitingConfirmation(
+                channelId: "channel",
+                latestBroadcastHeight: 1,
+                latestSpendingTxid: sweep.uppercased(),
+                amountSatoshis: 500
+            ),
+            .broadcastAwaitingConfirmation(channelId: "second", latestBroadcastHeight: 1, latestSpendingTxid: shared, amountSatoshis: 500),
+        ]))
+        try await transfers.syncTransferStates()
+        for (txid, channel) in [(sweep, "channel"), (saved, "saved-channel"), (shared, "first")] {
+            found = try await activity.getOnchainActivityByTxId(txid: txid)
+            XCTAssertEqual(found?.isTransfer, true)
+            XCTAssertEqual(found?.channelId, channel, "A sweep that pays several channels keeps its first")
+        }
+    }
+
     func testOnlyAReceivedActivityCountsAsAChannelsOnchainActivity() async throws {
         func onchain(_ id: String, _ txType: PaymentType) -> Activity {
             .onchain(OnchainActivity(
@@ -1334,8 +1626,17 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
 
     let replacementsComeAsEvents = false
 
-    func balance(account _: OnchainAccount) async throws -> OnchainBalance {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The balance of each address type. One that is missing cannot be read.
+    var typeBalances: [Bitkit.AddressType: UInt64] = [:]
+    private(set) var removedTypes: [Bitkit.AddressType] = []
+
+    /// What happens while a balance is read.
+    var onBalance: (@MainActor () async -> Void)?
+
+    func balance(account: OnchainAccount) async throws -> OnchainBalance {
+        await onBalance?()
+        guard let sats = typeBalances[account.addressType] else { throw OnchainSendAttemptError.retryUnavailable }
+        return OnchainBalance(totalSats: sats, spendableSats: sats)
     }
 
     func newAddress(account _: OnchainAccount?) async throws -> OnchainAddress {
@@ -1357,47 +1658,109 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         throw OnchainSendAttemptError.retryUnavailable
     }
 
-    func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32, isCurrent _: @escaping @Sendable () -> Bool) async throws {}
-
-    func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
-        []
+    func newContactAddress(account _: OnchainAccount, isCurrent _: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        throw OnchainSendAttemptError.retryUnavailable
     }
 
-    func setPrimaryAddressType(_: Bitkit.AddressType) async throws {}
+    func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32, isCurrent _: @escaping @Sendable () -> Bool) async throws {}
 
-    func addMonitoredAddressType(_: Bitkit.AddressType) async throws {}
+    /// What the wallet monitors. Nil when it cannot say.
+    var monitored: [Bitkit.AddressType]? = []
+    /// Changes of the address types: called with "add taproot" and the like, and may fail them.
+    var onTypeChange: (@MainActor (String) throws -> Void)?
 
-    func removeMonitoredAddressType(_: Bitkit.AddressType) async throws {}
+    var monitoredError: Error?
+    /// What happens while the wallet is asked what it monitors.
+    var onMonitored: (@MainActor () -> Void)?
+
+    func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
+        await onMonitored?()
+        if let monitoredError {
+            throw monitoredError
+        }
+        guard let monitored else { throw OnchainSendAttemptError.retryUnavailable }
+        return monitored
+    }
+
+    func setPrimaryAddressType(_ type: Bitkit.AddressType) async throws {
+        try await onTypeChange?("primary \(type.stringValue)")
+    }
+
+    func addMonitoredAddressType(_ type: Bitkit.AddressType) async throws {
+        try await onTypeChange?("add \(type.stringValue)")
+    }
+
+    func removeMonitoredAddressType(_ type: Bitkit.AddressType) async throws {
+        try await onTypeChange?("remove \(type.stringValue)")
+        removedTypes.append(type)
+    }
 
     func spendableOutputs() async throws -> [OnchainUtxo] {
         []
     }
 
+    /// The coins a payment needs at a rate.
+    var coinsAtRate: (UInt64) throws -> [OnchainUtxo] = { _ in [] }
+
     func selectUtxos(
-        targetSats _: UInt64, satsPerVByte _: UInt64, algorithm _: OnchainCoinSelection, from _: [OnchainOutpoint]?
+        targetSats _: UInt64, satsPerVByte: UInt64, algorithm _: OnchainCoinSelection, from _: [OnchainOutpoint]?
     ) async throws -> [OnchainUtxo] {
-        []
+        try coinsAtRate(satsPerVByte)
     }
 
-    func totalFee(address _: String, amountSats _: UInt64, satsPerVByte _: UInt64, utxos _: [OnchainOutpoint]?) async throws -> UInt64 {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The price of a payment by its amount. Without it no payment can be priced.
+    var paymentFee: ((UInt64) throws -> UInt64)?
+
+    func totalFee(address _: String, amountSats: UInt64, satsPerVByte _: UInt64, utxos _: [OnchainOutpoint]?) async throws -> UInt64 {
+        guard let paymentFee else { throw OnchainSendAttemptError.retryUnavailable }
+        return try paymentFee(amountSats)
     }
 
-    func sendAllFee(address _: String, satsPerVByte _: UInt64) async throws -> UInt64 {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// What a send of everything would do at a rate. Without it that is not known.
+    var sendAllQuote: ((UInt64) throws -> Bitkit.OnchainSendAllQuote)?
+
+    /// The coins each quote named.
+    private(set) var quotedCoins: [[OnchainOutpoint]?] = []
+
+    func quoteSendAll(address _: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> Bitkit.OnchainSendAllQuote {
+        quotedCoins.append(utxos)
+        guard let sendAllQuote else { throw OnchainSendAttemptError.retryUnavailable }
+        return try sendAllQuote(satsPerVByte)
     }
 
-    func cpfpFeeRate(parentTxid _: String) async throws -> UInt64 {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The rate a child of a transaction needs, from its txid and the app's own rate. Without it that is not known.
+    var cpfpRate: ((String, UInt64?) throws -> UInt64)?
+
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64 {
+        guard let cpfpRate else { throw OnchainSendAttemptError.retryUnavailable }
+        return try cpfpRate(parentTxid, ownSatsPerVByte)
     }
+
+    /// What a boost answers. Without it no boost can be made.
+    var boost: (() async throws -> OnchainSendOutcome)?
 
     func bumpFeeByRbf(txid _: String, satsPerVByte _: UInt64) async throws -> OnchainSendOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
+        return try await boost()
     }
 
-    func accelerateByCpfp(txid _: String, satsPerVByte _: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The rates children were made at.
+    private(set) var childRates: [UInt64] = []
+
+    func accelerateByCpfp(txid _: String, satsPerVByte: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
+        childRates.append(satsPerVByte)
+        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
+        return try await boost()
     }
 
-    func sync() async throws {}
+    var onSync: (@MainActor () async -> Void)?
+
+    var syncError: Error?
+
+    func sync() async throws {
+        await onSync?()
+        if let syncError {
+            throw syncError
+        }
+    }
 }

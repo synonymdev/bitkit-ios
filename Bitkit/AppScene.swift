@@ -440,6 +440,7 @@ struct AppScene: View {
     @StateObject private var transferTracking: TransferTrackingManager
     @StateObject private var migrations = MigrationsService.shared
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
     @StateObject private var contactsManager = ContactsManager()
@@ -604,18 +605,19 @@ struct AppScene: View {
         appEventContent
     }
 
-    private var configuredContent: some View {
+    /// The modifiers are split over three properties: in one chain they are too long for the compiler to type-check.
+    private var contentWithTasks: some View {
         mainContent
-            .sheet(
-                item: $sheets.forgotPinSheetItem,
-                onDismiss: { sheets.hideSheetIfActive(.forgotPin, reason: "Forgot PIN sheet dismissed") }
+            .appSheet(
+                sheets, item: $sheets.forgotPinSheetItem,
+                onDismiss: { sheets.hideDismissedSheet(reason: "Forgot PIN sheet dismissed") }
             ) {
                 config in ForgotPinSheet(config: config)
             }
-            .sheet(
-                item: $sheets.appUpdateSheetItem,
+            .appSheet(
+                sheets, item: $sheets.appUpdateSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.appUpdate, reason: "App update sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "App update sheet dismissed")
                     app.ignoreAppUpdate()
                 }
             ) {
@@ -684,11 +686,17 @@ struct AppScene: View {
                 }
             }
             .task { await handlePendingPaykitSubscriptionNotification() }
+    }
+
+    private var contentWithHandlers: some View {
+        contentWithTasks
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
+            .onChange(of: onchain.current.state, initial: true) { tellUnavailableSavings() }
+            .keepsScreenAwake(scenePhase == .active && onchain.current.keepsScreenAwake)
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
             .onOpenURL { url in app.retainDeepLink(url, whileLocked: isLockedForDeepLinks) }
             // Bridge the vendor managers' device state into the watch-only manager without coupling them:
@@ -733,6 +741,10 @@ struct AppScene: View {
                     }
                 }
             }
+    }
+
+    private var configuredContent: some View {
+        contentWithHandlers
             .environmentObject(app)
             .environmentObject(navigation)
             .environmentObject(network)
@@ -1051,12 +1063,7 @@ struct AppScene: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+        .keepsScreenAwake()
     }
 
     @ViewBuilder
@@ -1273,6 +1280,9 @@ struct AppScene: View {
             return
         }
 
+        // Savings wait neither for the network nor for the node
+        Task { await OnchainWalletStarter.shared.ensureOpen() }
+
         // Check network before attempting to start - LDK hangs when VSS is unreachable
         guard network.isConnected else {
             Logger.warn("Network offline, skipping wallet start", context: "AppScene")
@@ -1300,10 +1310,11 @@ struct AppScene: View {
                 didWalletBackupRestoreFail = false
                 connectionEditor = nil
             }
-            try await activity.syncLdkNodePayments()
-
-            // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
-            await BackupService.shared.scheduleFullBackup()
+            await Self.finishStart(
+                syncPayments: { try await activity.syncLdkNodePayments() },
+                // After wallet create/restore, to prevent epoch dates in backup status
+                scheduleFullBackup: { await BackupService.shared.scheduleFullBackup() }
+            )
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
@@ -1323,10 +1334,21 @@ struct AppScene: View {
         }
     }
 
+    /// Activities that cannot be read from the node are no reason to go without a full backup.
+    static func finishStart(syncPayments: () async throws -> Void, scheduleFullBackup: () async -> Void) async {
+        do {
+            try await syncPayments()
+        } catch {
+            Logger.warn("Failed to sync payments after the start: \(error)", context: "AppScene")
+        }
+        await scheduleFullBackup()
+    }
+
     @Sendable
     private func setupTask() async {
         configurePrivatePaykitContactResolvers()
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        connectOnchainWallet()
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
@@ -1334,6 +1356,18 @@ struct AppScene: View {
         pubkyProfile.refreshRemovalRecovery()
         guard !pubkyProfile.removalRecovery.blocksWalletStartup, checkOrphanedKeychain() else { return }
         await continueLaunch()
+    }
+
+    /// The view models of this session do what bitkit-core's wallet asks for. A wipe or a reset makes new ones.
+    private func connectOnchainWallet() {
+        let wiring = OnchainWalletWiring.shared
+        wiring.connect(wallet.onchainRouterActions { [weak app] in await app?.showWalletNotice($0) })
+        wallet.sendGeneration = { [weak app] in app?.sendStateGeneration }
+        app.savingsAtLeast = { [weak wallet] in await wallet?.savings(atLeast: $0) ?? 0 }
+        wiring.starter.setOnline(network.isConnected)
+        if !showRecoveryScreen {
+            wiring.starter.start()
+        }
     }
 
     private func checkOrphanedKeychain() -> Bool {
@@ -1405,7 +1439,13 @@ struct AppScene: View {
         Logger.info("RN wallet data found, starting migration...", context: "AppScene")
 
         do {
-            try await migrations.migrateFromReactNative()
+            try await migrations.migrateFromReactNative { mnemonic, passphrase in
+                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
+            }
+        } catch WalletSeedError.refused {
+            // A wipe is asked for: nothing was imported, and the next launch looks again
+            Logger.warn("RN migration refused", context: "AppScene")
+            await MainActor.run { migrations.isShowingMigrationLoading = false }
         } catch {
             Logger.error("RN migration failed: \(error)", context: "AppScene")
             migrations.markMigrationChecked()
@@ -1413,9 +1453,21 @@ struct AppScene: View {
             app.toast(
                 type: .error,
                 title: "Migration Failed",
-                description: "Please restore your wallet manually using your recovery phrase"
+                description: Self.migrationFailureText(error)
             )
         }
+    }
+
+    private func tellUnavailableSavings() {
+        guard let text = onchain.takeUnavailableNotice() else { return }
+        app.toast(type: .warning, title: t("wallet__savings__title"), description: text)
+    }
+
+    static func migrationFailureText(_ error: Error) -> String {
+        if case RNMigrationError.passphraseUnreadable = error {
+            return t("migration__passphrase_unreadable")
+        }
+        return "Please restore your wallet manually using your recovery phrase"
     }
 
     private func restoreWalletBackupAndStart() async {
@@ -1476,6 +1528,8 @@ struct AppScene: View {
             }
             // A successful import keeps a failure the wallet start that follows it reported.
             if didRestore {
+                await OnchainWalletStarter.shared.afterBackupRestored()
+                await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
                 // Otherwise the node's next start recovers them.
                 if wallet.nodeLifecycleState == .running {
                     restorePubkySwaps()
@@ -1708,6 +1762,9 @@ struct AppScene: View {
         }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
+        if newPhase != .inactive {
+            OnchainWalletStarter.shared.setInFront(newPhase == .active)
+        }
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
 
@@ -2719,6 +2776,7 @@ struct AppScene: View {
 
     private func handleNetworkChange(_ isConnected: Bool) {
         Logger.info("Network changed: \(isConnected ? "connected" : "disconnected")", context: "AppScene")
+        OnchainWalletStarter.shared.setOnline(isConnected)
 
         app.toast(
             type: isConnected ? .success : .warning,
@@ -2775,6 +2833,7 @@ struct AppScene: View {
         switch shortcutType {
         case "Recovery":
             showRecoveryScreen = true
+            Task { await OnchainWalletStarter.shared.stop() }
         default:
             break
         }

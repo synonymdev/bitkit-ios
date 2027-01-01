@@ -435,6 +435,8 @@
 "onboarding__slide4_text" = "لنقم بإنشاء محفظتك. يرجى العلم أن Bitkit هو برنامج للهاتف المحمول. <accent>لا تخزن كل أموالك في Bitkit.</accent>";
 "onboarding__new_wallet" = "محفظة جديدة";
 "onboarding__restore" = "استعادة";
+"onboarding__error_wallet_exists" = "توجد محفظة على هذا الهاتف بالفعل. لم يتغير شيء.";
+"onboarding__error_wallet_locked" = "لا يمكن تغيير المحفظة الآن. لم يُحفظ شيء. يرجى المحاولة مرة أخرى.";
 "onboarding__restore_wallet" = "استعادة المحفظة";
 "onboarding__advanced_setup" = "إعداد متقدم";
 "onboarding__advanced" = "متقدم";
@@ -688,6 +690,7 @@
 "security__wipe_gate_title" = "جارٍ إعادة تعيين Bitkit";
 "security__wipe_gate_text" = "يحذف Bitkit بيانات المحفظة على هذا الجهاز. أبقِ التطبيق مفتوحًا حتى تنتهي العملية.";
 "security__wipe_gate_failed" = "تعذر على Bitkit إكمال حذف بيانات المحفظة وسيحاول مرة أخرى. يمكنك إعادة المحاولة الآن أو تصدير السجلات لفريق الدعم.";
+"security__wipe_gate_setup_running" = "لا يزال إعداد محفظة جاريًا، لذلك لم يُحذف شيء. يرجى المحاولة مرة أخرى بعد قليل.";
 "security__wipe_gate_step" = "الخطوة {step} من {total}";
 "security__wipe_gate_blocked_title" = "Bitkit مقفل";
 "security__wipe_gate_blocked_text" = "لا يستطيع Bitkit التحقق من حالة الأمان الخاصة به. حاول مرة أخرى أو صدّر السجلات لفريق الدعم.";
@@ -734,7 +737,7 @@
 "profile__auth_error_signup_code_rejected" = "لم يقبل الخادم الرئيسي رمز التسجيل هذا. حاول مرة أخرى أو استخدم رابط تسجيل آخر.";
 "wallet__onchain_abandon" = "إلغاء الدفعة منتهية الصلاحية";
 "wallet__onchain_abandon_note" = "لم يعد طلب هذه الدفعة نشطًا. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.";
-"wallet__onchain_abandon_checking" = "جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى 30 ثانية.";
+"wallet__onchain_abandon_checking" = "جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى دقيقة.";
 "wallet__onchain_abandon_done" = "أُلغيت الدفعة. عادت عملاتها إلى محفظتك.";
 "wallet__onchain_abandon_refused" = "قد تصل هذه الدفعة إلى الشبكة، لذا لا يمكن إلغاؤها.";
 "wallet__onchain_abandon_pending" = "أُرسل الإلغاء لكنه لم يتأكد بعد. افتح هذه الدفعة مجددًا لاحقًا لإتمام الإلغاء.";
@@ -946,6 +949,7 @@
 "settings__adv__monitored_address_types" = "أنواع العناوين المراقبة";
 "settings__adv__addr_type_failed_title" = "فشل";
 "settings__adv__addr_type_change_failed_desc" = "تعذر تغيير نوع العنوان. يرجى المحاولة مرة أخرى.";
+"settings__adv__addr_type_node_starting" = "عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.";
 "settings__adv__addr_type_applying" = "جارٍ تطبيق التغييرات…";
 "settings__adv__addr_type_changed_title" = "تم تغيير نوع العنوان";
 "settings__adv__addr_type_changed_desc" = "يتم الآن استخدام عناوين {type}.";
@@ -978,6 +982,7 @@
 "migration__title" = "ترحيل المحفظة";
 "migration__headline" = "جارٍ\n<accent>ترحيل المحفظة</accent>";
 "migration__description" = "يرجى الانتظار أثناء ترحيل بيانات محفظتك القديمة إلى إصدار Bitkit الجديد...";
+"migration__passphrase_unreadable" = "عملات البيتكوين الخاصة بك آمنة، لكن تعذّر على Bitkit قراءة عبارة المرور لمحفظتك القديمة. استعد محفظتك باستخدام عبارة الاسترداد وعبارة المرور.";
 "migration__network_required_title" = "تم اكتشاف مشاكل في الشبكة";
 "migration__network_required_msg" = "يرجى التأكد من أن لديك اتصالاً مستقرًا بالإنترنت. قد تظهر البيانات بشكل غير صحيح أثناء محاولة الاتصال.";
 "settings__adv__reset_title" = "إعادة تعيين الاقتراحات؟";
@@ -1346,10 +1351,20 @@
 "wallet__onchain_retry_note" = "إعادة محاولة إرسال {amount} sats إلى {address} باستخدام العملات الأصلية نفسها. يبقى مبلغ المستلم دون تغيير. أدخل معدل رسوم الشبكة بوحدة sat/vB. لا يمكن أن ينشئ هذا دفعة منفصلة.";
 "wallet__onchain_retry_construction" = "لا يمكن دفع هذه الرسوم من العملات الأصلية مع إبقاء مبلغ المستلم دون تغيير، أو أن تلك العملات لم تعد متاحة. اختر معدل رسوم أقل أو انتظر حتى يتم التعرف على الدفعة الأصلية. لم يتم إرسال دفعة منفصلة.";
 "wallet__onchain_retry_unavailable" = "تعذر تجهيز إعادة المحاولة الآن. ربما وصلت الدفعة الأصلية إلى الشبكة بالفعل. تحقق من اتصالك وأعد محاولة هذه الدفعة الأصلية فقط.";
+"wallet__send_retry_not_sent" = "لم تُرسل هذه المحاولة. قد تكتمل دفعتك الأولى. تحقق مرة أخرى قبل أن تدفع بطريقة أخرى.";
+"wallet__send_server_unreachable" = "تعذر على Bitkit الوصول إلى الخادم. لم يُرسل شيء. يرجى المحاولة مرة أخرى.";
 "wallet__send_fee_increased_title" = "تغيّرت رسوم الشبكة";
 "wallet__send_fee_increased" = "رسوم الشبكة الآن {amount}، وهي أعلى مما عُرض أولاً. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.";
+"wallet__send_amount_changed_title" = "تغيّر المبلغ";
+"wallet__send_amount_changed" = "يمكن للمدخرات الآن إرسال {amount}، وليس ما عُرض أولاً. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.";
 "wallet__send_fee_candidate_unavailable" = "لم يعد من الممكن إرسال المعاملة التي راجعتها. لم يُرسل شيء. راجع الدفعة وحاول مرة أخرى.";
-"wallet__onchain_retry_invalid_fee" = "أدخل معدل رسوم بعدد صحيح من 1 إلى 4,294,967,295 sat/vB.";
+"wallet__send_max_still_scanning" = "لا يزال Bitkit يتحقق من مدفوعاتك السابقة. إذا وجد مدخرات أخرى، فيمكنك إرسالها لاحقًا.";
+"wallet__onchain_cancel_wait" = "عملات البيتكوين الخاصة بك آمنة. يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا وألغِ هذه الدفعة عند انتهاء ذلك.";
+"wallet__onchain_keep_open" = "يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا حتى ينتهي ذلك.";
+"wallet__onchain_unavailable" = "لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. أعد تشغيل Bitkit للمحاولة مرة أخرى.";
+"wallet__onchain_unavailable_storage" = "لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. حرّر بعض مساحة التخزين وأعد تشغيل Bitkit.";
+"wallet__onchain_catching_up" = "عملات البيتكوين الخاصة بك آمنة. لا تزال مدخراتك قيد المزامنة. يمكنك الإرسال من المدخرات عند انتهاء ذلك.";
+"wallet__onchain_retry_invalid_fee" = "أدخل معدل رسوم بعدد صحيح من 1 إلى {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "إعادة محاولة إرسال {amount} sats إلى {address} باستخدام العملات الأصلية نفسها ومعدل الرسوم الأصلي {fee} sat/vB. إرسال الكل لا يترك عملات لرسوم أعلى دون تقليل مبلغ المستلم. يبقى المبلغ دون تغيير. لا يمكن أن ينشئ هذا دفعة منفصلة.";
 "usdt__address" = "عنوان المستلم";
 "usdt__amount" = "المبلغ";

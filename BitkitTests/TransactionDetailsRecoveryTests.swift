@@ -102,7 +102,7 @@ final class TransactionDetailsRecoveryTests: XCTestCase {
         )
 
         for _ in 0 ..< 2 {
-            try await activity.syncLdkNodePayments([payment])
+            try await activity.syncPaymentsAsReleased([payment])
         }
 
         let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)

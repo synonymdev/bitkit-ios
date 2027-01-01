@@ -70,35 +70,23 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
     }
 
-    func testAnUnsyncedSavingsRefusalWaitsForTheFirstSync() async throws {
-        // The node runs but its on-chain wallet has not synced, so a deposit made while the app was closed is missing.
-        let app = makeOnchainApp(lightning: nil)
+    /// A deposit made while the app was closed is missing until the first sync, with or without a Lightning part.
+    func testSavingsThatDoNotCoverAScanAreReadAgainAfterTheSync() async throws {
+        for (lightning, synced, opens) in [(nil, 60000, true), ("lnbcrt1sparkonly", 60000, true), (nil, 1000, false)] as [(String?, UInt64, Bool)] {
+            let app = makeOnchainApp(lightning: lightning)
+            var asked: [UInt64] = []
+            app.savingsAtLeast = {
+                asked.append($0)
+                return synced
+            }
 
-        try await app.handleScannedData(Self.fixedOnchainUri, hasSyncedSavings: false)
+            try await app.handleScannedData(Self.fixedOnchainUri)
 
-        XCTAssertFalse(app.didRejectScannedPayment, "Stale Savings refused the request before the first sync")
-        XCTAssertNotNil(app.scannedOnchainInvoice)
-        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
-    }
-
-    func testASyncedSavingsRefusalStillRefusesOnScan() async throws {
-        let app = makeOnchainApp(lightning: nil)
-
-        try await app.handleScannedData(Self.fixedOnchainUri)
-
-        XCTAssertTrue(app.didRejectScannedPayment)
-        XCTAssertNil(app.scannedOnchainInvoice)
-    }
-
-    func testAnUnsyncedSavingsFallbackFromLightningWaitsForTheFirstSync() async throws {
-        let app = makeOnchainApp(lightning: "lnbcrt1sparkonly")
-
-        try await app.handleScannedData(Self.fixedOnchainUri, hasSyncedSavings: false)
-
-        XCTAssertFalse(app.didRejectScannedPayment, "Stale Savings refused the on-chain fallback before the first sync")
-        XCTAssertNotNil(app.scannedOnchainInvoice)
-        XCTAssertNil(app.scannedLightningInvoice)
-        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+            XCTAssertEqual(asked, [50000])
+            XCTAssertEqual(app.didRejectScannedPayment, !opens)
+            XCTAssertEqual(app.scannedOnchainInvoice != nil, opens)
+            XCTAssertNil(app.scannedLightningInvoice)
+        }
     }
 
     func testAnInvoiceSparkCannotPayIsRefusedBeforeTheNodeStartsWithoutChannels() async throws {
@@ -286,8 +274,15 @@ final class SparkLightningSendTests: XCTestCase {
                         ))
                         : .lightning(invoice: self.invoice)
                 }
-            )
+            ),
+            onchainReadiness: Self.readySavings()
         )
+    }
+
+    private static func readySavings() -> OnchainReadinessSource {
+        let source = OnchainReadinessSource()
+        source.current = .ready
+        return source
     }
 
     private static let unifiedUri = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3?lightning=lnbcrt1sparkonly"

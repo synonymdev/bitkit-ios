@@ -376,6 +376,6 @@ struct HwSendSignView: View {
             )
         }
 
-        Logger.info("Hardware onchain send result txid: \(result.txId)")
+        Logger.info("Hardware onchain send succeeded")
     }
 }

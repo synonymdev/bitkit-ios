@@ -149,8 +149,6 @@ struct SavingsProgressView: View {
         SavingsProgressContentView(progressState: progressState)
             .onAppear {
                 transfer.isSavingsProgressOpen = true
-                // Disable screen timeout while the transfer runs
-                UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
                 if transfer.savingsProgress == nil, progressState == .inProgress {
                     // Another progress screen showed the result meanwhile.
                     navigation.reset()
@@ -162,15 +160,13 @@ struct SavingsProgressView: View {
             }
             .onDisappear {
                 transfer.isSavingsProgressOpen = false
-                // Ensure we re-enable screen timeout when view disappears
-                UIApplication.shared.isIdleTimerDisabled = false
             }
+            .keepsScreenAwake(transfer.isSavingsTransferRunning && progressState == .inProgress)
     }
 
     /// Shows the transfer's result once it ended, also when it ended while no progress screen was open.
     private func showResult() {
         guard transfer.isSavingsProgressOpen, let outcome = transfer.takeSavingsResult() else { return }
-        UIApplication.shared.isIdleTimerDisabled = false
         withAnimation {
             progressState = SavingsProgressState(outcome)
         }

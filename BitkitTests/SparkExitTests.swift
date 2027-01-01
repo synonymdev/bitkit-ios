@@ -3417,25 +3417,32 @@ final class SparkExitMathTests: XCTestCase {
     }
 
     func testSavingsMustCoverTheFundingAndItsFee() {
-        XCTAssertTrue(SparkExitMath.canFundFromSavings(spendableSats: 10500, fundingSats: 10000, paymentFeeSats: 500, readsBitkitChain: true))
-        XCTAssertFalse(SparkExitMath.canFundFromSavings(spendableSats: 10499, fundingSats: 10000, paymentFeeSats: 500, readsBitkitChain: true))
-        XCTAssertFalse(SparkExitMath.canFundFromSavings(spendableSats: 10000, fundingSats: 0, paymentFeeSats: 0, readsBitkitChain: true))
+        // The maximum is after the fee, and without the coins that cost more than they hold
+        XCTAssertTrue(SparkExitMath.canFundFromSavings(maximumSats: 10000, fundingSats: 10000, readsBitkitChain: true))
+        XCTAssertFalse(SparkExitMath.canFundFromSavings(maximumSats: 9999, fundingSats: 10000, readsBitkitChain: true))
+        XCTAssertFalse(SparkExitMath.canFundFromSavings(maximumSats: 10000, fundingSats: 0, readsBitkitChain: true))
     }
 
     /// A Savings payment goes out on Bitkit's chain: while Spark reads another chain, such as its hosted regtest, it
     /// would never fund the exit.
     func testSavingsCannotFundAnExitOnAChainSparkDoesNotRead() {
-        XCTAssertFalse(SparkExitMath.canFundFromSavings(spendableSats: 10500, fundingSats: 10000, paymentFeeSats: 500, readsBitkitChain: false))
+        XCTAssertFalse(SparkExitMath.canFundFromSavings(maximumSats: 10000, fundingSats: 10000, readsBitkitChain: false))
     }
 
     /// A higher fee's extra funding goes out from savings on Bitkit's chain too: off while Spark reads another chain.
     /// A rate with nothing to pay needs no payment.
     func testSavingsPaysAHigherFeeOnlyOnAChainSparkReads() {
-        XCTAssertTrue(SparkExitMath.canPayFeeBump(totalSats: 5980, spendableSats: 5980, readsBitkitChain: true))
-        XCTAssertFalse(SparkExitMath.canPayFeeBump(totalSats: 5980, spendableSats: 5979, readsBitkitChain: true))
-        XCTAssertFalse(SparkExitMath.canPayFeeBump(totalSats: nil, spendableSats: 5980, readsBitkitChain: true), "not priced")
-        XCTAssertFalse(SparkExitMath.canPayFeeBump(totalSats: 5980, spendableSats: 5980, readsBitkitChain: false))
-        XCTAssertTrue(SparkExitMath.canPayFeeBump(totalSats: 0, spendableSats: 0, readsBitkitChain: false))
+        func canPay(extra: UInt64 = 5000, fee: UInt64? = 980, maximum: UInt64?, reads: Bool = true) -> Bool {
+            SparkExitMath.canPayFeeBump(
+                SparkExitFeeBumpOption(speed: .fast, rate: 5, extraSats: extra, paymentFeeSats: fee), maximumSats: maximum, readsBitkitChain: reads
+            )
+        }
+        XCTAssertTrue(canPay(maximum: 5000))
+        XCTAssertFalse(canPay(maximum: 4999))
+        XCTAssertFalse(canPay(fee: nil, maximum: 5000), "not priced")
+        XCTAssertFalse(canPay(maximum: nil), "not priced")
+        XCTAssertFalse(canPay(maximum: 5000, reads: false))
+        XCTAssertTrue(canPay(extra: 0, fee: nil, maximum: nil, reads: false))
     }
 
     func testEtaUsesTheNetworksBlockTime() {

@@ -116,9 +116,7 @@ struct HomeScreen: View {
             await currency.refresh()
         }
 
-        if wallet.nodeLifecycleState == .running {
-            await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
-        }
+        await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
 
         await currencyRefreshFeedback
     }
@@ -296,11 +294,32 @@ private final class HomePullRefreshObserverView: UIView {
     }
 }
 
-/// Pull-to-refresh on the wallet screens. The activity list sync runs even when the node sync fails, so a payment
-/// LDK already knows about still reaches the list; the first failure is shown.
+/// Pull-to-refresh on the wallet screens. The gesture waits for savings only. The node syncs beside it while it runs: its
+/// sync can hang, and savings do not need it.
 enum WalletPullRefresh {
     @MainActor
     static func sync(wallet: WalletViewModel, activity: ActivityListViewModel, app: AppViewModel) async {
+        await refresh(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            savings: { await OnchainWalletStarter.shared.refresh() },
+            node: { await syncNode(wallet: wallet, activity: activity, app: app) }
+        )
+    }
+
+    @MainActor
+    static func refresh(
+        isNodeRunning: Bool, savings: () async -> Void, node: @escaping @MainActor () async -> Void
+    ) async {
+        if isNodeRunning {
+            Task { await node() }
+        }
+        await savings()
+    }
+
+    /// The activity list sync runs even when the node sync fails, so a payment LDK already knows about still reaches the
+    /// list; the first failure is shown.
+    @MainActor
+    private static func syncNode(wallet: WalletViewModel, activity: ActivityListViewModel, app: AppViewModel) async {
         var firstError: Error?
         do {
             try await wallet.sync()

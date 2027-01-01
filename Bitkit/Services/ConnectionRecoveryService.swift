@@ -225,6 +225,8 @@ final class ConnectionRecoveryService: ObservableObject {
         let access = try currentAccess()
         guard let record = try read(for: boundOwner(access)) else { return nil }
         try apply(record)
+        // The on-chain wallet goes to the server the settings name now
+        OnchainWalletStarter.shared.requestSync(afterChange: true)
         return record.revision
     }
 

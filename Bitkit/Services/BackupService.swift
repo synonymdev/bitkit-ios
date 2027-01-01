@@ -1167,6 +1167,7 @@ class BackupService {
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
                 )
+                // The wallet stays closed until the restore ended; what this brought is applied after that, in `AppScene`
                 pendingPaykitSdkBackupState = payload.paykitSdkBackupState
                 didRestoreWalletBackup = true
 
@@ -1180,8 +1181,7 @@ class BackupService {
                 ])
                 let payload = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
 
-                try await CoreService.shared.activity.upsertList(payload.activities)
-                try await CoreService.shared.activity.upsertTags(payload.activityTags)
+                try await OnchainActivityRestore().restore(payload.activities, tags: payload.activityTags)
                 try await CoreService.shared.activity.upsertClosedChannelList(payload.closedChannels)
 
                 if migration.changed {
@@ -1242,7 +1242,6 @@ class BackupService {
 
             if didRestoreWalletBackup {
                 try await PrivatePaykitService.shared.restoreBackup(pendingPaykitSdkBackupState)
-                await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
             }
 
             await restoreBlocktankOrders()

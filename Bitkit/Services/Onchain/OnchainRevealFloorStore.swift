@@ -22,15 +22,14 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts a full scan with at least `requiredGap` has covered. Without a `requiredGap` no account needs a
     /// scan and this is not read.
     var scanned: Set<String> = []
-    /// What the caller of an open asked `requiredGap` to be, on disk from before the store is opened until the open
-    /// ends, so that it is still owed when the app dies in between.
+    /// The gap this open asks for unless the record turns out to be of the wallet that opens. It is computed again at
+    /// every open, and on disk from before the store is opened until the record is adopted.
     var requestedGap: UInt32?
     /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
-    /// Set for good once ldk-node may have run this seed: a caller asked for a gap at an open, or the record was lost.
-    /// ldk-node handed out addresses the new store knows nothing of, so an account hands out none until the indexes
-    /// ldk-node revealed are in `floors`. Only a wipe removes it.
+    /// Set for good once ldk-node may have run this seed: it was not created here, or the record was lost.
+    /// ldk-node handed out addresses the new store knows nothing of. Only a wipe removes it.
     var importOwed = false
     /// The accounts whose ldk-node indexes are in `floors`, or were found to be none, or could not become a floor and
     /// are left to the recovery scan. Without `importOwed` this is not read.
@@ -38,6 +37,43 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set once the unconfirmed activities the store does not list were hidden, see `OnchainEventPump.hideUnlisted`.
     /// A store that replaces a lost one does it again.
     var unlistedHidden = false
+    /// Set when this record began beside ldk-node's files, without a store and without a created mark: the app was
+    /// updated in place, and only ldk-node handed out addresses of the seed until then.
+    var nodeIndexCurrent = false
+    /// Set by a restore from a recovery phrase, until the store or the record is lost. Not set by the import from React
+    /// Native, whose addresses ldk-node knows nothing of, nor for a wallet that is found without a record.
+    var isRestored = false
+    /// ldk-node started on this phone. The index in VSS can be one it wrote here, and not the last one of the phones
+    /// before a restore.
+    var nodeStarted = false
+    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set, or after a restore
+    /// before `nodeStarted` was. The address after that floor is the one ldk-node would have given next, so they hand out
+    /// addresses before their scan. After a restore there are limits to it, see `mayHandOut`.
+    var indexed: Set<String> = []
+    /// How many addresses an account of a restored wallet handed out before its scan.
+    var handedOutEarly: [String: UInt32] = [:]
+    /// Set once a sync ended without an error, or nothing was owed at the open. Until then the store may know less
+    /// than the balance the app saved.
+    var syncedOnce = false
+    /// Set once the wallet has asked for every address it can have handed out, see `OnchainWalletService.sync` and its
+    /// owed scan. Until then nothing is sent. An account added later or an import that raises a floor later does not
+    /// clear it: a wallet that misses a coin leaves it where it is.
+    var completeOnce = false
+    /// The chain's height at the end of the first sync or scan of a restored wallet that ended without an error. An older
+    /// version of the app did not store it.
+    var restoreTip: UInt32?
+    /// The accounts whose floor rose to an index known from elsewhere, until a sync that began after that. It is
+    /// written together with the floor. A lost store does not clear it: the scan the wallet then owes does.
+    var syncOwed: Set<String> = []
+    /// The accounts whose stored index of ldk-node was refused and that owed a scan for it. The index is read again at
+    /// each start of the node, and the same refusal must not cost a scan each time.
+    var refusedIndex: Set<String> = []
+    /// A scan that owed the look of a restore is on record, and the events up to its end were not all read yet. They are
+    /// from before that end, whichever drain reads them, also when the app starts again in between. A lost store clears it.
+    var scanEventsUnread = false
+
+    /// As many unused addresses after the known index as the first sync asks for.
+    static let maxHandedOutEarly: UInt32 = 20
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -54,6 +90,28 @@ struct OnchainWalletFloors: Codable, Equatable {
         var copy = self
         copy.floors[account.floorKey] = index
         return copy
+    }
+
+    /// The floor rises to an index that is known from elsewhere: a contact's address, one ldk-node handed out, one the
+    /// caller gives to a payer. The account owes a sync for it and hands out nothing before. No scan: a sync asks for
+    /// every revealed address and some past it, so a scan that was done stays good. For main accounts, and
+    /// for a watch-only one only where the raise continues what is revealed, as bitkit-core looks less far ahead there.
+    func reserved(_ account: OnchainAccount, upTo index: UInt32) -> OnchainWalletFloors {
+        guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
+        var copy = raise(account, to: index)
+        copy.syncOwed.insert(account.floorKey)
+        return copy
+    }
+
+    /// A sync or full scan ended without an error that began with `accounts` revealed up to their floors of now.
+    func synced(_ accounts: [OnchainAccount]) -> OnchainWalletFloors {
+        var copy = self
+        copy.syncOwed.subtract(accounts.map(\.floorKey))
+        return copy
+    }
+
+    func isSyncOwed(_ account: OnchainAccount) -> Bool {
+        syncOwed.contains(account.floorKey)
     }
 
     /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and what was handed out is no longer
@@ -75,15 +133,93 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// True while `account` must not hand out an address.
+    /// True while no scan has covered `account`.
     func isScanOwed(_ account: OnchainAccount) -> Bool {
         requiredGap != nil && !scanned.contains(account.floorKey)
+    }
+
+    /// The one test for a new address of `account`. An owed import comes with an owed scan, so it needs no test of its
+    /// own: when the scan is done first, the next address is the one after the last that was paid. A floor that rose
+    /// needs a sync first: another phone may have been paid on the addresses after it.
+    ///
+    /// After a restore the index in VSS can be older than the last address that was paid. So a whole sync after the import
+    /// comes first, and only as many addresses go out before the scan as that sync asked for. `count`: how many are to be
+    /// handed out now. `leaving`: how many must be left after that.
+    func mayHandOut(_ account: OnchainAccount, count: UInt32 = 1, leaving left: UInt32 = 0) -> Bool {
+        guard !isSyncOwed(account) else { return false }
+        guard isScanOwed(account) else { return true }
+        guard indexed.contains(account.floorKey) else { return false }
+        guard !nodeIndexCurrent else { return true }
+        let early = handedOutEarly[account.floorKey] ?? 0
+        return completeOnce && early <= Self.maxHandedOutEarly && count + left <= Self.maxHandedOutEarly - early
+    }
+
+    /// Whether `account` of a restored wallet needs no scan for its next address. What it hands out then rests on the syncs
+    /// alone. Not for a wallet that was updated in place: its index is the last one this phone handed out.
+    func isAheadOfScan(_ account: OnchainAccount) -> Bool {
+        !nodeIndexCurrent && isScanOwed(account) && indexed.contains(account.floorKey)
+    }
+
+    /// The account hands out nothing before another sync.
+    func oweSync(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.syncOwed.insert(account.floorKey)
+        return copy
+    }
+
+    /// Written together with the floor of the addresses that were handed out.
+    func handedOut(_ account: OnchainAccount, count: UInt32) -> OnchainWalletFloors {
+        guard isScanOwed(account), indexed.contains(account.floorKey) else { return self }
+        var copy = self
+        copy.handedOutEarly[account.floorKey, default: 0] += count
+        return copy
+    }
+
+    /// A payment in a block up to here was made before the wallet was restored, or so soon after it that the two cannot be
+    /// told apart: it is listed and not announced. Nil for a wallet that was not restored.
+    var historyHeight: UInt32? {
+        isRestored ? restoreTip ?? .max : nil
+    }
+
+    /// True from a restore until a full scan with the required gap has covered every main account that is loaded, also one
+    /// that was loaded during the first scan. Until then a payment without a block can be from before the restore, whichever
+    /// sync finds it. `unlistedHidden` is set after that and stays, so a scan owed later does not make this true again. It is
+    /// not set while a used address type is switched off: switching that type on makes this true until its scan ends.
+    /// A watch-only account does not count, it owes a scan again whenever it is revealed further.
+    /// The look ends with the last event it stored, see `scanEventsUnread`.
+    func owesRestoreLook(of accounts: [OnchainAccount]) -> Bool {
+        scanEventsUnread || isRestored && !unlistedHidden && accounts.contains { $0.accountIndex == 0 && isScanOwed($0) }
+    }
+
+    /// A sync or a scan ended with the chain at `tip`. The first one counts, also of a wallet that is not complete: whichever
+    /// look finds a payment from before the restore, its block is not above that.
+    func withRestoreTip(_ tip: UInt32) -> OnchainWalletFloors {
+        guard isRestored, restoreTip == nil else { return self }
+        var copy = self
+        copy.restoreTip = tip
+        return copy
+    }
+
+    /// Nothing is owed, so a new wallet has everything there is.
+    func completeWhenNothingIsOwed() -> OnchainWalletFloors {
+        guard requiredGap == nil, !importOwed else { return self }
+        var copy = self
+        copy.syncedOnce = true
+        copy.completeOnce = true
+        return copy
     }
 
     /// No scan so far says anything about `account`.
     func unscanned(_ account: OnchainAccount) -> OnchainWalletFloors {
         var copy = self
         copy.scanned.remove(account.floorKey)
+        return copy
+    }
+
+    /// Takes back `unscanned`: nothing about `account` changed after all.
+    func scannedStill(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.scanned.insert(account.floorKey)
         return copy
     }
 
@@ -94,6 +230,15 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.requiredGap = Self.recoveryGap
         copy.scanned = []
         copy.unlistedHidden = false
+        copy.nodeIndexCurrent = false
+        copy.isRestored = false
+        copy.restoreTip = nil
+        copy.nodeStarted = false
+        copy.indexed = []
+        copy.scanEventsUnread = false
+        copy.handedOutEarly = [:]
+        copy.syncedOnce = false
+        copy.completeOnce = false
         return copy
     }
 
@@ -106,7 +251,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// True while `account` must not hand out an address because what ldk-node handed out of it is not known.
+    /// True while what ldk-node handed out of `account` is not known.
     func isImportOwed(_ account: OnchainAccount) -> Bool {
         importOwed && !imported.contains(account.floorKey)
     }
@@ -118,10 +263,38 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes.
-    func imported(_ account: OnchainAccount) -> OnchainWalletFloors {
+    /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes. `isIndexed` when
+    /// it is in the floors and all of it is known.
+    ///
+    /// After a restore only main accounts count: a watch-only one can be added when the wallet is complete, and its floor
+    /// owes a scan and no sync, so nothing would make it wait for a sync.
+    func imported(_ account: OnchainAccount, isIndexed: Bool = false) -> OnchainWalletFloors {
         var copy = self
         copy.imported.insert(account.floorKey)
+        if isIndexed, nodeIndexCurrent || isRestored && !nodeStarted && account.accountIndex == 0 {
+            copy.indexed.insert(account.floorKey)
+        }
+        return copy
+    }
+
+    /// What ldk-node handed out of `account` is not all known, so its addresses wait for the scan.
+    func unindexed(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.indexed.remove(account.floorKey)
+        return copy
+    }
+
+    /// ldk-node's index of `account` is not one a wallet reaches, so what it handed out is not known and no scan so far
+    /// says that nothing was paid there. For the first such answer only, see the field.
+    func refusedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = unscanned(account)
+        copy.refusedIndex.insert(account.floorKey)
+        return copy
+    }
+
+    func acceptedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.refusedIndex.remove(account.floorKey)
         return copy
     }
 
@@ -207,70 +380,14 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
     }
 
     private func remove(_ walletIndex: Int) throws {
-        let url = fileUrl(walletIndex)
-        var removed = false
-        for file in [url, url.appendingPathExtension("tmp")] {
-            do {
-                try FileManager.default.removeItem(at: file)
-                removed = true
-            } catch CocoaError.fileNoSuchFile {
-                continue
-            }
-        }
-        if removed {
-            try Self.flushDirectory(url.deletingLastPathComponent())
-        }
+        try OnchainDurableFile.remove(fileUrl(walletIndex))
     }
 
-    /// The new content is on disk under another name before it takes the place of the old one, so a crash or a power
-    /// cut leaves one of the two whole. A file cut short would lose every floor.
+    /// A file cut short would lose every floor.
     private func write(_ file: OnchainWalletFloors, _ walletIndex: Int) throws {
-        let url = fileUrl(walletIndex)
-        try OnchainWalletStorage.prepareDirectory(url.deletingLastPathComponent(), isBackedUp: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let data = try encoder.encode(file)
-
-        let temporaryUrl = url.appendingPathExtension("tmp")
-        let descriptor = Darwin.open(temporaryUrl.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-        guard descriptor >= 0 else { throw Self.posixError() }
-        do {
-            try data.withUnsafeBytes { buffer in
-                var offset = 0
-                while offset < buffer.count {
-                    let written = Darwin.write(descriptor, buffer.baseAddress?.advanced(by: offset), buffer.count - offset)
-                    if written < 0, errno == EINTR {
-                        continue
-                    }
-                    guard written > 0 else { throw Self.posixError() }
-                    offset += written
-                }
-            }
-            // fsync leaves the data in the drive's cache on Apple systems. F_FULLFSYNC writes it out.
-            guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else { throw Self.posixError() }
-        } catch {
-            close(descriptor)
-            unlink(temporaryUrl.path)
-            throw error
-        }
-        guard close(descriptor) == 0, rename(temporaryUrl.path, url.path) == 0 else {
-            let error = Self.posixError()
-            unlink(temporaryUrl.path)
-            throw error
-        }
-        try Self.flushDirectory(url.deletingLastPathComponent())
-    }
-
-    /// A new name is only on disk once its directory is. Without this a power cut could bring the old file back.
-    private static func flushDirectory(_ url: URL) throws {
-        let descriptor = Darwin.open(url.path, O_RDONLY)
-        guard descriptor >= 0 else { throw posixError() }
-        defer { close(descriptor) }
-        guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else { throw posixError() }
-    }
-
-    private static func posixError() -> Error {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        try OnchainDurableFile.write(encoder.encode(file), to: fileUrl(walletIndex), isBackedUp: true)
     }
 }
 
@@ -294,5 +411,16 @@ extension OnchainWalletFloors {
             imported: container.decodeIfPresent(Set<String>.self, forKey: .imported) ?? []
         )
         unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
+        nodeIndexCurrent = try container.decodeIfPresent(Bool.self, forKey: .nodeIndexCurrent) ?? false
+        isRestored = try container.decodeIfPresent(Bool.self, forKey: .isRestored) ?? false
+        nodeStarted = try container.decodeIfPresent(Bool.self, forKey: .nodeStarted) ?? false
+        indexed = try container.decodeIfPresent(Set<String>.self, forKey: .indexed) ?? []
+        handedOutEarly = try container.decodeIfPresent([String: UInt32].self, forKey: .handedOutEarly) ?? [:]
+        syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
+        completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
+        restoreTip = try container.decodeIfPresent(UInt32.self, forKey: .restoreTip)
+        syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
+        refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
+        scanEventsUnread = try container.decodeIfPresent(Bool.self, forKey: .scanEventsUnread) ?? false
     }
 }

@@ -10,6 +10,7 @@ struct SpendingConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(SparkTransferFlow.self) private var flow
 
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @State private var isPaying = false
     @State private var hideSwipeButton = false
 
@@ -54,6 +55,9 @@ struct SpendingConfirm: View {
                 .padding(.bottom, 16)
             }
 
+            SavingsNotReadyNote()
+                .padding(.bottom, 16)
+
             if !hideSwipeButton {
                 SwipeButton(
                     title: t("lightning__transfer__swipe"),
@@ -95,7 +99,7 @@ struct SpendingConfirm: View {
     }
 
     private var canConfirm: Bool {
-        guard let quote = flow.quote, !isPaying, !flow.isQuoting else { return false }
+        guard onchain.current.sendRefusal == nil, let quote = flow.quote, !isPaying, !flow.isQuoting else { return false }
         return quote.networkFeeSats > 0 && quote.toSpendingSats(for: flow.speed) > 0
     }
 
@@ -117,6 +121,8 @@ struct SpendingConfirm: View {
             navigation.navigate(.settingUp)
             return
         }
+        // Savings that stopped being ready since the button was enabled: the note says why
+        guard onchain.current.sendRefusal == nil else { throw CancellationError() }
         guard let shown = flow.quote, !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
@@ -157,7 +163,7 @@ struct SpendingConfirm: View {
                 hideSwipeButton = true
             }
         } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
-            // The max quote reads the cached savings balance, so it is read again before pricing the new transfer.
+            // The savings changed since the quote, so the balance on screen is read again too.
             await wallet.syncStateAsync()
             // The next swipe approves the fee this one was refused for.
             flow.onFundingChanged(preparedFeeSats: (error as? SparkFundingChanged)?.preparedFeeSats)
@@ -191,7 +197,7 @@ struct SpendingConfirm: View {
             if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
                 flow.bindApproval(to: attemptId)
             }
-            Logger.warn("Spark funding \(unresolved.txid) is unresolved", context: "SpendingConfirm")
+            Logger.warn("The Spark funding is unresolved", context: "SpendingConfirm")
             if let reason = unresolved.rejectionReason {
                 app.toast(type: .error, title: t("wallet__onchain_broadcast_rejected"),
                           description: t("wallet__onchain_broadcast_rejected_note", variables: ["reason": reason]))
@@ -207,10 +213,12 @@ struct SpendingConfirm: View {
                 flow.bindApproval(to: attemptId, after: error)
             }
             Logger.error("Failed to transfer to spending: \(error)", context: "SpendingConfirm")
+            // The wallet of the transfer is gone, and its funding may have been sent
+            guard !(error is CancellationError) else { throw error }
             app.toast(
                 type: .error,
                 title: t("wallet__send_error_tx_failed"),
-                description: AppError(error: error).message
+                description: OnchainReadiness.refusalText(of: error) ?? AppError(error: error).message
             )
             throw error
         }
@@ -244,33 +252,17 @@ struct SpendingConfirmFees: View {
     var body: some View {
         VStack(alignment: .leading, spacing: rowSpacing) {
             HStack {
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__network_fee"),
-                    amount: quote?.networkFeeSats ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__lsp_fee"),
-                    amount: quote?.claimFeeSats(for: speed) ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
+                networkFeeRow
+                    .frame(maxWidth: .infinity)
+                serviceFeeRow
+                    .frame(maxWidth: .infinity)
             }
 
             HStack {
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__amount"),
-                    amount: quote?.toSpendingSats(for: speed) ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__total"),
-                    amount: quote?.totalSats ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
+                amountRow
+                    .frame(maxWidth: .infinity)
+                totalRow
+                    .frame(maxWidth: .infinity)
             }
 
             if let address {
@@ -293,6 +285,22 @@ struct SpendingConfirmFees: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("SpendingConfirmFees")
+    }
+
+    var networkFeeRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__network_fee"), amount: quote?.networkFeeSats, isLoading: isLoading)
+    }
+
+    var serviceFeeRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__lsp_fee"), amount: quote?.claimFeeSats(for: speed), isLoading: isLoading)
+    }
+
+    var amountRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__amount"), amount: quote?.toSpendingSats(for: speed), isLoading: isLoading)
+    }
+
+    var totalRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__total"), amount: quote?.totalSats, isLoading: isLoading)
     }
 
     /// Without a positive rate for the local currency every amount would read zero in it, so the tap stays in bitcoin.

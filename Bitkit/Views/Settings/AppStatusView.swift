@@ -5,6 +5,7 @@ struct AppStatusView: View {
     @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var app: AppViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     @State private var backupTimestamp: UInt64?
 
@@ -43,6 +44,7 @@ struct AppStatusView: View {
     private func refreshAppStatus() async {
         await wallet.syncStateAsync()
         backupTimestamp = await BackupService.shared.getLatestBackupTime()
+        async let savings: Void = OnchainWalletStarter.shared.refresh()
 
         if wallet.nodeLifecycleState == .running {
             do {
@@ -71,6 +73,8 @@ struct AppStatusView: View {
                 }
             }
         }
+
+        await savings
     }
 
     // MARK: - Status Rows

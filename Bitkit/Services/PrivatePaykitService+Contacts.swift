@@ -187,6 +187,11 @@ extension PrivatePaykitService {
         scheduleContactPreparation(Array(knownSavedContactKeys), wallet: wallet, forceRefreshLightning: forceRefreshLightning)
     }
 
+    /// Contacts of a batch that runs are queued again: one of them may have got no on-chain address before the scan ended.
+    func refreshContactEndpointsAfterScan(wallet: WalletViewModel) async {
+        scheduleContactPreparation(Array(knownSavedContactKeys), wallet: wallet, requeueActive: true)
+    }
+
     func awaitContactPreparation() async throws {
         try Task.checkCancellation()
         guard let preparationTask else { return }

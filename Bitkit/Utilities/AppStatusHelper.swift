@@ -54,14 +54,19 @@ struct AppStatusHelper {
         bitcoinNodeStatus(
             isOnline: network.isConnected,
             nodeState: wallet.nodeLifecycleState,
-            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer
+            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer,
+            savings: OnchainReadinessSource.shared.current
         )
     }
 
     /// The node connects to Electrum only at the end of its start, so while it is being built the row keeps the result of
     /// the last start against this server instead of showing "Connecting...".
-    nonisolated static func bitcoinNodeStatus(isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool) -> HealthStatus {
-        guard isOnline else {
+    /// Savings ask the same server themselves: when their last sync failed the row shows an error, whatever the node says.
+    /// The node decides alone while savings cannot be used.
+    nonisolated static func bitcoinNodeStatus(
+        isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool, savings: OnchainReadiness
+    ) -> HealthStatus {
+        guard isOnline, !savings.lastSyncFailed || savings.unavailableText != nil else {
             return .error
         }
 
@@ -163,7 +168,18 @@ struct AppStatusHelper {
             ? .pending
             : sparkStatus(network: network)
 
-        return combinedStatus(of: [internetState, bitcoinNodeState, sparkState])
+        return headerStatus(
+            internet: internetState, savings: bitcoinNodeState, spark: sparkState, hasSynced: wallet.hasSyncedOnchainSinceStart
+        )
+    }
+
+    /// The icon in the header and the drawer. Until savings synced once, it holds their error back, as a first try can fail
+    /// and the next one succeed. The row of App Status shows it at once, and being offline always shows.
+    nonisolated static func headerStatus(
+        internet: HealthStatus, savings: HealthStatus, spark: HealthStatus?, hasSynced: Bool
+    ) -> HealthStatus {
+        let isHeldBack = savings == .error && internet != .error && !hasSynced
+        return combinedStatus(of: [internet, isHeldBack ? .ready : savings, spark])
     }
 
     /// Red when any component errs, yellow when any is pending, green otherwise; a nil component (Spark where it is

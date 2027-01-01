@@ -10,6 +10,7 @@ struct ReceiveQr: View {
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @Binding var navigationPath: [ReceiveRoute]
     let tab: ReceiveTab?
     let hardwareWalletId: String?
@@ -130,7 +131,7 @@ struct ReceiveQr: View {
     }
 
     private var canShowUnifiedReceive: Bool {
-        guard let requestSource, requestSource != .cachedBitcoin else { return false }
+        guard let requestSource, requestSource.hasLightning else { return false }
         return wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
     }
 
@@ -360,6 +361,32 @@ struct ReceiveQr: View {
             guard previousAddress != nil else { return }
             abandonHardwareVerification()
         }
+        .task(id: drawnOnchainAddress) {
+            guard let address = drawnOnchainAddress else { return }
+            let hold = onchain.requests.holdScan(.receive)
+            defer { onchain.requests.releaseScan(hold) }
+            await onchain.watchShownAddress(address) {
+                app.presentOnchainReceived(txid: nil, sats: $0)
+                // Not in this task, which ends with the address
+                Task { await wallet.refreshReceiveRequest(ifPaid: [address]) }
+            }
+            // The scan is held back as long as the address is drawn, also when there is nothing to watch
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+        .onChange(of: isShown && wallet.isWaitingForReceiveAddress, initial: true) { _, isWaiting in
+            if isWaiting {
+                onchain.requests.somebodyWaits()
+            }
+        }
+        .onChange(of: onchain.current) { previous, current in
+            // Gives the address without a tap once it can be handed out
+            if wallet.isWaitingForReceiveAddress || wallet.isReceiveAddressTold, Self.mayBringAddress(from: previous, to: current) {
+                refreshAttempt += 1
+            }
+        }
+        .keepsScreenAwake(isShown && wallet.isWaitingForReceiveAddress && addressWaitState == .loading)
         .task(id: refreshTrigger) {
             guard let refreshTrigger else { return }
             await refreshBip21(for: refreshTrigger)
@@ -392,6 +419,14 @@ struct ReceiveQr: View {
 
         selectedTab = .unified
         hasAppliedDefaultTab = true
+    }
+
+    /// Whether an account may hand out an address now that could not before: a scan, an import or a sync that was owed
+    /// ended, or the wallet was opened, or a restored one is complete.
+    static func mayBringAddress(from previous: OnchainReadiness, to current: OnchainReadiness) -> Bool {
+        (previous.scanOwed && !current.scanOwed) || (previous.importOwed && !current.importOwed) || (previous.scanRunning && !current.scanRunning)
+            || (previous.syncOwed && !current.syncOwed) || (!previous.isOpen && current.isOpen)
+            || (previous.state != .ready && current.state == .ready)
     }
 
     private var paymentRequestAction: AnyView? {
@@ -439,10 +474,12 @@ struct ReceiveQr: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    pendingQrArea(for: tab)
+                    pendingQrArea(for: tab, uri: tab == .savings ? wallet.savedOnchainRequest : nil)
                 }
             } else if receiveUnavailable(for: tab) {
                 receiveRefreshStatus(for: tab)
+            } else if tab == .savings, wallet.isWaitingForReceiveAddress {
+                addressWait
             } else if showDetails {
                 detailsContent(for: tab)
             } else {
@@ -453,6 +490,50 @@ struct ReceiveQr: View {
         }
         .padding(.horizontal)
         .tag(tag ?? .tab(tab))
+    }
+
+    /// In place of an on-chain address the wallet cannot give yet.
+    private var addressWait: some View {
+        VStack(spacing: 16) {
+            switch addressWaitState {
+            case .loading:
+                BodyMText(t("wallet__onchain_keep_open"), textColor: .textSecondary)
+                    .multilineTextAlignment(.center)
+                pendingQrArea(for: .savings)
+            case let .failed(text):
+                BodyMText(text, textColor: .textSecondary)
+                    .multilineTextAlignment(.center)
+                CustomButton(title: t("common__try_again"), variant: .tertiary) {
+                    await onchain.requests.retry()
+                    refreshAttempt += 1
+                }
+                .accessibilityIdentifier("ReceiveAddressRetry")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ReceiveAddressWait")
+    }
+
+    private var addressWaitState: OnchainReadiness.AddressWait {
+        onchain.current.addressWait(isUnreadable: wallet.missingReceiveAddress == .unreadable)
+    }
+
+    /// The on-chain address somebody may pay from this screen now, nil when none is drawn.
+    static func drawnOnchainAddress(
+        _ address: String, tab: ReceiveTab, isShown: Bool, isCovered: Bool, isActive: Bool, showsRequest: Bool, isWaiting: Bool
+    ) -> String? {
+        guard isShown, !isCovered, isActive, showsRequest, !isWaiting, !address.isEmpty, tab == .savings || tab == .unified else { return nil }
+        return address
+    }
+
+    private var drawnOnchainAddress: String? {
+        Self.drawnOnchainAddress(
+            wallet.onchainAddress, tab: selectedTab, isShown: isShown, isCovered: isQrCovered, isActive: scenePhase == .active,
+            showsRequest: Self.showsRequest(needsInvoiceRefresh: isOpeningRequest, isReceiveUnavailable: receiveUnavailable(for: selectedTab))
+                || selectedTab == .savings && isOpeningRequest && !invoiceRefreshFailed && wallet.savedOnchainRequest != nil,
+            isWaiting: wallet.isWaitingForReceiveAddress
+        )
     }
 
     @ViewBuilder
@@ -526,7 +607,7 @@ struct ReceiveQr: View {
             guard Self.showsRequest(
                 needsInvoiceRefresh: isOpeningRequest,
                 isReceiveUnavailable: receiveUnavailable(for: selectedTab)
-            ) else { return nil }
+            ), selectedTab != .savings || !wallet.isWaitingForReceiveAddress else { return nil }
             return NearbyPaymentUri.from(qrConfig(for: selectedTab).uri)
         }
     }
@@ -590,13 +671,15 @@ struct ReceiveQr: View {
         needsInvoiceRefresh || hasUnpublishedDraftTags
     }
 
-    private func pendingQrArea(for tab: ReceiveTab) -> some View {
+    /// Savings shows its saved address at once. The refresh that runs beside it replaces one that was used.
+    private func pendingQrArea(for tab: ReceiveTab, uri: String? = nil) -> some View {
         let canEdit = !wallet.isReceiveAddressTypeRefreshPending &&
             (!isOpeningRequest || wallet.isOpeningReceiveReadyForEdit)
         return QrArea(
-            uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
+            uri: uri ?? "", imageAsset: uri == nil ? nil : "btc", accentColor: tab == .spending ? .purpleAccent : .brandAccent,
             onEdit: canEdit ? { openEditWhileLoading(for: tab) } : nil
         )
+        .id(uri)
     }
 
     private func openEditWhileLoading(for tab: ReceiveTab) {
@@ -620,7 +703,8 @@ struct ReceiveQr: View {
             )
         case .unified:
             return (
-                uri: wallet.hasCoherentReceiveInvoice ? wallet.bip21 : "",
+                // Without an address a bitcoin link would name none, which not every wallet can read
+                uri: !wallet.hasCoherentReceiveInvoice ? "" : wallet.isWaitingForReceiveAddress ? wallet.bolt11 : wallet.bip21,
                 imageAsset: "btc-and-ln",
                 accentColor: .brandAccent
             )
@@ -728,13 +812,22 @@ struct ReceiveQr: View {
     enum RequestSource: Equatable {
         case node
         case spark
+        /// The on-chain wallet is open and gives an address. It comes before a saved one, so that the address it gives
+        /// does not ask for a second request.
+        case savings
         case cachedBitcoin
 
-        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, hasCachedAddress: Bool) {
+        var hasLightning: Bool {
+            self == .node || self == .spark
+        }
+
+        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, isSavingsOpen: Bool, hasCachedAddress: Bool) {
             if isNodeRunning {
                 self = .node
             } else if canReceiveWithSpark {
                 self = .spark
+            } else if isSavingsOpen {
+                self = .savings
             } else if hasCachedAddress {
                 self = .cachedBitcoin
             } else {
@@ -753,6 +846,7 @@ struct ReceiveQr: View {
         RequestSource(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             canReceiveWithSpark: wallet.canReceiveWithSpark,
+            isSavingsOpen: onchain.current.isOpen,
             hasCachedAddress: !wallet.onchainAddress.isEmpty
         )
     }
@@ -777,7 +871,7 @@ struct ReceiveQr: View {
                 let published = try await wallet.refreshReceiveRequest(
                     forceRefreshBolt11: startsNewRequest,
                     resetTags: startsNewRequest && !hasUnpublishedDraftTags,
-                    allowsLightning: trigger.source != .cachedBitcoin,
+                    allowsLightning: trigger.source.hasLightning,
                     allowsBitcoinFallback: true,
                     preparesOpeningRequestForEdit: startsNewRequest,
                     draftTags: hasUnpublishedDraftTags ? tagManager.selectedTagsArray : nil

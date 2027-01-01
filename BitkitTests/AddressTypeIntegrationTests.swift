@@ -27,7 +27,15 @@ final class AddressTypeIntegrationTests: XCTestCase {
         // `SettingsViewModel.shared`'s `@AppStorage` does not observe it — so without this the cached
         // `selectedAddressType` carries between tests and `setMonitoring` returns early at its
         // "same as selected" guard, before the balance check the test means to exercise.
-        await MainActor.run { settings.resetToDefaults() }
+        await MainActor.run {
+            settings.resetToDefaults()
+            // These tests are about ldk-node, so it stands in for the on-chain wallet too
+            settings.addressTypeWork = OnchainAddressTypeWork(
+                wallet: { LdkOnchainBackend.shared }, node: LdkOnchainBackend.shared, hasNode: { false }, isDoneWithChannels: { true },
+                isHistoryComplete: { true }, accountAdded: {}
+            )
+        }
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
         Logger.test("Starting address type integration test setup", context: "AddressTypeIntegrationTests")
         try Keychain.wipeEntireKeychain()
     }
@@ -161,7 +169,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         line: UInt = #line
     ) async {
         for attempt in 1 ... attempts {
-            if await settings.setMonitoring(addressType, enabled: true, wallet: nil) {
+            if await settings.setMonitoring(addressType, enabled: true, wallet: nil) == .done {
                 return
             }
 
@@ -189,7 +197,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         line: UInt = #line
     ) async {
         for attempt in 1 ... attempts {
-            if await settings.updateAddressType(addressType, wallet: nil) {
+            if await settings.updateAddressType(addressType, wallet: nil) == .done {
                 return
             }
 
@@ -268,7 +276,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         await enableMonitoring(.taproot)
 
         Logger.test("Disabling monitoring for empty taproot type", context: "AddressTypeIntegrationTests")
-        let success = await settings.setMonitoring(.taproot, enabled: false, wallet: nil)
+        let success = await settings.setMonitoring(.taproot, enabled: false, wallet: nil) == .done
         XCTAssertTrue(success, "Disabling empty type should succeed when nativeSegwit remains")
         XCTAssertFalse(settings.addressTypesToMonitor.contains(.taproot))
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.nativeSegwit))
@@ -282,7 +290,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         UserDefaults.standard.synchronize()
 
         Logger.test("Attempting to disable last native witness type", context: "AddressTypeIntegrationTests")
-        let success = await settings.setMonitoring(.nativeSegwit, enabled: false, wallet: nil)
+        let success = await settings.setMonitoring(.nativeSegwit, enabled: false, wallet: nil) == .done
         XCTAssertFalse(success, "Disabling last native witness type should fail")
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.nativeSegwit))
     }
@@ -297,7 +305,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         await selectAddressType(.taproot)
 
         Logger.test("Attempting to disable selected type (taproot)", context: "AddressTypeIntegrationTests")
-        let success = await settings.setMonitoring(.taproot, enabled: false, wallet: nil)
+        let success = await settings.setMonitoring(.taproot, enabled: false, wallet: nil) == .done
         XCTAssertFalse(success, "Disabling selected address type should fail")
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
     }
@@ -334,7 +342,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         await selectAddressType(.taproot)
 
         // Same type returns true (guard: addressType == selectedAddressType)
-        let sameTypeResult = await settings.updateAddressType(.taproot, wallet: nil)
+        let sameTypeResult = await settings.updateAddressType(.taproot, wallet: nil) == .done
         XCTAssertTrue(sameTypeResult, "Same type should return true immediately")
     }
 
@@ -362,7 +370,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
 
         // Attempt to disable — should fail because of balance
         Logger.test("Attempting to disable taproot monitoring with balance", context: "AddressTypeIntegrationTests")
-        let disableSuccess = await settings.setMonitoring(.taproot, enabled: false, wallet: nil)
+        let disableSuccess = await settings.setMonitoring(.taproot, enabled: false, wallet: nil) == .done
         XCTAssertFalse(disableSuccess, "Disabling type with balance should fail")
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot), "Taproot should remain monitored")
     }

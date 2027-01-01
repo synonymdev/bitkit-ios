@@ -26,6 +26,7 @@ final class SendConfirmationViewTests: XCTestCase {
         }
         let review = try XCTUnwrap(reapproval)
         XCTAssertEqual(review.miningFeeSats, 520)
+        XCTAssertFalse(review.hasOtherAmount)
         XCTAssertEqual(
             SendConfirmationView.feeWarnings(feeSats: review.miningFeeSats, amountSats: review.recipientAmountSats, isOverUsdLimit: false),
             [.feePercentage]
@@ -60,6 +61,7 @@ final class SendConfirmationViewTests: XCTestCase {
         let review = SendConfirmationView.FeeReapproval(
             increased, address: "bcrt1qexample", requestedSats: 19797, isMaxAmount: true, feeRate: 1, utxos: [utxo]
         )
+        XCTAssertTrue(review.hasOtherAmount)
         XCTAssertTrue(review.covers(address: "bcrt1qexample", amountSats: 19788, feeRate: 1, utxos: [utxo]))
         XCTAssertFalse(review.covers(address: "bcrt1qother", amountSats: 19788, feeRate: 1, utxos: [utxo]))
         XCTAssertFalse(review.covers(address: "bcrt1qexample", amountSats: 19797, feeRate: 1, utxos: [utxo]))
@@ -418,6 +420,23 @@ final class SendConfirmationViewTests: XCTestCase {
             let earlier = Self.sentLightning(invoice: placeholder, value: 1000, status: .succeeded)
             XCTAssertNil(try SendConfirmationView.earlierLightningSendSats(earlier, bolt11: "lnbcrt1original"))
         }
+    }
+
+    func testOnlyASavingsSendRefusedBeforeItsBroadcastSaysThatTheServerWasNotReached() {
+        let old = t("wallet__payment_failed_description")
+        let unreachable = t("wallet__send_server_unreachable")
+        XCTAssertNotEqual(unreachable, "wallet__send_server_unreachable")
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.connection))), unreachable)
+
+        // Refused before the broadcast for another reason
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.insufficientFunds))), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.preDispatch(OnchainError(.refused(reason: "reason")))), old)
+        // The payment may be out
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.unresolved), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainSendAttemptError.outcomeNotSaved), old)
+        XCTAssertEqual(sendFailureMessage(for: OnchainError(.connection)), old, "nothing says that it was not sent")
+        // Lightning
+        XCTAssertEqual(sendFailureMessage(for: Bitkit.AppError(message: "wallet__payment_failed_description", debugMessage: nil)), old)
     }
 
     func testAnInvoiceSharingThePaymentHashOfAnotherPaidInvoiceIsRefusedAsPaid() {

@@ -107,7 +107,7 @@ struct SavingsConfirmView: View {
         if state.showsSparkFee {
             FeeDisplayRow(
                 label: t("lightning__savings_confirm__spark_fee"),
-                amount: state.sparkFeeSats ?? 0,
+                amount: state.sparkFeeSats,
                 isLoading: state.isPricingSpark
             )
             .padding(.top, 32)

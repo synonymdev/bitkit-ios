@@ -485,6 +485,8 @@
 "onboarding__slide4_text" = "Laten we uw wallet aanmaken. Houd er rekening mee dat Bitkit mobiele software is. <accent>Bewaar niet al uw geld in Bitkit.</accent>";
 "onboarding__new_wallet" = "Nieuwe wallet";
 "onboarding__restore" = "Herstel";
+"onboarding__error_wallet_exists" = "Deze telefoon heeft al een wallet. Er is niets gewijzigd.";
+"onboarding__error_wallet_locked" = "De wallet kan nu niet worden gewijzigd. Er is niets opgeslagen. Probeer het opnieuw.";
 "onboarding__restore_wallet" = "Herstel een wallet";
 "onboarding__advanced_setup" = "Geavanceerde Configuratie";
 "onboarding__advanced" = "Geavanceerd";
@@ -794,6 +796,7 @@
 "security__wipe_gate_title" = "Bitkit wordt gereset";
 "security__wipe_gate_text" = "Bitkit verwijdert de walletgegevens op dit apparaat. Houd de app open tot dit is voltooid.";
 "security__wipe_gate_failed" = "Bitkit kon het verwijderen van de walletgegevens niet voltooien en probeert het opnieuw. U kunt het nu opnieuw proberen of de logboeken exporteren voor support.";
+"security__wipe_gate_setup_running" = "Er wordt nog een wallet ingesteld, dus er is niets verwijderd. Probeer het zo meteen opnieuw.";
 "security__wipe_gate_step" = "Stap {step} van {total}";
 "security__wipe_gate_blocked_title" = "Bitkit is vergrendeld";
 "security__wipe_gate_blocked_text" = "Bitkit kan de beveiligingsstatus niet controleren. Probeer het opnieuw of exporteer de logboeken voor support.";
@@ -852,7 +855,7 @@
 "profile__auth_error_signup_code_rejected" = "De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.";
 "wallet__onchain_abandon" = "Verlopen betaling annuleren";
 "wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";
-"wallet__onchain_abandon_checking" = "Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.";
+"wallet__onchain_abandon_checking" = "Het netwerk wordt gecontroleerd. Dit kan tot een minuut duren.";
 "wallet__onchain_abandon_done" = "Betaling geannuleerd. De munten staan weer in je wallet.";
 "wallet__onchain_abandon_refused" = "Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.";
 "wallet__onchain_abandon_pending" = "De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.";
@@ -1054,6 +1057,7 @@
 "settings__adv__monitored_address_types" = "Bewaakte adrestypes";
 "settings__adv__addr_type_failed_title" = "Mislukt";
 "settings__adv__addr_type_change_failed_desc" = "Kon adrestype niet wijzigen. Probeer het opnieuw.";
+"settings__adv__addr_type_node_starting" = "De Lightning-node wordt gestart. Probeer het zo opnieuw.";
 "settings__adv__addr_type_applying" = "Wijzigingen toepassen…";
 "settings__adv__addr_type_changed_title" = "Adrestype gewijzigd";
 "settings__adv__addr_type_changed_desc" = "Nu worden {type}-adressen gebruikt.";
@@ -1108,6 +1112,7 @@
 "migration__title" = "Wallet Migratie";
 "migration__headline" = "WALLET\n<accent>MIGREREN</accent>";
 "migration__description" = "Even geduld terwijl uw oude wallet data wordt gemigreerd naar deze nieuwe Bitkit versie...";
+"migration__passphrase_unreadable" = "Uw bitcoin is veilig, maar Bitkit kon het paswoord (de passphrase) van uw oude wallet niet lezen. Herstel uw wallet met uw herstelzin en uw paswoord.";
 "migration__network_required_title" = "Netwerkproblemen gedetecteerd";
 "migration__network_required_msg" = "Zorg voor een stabiele internetverbinding. Gegevens kunnen onjuist worden weergegeven terwijl er verbinding wordt gemaakt.";
 "settings__adv__suggestions_reset" = "Herstel Suggesties";
@@ -1889,10 +1894,20 @@
 "wallet__onchain_retry_note" = "Probeer {amount} sats naar {address} opnieuw met dezelfde oorspronkelijke coins. Het bedrag voor de ontvanger blijft ongewijzigd. Voer het netwerkvergoedingstarief in sat/vB in. Dit kan geen aparte betaling aanmaken.";
 "wallet__onchain_retry_construction" = "Deze vergoeding kan niet uit de oorspronkelijke coins worden betaald zonder het bedrag voor de ontvanger te wijzigen, of die coins zijn niet meer beschikbaar. Kies een lager vergoedingstarief of wacht tot de oorspronkelijke betaling wordt herkend. Er is geen aparte betaling verzonden.";
 "wallet__onchain_retry_unavailable" = "De nieuwe poging kon nu niet worden voorbereid. De oorspronkelijke betaling heeft het netwerk mogelijk al bereikt. Controleer uw verbinding en probeer alleen deze oorspronkelijke betaling opnieuw.";
+"wallet__send_retry_not_sent" = "Deze poging is niet verzonden. Uw eerste betaling kan nog doorgaan. Controleer dit opnieuw voordat u op een andere manier betaalt.";
+"wallet__send_server_unreachable" = "Bitkit kon de server niet bereiken. Er is niets verzonden. Probeer het opnieuw.";
 "wallet__send_fee_increased_title" = "Netwerkvergoeding gewijzigd";
 "wallet__send_fee_increased" = "De netwerkvergoeding is nu {amount}, hoger dan eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
+"wallet__send_amount_changed_title" = "Bedrag gewijzigd";
+"wallet__send_amount_changed" = "Vanuit spaargeld kan nu {amount} worden verzonden, niet het bedrag dat eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
 "wallet__send_fee_candidate_unavailable" = "De transactie die u hebt gecontroleerd, kan niet meer worden verzonden. Er is niets verzonden. Controleer de betaling en probeer het opnieuw.";
-"wallet__onchain_retry_invalid_fee" = "Voer een vergoedingstarief in als geheel getal van 1 tot 4.294.967.295 sat/vB.";
+"wallet__send_max_still_scanning" = "Bitkit controleert nog uw eerdere betalingen. Als er meer spaargeld wordt gevonden, kunt u dat later verzenden.";
+"wallet__onchain_cancel_wait" = "Uw bitcoin is veilig. Bitkit controleert uw eerdere betalingen. Houd de app open en annuleer deze betaling wanneer dat klaar is.";
+"wallet__onchain_keep_open" = "Bitkit controleert uw eerdere betalingen. Houd de app open tot dit klaar is.";
+"wallet__onchain_unavailable" = "Uw spaargeld kan nu niet worden geopend. Uw bitcoin is veilig. Start Bitkit opnieuw om het nog eens te proberen.";
+"wallet__onchain_unavailable_storage" = "Uw spaargeld kan nu niet worden geopend. Uw bitcoin is veilig. Maak opslagruimte vrij en start Bitkit opnieuw.";
+"wallet__onchain_catching_up" = "Uw bitcoin is veilig. Uw spaargeld wordt nog gesynchroniseerd. Daarna kunt u vanuit spaargeld verzenden.";
+"wallet__onchain_retry_invalid_fee" = "Voer een vergoedingstarief in als geheel getal van 1 tot {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Probeer {amount} sats naar {address} opnieuw met dezelfde oorspronkelijke coins en het oorspronkelijke vergoedingstarief van {fee} sat/vB. Bij alles versturen blijven er geen coins over voor een hogere vergoeding zonder het bedrag voor de ontvanger te verlagen. Het bedrag blijft ongewijzigd. Dit kan geen aparte betaling aanmaken.";
 "usdt__address" = "Adres ontvanger";
 "usdt__amount" = "Bedrag";

@@ -51,9 +51,9 @@ enum WatchOnlyAccountError: LocalizedError, Equatable {
     }
 }
 
-protocol WatchOnlyAccountNodeHandling: AnyObject {
-    var currentWalletIndex: Int { get }
-    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: AddressType) async throws -> String
+/// The wallet the tracked accounts are loaded into. This file is also in the notification extension, which must not name
+/// the app's wallet, so the app sets `WatchOnlyAccountManager.tracker` from outside.
+protocol WatchOnlyAccountTracker: AnyObject {
     func setWatchOnlyAccountTracking(accountIndex: UInt32, addressType: AddressType, xpub: String, enabled: Bool) async throws
     #if !BITKIT_NOTIFICATION_EXTENSION
         func reconcileWatchOnlyAccountTracking(
@@ -61,6 +61,11 @@ protocol WatchOnlyAccountNodeHandling: AnyObject {
             managedRecords: [WatchOnlyAccountRecord]
         ) async throws
     #endif
+}
+
+protocol WatchOnlyAccountNodeHandling: WatchOnlyAccountTracker {
+    var currentWalletIndex: Int { get }
+    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: AddressType) async throws -> String
 }
 
 extension LightningService: WatchOnlyAccountNodeHandling {}
@@ -550,6 +555,8 @@ final class WatchOnlyAccountManager {
     private let defaults: UserDefaults
     private let lifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator
     private let node: WatchOnlyAccountNodeHandling
+    /// ldk-node as long as nobody sets another one.
+    @ObservationIgnored var tracker: WatchOnlyAccountTracker
     private var activeAuthorizationAttempt: WatchOnlyAccountAuthorizationAttempt?
     private var preservesAuthorizingStateOnFailure = false
 
@@ -561,6 +568,7 @@ final class WatchOnlyAccountManager {
         self.defaults = defaults
         self.lifecycleCoordinator = lifecycleCoordinator
         self.node = node
+        tracker = node
         do {
             accounts = try WatchOnlyAccountStore.load(defaults: defaults)
         } catch {
@@ -664,7 +672,7 @@ final class WatchOnlyAccountManager {
             guard let addressType = AddressType.from(string: record.addressType) else {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
-            try await node.setWatchOnlyAccountTracking(
+            try await tracker.setWatchOnlyAccountTracking(
                 accountIndex: record.accountIndex,
                 addressType: addressType,
                 xpub: record.xpub,
@@ -676,7 +684,7 @@ final class WatchOnlyAccountManager {
                 try persist()
             } catch {
                 accounts[index].isTrackingEnabled = false
-                try? await node.setWatchOnlyAccountTracking(
+                try? await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -709,14 +717,14 @@ final class WatchOnlyAccountManager {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
 
-            try await node.setWatchOnlyAccountTracking(
+            try await tracker.setWatchOnlyAccountTracking(
                 accountIndex: record.accountIndex,
                 addressType: addressType,
                 xpub: record.xpub,
                 enabled: true
             )
             guard let currentIndex = accounts.firstIndex(where: { $0.id == attempt.accountId && $0.setupState != .active }) else {
-                try? await node.setWatchOnlyAccountTracking(
+                try? await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -733,7 +741,7 @@ final class WatchOnlyAccountManager {
                     accounts[rollbackIndex].setupState = failureSetupState
                     accounts[rollbackIndex].isTrackingEnabled = isTrackingEnabledOnFailure
                 }
-                try? await node.setWatchOnlyAccountTracking(
+                try? await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -761,7 +769,7 @@ final class WatchOnlyAccountManager {
                     throw WatchOnlyAccountError.invalidExtendedPublicKey
                 }
 
-                try await node.setWatchOnlyAccountTracking(
+                try await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -776,7 +784,7 @@ final class WatchOnlyAccountManager {
                         accounts[rollbackIndex].setupState = record.setupState
                         accounts[rollbackIndex].isTrackingEnabled = record.isTrackingEnabled
                     }
-                    try? await node.setWatchOnlyAccountTracking(
+                    try? await tracker.setWatchOnlyAccountTracking(
                         accountIndex: record.accountIndex,
                         addressType: addressType,
                         xpub: record.xpub,
@@ -833,14 +841,14 @@ final class WatchOnlyAccountManager {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
 
-            try await node.setWatchOnlyAccountTracking(
+            try await tracker.setWatchOnlyAccountTracking(
                 accountIndex: record.accountIndex,
                 addressType: addressType,
                 xpub: record.xpub,
                 enabled: enabled
             )
             guard let currentIndex = accounts.firstIndex(where: { $0.id == id && $0.setupState == .active }) else {
-                try? await node.setWatchOnlyAccountTracking(
+                try? await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -856,7 +864,7 @@ final class WatchOnlyAccountManager {
                 if let rollbackIndex = accounts.firstIndex(where: { $0.id == id }) {
                     accounts[rollbackIndex].isTrackingEnabled = wasTrackingEnabled
                 }
-                try? await node.setWatchOnlyAccountTracking(
+                try? await tracker.setWatchOnlyAccountTracking(
                     accountIndex: record.accountIndex,
                     addressType: addressType,
                     xpub: record.xpub,
@@ -902,7 +910,7 @@ final class WatchOnlyAccountManager {
         func reconcileTracking() async throws {
             try await lifecycleCoordinator.withLock {
                 let snapshot = try WatchOnlyAccountStore.reconciliationSnapshot(defaults: defaults)
-                try await node.reconcileWatchOnlyAccountTracking(
+                try await tracker.reconcileWatchOnlyAccountTracking(
                     records: snapshot.accounts,
                     managedRecords: snapshot.managedAccounts
                 )

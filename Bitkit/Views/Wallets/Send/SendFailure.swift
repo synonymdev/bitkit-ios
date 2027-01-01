@@ -26,7 +26,17 @@ func sendFailureMessage(for error: Error) -> String {
         return requestError.localizedDescription
     }
 
+    if isUnsentWithoutServer(error) {
+        return t("wallet__send_server_unreachable")
+    }
+
     return fallbackMessage
+}
+
+/// Nothing left savings, because the server could not be reached. Only a send refused before its broadcast says so for sure.
+func isUnsentWithoutServer(_ error: Error) -> Bool {
+    guard case let OnchainSendAttemptError.preDispatch(reason) = error else { return false }
+    return OnchainError.of(reason)?.kind == .connection
 }
 
 /// Also when the refusal is wrapped in another error.
@@ -93,6 +103,7 @@ struct SendFailure: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let context: SendFailureContext
     let onRetryReady: (Bool) async -> Void
@@ -120,6 +131,15 @@ struct SendFailure: View {
                     BodyMText(context.message ?? t("wallet__payment_failed_description"))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("SendFailureMessage")
+
+                    // Only while it is true: the same try can work once the scan ended
+                    if let note = context.note, onchain.current.scanRunning {
+                        BodyMText(note)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 16)
+                            .keepsScreenAwake()
+                            .accessibilityIdentifier("SendFailureNote")
+                    }
 
                     Spacer()
 

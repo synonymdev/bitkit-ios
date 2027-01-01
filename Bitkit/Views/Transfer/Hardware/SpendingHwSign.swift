@@ -268,6 +268,7 @@ struct SpendingHwSign: View {
 
     private func sign(_ quote: SparkTransferQuote) async {
         hasSignedOnThisScreen = true
+        let generation = SparkManager.shared.walletGeneration
         do {
             let result = try await PaykitPaymentProofService.shared.withHardwarePaymentOwnership(walletId: walletId) {
                 try await hwSend.signAndBroadcast(
@@ -287,9 +288,11 @@ struct SpendingHwSign: View {
                 walletId: walletId
             )
             hwSend.completeBroadcast()
-            SparkManager.shared.onDepositBroadcast(txid: result.txId, amountSats: quote.depositSats, walletId: walletId)
+            guard SparkManager.shared.onDepositBroadcast(
+                txid: result.txId, amountSats: quote.depositSats, walletId: walletId, generation: generation
+            ) else { return }
             Self.startClaim(flow: flow, txid: result.txId, signed: quote)
-            Logger.info("Funded Spark wallet with \(quote.depositSats) sats from hardware wallet in \(result.txId)", context: "SpendingHwSign")
+            Logger.info("Funded Spark wallet with \(quote.depositSats) sats from hardware wallet", context: "SpendingHwSign")
             navigation.navigate(.spendingHwSigned)
         } catch is CancellationError {
             return

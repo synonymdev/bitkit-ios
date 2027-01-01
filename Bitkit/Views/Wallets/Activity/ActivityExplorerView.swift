@@ -61,7 +61,7 @@ struct ActivityExplorerView: View {
                 isLoadingTxDetails = false
             }
         } catch {
-            Logger.error("Failed to load transaction details for \(onchain.txId): \(error)", context: "ActivityExplorerView")
+            Logger.error("Failed to load transaction details: \(error)", context: "ActivityExplorerView")
             await MainActor.run { isLoadingTxDetails = false }
         }
     }
@@ -267,6 +267,7 @@ struct ActivityExplorer_Previews: PreviewProvider {
                         value: 50000,
                         fee: 1,
                         invoice:
+                        // swiftformat:disable:next wrap
                         "lnbc500n1p3hk3hgpp5ygx8cnfds9x49rp2mwxhcqpvdp4xys5pcxg95tyc2mrqz8dskvvsdq5g9kxy7fqd9h8vmmfvdjscqzpgxqyz5vqsp5usyc4l9c2y2funvqp0gsq3u7yws2h0pjkm984dlv6rvhtevk4ms9qyyssqzpvy9gyzjc0xsmp9gk4w2rlp3ezs5f3k2cxqzfmjh8mcst8zps4stu8qf0egyn7vgx8k9dvrbr7znlkc9s67x8j88t0y4mu5m7c4kcpj8wcr3",
                         message: "Test payment",
                         timestamp: UInt64(Date().timeIntervalSince1970),

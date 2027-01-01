@@ -488,6 +488,8 @@
 "onboarding__slide4_text" = "Vamos a crear tu billetera. Ten en cuenta que Bitkit es un app para móviles. <accent>No almacene todo su dinero en Bitkit.</accent>";
 "onboarding__new_wallet" = "Billetera nueva";
 "onboarding__restore" = "Restaurar";
+"onboarding__error_wallet_exists" = "Este teléfono ya tiene una billetera. No se cambió nada.";
+"onboarding__error_wallet_locked" = "La billetera no se puede cambiar en este momento. No se guardó nada. Inténtelo de nuevo.";
 "onboarding__restore_wallet" = "Restaurar cartera";
 "onboarding__advanced_setup" = "Configuración avanzada";
 "onboarding__advanced" = "Avanzado";
@@ -797,6 +799,7 @@
 "security__wipe_gate_title" = "Restableciendo Bitkit";
 "security__wipe_gate_text" = "Bitkit está eliminando los datos de la billetera de este dispositivo. Mantenga la app abierta hasta que termine.";
 "security__wipe_gate_failed" = "Bitkit no pudo terminar de eliminar los datos de la billetera y lo intentará de nuevo. Puede reintentarlo ahora o exportar los logs para el soporte.";
+"security__wipe_gate_setup_running" = "Todavía se está configurando una billetera, por lo que no se eliminó nada. Inténtelo de nuevo en un momento.";
 "security__wipe_gate_step" = "Paso {step} de {total}";
 "security__wipe_gate_blocked_title" = "Bitkit está bloqueado";
 "security__wipe_gate_blocked_text" = "Bitkit no puede verificar su estado de seguridad. Intente de nuevo o exporte los logs para el soporte.";
@@ -855,7 +858,7 @@
 "profile__auth_error_signup_code_rejected" = "El homeserver no aceptó este código de registro. Vuelva a intentarlo o use otro enlace de registro.";
 "wallet__onchain_abandon" = "Cancelar pago vencido";
 "wallet__onchain_abandon_note" = "La solicitud de este pago ya no está activa. Bitkit primero revisa la red y luego devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
-"wallet__onchain_abandon_checking" = "Revisando la red. Esto puede tardar hasta 30 segundos.";
+"wallet__onchain_abandon_checking" = "Revisando la red. Esto puede tardar hasta un minuto.";
 "wallet__onchain_abandon_done" = "Pago cancelado. Las monedas volvieron a tu billetera.";
 "wallet__onchain_abandon_refused" = "Este pago todavía podría llegar a la red, por lo que no se puede cancelar.";
 "wallet__onchain_abandon_pending" = "Se envió la cancelación, pero todavía no se confirmó. Vuelve a abrir este pago más tarde para completar la cancelación.";
@@ -1057,6 +1060,7 @@
 "settings__adv__monitored_address_types" = "Tipos de Direcciones en monitoreo";
 "settings__adv__addr_type_failed_title" = "Error";
 "settings__adv__addr_type_change_failed_desc" = "No se pudo cambiar el tipo de dirección. Inténtelo de nuevo.";
+"settings__adv__addr_type_node_starting" = "El nodo Lightning se está iniciando. Inténtelo de nuevo en un momento.";
 "settings__adv__addr_type_applying" = "Aplicando cambios…";
 "settings__adv__addr_type_changed_title" = "Tipo de dirección cambiado";
 "settings__adv__addr_type_changed_desc" = "Ahora se usan direcciones {type}.";
@@ -1105,6 +1109,7 @@
 "migration__title" = "Migración de billetera";
 "migration__headline" = "MIGRANDO\n<accent>BILLETERA</accent>";
 "migration__description" = "Por favor, espere mientras los datos de su antigua billetera migran a esta nueva versión de Bitkit...";
+"migration__passphrase_unreadable" = "Sus bitcoins están a salvo, pero Bitkit no pudo leer la frase de acceso de su antigua billetera. Restaure su billetera con su frase de recuperación y su frase de acceso.";
 "migration__network_required_title" = "Problemas de red detectados";
 "migration__network_required_msg" = "Asegúrese de tener una conexión a internet estable. Los datos podrían mostrarse incorrectamente mientras se intenta conectar.";
 "settings__adv__suggestions_reset" = "Resetear sugerencias";
@@ -1887,10 +1892,20 @@
 "wallet__onchain_retry_note" = "Reintentar {amount} sats a {address} con las mismas monedas originales. El monto del destinatario no cambia. Introduzca la tarifa de red en sat/vB. Esto no puede crear un pago aparte.";
 "wallet__onchain_retry_construction" = "Esta comisión no se puede pagar con las monedas originales sin cambiar el monto del destinatario, o esas monedas ya no están disponibles. Elija una tarifa menor o espere a que se reconozca el pago original. No se envió ningún pago aparte.";
 "wallet__onchain_retry_unavailable" = "No se pudo preparar el reintento en este momento. Es posible que el pago original ya haya llegado a la red. Revise su conexión y reintente solo este pago original.";
+"wallet__send_retry_not_sent" = "Este intento no se envió. Su primer pago aún puede completarse. Revíselo de nuevo antes de pagar de otra forma.";
+"wallet__send_server_unreachable" = "Bitkit no pudo conectarse con el servidor. No se envió nada. Por favor, inténtelo de nuevo.";
 "wallet__send_fee_increased_title" = "La comisión de red cambió";
 "wallet__send_fee_increased" = "La comisión de red ahora es de {amount}, más alta que la mostrada al principio. No se envió nada. Deslice de nuevo para confirmar.";
+"wallet__send_amount_changed_title" = "El monto cambió";
+"wallet__send_amount_changed" = "Los ahorros ahora pueden enviar {amount}, no lo mostrado al principio. No se envió nada. Deslice de nuevo para confirmar.";
 "wallet__send_fee_candidate_unavailable" = "La transacción que revisó ya no se puede enviar. No se envió nada. Revise el pago e inténtelo de nuevo.";
-"wallet__onchain_retry_invalid_fee" = "Introduzca una tarifa en número entero de 1 a 4,294,967,295 sat/vB.";
+"wallet__send_max_still_scanning" = "Bitkit aún está revisando sus pagos anteriores. Si encuentra más ahorros, podrá enviarlos más tarde.";
+"wallet__onchain_cancel_wait" = "Sus bitcoins están a salvo. Bitkit está revisando sus pagos anteriores. Mantenga la aplicación abierta y cancele este pago cuando termine.";
+"wallet__onchain_keep_open" = "Bitkit está revisando sus pagos anteriores. Mantenga la aplicación abierta hasta que termine.";
+"wallet__onchain_unavailable" = "En este momento no se pueden abrir sus ahorros. Sus bitcoins están a salvo. Reinicie Bitkit para intentarlo de nuevo.";
+"wallet__onchain_unavailable_storage" = "En este momento no se pueden abrir sus ahorros. Sus bitcoins están a salvo. Libere espacio de almacenamiento y reinicie Bitkit.";
+"wallet__onchain_catching_up" = "Sus bitcoins están a salvo. Sus ahorros aún se están sincronizando. Podrá enviar desde ahorros cuando termine.";
+"wallet__onchain_retry_invalid_fee" = "Introduzca una tarifa en número entero de 1 a {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Reintentar {amount} sats a {address} con las mismas monedas originales y la tarifa original de {fee} sat/vB. Enviar todo no deja monedas para una comisión mayor sin reducir el monto del destinatario. El monto no cambia. Esto no puede crear un pago aparte.";
 "usdt__address" = "Dirección de destino";
 "usdt__amount" = "Monto";

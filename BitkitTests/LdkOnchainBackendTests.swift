@@ -178,8 +178,8 @@ final class LdkOnchainBackendTests: XCTestCase {
             ("spendableOutputs", { _ = try await backend.spendableOutputs() }),
             ("selectUtxos", { _ = try await backend.selectUtxos(targetSats: 1000, satsPerVByte: 2, algorithm: .branchAndBound, from: nil) }),
             ("totalFee", { _ = try await backend.totalFee(address: address, amountSats: 1000, satsPerVByte: 2, utxos: nil) }),
-            ("sendAllFee", { _ = try await backend.sendAllFee(address: address, satsPerVByte: 2) }),
-            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid) }),
+            ("quoteSendAll", { _ = try await backend.quoteSendAll(address: address, satsPerVByte: 2, utxos: nil) }),
+            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid, ownSatsPerVByte: nil) }),
             ("sync", { try await backend.sync() }),
         ]
         for (name, call) in calls {
@@ -218,7 +218,9 @@ final class LdkOnchainBackendTests: XCTestCase {
     func testAFeeRateLdkCannotTakeIsRefusedBeforeTheNodeIsAsked() async {
         let backend = LdkOnchainBackend.shared
         do {
-            _ = try await backend.sendAllFee(address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", satsPerVByte: UInt64(UInt32.max) + 1)
+            _ = try await backend.quoteSendAll(
+                address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", satsPerVByte: UInt64(UInt32.max) + 1, utxos: nil
+            )
             XCTFail("Accepted a fee rate over 32 bits")
         } catch {
             XCTAssertNil((error as? Bitkit.AppError)?.underlyingError, "The fee rate check must come before the node: \(error)")

@@ -683,7 +683,7 @@ struct SparkExitDriver {
             }
             try await broadcastReady(&record, tip: tip)
             if !record.isStalled, let stuck = record.stuckStep {
-                Logger.warn("Spark exit step \(stuck.txid) keeps being refused (\(stuck.lastOutcome)), rebuilding", context: "SparkExitDriver")
+                Logger.warn("Spark exit step keeps being refused (\(stuck.lastOutcome)), rebuilding", context: "SparkExitDriver")
                 try await rebuildStalled(&record, recovering: recovering)
             }
         case .done:
@@ -1166,7 +1166,7 @@ struct SparkExitDriver {
         if !sweep.isAccepted, let builtAt = sweep.builtAtHeight, let tip = try? await chain.tipHeight(),
            tip.saturatingSub(builtAt) >= Self.sweepRecheckBlocks
         {
-            Logger.warn("Spark exit leftover sweep \(txid) never accepted, building it again", context: "SparkExitDriver")
+            Logger.warn("Spark exit leftover sweep never accepted, building it again", context: "SparkExitDriver")
             record.leftoverSweep = SparkExitRecord.LeftoverSweep(
                 feeRateSatPerVbyte: sweep.feeRateSatPerVbyte,
                 replacedTxids: sweep.replacedTxids,
@@ -1187,7 +1187,7 @@ struct SparkExitDriver {
             dependsOn: [],
             status: .ready
         ))
-        Logger.info("Spark exit leftover sweep \(txid): \(outcome.summary)", context: "SparkExitDriver")
+        Logger.info("Spark exit leftover sweep: \(outcome.summary)", context: "SparkExitDriver")
         switch outcome {
         case .accepted:
             record.leftoverSweep?.isAccepted = true
@@ -1222,7 +1222,7 @@ struct SparkExitDriver {
         case let .rejected(reason) where SparkExitRecord.LeftoverSweep(rejection: reason).isFeeRejection:
             let isKnown = try? await chain.isKnown(txid: txid)
             if isKnown == false {
-                Logger.warn("Spark exit leftover sweep \(txid) left the mempool unconfirmed", context: "SparkExitDriver")
+                Logger.warn("Spark exit leftover sweep left the mempool unconfirmed", context: "SparkExitDriver")
                 await waitAfterFeeRefusal(&record, refusal: reason)
             }
         case .inputsMissing where !sweep.isAccepted:
@@ -1256,7 +1256,7 @@ struct SparkExitDriver {
         let spent = Set((sweep.txHex.flatMap(SparkExitTxid.inputOutpoints(hex:)) ?? []).map { "\($0.txid):\($0.vout)" })
         let utxos = listed.filter { !spent.contains("\($0.txid):\($0.vout)") }
         guard !utxos.isEmpty else { return }
-        Logger.info("Spark exit sweep \(txid) left \(utxos.count) outputs at the funding address; following them", context: "SparkExitDriver")
+        Logger.info("Spark exit sweep left \(utxos.count) outputs at the funding address; following them", context: "SparkExitDriver")
         record.sweptLeftover = (record.sweptLeftover ?? []) + [.init(txid: txid, valueSats: sweep.valueSats)]
         record.leftover = utxos.map { SparkExitRecord.Leftover(txid: $0.txid, vout: $0.vout, valueSats: $0.value) }
         record.leftoverSweep = SparkExitRecord.LeftoverSweep(waitingSince: tip, checkedAtHeight: tip)
@@ -1509,7 +1509,7 @@ struct SparkExitDriver {
     /// chain is no rejection: it counts on its own towards a rebuild.
     private func broadcast(_ tx: RecoveryTransaction, into record: inout SparkExitRecord, hasConfirmedParents: Bool, tip: UInt32?) async {
         let outcome = await chain.broadcast(tx)
-        Logger.info("Spark exit broadcast \(tx.kind) \(tx.txid): \(outcome.summary)", context: "SparkExitDriver")
+        Logger.info("Spark exit broadcast \(tx.kind): \(outcome.summary)", context: "SparkExitDriver")
         let isAccepted = outcome == .accepted
         let isInputsMissing = if case .inputsMissing = outcome {
             true

@@ -93,6 +93,8 @@ struct AddressTypePreferenceView: View {
 
     @State private var showMonitoredTypesNote = false
 
+    private static let applyingToast = "AddressTypeApplyingToast"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             NavigationBar(title: t("settings__adv__address_type"))
@@ -117,12 +119,14 @@ struct AddressTypePreferenceView: View {
                                         type: .info,
                                         title: t("settings__adv__addr_type_applying"),
                                         autoHide: false,
-                                        accessibilityIdentifier: "AddressTypeApplyingToast"
+                                        accessibilityIdentifier: Self.applyingToast
                                     )
 
                                     Task {
-                                        let success = await settingsViewModel.updateAddressType(addressType, wallet: wallet)
-                                        if success {
+                                        let change = await settingsViewModel.updateAddressType(addressType, wallet: wallet)
+                                        if change == .stopped {
+                                            ToastWindowManager.shared.hideToast(identifier: Self.applyingToast)
+                                        } else if change == .done {
                                             Haptics.notify(.success)
                                             app.toast(
                                                 type: .success,
@@ -137,7 +141,8 @@ struct AddressTypePreferenceView: View {
                                             app.toast(
                                                 type: .error,
                                                 title: t("settings__adv__addr_type_failed_title"),
-                                                description: t("settings__adv__addr_type_change_failed_desc")
+                                                description: settingsViewModel.lastAddressTypeError.flatMap(OnchainReadiness.refusalText)
+                                                    ?? t("settings__adv__addr_type_change_failed_desc")
                                             )
                                         }
                                     }
@@ -178,40 +183,27 @@ struct AddressTypePreferenceView: View {
                                     ) { enabled in
                                         guard !settingsViewModel.isChangingAddressType else { return }
 
-                                        app.toast(type: .info, title: t("settings__adv__addr_type_applying"), autoHide: false)
+                                        app.toast(
+                                            type: .info,
+                                            title: t("settings__adv__addr_type_applying"),
+                                            autoHide: false,
+                                            accessibilityIdentifier: Self.applyingToast
+                                        )
 
                                         Task {
-                                            let success = await settingsViewModel.setMonitoring(addressType, enabled: enabled, wallet: wallet)
-                                            if success {
+                                            let change = await settingsViewModel.setMonitoring(addressType, enabled: enabled, wallet: wallet)
+                                            if change == .stopped {
+                                                ToastWindowManager.shared.hideToast(identifier: Self.applyingToast)
+                                            } else if change == .done {
                                                 Haptics.notify(.success)
                                                 app.toast(
                                                     type: .success,
                                                     title: t("settings__adv__addr_type_monitored_updated_title"),
                                                     description: t("settings__adv__addr_type_monitored_updated_desc")
                                                 )
-                                            } else if !enabled {
-                                                if settingsViewModel.isRequiredRefundAddressType(addressType) {
-                                                    app.toast(
-                                                        type: .error,
-                                                        title: t("settings__adv__addr_type_cannot_disable_title"),
-                                                        description: t("settings__adv__addr_type_cannot_disable_native_desc")
-                                                    )
-                                                } else {
-                                                    app.toast(
-                                                        type: .error,
-                                                        title: t("settings__adv__addr_type_cannot_disable_title"),
-                                                        description: t(
-                                                            "settings__adv__addr_type_cannot_disable_balance_desc",
-                                                            variables: ["type": addressType.localizedTitle]
-                                                        )
-                                                    )
-                                                }
                                             } else {
-                                                app.toast(
-                                                    type: .error,
-                                                    title: t("settings__adv__addr_type_failed_title"),
-                                                    description: t("settings__adv__addr_type_monitored_failed_desc")
-                                                )
+                                                let failure = settingsViewModel.monitoringFailure(addressType, enabled: enabled)
+                                                app.toast(type: .error, title: failure.title, description: failure.description)
                                             }
                                         }
                                     }

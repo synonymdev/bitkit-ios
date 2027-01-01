@@ -72,6 +72,12 @@ class TransferService {
     /// Sync transfer states with current channel and balance information
     func syncTransferStates() async throws {
         let activeTransfers = try storage.getActiveTransfers()
+        // Get balances from LightningService (returns BalanceDetails? directly)
+        let balances = await MainActor.run { lightningService.balances }
+        // The wallet can find a sweep before the app knows its txid
+        await coreService.activity.markSweepsAsTransfers(BalanceManager.sweepChannels(
+            transfers: activeTransfers, pendingSweeps: balances?.pendingBalancesFromChannelClosures ?? []
+        ))
 
         if activeTransfers.isEmpty {
             return
@@ -83,9 +89,6 @@ class TransferService {
             Logger.error("Failed to get channels for transfer sync", context: "TransferService")
             return
         }
-
-        // Get balances from LightningService (returns BalanceDetails? directly)
-        let balances = await MainActor.run { lightningService.balances }
 
         Logger.debug("Syncing \(activeTransfers.count) active transfers", context: "TransferService")
 

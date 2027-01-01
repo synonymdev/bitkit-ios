@@ -6539,6 +6539,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let manager = paymentRequestManager(sdk: sdk, clock: clock)
         await manager.refresh()
         let request = try XCTUnwrap(manager.requestsForPresentation().first)
+        let savings = OnchainReadinessSource()
+        savings.current = .ready
         let app = AppViewModel(
             sheetViewModel: SheetViewModel(),
             navigationViewModel: NavigationViewModel(),
@@ -6553,7 +6555,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     )
                 },
                 canSendLightning: { _ in false }
-            )
+            ),
+            onchainReadiness: savings
         )
         let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request)
         XCTAssertTrue(app.claimContactPaymentContext(context))

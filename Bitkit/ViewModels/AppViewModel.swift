@@ -172,12 +172,16 @@ struct ScanPaymentOperations {
 
 @MainActor
 struct PostMigrationSyncOperations {
+    /// The addresses ldk-node gave out are being read, which brings more history. Only a try that runs is waited for: a
+    /// server that is down can leave the import owed for good.
+    var waitForRunningImport: () async -> Void = {}
     var syncPayments: () async -> Void
     var markActivitiesSeen: () async -> Void
     var reapplyMetadata: (Bool) async -> Void
 
     static func live(migrations: MigrationsService) -> Self {
         Self(
+            waitForRunningImport: { _ = await OnchainWalletService.shared.waitForRunningImport() },
             syncPayments: { try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? []) },
             markActivitiesSeen: { _ = await CoreService.shared.activity.markAllUnseenActivitiesAsSeen() },
             reapplyMetadata: { await migrations.reapplyMetadataAfterSync(includeLocalMetadata: $0) }
@@ -451,7 +455,12 @@ class AppViewModel: ObservableObject {
         PubkyAuthRequest.isProtocolURL(url.absoluteString.removingLightningSchemes())
     }
 
-    private static func requiresLightningNode(_ url: URL) -> Bool {
+    /// Whether what the user pasted waits for the node before it is read. Text that is no URL can be anything.
+    static func requiresLightningNode(pasted text: String) -> Bool {
+        URL(string: text).map(requiresLightningNode) ?? true
+    }
+
+    static func requiresLightningNode(_ url: URL) -> Bool {
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             return false
         }
@@ -488,7 +497,10 @@ class AppViewModel: ObservableObject {
     }
 
     private let lightningService: LightningService
-    private let onchainReader: any OnchainReader
+    private let onchainReadiness: OnchainReadinessSource
+    /// See `WalletViewModel.savings(atLeast:)`, which the app sets here. Nil without a wallet view model.
+    var savingsAtLeast: ((UInt64) async -> UInt64)?
+    private var onchainReadinessCancellable: AnyCancellable?
     private let coreService: CoreService
     private let sheetViewModel: SheetViewModel
     private let navigationViewModel: NavigationViewModel
@@ -514,12 +526,13 @@ class AppViewModel: ObservableObject {
         scanPaymentOperations: ScanPaymentOperations? = nil,
         usdtBalance: @escaping () -> UInt64? = { nil },
         migrations: MigrationsService = .shared,
-        postMigrationSyncOperations: PostMigrationSyncOperations? = nil
+        postMigrationSyncOperations: PostMigrationSyncOperations? = nil,
+        onchainReadiness: OnchainReadinessSource? = nil
     ) {
         self.migrations = migrations
         self.postMigrationSyncOperations = postMigrationSyncOperations ?? .live(migrations: migrations)
         self.lightningService = lightningService
-        onchainReader = OnchainWallets.reading(node: lightningService)
+        self.onchainReadiness = onchainReadiness ?? .shared
         self.coreService = coreService
         self.sheetViewModel = sheetViewModel
         self.navigationViewModel = navigationViewModel
@@ -535,6 +548,9 @@ class AppViewModel: ObservableObject {
             state.ownedSendStateGeneration = sendStateGeneration
         }
         setupManualEntryValidationDebounce()
+        onchainReadinessCancellable = self.onchainReadiness.$current
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.startWorkAfterOnchainSync() }
 
         Task {
             // Check for app updates on startup
@@ -594,22 +610,29 @@ class AppViewModel: ObservableObject {
     }
 
     /// Validates the onchain request amount and balance, showing feedback when invalid.
-    /// Before the first on-chain sync the Savings balance can predate a deposit, so its refusal is left to the send
-    /// sheet, which decides it once that sync lands.
-    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64, hasSyncedSavings: Bool = true) -> Bool {
+    /// `waitsForSavings`: Savings that do not cover the amount are read again after the sync that runs, as they can predate
+    /// a deposit. The caller asks afterwards whether it still owns the scan.
+    private func validateOnchainBalance(
+        invoiceAmount: UInt64, onchainBalance: UInt64, waitsForSavings: Bool, isCurrent: () -> Bool
+    ) async throws -> Bool {
         guard validateIncomingOnchainPaymentRequestAmount(invoiceAmount) else { return false }
-        guard hasSyncedSavings else { return true }
+        var onchainBalance = onchainBalance
+        if waitsForSavings, onchainBalance < max(invoiceAmount, 1), let savingsAtLeast {
+            onchainBalance = await max(onchainBalance, savingsAtLeast(invoiceAmount))
+            guard isCurrent() else { throw CancellationError() }
+        }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
                 let amountNeeded = invoiceAmount - onchainBalance
+                let text = onchainReadiness.insufficientSavings(t(
+                    "other__pay_insufficient_savings_amount_description",
+                    variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
+                ))
                 toast(
                     type: .error,
-                    title: t("other__pay_insufficient_savings"),
-                    description: t(
-                        "other__pay_insufficient_savings_amount_description",
-                        variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
-                    ),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -618,10 +641,11 @@ class AppViewModel: ObservableObject {
             // Zero-amount invoice: user must have some balance to proceed
             guard onchainBalance > 0 else {
                 didRejectScannedPayment = true
+                let text = onchainReadiness.insufficientSavings(t("other__pay_insufficient_savings_description"))
                 toast(
                     type: .error,
-                    title: t("other__pay_insufficient_savings"),
-                    description: t("other__pay_insufficient_savings_description"),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -642,10 +666,11 @@ class AppViewModel: ObservableObject {
         case .onchainOnly:
             showHardwareOnchainOnlyToast()
         case .insufficientSavings:
+            let text = onchainReadiness.insufficientSavings(t("other__pay_insufficient_savings_description"))
             toast(
                 type: .error,
-                title: t("other__pay_insufficient_savings"),
-                description: t("other__pay_insufficient_savings_description"),
+                title: text.title,
+                description: text.description,
                 accessibilityIdentifier: "InsufficientSavingsToast"
             )
         case .insufficientSpending:
@@ -970,7 +995,6 @@ extension AppViewModel {
         claimedContactPaymentContext: ContactPaymentContext? = nil,
         scope: ScanHandlingScope = .unrestricted,
         alternativeOnchainBalanceSats: UInt64 = 0,
-        hasSyncedSavings: Bool = true,
         sendPresentationID: UUID? = nil,
         isCurrentScan: () -> Bool = { true }
     ) async throws {
@@ -1217,10 +1241,11 @@ extension AppViewModel {
                                 paymentState.spendableOnchainBalanceSats,
                                 alternativeOnchainBalanceSats
                             )
-                            guard validateOnchainBalance(
+                            guard try await validateOnchainBalance(
                                 invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
                                 onchainBalance: onchainBalance,
-                                hasSyncedSavings: hasSyncedSavings
+                                waitsForSavings: true,
+                                isCurrent: { isCurrentScanGeneration() }
                             ) else {
                                 return
                             }
@@ -1278,16 +1303,17 @@ extension AppViewModel {
                 return
             }
 
-            // If node is running, validate balance immediately
-            if paymentState.isNodeRunning {
+            // Savings that cannot send yet are explained by the send sheet
+            if onchainReadiness.current.sendRefusal == nil {
                 let onchainBalance = max(
                     paymentState.spendableOnchainBalanceSats,
                     alternativeOnchainBalanceSats
                 )
-                guard validateOnchainBalance(
+                guard try await validateOnchainBalance(
                     invoiceAmount: requestedAmount ?? invoice.amountSatoshis,
                     onchainBalance: onchainBalance,
-                    hasSyncedSavings: hasSyncedSavings
+                    waitsForSavings: scope != .onchainPayments,
+                    isCurrent: { isCurrentScanGeneration() }
                 ) else {
                     return
                 }
@@ -1790,18 +1816,6 @@ extension AppViewModel {
         manualEntryValidationResult = .empty
     }
 
-    /// Savings stored from the last run can predate a deposit, so until the node's first on-chain sync manual entry does
-    /// not refuse an address on it: Continue checks Savings after that sync. A hardware send reads its own balance.
-    nonisolated static func manualEntrySavingsSats(
-        storedSats: Int,
-        hardwareSats: Int,
-        hasSyncedSavings: Bool,
-        isHardwareSend: Bool
-    ) -> Int {
-        guard hasSyncedSavings || isHardwareSend else { return Int.max }
-        return max(storedSats, hardwareSats)
-    }
-
     /// Queue validation with debounce
     func validateManualEntryInput(
         _ rawValue: String,
@@ -1942,7 +1956,12 @@ extension AppViewModel {
             }
 
             if !canPayLightning {
-                // On-chain: check savings balance
+                // On-chain: check savings balance. A hardware send reads its own.
+                var savingsBalanceSats = savingsBalanceSats
+                if scope != .onchainPayments, savingsBalanceSats < Int(max(invoice.amountSatoshis, 1)), let savingsAtLeast {
+                    savingsBalanceSats = await max(savingsBalanceSats, Int(clamping: savingsAtLeast(invoice.amountSatoshis)))
+                    guard currentSequence == manualEntryValidationSequence else { return }
+                }
                 if invoice.amountSatoshis > 0 && savingsBalanceSats < Int(invoice.amountSatoshis) {
                     result = .insufficientSavings
                 } else if invoice.amountSatoshis == 0 && savingsBalanceSats == 0 {
@@ -2100,6 +2119,24 @@ extension AppViewModel {
         )
     }
 
+    /// A notice of the bitkit-core wallet. The event pump decided that the payment is news and stored that it was told,
+    /// so nothing is asked here again.
+    func showWalletNotice(_ notice: OnchainEventNotice) {
+        if case let .received(txid, sats) = notice {
+            presentOnchainReceived(txid: txid, sats: sats)
+        } else {
+            showOnchainNotice(notice)
+        }
+    }
+
+    /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
+    /// sheet is there when it returns. Of several payments the last one shows, see `SheetViewModel.showSheet`.
+    /// Without a txid for money at the shown address that the wallet does not list yet.
+    func presentOnchainReceived(txid: String?, sats: UInt64) {
+        guard sats > 0 else { return }
+        sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
+    }
+
     func showOnchainNotice(_ notice: OnchainEventNotice) {
         switch notice {
         case let .received(txid, sats):
@@ -2198,12 +2235,29 @@ extension AppViewModel {
         }
     }
 
+    /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until
+    /// that is done: an app that dies before, or a balance that cannot be read, leaves it to a later sync.
+    func startRestorePrune(
+        delay: Duration = .seconds(30),
+        prune: @escaping @MainActor () async -> Bool = { await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore() }
+    ) {
+        guard SettingsViewModel.shared.pendingRestoreAddressTypePrune, restorePruneTask == nil, !isResettingMigration else { return }
+        restorePruneTask = Task { @MainActor in
+            defer { restorePruneTask = nil }
+            guard await (try? Task.sleep(for: delay)) != nil, await prune() else { return }
+            SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
+        }
+    }
+
     /// Invalidates captured retries and drains queued activity writes before databases/defaults are wiped.
     func cancelMigrationSyncForWipe() async {
         isResettingMigration = true
         migrations.invalidatePendingRetries()
         postMigrationSyncTask?.cancel()
         await postMigrationSyncTask?.value
+        // The next wallet's address types are not this one's to judge
+        restorePruneTask?.cancel()
+        await restorePruneTask?.value
     }
 
     /// Keep the retiring app paused on success, but resume retained metadata if the wipe aborts.
@@ -2214,6 +2268,23 @@ extension AppViewModel {
         } catch {
             isResettingMigration = false
             throw error
+        }
+    }
+
+    /// What waits until Savings are known: the end of an import from the React Native app, and switching off the address
+    /// types a restored wallet never used.
+    private func startWorkAfterOnchainSync() {
+        let readiness = onchainReadiness.current
+        if readiness.syncedOnce, lightningService.status?.isRunning == true {
+            beginPostMigrationSync()
+        }
+        // The work of the import stays asked for, and the next sync that succeeds does it
+        if readiness.lastSyncFailed, !readiness.syncedOnce, migrations.isShowingMigrationLoading {
+            Logger.warn("The first sync after the import failed, so its screen ends", context: "AppViewModel")
+            migrations.isShowingMigrationLoading = false
+        }
+        if readiness.isHistoryComplete {
+            startRestorePrune()
         }
     }
 
@@ -2229,6 +2300,7 @@ extension AppViewModel {
                 self.isSyncingMigration = false
                 self.postMigrationSyncTask = nil
             }
+            await postMigrationSyncOperations.waitForRunningImport()
             guard migrations.isRetryCurrent(generation) else { return }
             if completingMigration {
                 await postMigrationSyncOperations.syncPayments()
@@ -2269,10 +2341,7 @@ extension AppViewModel {
 
                 await MainActor.run {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
-                    sheetViewModel.showSheet(
-                        .receivedTx,
-                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash)
-                    )
+                    sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash))
                 }
                 if PaykitFeatureFlags.isUIEnabled {
                     try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? [])
@@ -2372,9 +2441,8 @@ extension AppViewModel {
 
         case .ldk(.onchainTransactionReceived), .ldk(.onchainTransactionConfirmed), .ldk(.onchainTransactionReplaced),
              .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
-            if case let .ldk(onchainEvent) = event {
-                LdkOnchainEventAdapter(effects: onchainEventEffects).announce(onchainEvent, checks: ldkOnchainEventChecks)
-            }
+            // Savings are bitkit-core's, which announces its own transactions
+            break
 
         // MARK: Splice Events
 
@@ -2387,33 +2455,8 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-            dropRestoreScanReceivesIfNeeded(syncType: syncType, syncedBlockHeight: syncedBlockHeight)
-            // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
-            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? onchainReader.allAccountsSyncedHeight : nil
-
-            // After mnemonic restore, prune empty address types once sync has completed
-            if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
-                SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                restorePruneTask = Task { @MainActor in
-                    // 30s delay after sync
-                    guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
-                    await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
-                }
-            }
-
-            // After a seed restore, the first on-chain sync has now discovered the historical txs.
-            // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
-            if let allWalletsSyncedHeight,
-               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: onchainReader.ownAccountsSyncedHeight)
-            {
-                Task { @MainActor in
-                    await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)
-                }
-            }
-
-            if allWalletsSyncedHeight != nil {
-                beginPostMigrationSync()
-            }
+            // The import's channel data needs the node, and Savings may have been ready before it
+            startWorkAfterOnchainSync()
 
         // MARK: Balance Events
 

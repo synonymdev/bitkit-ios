@@ -6,6 +6,92 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     private let alice = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     private let bob = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
 
+    /// A restore while the bitkit-core wallet is closed, as it is until the restore ended.
+    func testRestoredCeilingsReachTheWalletThatOpensAfterTheRestore() async throws {
+        nonisolated(unsafe) let defaults = try makeIsolatedDefaults()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-restore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        var environment = FakeSettings(directory: directory, log: log).seam
+        environment.reservedIndexes = { try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults) }
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("floors\($0)") }),
+            createdMark: OnchainCreatedMark(fileUrl: { directory.appendingPathComponent("mark\($0)") })
+        )
+        var operations = AddressWallet().operations
+        operations.reveal = { type, index, isCurrent in
+            try await service.revealReceiveAddresses(account: OnchainAccount(addressType: type), toIndex: index, isCurrent: isCurrent)
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        await store.restoreBackup(["nativeSegwit": 9])
+        await store.reconcileReservedIndexesWithLdk()
+
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        await store.reconcileReservedIndexesWithLdk()
+        try await service.syncAndScan()
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 10)
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
+    }
+
+    /// A reservation of this phone is an address the wallet gave out, so its floor is there already.
+    func testAnOrdinaryReservationOwesNoScanAndRevealsNothing() async throws {
+        nonisolated(unsafe) let defaults = try makeIsolatedDefaults()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-reserve-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        var environment = FakeSettings(directory: directory, log: log).seam
+        environment.reservedIndexes = { try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults) }
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("floors\($0)") }),
+            createdMark: OnchainCreatedMark(fileUrl: { directory.appendingPathComponent("mark\($0)") })
+        )
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        try await service.syncAndScan()
+
+        var operations = AddressWallet().operations
+        operations.next = { type, isCurrent in
+            try await service.newAddress(account: OnchainAccount(addressType: type), isCurrent: isCurrent)
+        }
+        operations.reveal = { type, index, isCurrent in
+            try await service.revealReceiveAddresses(account: OnchainAccount(addressType: type), toIndex: index, isCurrent: isCurrent)
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        _ = try await store.currentOrRotatedPublicAddress(for: alice)
+        let reserved = try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults)
+        XCTAssertEqual(reserved[.nativeSegwit], 0)
+        await store.reconcileReservedIndexesWithLdk()
+
+        let next = try await service.newAddress(account: nil)
+        XCTAssertEqual(next.index, 1)
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
+        // The wallet reveals up to its floor before each address, never beyond it
+        XCTAssertFalse(wallet.calls.contains("reveal nativeSegwit/0 to 1"))
+    }
+
+    func testTheStoredReservedIndexesAreTheHighestAndAnUnreadableLedgerIsNoneOfThem() async throws {
+        let defaults = try makeIsolatedDefaults()
+        XCTAssertEqual(try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults), [:])
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        await store.restoreBackup(["nativeSegwit": 0, "taproot": 4])
+        _ = try await store.currentOrRotatedPublicAddress(for: alice)
+        let snapshot = await store.backupSnapshot()
+        let stored = try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: stored.map { ($0.key.stringValue, $0.value) }), snapshot)
+        for broken in [Data("{}".utf8), "text"] as [Any] {
+            defaults.set(broken, forKey: PrivatePaykitAddressReservationStore.defaultsKey)
+            XCTAssertThrowsError(try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults))
+        }
+    }
+
     @MainActor
     func testRemovalAndWipeDrainPublicDerivationBeforeClearingReservations() async throws {
         for kind in [ProfileOperationAdmission.Kind.removal, .walletWipe] {
@@ -58,6 +144,50 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
                 XCTAssertEqual(retained, snapshot)
             }
         }
+    }
+
+    @MainActor
+    func testAWipeWaitsForAPrivateReservedAddressBeforeItClearsTheReservations() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let held = expectation(description: "Private address derivation entered")
+        var finish: CheckedContinuation<Void, Never>?
+        var operations = wallet.operations
+        operations.next = { type, _ in
+            let info = await wallet.next(addressType: type)
+            await withCheckedContinuation {
+                finish = $0
+                held.fulfill()
+            }
+            return info
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        let allocation = Task { try await store.currentOrRotatedAddress(for: alice) }
+        await fulfillment(of: [held], timeout: 2)
+        let admission = ProfileOperationAdmission.shared
+        let wipe = try admission.reserve(kind: .walletWipe, id: UUID(), expected: admission.snapshot())
+        defer { admission.release(wipe) }
+        let drainStarted = expectation(description: "Wipe drain entered")
+        var drained = false
+        let drain = Task {
+            drainStarted.fulfill()
+            try await admission.drain(before: wipe)
+            drained = true
+        }
+        await fulfillment(of: [drainStarted], timeout: 2)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(drained, "The wipe passed an address that is still being reserved")
+        finish?.resume()
+        do {
+            _ = try await allocation.value
+            XCTFail("An address was reserved for a contact of the wiped wallet")
+        } catch ProfileRemovalStore.StoreError.changed {
+        } catch is CancellationError {}
+        try await drain.value
+
+        XCTAssertNil(defaults.string(forKey: "onchainAddress"))
+        await store.clear()
+        try await store.validateWipedState()
     }
 
     @MainActor
@@ -252,9 +382,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     @MainActor
     private func assertLatePublicAddressSnapshotRetainsRepair(refreshIfNeeded: Bool, cancelAfterAdmission: Bool) async throws {
         snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
@@ -366,9 +493,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     @MainActor
     func testCancelledPublicReservationRetainsOnlyItsOriginalSessionsRepair() async throws {
         snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
@@ -413,11 +537,8 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     }
 
     @MainActor
-    func testNodeReadinessCannotTransferPublicPreparationToAnotherSession() async throws {
+    func testWaitingForSavingsCannotTransferPublicPreparationToAnotherSession() async throws {
         snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
@@ -433,7 +554,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         let session = try XCTUnwrap(profile.currentSession)
         let wallet = PublicActivityWallet(pubkyProfile: profile)
         wallet.reservations = store
-        wallet.beforeNodeReady = {
+        wallet.beforeReady = {
             try? await profile.signOut(performSessionCleanup: { throw PublicPaykitError.publicationFailed })
             PublicPaykitService.setCleanupPending(false)
         }
@@ -452,11 +573,8 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     }
 
     @MainActor
-    func testPersistedOnchainActivityRotatesPublicAddressWithoutContactsLightningOrReceiveChanges() async throws {
+    func testAUsedPublicAddressRotatesWithoutContactsLightningOrReceiveChanges() async throws {
         snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
@@ -480,31 +598,11 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         try await wallet.syncReceivePublicPaykitEndpoints(isSessionCurrent: isCurrent)
         let first = try XCTUnwrap(wallet.publishedAddresses.last)
         XCTAssertFalse(PublicPaykitService.isCleanupPending)
-        var rawEventDelivered = false
-        let completion = await lightning.deliverEvent(onchainReceivedEvent(address: first), onEvent: { _ in
-            rawEventDelivered = true
-        })
-        XCTAssertTrue(rawEventDelivered)
-        XCTAssertNotNil(completion)
-        let usedBeforePersistence = try await store.needsPublicAddressRotation(for: alice)
-        XCTAssertFalse(usedBeforePersistence)
-        let persistenceStarted = expectation(description: "Activity persistence started")
-        var finishPersistence: CheckedContinuation<Void, Never>?
-        let persistence = Task {
-            try await lightning.persistOnchainActivity(completion: completion) {
-                await withCheckedContinuation {
-                    finishPersistence = $0
-                    persistenceStarted.fulfill()
-                }
-                await addresses.markUsed(first)
-            }
-        }
-        await fulfillment(of: [persistenceStarted], timeout: 2)
-        XCTAssertEqual(wallet.usageLookupCount, 0)
+        await wallet.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isCurrent)
         XCTAssertEqual(wallet.publishedAddresses, [first])
-        XCTAssertFalse(PublicPaykitService.isCleanupPending)
-        finishPersistence?.resume()
-        try await persistence.value
+
+        await addresses.markUsed(first)
+        await wallet.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isCurrent)
 
         let rotated = try XCTUnwrap(wallet.publishedAddresses.last)
         XCTAssertNotEqual(rotated, first)
@@ -537,9 +635,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     @MainActor
     func testPublicAddressRotatesWhenItsTypeIsNoLongerMonitored() async throws {
         snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
@@ -577,87 +672,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         XCTAssertTrue(originalUnavailable)
         await wallet.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isCurrent)
         XCTAssertEqual(wallet.publishedAddresses, [original, replacement])
-    }
-
-    @MainActor
-    func testOnchainActivityCompletionRejectsSessionAndConsentChangesAfterRawDelivery() async throws {
-        snapshotAppDefaultsDomain()
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
-        for replacement in [false, true] {
-            UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
-            UserDefaults.standard.set(true, forKey: PublicPaykitService.publishingEnabledKey)
-            UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
-            PublicPaykitService.setCleanupPending(false)
-            let profile = PubkyProfileManager()
-            profile.publicKey = alice
-            profile.authState = .authenticated
-            let wallet = PublicActivityWallet(pubkyProfile: profile)
-            wallet.usageLookup = { true }
-            let completion = await lightning.deliverEvent(onchainReceivedEvent(address: AddressWallet.address(1)), onEvent: { _ in
-                if replacement {
-                    profile.publicKey = self.bob
-                } else {
-                    UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-                }
-            })
-            XCTAssertNotNil(completion)
-            try await lightning.persistOnchainActivity(completion: completion, operation: {})
-            XCTAssertEqual(wallet.usageLookupCount, 0)
-            XCTAssertTrue(wallet.publishedAddresses.isEmpty)
-            XCTAssertFalse(PublicPaykitService.isCleanupPending)
-        }
-    }
-
-    @MainActor
-    func testOnchainActivityCompletionRequiresSuccessfulPersistenceAndIgnoresLightningEvents() async throws {
-        let lightning = Bitkit.LightningService.shared
-        let previousCompletion = lightning.onchainActivityWillPersist
-        defer { lightning.onchainActivityWillPersist = previousCompletion }
-        var calls: [String] = []
-        lightning.onchainActivityWillPersist = {
-            calls.append("capture")
-            return { calls.append("complete") }
-        }
-        let events: [LDKNode.Event] = [
-            onchainReceivedEvent(address: AddressWallet.address(1)),
-            .onchainTransactionConfirmed(
-                txid: "confirmed", blockHash: "block", blockHeight: 1, confirmationTime: 1,
-                details: .init(amountSats: 1000, inputs: [], outputs: [])
-            ),
-            .onchainTransactionReplaced(txid: "replaced", conflicts: ["replacement"]),
-            .onchainTransactionReorged(txid: "reorged"),
-            .onchainTransactionEvicted(txid: "evicted"),
-        ]
-        for event in events {
-            for failsPersistence in [false, true] {
-                calls = []
-                let completion = await lightning.deliverEvent(event, onEvent: { _ in calls.append("raw") })
-                XCTAssertNotNil(completion)
-                XCTAssertEqual(calls, ["capture", "raw"])
-                do {
-                    try await lightning.persistOnchainActivity(completion: completion) {
-                        calls.append("persist")
-                        if failsPersistence {
-                            throw AddressWallet.Failure.usage
-                        }
-                    }
-                    XCTAssertFalse(failsPersistence)
-                } catch {
-                    XCTAssertTrue(failsPersistence)
-                    XCTAssertEqual(error as? AddressWallet.Failure, .usage)
-                }
-                XCTAssertEqual(calls, failsPersistence ? ["capture", "raw", "persist"] : ["capture", "raw", "persist", "complete"])
-            }
-        }
-        calls = []
-        let completion = await lightning.deliverEvent(
-            .paymentReceived(paymentId: nil, paymentHash: "lightning", amountMsat: 1000, customRecords: []),
-            onEvent: { _ in calls.append("raw") }
-        )
-        XCTAssertNil(completion)
-        XCTAssertEqual(calls, ["raw"])
     }
 
     @MainActor
@@ -894,7 +908,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         var usageLookupCount = 0
         var afterEndpointSnapshot: (() async -> Void)?
         var afterAddressReservation: (() async -> Void)?
-        var beforeNodeReady: (() async -> Void)?
+        var beforeReady: (() async -> Void)?
         var afterEndpointWrite: (() async throws -> Void)?
 
         override func refreshPublicPaykitEndpoints(
@@ -943,12 +957,17 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         }
 
         override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
-            await beforeNodeReady?()
+            await beforeReady?()
             return true
         }
 
         override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
-            await beforeNodeReady?()
+            await beforeReady?()
+            return true
+        }
+
+        override func waitForSavings() async -> Bool {
+            await beforeReady?()
             return true
         }
     }

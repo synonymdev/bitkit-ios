@@ -377,6 +377,23 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertEqual(after, before)
     }
 
+    func testACancelDuringAScanSaysSoAndChangesNothing() async throws {
+        let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: .canceled)
+        let before = await proofs.snapshot()
+        let wallet = ReleaseWalletMock()
+        wallet.judgeError = OnchainScanRunning()
+        do {
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+            XCTFail("Cancelled during a scan")
+        } catch {
+            XCTAssertTrue(error is OnchainScanRunning, "\(error)")
+        }
+        XCTAssertEqual(wallet.prepared, 0)
+        XCTAssertEqual(attempts.snapshot(), [attempt])
+        let after = await proofs.snapshot()
+        XCTAssertEqual(after, before)
+    }
+
     func testACancelThatIsNotSentFreesItsCoins() async throws {
         for exit in ["declined", "not submitted"] {
             let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: .canceled)
@@ -4451,8 +4468,13 @@ private final class ReleaseWalletMock: TestSendWallet, @unchecked Sendable {
     var onBroadcast: (() async -> Void)?
     var status: OnchainBroadcastStatus = .unlisted
 
+    var judgeError: Error?
+
     func candidatesNeverReachedNetwork(_: OnchainSendAttempt) async throws -> Bool {
-        neverReached
+        if let judgeError {
+            throw judgeError
+        }
+        return neverReached
     }
 
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {

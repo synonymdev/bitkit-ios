@@ -91,7 +91,7 @@ selected, keeps one account when the existing one is picked and adds one when "N
 request has the same default account name, so no account is preselected.
 
 `approval-before-node-starts.xml` checks that a Bitcoin watch-only setup approved on a cold start, before the
-node has started, completes on the first Authorize and is tracked once the node starts.
+node has started, completes on the first Authorize and is tracked by the on-chain wallet without the node.
 
 For successful delivery, use a controlled live relay. Verify a Paykit-only recipient
 receives the current Paykit key/generation but no account material, and that no account

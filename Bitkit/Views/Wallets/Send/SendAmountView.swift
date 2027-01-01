@@ -9,6 +9,7 @@ enum SendFundingSource: Equatable {
 }
 
 struct SendAmountView: View {
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
@@ -23,7 +24,7 @@ struct SendAmountView: View {
     let hwSend: HwSendCoordinator
 
     @State private var amountViewModel: AmountInputViewModel
-    @State private var maxSendableAmount: UInt64?
+    @State private var savingsMaximum = SavingsMaximum()
     /// The amount Available filled in, so a recovered fee rate can tell a tap of Available from the same number typed
     @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
@@ -123,9 +124,18 @@ struct SendAmountView: View {
             let maxSendLightning = UInt64(max(0, wallet.maxSendLightningSats))
             return maxSendLightning >= routingFee ? maxSendLightning - routingFee : 0
         } else {
-            // For onchain, show max sendable amount if calculated, otherwise fall back to total balance
-            return maxSendableAmount ?? UInt64(wallet.spendableOnchainBalanceSats)
+            guard savingsRefusal == nil else { return 0 }
+            return savingsMaximum.available(balanceSats: UInt64(wallet.spendableOnchainBalanceSats))
         }
+    }
+
+    /// Why savings, when they are what pays, can send nothing now.
+    private var savingsRefusal: String? {
+        guard SendConfirmationView.spendsSavings(
+            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+        ) else { return nil }
+        return onchain.current.sendRefusal
     }
 
     private var isValidAmount: Bool {
@@ -179,9 +189,24 @@ struct SendAmountView: View {
         return max(availableAmount, sparkWithdrawalBalanceSats)
     }
 
+    /// Off while a send of all savings has no price. A typed amount can still have one.
+    private var isMaximumOn: Bool {
+        hwSend.isActive || app.selectedWalletToPayFrom != .onchain || !savingsMaximum.hasFailed
+    }
+
+    enum AvailableTap: Equatable {
+        case fill(UInt64)
+        case askAgain
+    }
+
+    /// What a tap on the available amount does: it enters the maximum, or asks for it again while it has no price.
+    static func availableTap(isMaximumOn: Bool, availableSats: UInt64) -> AvailableTap {
+        isMaximumOn ? .fill(availableSats) : .askAgain
+    }
+
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
-        guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil else { return false }
+        guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil, isMaximumOn else { return false }
         return amountSats == availableAmount && amountSats > 0
     }
 
@@ -235,9 +260,15 @@ struct SendAmountView: View {
                         )
                         .onTapGesture {
                             guard canEditAmount else { return }
+                            guard case let .fill(maximum) = Self.availableTap(
+                                isMaximumOn: isMaximumOn, availableSats: availableAmount
+                            ) else {
+                                Task { await calculateMaxSendableAmount() }
+                                return
+                            }
                             amountConversion.reset()
-                            amountViewModel.updateFromSats(availableAmount, currency: currency)
-                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
+                            amountViewModel.updateFromSats(maximum, currency: currency)
+                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? maximum : nil
 
                             if app.selectedWalletToPayFrom == .lightning {
                                 app.toast(
@@ -283,6 +314,11 @@ struct SendAmountView: View {
                     }
                 }
                 .padding(.bottom, app.paykitUsesUsdt ? 16 : 12)
+
+                if savingsRefusal != nil {
+                    SavingsNotReadyNote()
+                        .padding(.bottom, 12)
+                }
 
                 Divider()
 
@@ -400,13 +436,27 @@ struct SendAmountView: View {
                 Task {
                     await calculateRoutingFee()
                 }
-                maxSendableAmount = nil
+                savingsMaximum.calculated(nil)
+            }
+        }
+        .onChange(of: savingsRefusal, initial: true) { _, refusal in
+            // What was calculated before savings were ready did not count every coin
+            if savingsMaximum.refusalChanged(isRefused: refusal != nil) {
+                Task {
+                    await loadMissingFeeRate()
+                    await calculateMaxSendableAmount()
+                }
             }
         }
         .onChange(of: hwSend.walletId) {
             Task {
                 await calculateMaxSendableAmount()
             }
+        }
+        .task(id: app.selectedWalletToPayFrom) {
+            // What is typed is refused above the maximum, so a sync that can still raise it is asked for
+            guard app.selectedWalletToPayFrom == .onchain, !hwSend.isActive else { return }
+            _ = await wallet.savings(atLeast: .max)
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
             // A maximum taken before the first sync counted no coins
@@ -706,7 +756,8 @@ struct SendAmountView: View {
             amountSats: amountSats,
             source: source,
             lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
-            onchainSpendableSats: source == .savings ? maxSendableAmount ?? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
+            onchainSpendableSats: source == .savings
+                ? savingsMaximum.available(balanceSats: UInt64(max(0, wallet.spendableOnchainBalanceSats))) : 0,
             request: request,
             hasSwapFallback: hasSwapFallback
         )
@@ -911,6 +962,22 @@ struct SendAmountView: View {
         hasSynced && !isHardwarePayment && walletType == .onchain
     }
 
+    /// The maximum needs a rate, and only Continue asks for one that could not be loaded, which is off at a maximum of 0.
+    private func loadMissingFeeRate() async {
+        guard !hwSend.isActive, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil else { return }
+        let generation = app.sendStateGeneration
+        let speed = wallet.selectedSpeed
+        let isCurrentSend = { app.sendStateGeneration == generation && wallet.selectedSpeed == speed }
+        do {
+            try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: isCurrentSend)
+        } catch {
+            Logger.warn("No fee rate for the maximum: \(error)", context: "SendAmountView")
+        }
+        if isCurrentSend(), wallet.selectedFeeRateSatsPerVByte == nil {
+            savingsMaximum.rateIsMissing()
+        }
+    }
+
     private func calculateMaxSendableAmount() async {
         // Make sure we have everything we need to calculate the max sendable amount
         guard hwSend.isActive || app.selectedWalletToPayFrom == .onchain else { return }
@@ -933,13 +1000,13 @@ struct SendAmountView: View {
             )
 
             await MainActor.run {
-                maxSendableAmount = maxAmount
+                savingsMaximum.calculated(maxAmount)
             }
         } catch {
             Logger.error("Failed to calculate max sendable amount: \(error)")
+            guard !(error is CancellationError) else { return }
             await MainActor.run {
-                // Keep as nil on error - availableAmount will fall back to total balance
-                maxSendableAmount = nil
+                savingsMaximum.failed()
             }
         }
     }
@@ -970,6 +1037,61 @@ struct SendAmountView: View {
                 routingFee = 0
             }
         }
+    }
+}
+
+/// The most that savings can send after the fee.
+struct SavingsMaximum: Equatable {
+    private(set) var sats: UInt64?
+    private(set) var isRefused = false
+    /// Savings were refused while the screen was open, and nothing was calculated since.
+    private(set) var isOutdated = false
+    /// A send of everything has no price, as with too many coins for one transaction.
+    private(set) var hasFailed = false
+
+    /// Answers whether it has to be calculated again: savings are ready, and it is not known what they can send.
+    mutating func refusalChanged(isRefused: Bool) -> Bool {
+        self.isRefused = isRefused
+        guard isRefused else { return isOutdated }
+        sats = nil
+        hasFailed = false
+        isOutdated = true
+        return false
+    }
+
+    /// `nil` when it is not known any more.
+    mutating func calculated(_ sats: UInt64?) {
+        // It began before savings were ready, or before they stopped being so
+        guard !isRefused else { return }
+        self.sats = sats
+        hasFailed = false
+        if sats != nil {
+            isOutdated = false
+        }
+    }
+
+    /// The balance stands in then, also after a refusal: a smaller amount can still have a price, which decides.
+    mutating func failed() {
+        guard !isRefused else { return }
+        sats = nil
+        hasFailed = true
+        isOutdated = false
+    }
+
+    /// Without a rate nothing can be calculated. The balance stands in then, and Continue loads the rate, as on a screen
+    /// that was never refused.
+    mutating func rateIsMissing() {
+        guard !isRefused else { return }
+        isOutdated = false
+    }
+
+    /// The whole balance stands in for a maximum that is not known yet, but not after a refusal: the user has been
+    /// waiting for this number and would get it without the fee.
+    func available(balanceSats: UInt64) -> UInt64 {
+        if isRefused || isOutdated {
+            return 0
+        }
+        return sats ?? balanceSats
     }
 }
 

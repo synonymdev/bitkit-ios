@@ -25,7 +25,10 @@ struct WipeGateView: View {
         if coordinator.gate == .blocked {
             return t("security__wipe_gate_blocked_text")
         }
-        return isRunning ? t("security__wipe_gate_text") : t("security__wipe_gate_failed")
+        if isRunning {
+            return t("security__wipe_gate_text")
+        }
+        return coordinator.isBlockedByWalletSetup ? t("security__wipe_gate_setup_running") : t("security__wipe_gate_failed")
     }
 
     private var stepLabel: String? {
@@ -103,12 +106,7 @@ struct WipeGateView: View {
         } message: {
             Text(t("security__reset_dialog_desc"))
         }
-        .onChange(of: isRunning, initial: true) { _, isRunning in
-            UIApplication.shared.isIdleTimerDisabled = isRunning
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+        .keepsScreenAwake(isRunning)
     }
 
     private func resetWallet() {

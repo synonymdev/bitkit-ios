@@ -119,14 +119,29 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await Self.withConnectionRecoveryPaused(recovery: .shared) {
-            try await Self.withWipeAdmission(
-                permitsRemoteCleanup: permitsRemoteCleanup,
-                acquireTimeout: Self.waitTimeout,
-                commit: { try Keychain.delete(key: .wipePending) }
-            ) { _ in
-                try await steps()
+        try await Self.withWalletSetupStopped {
+            try await Self.withConnectionRecoveryPaused(recovery: .shared) {
+                try await Self.withWipeAdmission(
+                    permitsRemoteCleanup: permitsRemoteCleanup,
+                    acquireTimeout: Self.waitTimeout,
+                    commit: { try Keychain.delete(key: .wipePending) }
+                ) { _ in
+                    try await steps()
+                }
             }
+        }
+    }
+
+    /// A create, restore or import that began before the gate went up sees it before its next step and ends. One that hangs
+    /// fails the wipe before anything is deleted: beside it a wipe could leave a new seed over deleted data.
+    static func withWalletSetupStopped(
+        turn: WalletIdentityTurn = .shared, timeout: Duration = waitTimeout, _ operation: () async throws -> Void
+    ) async throws {
+        do {
+            try await turn.withTurn(within: timeout, operation)
+        } catch is OnchainTurnGate.TimedOut {
+            Logger.warn("Wipe gave up waiting for a wallet that is being set up", context: "AppReset")
+            throw WipeBlockedByWalletSetup()
         }
     }
 
@@ -186,6 +201,7 @@ final class AppReset: WipeStepExecutor {
             // bitkit-core wipes only databases it has opened, which `CoreService` does when it is created.
             _ = CoreService.shared
             let coreWipeResult = try await BackgroundTime.during("wipeAllDatabases") { try await wipeAllDatabases() }
+            ActivityService.paidAddresses.clear()
             Logger.info("Core DB wipe: \(coreWipeResult)")
         case .clearPubkyState:
             // Clear any live Pubky runtime state and cached profile images.

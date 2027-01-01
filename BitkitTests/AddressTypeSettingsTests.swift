@@ -1,4 +1,5 @@
 @testable import Bitkit
+import enum BitkitCore.OnchainWalletError
 import Combine
 import LDKNode
 import XCTest
@@ -15,6 +16,11 @@ final class AddressTypeSettingsTests: XCTestCase {
         // requirePinForPayments; the tests then write address-type keys directly.
         snapshotAppDefaultsDomain()
         settings.resetToDefaults()
+        settings.addressTypeWork = OnchainAddressTypeWork(
+            wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false }, isDoneWithChannels: { true },
+            isHistoryComplete: { true }, accountAdded: {}
+        )
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
     }
 
     // MARK: - SettingsBackupConfig (address type keys)
@@ -108,16 +114,144 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
     }
 
-    // MARK: - monitorAllAddressTypes
+    // MARK: - A change that was made already
 
-    func testMonitorAllAddressTypes() {
-        settings.addressTypesToMonitor = [.nativeSegwit]
-        settings.monitorAllAddressTypes()
-        XCTAssertEqual(settings.addressTypesToMonitor.count, 4)
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.legacy))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.nestedSegwit))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.nativeSegwit))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
+    func testATypeThatIsAlreadyAsAskedForIsNoFailureInEitherWallet() {
+        let added: [Error] = [
+            NodeError.AddressTypeAlreadyMonitored(message: ""), OnchainWalletError.AddressTypeAlreadyMonitored,
+            Bitkit.AppError(error: OnchainWalletError.AddressTypeAlreadyMonitored),
+        ]
+        let removed: [Error] = [
+            NodeError.AddressTypeNotMonitored(message: ""), OnchainWalletError.AddressTypeNotMonitored,
+            Bitkit.AppError(error: OnchainWalletError.AddressTypeNotMonitored),
+        ]
+        for error in added {
+            XCTAssertTrue(SettingsViewModel.isAlreadyInDesiredState(error, enabled: true), "\(error)")
+            XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(error, enabled: false), "\(error)")
+        }
+        for error in removed {
+            XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(error, enabled: true), "\(error)")
+            XCTAssertTrue(SettingsViewModel.isAlreadyInDesiredState(error, enabled: false), "\(error)")
+        }
+        XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(OnchainWalletError.AddressTypeIsPrimary, enabled: false))
+    }
+
+    // MARK: - Prune after a restore
+
+    func testAPruneKeepsATypeWhoseBalanceItCannotReadAndSaysThatItIsNotDone() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 500]
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nestedSegwit, .nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+
+        wallet.typeBalances[.nestedSegwit] = 0
+        let isDoneNow = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isDoneNow)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        let isStillDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isStillDone, "nothing to change")
+    }
+
+    func testAPruneAsksTheWalletAgainWhetherItFoundEverything() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        for answer in [{ false }, { throw OnchainWalletNotOpen() }] as [() async throws -> Bool] {
+            settings.addressTypeWork.isHistoryComplete = answer
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+            XCTAssertFalse(isDone)
+            XCTAssertEqual(wallet.removedTypes, [])
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        }
+    }
+
+    func testAPruneKeepsATypeThatGotMoneyWhileTheNodeLetGoOfIt() async {
+        let wallet = ObservingBackend(), node = ObservingBackend()
+        settings.addressTypeWork.node = node
+        settings.addressTypeWork.hasNode = { true }
+        for balance in [1, nil] as [UInt64?] {
+            settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+            wallet.typeBalances = [.legacy: 0]
+            node.onTypeChange = { _ in wallet.typeBalances[.legacy] = balance }
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+            XCTAssertEqual(isDone, balance != nil, "One it cannot read is looked at again")
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+            XCTAssertEqual(wallet.removedTypes, [])
+        }
+    }
+
+    func testAPruneKeepsATypeTheNodeKeeps() async {
+        let wallet = ObservingBackend(), node = ObservingBackend()
+        settings.addressTypeWork.node = node
+        settings.addressTypeWork.hasNode = { true }
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        node.onTypeChange = {
+            if $0 == "remove legacy" {
+                throw OnchainSendAttemptError.unresolved
+            }
+        }
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(node.removedTypes, [.taproot])
+        XCTAssertEqual(wallet.removedTypes, [.taproot], "The wallet must have every type the node pays closed channels to")
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+    }
+
+    func testAPruneKeepsTheSelectedType() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        settings.selectedAddressType = .taproot
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+    }
+
+    func testAPruneLeavesWhatTheUserChangedWhileItReadTheBalances() async {
+        let wallet = ObservingBackend()
+        let settings = settings
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        wallet.onBalance = {
+            settings.ensureMonitoring(.nestedSegwit)
+            settings.selectedAddressType = .taproot
+        }
+        _ = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nestedSegwit, .nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+    }
+
+    func testAPruneStepsBackFromAChangeThatIsUnderWay() async {
+        let wallet = ObservingBackend()
+        let settings = settings
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        wallet.onBalance = { settings.isChangingAddressType = true }
+        defer { settings.isChangingAddressType = false }
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        XCTAssertEqual(wallet.removedTypes, [])
+    }
+
+    func testAPruneThatAWipeCancelledChangesNothing() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        let settings = settings
+        let prune = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        }
+        let isDone = await prune.value
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        XCTAssertEqual(wallet.removedTypes, [])
     }
 
     // MARK: - Required refund address type

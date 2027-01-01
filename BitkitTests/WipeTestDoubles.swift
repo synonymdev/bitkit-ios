@@ -85,6 +85,7 @@ final class RecordingWipeExecutor: WipeStepExecutor {
     let device: FakeWipedDevice
     var failingSteps: Set<WipeStep> = []
     var failsEnteringLocalScope = false
+    var scopeError: Error?
     /// Throws right after this step has done its work, as a process killed there would leave it.
     var killedAfter: WipeStep?
     private(set) var ranSteps: [WipeStep] = []
@@ -102,6 +103,9 @@ final class RecordingWipeExecutor: WipeStepExecutor {
     func withWipeScope(permitsRemoteCleanup: Bool, _ steps: () async throws -> Void) async throws {
         scopeEntries += 1
         remoteCleanupPermissions.append(permitsRemoteCleanup)
+        if let scopeError {
+            throw scopeError
+        }
         try await steps()
     }
 

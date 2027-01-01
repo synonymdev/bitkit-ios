@@ -4,6 +4,18 @@ import XCTest
 final class PubkyAuthURLSchemeTests: XCTestCase {
     private let grantRequester = "&cid=paykit.test&cpk=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
 
+    /// Savings pay it, and they need no Lightning node.
+    @MainActor
+    func testAPastedPaymentToSavingsDoesNotWaitForTheNode() {
+        for (text, waits) in [
+            ("bitcoin:bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080?amount=0.001", false),
+            ("BITCOIN:BCRT1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KYGT080", false), ("lnbc1invoice", false),
+            ("https://bitkit.to", false), ("lnurlp:pay.example/me", true), ("", true),
+        ] {
+            XCTAssertEqual(AppViewModel.requiresLightningNode(pasted: text), waits, text)
+        }
+    }
+
     func testAppUsesUniqueBitkitSchemeInsteadOfSharedPubkyAuthScheme() throws {
         let urlTypes = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
         let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }

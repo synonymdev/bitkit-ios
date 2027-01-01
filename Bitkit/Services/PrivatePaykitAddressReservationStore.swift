@@ -34,6 +34,8 @@ actor PrivatePaykitAddressReservationStore {
         var resolve: (AddressType, UInt32) async throws -> String
         var reveal: (AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
         var isUsed: (String) async throws -> Bool
+        /// As `next`, for an address a contact gets. `nil` asks `next`.
+        var nextForContact: ((AddressType, @escaping @Sendable () -> Bool) async throws -> OnchainAddress)?
 
         static let live = AddressOperations(
             next: { try await OnchainWallets.sending.newAddress(account: OnchainAccount(addressType: $0), isCurrent: $1) },
@@ -43,7 +45,10 @@ actor PrivatePaykitAddressReservationStore {
             reveal: {
                 try await OnchainWallets.sending.revealReceiveAddresses(account: OnchainAccount(addressType: $0), toIndex: $1, isCurrent: $2)
             },
-            isUsed: { try await CoreService.shared.utility.isAddressUsed(address: $0) }
+            isUsed: { try await CoreService.shared.utility.isAddressUsed(address: $0) },
+            nextForContact: {
+                try await OnchainWallets.sending.newContactAddress(account: OnchainAccount(addressType: $0), isCurrent: $1)
+            }
         )
     }
 
@@ -285,11 +290,11 @@ actor PrivatePaykitAddressReservationStore {
             let addressType = AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
             let receiveAddress = reusableOnchainAddress
             try await prepareReusableReceive(addressType: addressType)
-            var info = try await nextAvailableAddressInfo(addressType: addressType)
+            var info = try await nextAvailableAddressInfo(addressType: addressType, isForContact: true)
             if info.address == receiveAddress || info.address == reusableOnchainAddress {
                 try await reconcileAddressTypeWithLdk(addressType, highestReserved: info.index)
                 let previousIndex = info.index
-                info = try await nextAvailableAddressInfo(addressType: addressType)
+                info = try await nextAvailableAddressInfo(addressType: addressType, isForContact: true)
                 guard info.index > previousIndex, info.address != receiveAddress, info.address != reusableOnchainAddress else {
                     throw AppError(message: "Unable to reserve public payment address", debugMessage: nil)
                 }
@@ -330,7 +335,26 @@ actor PrivatePaykitAddressReservationStore {
         return (address: address, addressType: addressType)
     }
 
+    /// The highest reserved index of each address type as stored, for the on-chain wallet. Not through the actor, which
+    /// waits for that wallet while it reserves. An index the ledger does not hold yet comes from the wallet itself.
+    /// Throws when there is a ledger that cannot be read.
+    nonisolated static func storedReservedIndexes(defaults: UserDefaults = .standard) throws -> [AddressType: UInt32] {
+        guard defaults.object(forKey: defaultsKey) != nil else { return [:] }
+        guard let data = defaults.data(forKey: defaultsKey), let ledger = decodeStoredLedger(data), ledger.version == schemaVersion else {
+            throw ProfileRemovalStore.StoreError.unavailable
+        }
+        return highestReservedIndexes(ledger).reduce(into: [:]) { result, entry in
+            if let addressType = AddressType.from(string: entry.key) {
+                result[addressType] = entry.value
+            }
+        }
+    }
+
     private func highestReservedReceiveIndexByAddressType() -> [String: UInt32] {
+        Self.highestReservedIndexes(ledger)
+    }
+
+    private static func highestReservedIndexes(_ ledger: Ledger) -> [String: UInt32] {
         var highest = ledger.reservedReceiveIndexesByAddressType.compactMapValues { $0.max() }
         for (addressType, ceiling) in ledger.restoredReservedReceiveIndexCeilingsByAddressType {
             highest[addressType] = max(highest[addressType] ?? 0, ceiling)
@@ -572,7 +596,7 @@ actor PrivatePaykitAddressReservationStore {
 
         try await prepareReusableReceive(addressType: addressType)
 
-        let addressInfo = try await nextAvailableAddressInfo(addressType: addressType)
+        let addressInfo = try await nextAvailableAddressInfo(addressType: addressType, isForContact: true)
 
         reserve(addressInfo.index, addressType: addressType)
 
@@ -598,10 +622,11 @@ actor PrivatePaykitAddressReservationStore {
     }
 
     private func nextAvailableAddressInfo(
-        addressType: AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+        addressType: AddressType, isForContact: Bool = false, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> OnchainAddress {
+        let next = isForContact ? operations.nextForContact ?? operations.next : operations.next
         try checkAddressAllocation(isCurrent: isCurrent)
-        var info = try await operations.next(addressType, isCurrent)
+        var info = try await next(addressType, isCurrent)
         try checkAddressAllocation(isCurrent: isCurrent)
         while legacyPublicAddressesSnapshot()?.contains(info.address) == true {
             reserve(info.index, addressType: addressType)
@@ -610,7 +635,7 @@ actor PrivatePaykitAddressReservationStore {
             try await reconcileAddressTypeWithLdk(addressType, highestReserved: info.index, isCurrent: isCurrent)
             let previousIndex = info.index
             try checkAddressAllocation(isCurrent: isCurrent)
-            info = try await operations.next(addressType, isCurrent)
+            info = try await next(addressType, isCurrent)
             try checkAddressAllocation(isCurrent: isCurrent)
             guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
         }

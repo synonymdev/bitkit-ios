@@ -1425,7 +1425,8 @@ final class SparkExitReviewTests: XCTestCase {
                 address: address,
                 fundingSats: fundingSats,
                 estimates: { rates },
-                calculate: { _, _, _ in 300 }
+                calculate: { _, _, _ in 300 },
+                maximum: { _, _ in 21000 }
             )
         }
 
@@ -1436,7 +1437,7 @@ final class SparkExitReviewTests: XCTestCase {
         let noFunding = await price(fundingSats: 0, rates: rates)
         XCTAssertEqual(noFunding, .unavailable)
         let priced = await price(rates: rates)
-        XCTAssertEqual(priced, .priced(rate: TransactionSpeed.fast.getFeeRate(from: rates), feeSats: 300))
+        XCTAssertEqual(priced, .priced(rate: TransactionSpeed.fast.getFeeRate(from: rates), feeSats: 300, maximumSats: 21000))
     }
 
     /// A start whose savings payment was refused for a higher prepared fee: the next funding prices at least that fee,
@@ -1451,18 +1452,19 @@ final class SparkExitReviewTests: XCTestCase {
                 fundingSats: 20000,
                 refusedFeeSats: exit.savingsFundingRefusedFeeSats,
                 estimates: { rates },
-                calculate: { _, _, _ in 420 }
+                calculate: { _, _, _ in 420 },
+                maximum: { _, _ in 21000 }
             )
         }
         let rate = TransactionSpeed.fast.getFeeRate(from: rates)
         let first = await price()
-        XCTAssertEqual(first, .priced(rate: rate, feeSats: 420))
+        XCTAssertEqual(first, .priced(rate: rate, feeSats: 420, maximumSats: 21000))
 
         exit.noteSavingsFundingRefused(preparedFeeSats: 600)
         let next = await price()
 
         // Savings' coin selection needs 600 sats where the estimate says 420.
-        XCTAssertEqual(next, .priced(rate: rate, feeSats: 600), "the same refused estimate was confirmed again")
+        XCTAssertEqual(next, .priced(rate: rate, feeSats: 600, maximumSats: 21000), "the same refused estimate was confirmed again")
     }
 
     /// Savings never pays more than the funding the user confirmed; the rest is asked for on Progress once the payment

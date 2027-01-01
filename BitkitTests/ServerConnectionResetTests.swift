@@ -119,6 +119,84 @@ final class ServerConnectionResetTests: XCTestCase {
         XCTAssertFalse(settings.electrumIsLoading)
     }
 
+    func testConnectingToTheServerInUseReportsNoUpdate() async {
+        setOldElectrumForm()
+        let changed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        XCTAssertEqual(changed?.wasInUse, false)
+
+        setOldElectrumForm()
+        let again = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        XCTAssertEqual(again?.success, true)
+        XCTAssertEqual(again?.wasInUse, true)
+        XCTAssertTrue(settings.electrumIsConnected)
+
+        // A failure is told whatever the server
+        setOldElectrumForm()
+        let failed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { false })
+        XCTAssertEqual(failed?.success, false)
+        XCTAssertNotNil(failed?.errorMessage)
+    }
+
+    // MARK: - Savings and the server
+
+    /// Steps of a change to "old.example.com", each with the server that is saved then.
+    private func change(moveFails: Bool = false, restartFails: Bool = false, isRunning: Bool = true) async -> (steps: [String], success: Bool?) {
+        var steps: [String] = []
+        let note: (String) -> Void = {
+            steps.append("\($0), \(self.settings.electrumConfigService.getStoredServer()?.host ?? "default")")
+        }
+        setOldElectrumForm()
+        let result = await settings.connectToElectrumServer(
+            restartNode: { _, _ in
+                note("node")
+                if restartFails {
+                    throw TestError.restartFailed
+                }
+            },
+            waitForConnection: {}, isNodeRunning: { isRunning },
+            onchain: OnchainServerChange(
+                move: { _ in
+                    note("move")
+                    if moveFails {
+                        throw TestError.restartFailed
+                    }
+                },
+                follow: { note("follow") },
+                whileChoosing: { change in
+                    note("begin")
+                    let result = await change()
+                    note("end")
+                    return result
+                }
+            )
+        )
+        return (steps, result?.success)
+    }
+
+    func testSavingsMoveBeforeTheNodeAndTheServerIsSavedLast() async {
+        let changed = await change()
+        XCTAssertEqual(changed.success, true)
+        XCTAssertEqual(changed.steps, ["begin, default", "move, default", "node, default", "end, old.example.com", "follow, old.example.com"])
+
+        let again = await change()
+        XCTAssertEqual(again.success, true)
+        XCTAssertEqual(again.steps.map { $0.components(separatedBy: ",")[0] }, ["begin", "node", "end", "follow"], "Savings use it already")
+    }
+
+    func testAServerSavingsCannotUseLeavesTheNodeAlone() async {
+        let failed = await change(moveFails: true)
+        XCTAssertEqual(failed.success, false)
+        XCTAssertEqual(failed.steps, ["begin, default", "move, default", "end, default", "follow, default"])
+    }
+
+    func testAFailedNodeTakesSavingsBack() async {
+        for (restartFails, isRunning) in [(true, true), (false, false)] {
+            let failed = await change(restartFails: restartFails, isRunning: isRunning)
+            XCTAssertEqual(failed.success, false)
+            XCTAssertEqual(failed.steps, ["begin, default", "move, default", "node, default", "end, default", "follow, default"])
+        }
+    }
+
     func testInvalidSettingsStillReturnFailureInsteadOfCancellation() async {
         settings.electrumHost = ""
         let electrum = await settings.connectToElectrumServer(restartNode: { _, _ in

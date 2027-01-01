@@ -41,6 +41,10 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         return OnchainAddress(address: info.address, index: info.index, keychain: keychain)
     }
 
+    func newContactAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        try await newAddress(account: account, isCurrent: isCurrent)
+    }
+
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
         try await revealReceiveAddresses(account: account, toIndex: toIndex, isCurrent: { true })
     }
@@ -90,11 +94,15 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         )
     }
 
-    func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64 {
-        try await lightning.estimateSendAllFee(address: address, satsPerVByte: Self.ldkFeeRate(satsPerVByte))
+    /// ldk-node names only the fee of a send of everything.
+    func quoteSendAll(address: String, satsPerVByte: UInt64, utxos _: [OnchainOutpoint]?) async throws -> OnchainSendAllQuote {
+        let fee = try await lightning.estimateSendAllFee(address: address, satsPerVByte: Self.ldkFeeRate(satsPerVByte))
+        let spendable = await MainActor.run { lightning.balances?.spendableOnchainBalanceSats } ?? 0
+        return OnchainSendAllQuote(feeSats: fee, recipientAmountSats: spendable > fee ? spendable - fee : 0, leftOutInputs: 0, leftOutSats: 0)
     }
 
-    func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {
+    /// ldk-node has rates of its own for a server without an estimate.
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte _: UInt64?) async throws -> UInt64 {
         try await lightning.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true).toSatPerVbCeil()
     }
 
@@ -149,11 +157,6 @@ extension LdkOnchainBackend {
 
     var sendingWallet: AnyObject? {
         lightning.onchainDispatchNode
-    }
-
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        try await LightningService.waitForWalletSync()
-        return try await Set(lightning.listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
     }
 
     func beforeWalletStops(_ action: @escaping () async -> Void) {

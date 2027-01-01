@@ -1,8 +1,10 @@
 import BitkitCore
 import Foundation
 import LDKNode
-import os
 import SwiftUI
+
+/// The coins and the balance of the on-chain wallet could not be read together.
+struct OnchainBalanceNotSteady: Error {}
 
 /// Manages balance calculations including pending transfers
 class BalanceManager {
@@ -11,7 +13,10 @@ class BalanceManager {
     private let transferService: TransferService
     private let coreService: CoreService
 
-    @AppStorage("onchainAddress") private var onchainAddress = ""
+    private let defaults: UserDefaults
+    private static let savedInTransferKey = "inTransferToSavings"
+    private static let savedNodeSpendingKey = "nodeSpending"
+    private static let savedSparkSpendingKey = "sparkSpending"
 
     private static let fallbackFeePercent: Double = 0.1
 
@@ -19,12 +24,157 @@ class BalanceManager {
         lightningService: LightningService = .shared,
         onchainReader: (any OnchainReader)? = nil,
         transferService: TransferService,
-        coreService: CoreService = .shared
+        coreService: CoreService = .shared,
+        defaults: UserDefaults = .standard
     ) {
+        self.defaults = defaults
         self.lightningService = lightningService
         self.onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
         self.transferService = transferService
         self.coreService = coreService
+    }
+
+    struct SavingsState: Equatable {
+        let totalSats: UInt64
+        let spendableSats: UInt64
+        let inTransferToSavingsSats: UInt64
+    }
+
+    /// What makes up In Transfer to Savings, as the node said it last. It is saved with the balance it belongs to: after a
+    /// launch both show until the node answers, and a sweep the wallet finds meanwhile is still counted once.
+    struct InTransferToSavings: Codable, Equatable {
+        struct Close: Codable, Equatable {
+            let transferId: String
+            let channelId: String
+            let amountSats: UInt64
+            let sweepShares: [String: SweepShare]
+        }
+
+        struct Exit: Codable, Equatable {
+            let transferId: String
+            let sats: UInt64
+        }
+
+        var closes: [Close] = []
+        var exits: [Exit] = []
+    }
+
+    /// A part of Spending and of In Transfer to Spending. The node's and Spark's are saved apart, each as it answered last:
+    /// the one that has not answered in this launch, or cannot, shows its saved part.
+    struct SpendingShare: Codable, Equatable {
+        let sats: UInt64
+        let toSpendingSats: UInt64
+
+        func plus(_ other: SpendingShare) -> SpendingShare {
+            .init(sats: sats + other.sats, toSpendingSats: toSpendingSats + other.toSpendingSats)
+        }
+
+        func minus(_ other: SpendingShare) -> SpendingShare {
+            .init(sats: sats.saturatingSub(other.sats), toSpendingSats: toSpendingSats.saturatingSub(other.toSpendingSats))
+        }
+    }
+
+    var savedNodeSpending: SpendingShare? {
+        Self.savedShare(Self.savedNodeSpendingKey, in: defaults)
+    }
+
+    /// Nil until Spark answered once since the wallet was made, restored or updated.
+    static func savedSparkSpending(defaults: UserDefaults = .standard) -> SpendingShare? {
+        savedShare(savedSparkSpendingKey, in: defaults)
+    }
+
+    static func saveSparkSpending(_ share: SpendingShare, defaults: UserDefaults = .standard) {
+        save(share, savedSparkSpendingKey, in: defaults)
+    }
+
+    private static func savedShare(_ key: String, in defaults: UserDefaults) -> SpendingShare? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(SpendingShare.self, from: $0) }
+    }
+
+    private static func save(_ share: SpendingShare, _ key: String, in defaults: UserDefaults) {
+        guard savedShare(key, in: defaults) != share, let data = try? JSONEncoder().encode(share) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    /// Another wallet's transfers and channels say nothing about this one.
+    static func clearInTransfer(defaults: UserDefaults = .standard) {
+        for key in [savedInTransferKey, savedNodeSpendingKey, savedSparkSpendingKey, "balanceInTransferToSavings", "balanceInTransferToSpending"] {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    private func saveInTransfer(_ inTransfer: InTransferToSavings) {
+        guard let data = try? JSONEncoder().encode(inTransfer) else { return }
+        defaults.set(data, forKey: Self.savedInTransferKey)
+    }
+
+    /// Before the first save, which follows an update of the app, the open transfers stand in.
+    private func savedInTransfer(activeTransfers: [Transfer]?) -> InTransferToSavings {
+        if let data = defaults.data(forKey: Self.savedInTransferKey),
+           let saved = try? JSONDecoder().decode(InTransferToSavings.self, from: data)
+        {
+            return saved
+        }
+        var inTransfer = InTransferToSavings()
+        for transfer in activeTransfers ?? [] where transfer.type.isToSavings() {
+            if transfer.type == .sparkExit {
+                inTransfer.exits.append(.init(transferId: transfer.id, sats: transfer.amountSats))
+            } else if let channelId = transfer.channelId {
+                inTransfer.closes.append(.init(
+                    transferId: transfer.id, channelId: channelId, amountSats: transfer.amountSats, sweepShares: transfer.sweepShares ?? [:]
+                ))
+            }
+        }
+        return inTransfer
+    }
+
+    /// Savings from the on-chain wallet alone, by the rule of `deriveBalanceState`: a sweep the wallet holds is counted
+    /// once. For the closes and their sweeps it takes what the node said last. Nil when the wallet cannot be read.
+    /// - Parameter exitInTransfer: as in `deriveBalanceState`.
+    func deriveSavings(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async -> SavingsState? {
+        let activeTransfers = try? transferService.getActiveTransfers()
+        let inTransfer = savedInTransfer(activeTransfers: activeTransfers)
+        var reading = await onchainReader.balanceReading()
+        if inTransfer.closes.contains(where: { !$0.sweepShares.isEmpty }) {
+            reading = await onchainReader.balanceReadingWithOutputs()
+        }
+        guard let reading, let onchain = reading.onchain else { return nil }
+
+        var inTransferSats: UInt64 = 0
+        var held: [HeldTransfer] = []
+        for close in inTransfer.closes {
+            // Settled after the last save, as when the app died between the two
+            if let activeTransfers, !activeTransfers.contains(where: { $0.id == close.transferId }) {
+                continue
+            }
+            if await coreService.activity.hasOnchainActivityForChannel(channelId: close.channelId) {
+                continue
+            }
+            inTransferSats += close.amountSats
+            held.append(HeldTransfer(
+                channelId: close.channelId,
+                amountSats: close.amountSats,
+                heldSweeps: Self.heldSweeps(
+                    channelId: close.channelId, pendingSweeps: [], earlierTxids: Set(close.sweepShares.keys), outputs: reading.outputs
+                ),
+                savedShares: close.sweepShares
+            ))
+        }
+        if let activeTransfers {
+            // An exit can begin and end while the node is stopped. It knows best what it still brings
+            for transfer in activeTransfers where transfer.type == .sparkExit {
+                let saved = inTransfer.exits.first { $0.transferId == transfer.id }?.sats
+                inTransferSats += exitInTransfer?.transferId == transfer.id
+                    ? Self.sparkExitInTransferSats(transfer, exitInTransfer: exitInTransfer) : saved ?? transfer.amountSats
+            }
+        } else {
+            inTransferSats += inTransfer.exits.reduce(0) { $0 + $1.sats }
+        }
+        return SavingsState(
+            totalSats: onchain.totalSats.minusOrZero(Self.heldSweepsDeduction(transfers: held, pendingSweeps: [])),
+            spendableSats: onchain.spendableSats,
+            inTransferToSavingsSats: inTransferSats
+        )
     }
 
     /// Derives the complete balance state including pending transfers
@@ -32,22 +182,30 @@ class BalanceManager {
     /// - Throws: Error if balance retrieval fails
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
-    func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        guard var reading = await onchainReader.balanceReading() else {
+    /// - Parameter shownSavingsSats: what is shown as Savings, kept while the on-chain wallet cannot be read.
+    func deriveBalanceState(
+        exitInTransfer: (transferId: String, sats: UInt64)? = nil, shownSavingsSats: UInt64 = 0
+    ) async throws -> BalanceState {
+        guard let reading = await onchainReader.balanceReading(), var balanceDetails = reading.node else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
         }
+        var onchain = reading.onchain
+        var outputs = reading.outputs
         let channels = await MainActor.run { lightningService.channels } ?? []
         let activeTransfers = try transferService.getActiveTransfers()
 
         // A sweep, current or saved on its transfer, is matched against the wallet's spendable outputs, read together
         // with the balances.
-        let hasSweepTxid = reading.node.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
+        let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
-        if hasSweepTxid, let snapshot = await onchainReader.balanceReadingWithOutputs() {
-            reading = snapshot
+        if hasSweepTxid {
+            // Without its coins the wallet's balance may count a sweep that is in transfer too
+            let snapshot = await onchainReader.balanceReadingWithOutputs()
+            // The wallet can be read, and its balance changed at every try: the numbers shown stay together until the next
+            // refresh. Taking the closes without Savings could leave a sweep out of both
+            guard onchain == nil || snapshot?.onchain != nil else { throw OnchainBalanceNotSteady() }
+            (balanceDetails, onchain, outputs) = (snapshot?.node ?? balanceDetails, snapshot?.onchain, snapshot?.outputs ?? [])
         }
-        let balanceDetails = reading.node
-        let outputs = reading.outputs
 
         let pendingChannelsSats = await getPendingChannelsSats(
             transfers: activeTransfers,
@@ -55,7 +213,7 @@ class BalanceManager {
             balances: balanceDetails
         )
 
-        let (lightningToSubtract, onchainToSubtract, pendingCloseAmount) = await getCloseTransferAmounts(
+        let (lightningToSubtract, onchainToSubtract, pendingCloseAmount, inTransfer) = await getCloseTransferAmounts(
             transfers: activeTransfers,
             balanceDetails: balanceDetails,
             outputs: outputs,
@@ -74,11 +232,16 @@ class BalanceManager {
         let toSavingsAmount = pendingCloseAmount
         let toSpendingAmount = pendingChannelsSats
 
-        let totalOnchainSats = reading.onchain.totalSats.minusOrZero(onchainToSubtract)
+        saveInTransfer(inTransfer)
+
+        // The number shown has had its sweeps taken out
+        let totalOnchainSats = onchain.map { $0.totalSats.minusOrZero(onchainToSubtract) } ?? shownSavingsSats
         let totalLightningSats = balanceDetails.totalLightningBalanceSats
             .minusOrZero(pendingChannelsSats)
             .minusOrZero(lightningToSubtract)
             .minusOrZero(orphanClosedChannelBalance)
+
+        Self.save(SpendingShare(sats: totalLightningSats, toSpendingSats: toSpendingAmount), Self.savedNodeSpendingKey, in: defaults)
 
         let maxSendLightningSats = calculateMaxSendLightning(channels: channels)
 
@@ -94,7 +257,7 @@ class BalanceManager {
             "Active transfers: \(activeTransfers.count)"
         )
         Logger.debug(
-            "Balances in ldk-node: onchain=\(reading.onchain.totalSats) lightning=\(balanceDetails.totalLightningBalanceSats)"
+            "Balances read: onchain=\(onchain.map { String($0.totalSats) } ?? "unknown") lightning=\(balanceDetails.totalLightningBalanceSats)"
         )
         Logger.debug(
             "Balances in state: onchain=\(totalOnchainSats) lightning=\(totalLightningSats) toSavings=\(toSavingsAmount) toSpending=\(toSpendingAmount) lnSubtract=\(lightningToSubtract)"
@@ -151,22 +314,26 @@ class BalanceManager {
     }
 
     /// Calculates amounts for channel close transfers.
-    /// - Returns: lightningToSubtract (always subtract from display), pendingAmount (add to total only if on-chain hasn't arrived)
+    /// - Returns: lightningToSubtract (always subtract from display), pendingAmount (add to total only if on-chain hasn't arrived),
+    ///   inTransfer (what pendingAmount is made of, with every sweep known of the closes)
     private func getCloseTransferAmounts(
         transfers: [Transfer],
         balanceDetails: BalanceDetails,
         outputs: [OnchainUtxo],
         exitInTransfer: (transferId: String, sats: UInt64)? = nil
-    ) async -> (lightningToSubtract: UInt64, onchainToSubtract: UInt64, pendingAmount: UInt64) {
+    ) async -> (lightningToSubtract: UInt64, onchainToSubtract: UInt64, pendingAmount: UInt64, inTransfer: InTransferToSavings) {
         var lightningToSubtract: UInt64 = 0
         var pendingAmount: UInt64 = 0
         var heldTransfers: [HeldTransfer] = []
+        var inTransfer = InTransferToSavings()
         let pendingSweeps = balanceDetails.pendingBalancesFromChannelClosures
 
         for transfer in transfers.filter({ $0.type.isToSavings() }) {
             // A Spark exit has no channel: it is in transfer until its sweep confirms and the exit settles it.
             if transfer.type == .sparkExit {
-                pendingAmount += Self.sparkExitInTransferSats(transfer, exitInTransfer: exitInTransfer)
+                let sats = Self.sparkExitInTransferSats(transfer, exitInTransfer: exitInTransfer)
+                pendingAmount += sats
+                inTransfer.exits.append(.init(transferId: transfer.id, sats: sats))
                 continue
             }
             guard let channelId = transfer.channelId else { continue }
@@ -196,16 +363,19 @@ class BalanceManager {
                 earlierTxids: Set((transfer.sweepShares ?? [:]).keys),
                 outputs: outputs
             )
+            let sweepShares = (transfer.sweepShares ?? [:]).merging(
+                Self.sweepShares(channelId: channelId, pendingSweeps: pendingSweeps), uniquingKeysWith: { _, current in current }
+            )
             heldTransfers.append(HeldTransfer(
-                channelId: channelId,
-                amountSats: transfer.amountSats,
-                heldSweeps: heldSweeps,
-                savedShares: transfer.sweepShares ?? [:]
+                channelId: channelId, amountSats: transfer.amountSats, heldSweeps: heldSweeps, savedShares: sweepShares
+            ))
+            inTransfer.closes.append(.init(
+                transferId: transfer.id, channelId: channelId, amountSats: transfer.amountSats, sweepShares: sweepShares
             ))
         }
 
         let onchainToSubtract = Self.heldSweepsDeduction(transfers: heldTransfers, pendingSweeps: pendingSweeps)
-        return (lightningToSubtract, onchainToSubtract, pendingAmount)
+        return (lightningToSubtract, onchainToSubtract, pendingAmount, inTransfer)
     }
 
     struct HeldTransfer {
@@ -283,6 +453,23 @@ class BalanceManager {
         return channelSats.reduce(into: [:]) { shares, entry in
             shares[entry.key] = SweepShare(channelSats: entry.value, totalSats: totalSats[entry.key] ?? entry.value)
         }
+    }
+
+    /// Every sweep the app knows, by lowercased txid, with a channel it pays. The ones kept on the transfers are there
+    /// without the node, which reports the current ones.
+    static func sweepChannels(transfers: [Transfer], pendingSweeps: [PendingSweepBalance]) -> [String: String] {
+        var channels: [String: String] = [:]
+        for transfer in transfers {
+            guard let channelId = transfer.channelId else { continue }
+            for txid in (transfer.sweepShares ?? [:]).keys where channels[txid.lowercased()] == nil {
+                channels[txid.lowercased()] = channelId
+            }
+        }
+        for sweep in pendingSweeps {
+            guard let txid = sweepTxid(of: sweep)?.lowercased(), channels[txid] == nil else { continue }
+            channels[txid] = sweepChannelId(of: sweep)?.description
+        }
+        return channels
     }
 
     private static func sweepChannelId(of sweep: PendingSweepBalance) -> ChannelId? {

@@ -8,13 +8,20 @@ struct SendUtxoSelectionView: View {
     @EnvironmentObject var activities: ActivityListViewModel
     @Binding var navigationPath: [SendRoute]
 
-    @State private var selectedUtxos: Set<String> = []
+    @State private var selectedUtxos: Set<OnchainOutpoint> = []
     @State private var utxoTags: [String: [String]] = [:] // Map UTXO txid to tags
 
     private var totalSelectedSats: UInt64 {
-        wallet.availableUtxos
-            .filter { selectedUtxos.contains($0.outpoint.txid) }
-            .reduce(0) { $0 + $1.valueSats }
+        pickedCoins.reduce(0) { $0 + $1.valueSats }
+    }
+
+    private var pickedCoins: [OnchainUtxo] {
+        Self.picked(selectedUtxos, from: wallet.availableUtxos)
+    }
+
+    /// The coins behind the picked outpoints. One transaction can pay the wallet more than once, so its id does not name a coin.
+    static func picked(_ outpoints: Set<OnchainOutpoint>, from coins: [OnchainUtxo]) -> [OnchainUtxo] {
+        coins.filter { outpoints.contains($0.outpoint) }
     }
 
     private var totalRequiredSats: UInt64 {
@@ -29,16 +36,16 @@ struct SendUtxoSelectionView: View {
                 LazyVStack(spacing: 0) {
                     Divider()
 
-                    ForEach(Array(wallet.availableUtxos.enumerated()), id: \.element.outpoint.txid) { _, utxo in
+                    ForEach(wallet.availableUtxos, id: \.outpoint) { utxo in
                         UtxoRowView(
                             utxo: utxo,
                             tags: utxoTags[utxo.outpoint.txid] ?? [],
-                            isSelected: selectedUtxos.contains(utxo.outpoint.txid)
+                            isSelected: selectedUtxos.contains(utxo.outpoint)
                         ) { isSelected in
                             if isSelected {
-                                selectedUtxos.insert(utxo.outpoint.txid)
+                                selectedUtxos.insert(utxo.outpoint)
                             } else {
-                                selectedUtxos.remove(utxo.outpoint.txid)
+                                selectedUtxos.remove(utxo.outpoint)
                             }
                         }
 
@@ -70,8 +77,19 @@ struct SendUtxoSelectionView: View {
             .padding(.bottom, 16)
 
             CustomButton(title: t("common__continue"), isDisabled: selectedUtxos.isEmpty || totalSelectedSats < totalRequiredSats) {
-                wallet.selectedUtxos = wallet.availableUtxos.filter { selectedUtxos.contains($0.outpoint.txid) }
-                navigationPath.append(.confirm)
+                do {
+                    try await wallet.pickCoins(
+                        pickedCoins,
+                        address: app.scannedOnchainInvoice?.address,
+                        isCurrentSend: { navigationPath.last == .utxoSelection }
+                    )
+                    navigationPath.append(.confirm)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    Logger.error("Failed to read what the picked coins deliver: \(error)", context: "SendUtxoSelectionView")
+                    app.toast(type: .error, title: t("other__try_again"), description: error.localizedDescription)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -104,7 +122,7 @@ struct SendUtxoSelectionView: View {
                     let tags = try await activities.getTagsForActivity(activity.id)
                     utxoTags[utxo.outpoint.txid] = tags
                 } catch {
-                    Logger.error(error, context: "Failed to load tags for UTXO \(utxo.outpoint.txid)")
+                    Logger.error(error, context: "Failed to load tags for a coin")
                     utxoTags[utxo.outpoint.txid] = []
                 }
             }

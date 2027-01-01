@@ -13,6 +13,8 @@ struct SendFeeRate: View {
     let hwSend: HwSendCoordinator
 
     @State private var transactionFees: [TransactionSpeed: UInt64] = [:]
+    /// The most savings, or the coins the user picked, can send at each speed.
+    @State private var maximums: [TransactionSpeed: UInt64] = [:]
 
     /// Both on-chain and Lightning options exist and the user can pay from either (BIP21 / unified invoice).
     private var canSwitchWallet: Bool {
@@ -41,10 +43,29 @@ struct SendFeeRate: View {
     private func isDisabled(for speed: TransactionSpeed) -> Bool {
         guard let amount = wallet.sendAmountSats else { return true }
 
-        let fee = getFee(for: speed)
-        let totalSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) }
-            ?? UInt64(clamping: wallet.spendableOnchainBalanceSats)
-        return totalSats < amount + fee && wallet.selectedSpeed != speed
+        guard wallet.selectedSpeed != speed else { return false }
+        return !Self.covers(
+            amountSats: amount,
+            feeSats: transactionFees[speed],
+            maximumSats: hwSend.isActive ? nil : maximums[speed],
+            balanceSats: hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) }
+                ?? UInt64(clamping: wallet.spendableOnchainBalanceSats)
+        )
+    }
+
+    /// The fee of a payment that could not be priced: unknown for savings, never a guess. A hardware wallet has the estimate
+    /// of a typical transaction.
+    static func feeWithoutPrice(satsPerVByte: UInt32, isHardwarePayment: Bool) -> UInt64? {
+        isHardwarePayment ? UInt64(satsPerVByte) * 250 : nil
+    }
+
+    /// Whether the balance can pay the amount at a speed. Without a known maximum or fee the balance alone counts, and the
+    /// payment's own price decides later.
+    static func covers(amountSats: UInt64, feeSats: UInt64?, maximumSats: UInt64?, balanceSats: UInt64) -> Bool {
+        if let maximumSats {
+            return amountSats <= maximumSats
+        }
+        return amountSats.saturatingAdd(feeSats ?? 0) <= balanceSats
     }
 
     private func selectFee(_ speed: TransactionSpeed) {
@@ -96,6 +117,7 @@ struct SendFeeRate: View {
 
         let speeds: [TransactionSpeed] = [.fast, .normal, .slow, .custom(satsPerVByte: currentCustomFeeRate)]
         var newFees: [TransactionSpeed: UInt64] = [:]
+        var newMaximums: [TransactionSpeed: UInt64] = [:]
 
         for speed in speeds {
             let feeRate = speed.getFeeRate(from: estimates)
@@ -113,20 +135,24 @@ struct SendFeeRate: View {
                         address: address,
                         amountSats: amountSats,
                         satsPerVByte: feeRate,
-                        utxosToSpend: wallet.selectedUtxos
+                        utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm)
                     )
                 }
                 newFees[speed] = fee
             } catch {
                 Logger.error("Error calculating fee for \(speed): \(error)", context: "SendFeeRate")
-                // Fallback to estimated calculation
-                let estimatedTxSize: UInt64 = 250
-                newFees[speed] = UInt64(feeRate) * estimatedTxSize
+                newFees[speed] = Self.feeWithoutPrice(satsPerVByte: feeRate, isHardwarePayment: hwSend.isActive)
+            }
+            if !hwSend.isActive {
+                newMaximums[speed] = try? await wallet.quoteSendAll(
+                    address: address, satsPerVByte: feeRate, coins: wallet.coinsLimitingTheSend(settings.coinSelectionMethod)
+                ).recipientAmountSats
             }
         }
 
         await MainActor.run {
             transactionFees = newFees
+            maximums = newMaximums
         }
     }
 

@@ -34,6 +34,27 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         lock.withLock { _events }
     }
 
+    /// Thrown by the wipe of the on-chain wallet, which the tests run in the same order as the node's steps.
+    var onchainWipeError: Error?
+
+    func wipeOnchainWallet() throws {
+        record("wipeOnchain")
+        if let onchainWipeError {
+            throw onchainWipeError
+        }
+    }
+
+    /// Not among `events`, which it would follow at any time.
+    private(set) var afterStarts = 0
+
+    func recordAfterStart() {
+        lock.withLock { afterStarts += 1 }
+    }
+
+    func recordOpen() {
+        record("openOnchain")
+    }
+
     private func record(_ event: String) {
         lock.withLock { _events.append(event) }
     }
@@ -93,7 +114,9 @@ final class WalletViewModelWipeTests: XCTestCase {
     private func makeWallet(
         _ node: FakeNodeLifecycle,
         onchainReader: (any OnchainReader)? = nil,
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        onchainWallet: OnchainWalletService? = nil,
+        openOnchainWallet: @escaping @MainActor () async -> Void = {}
     ) -> WalletViewModel {
         // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
         // Electrum server the app last reached.
@@ -106,52 +129,146 @@ final class WalletViewModelWipeTests: XCTestCase {
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
-            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
+            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout,
+            onchainReadiness: OnchainReadinessSource(),
+            openOnchainWallet: openOnchainWallet,
+            afterNodeStarted: { node.recordAfterStart() },
+            syncOnchainWallet: {},
+            wipeOnchainWallet: {
+                try node.wipeOnchainWallet()
+                try await onchainWallet?.wipe(walletIndex: $0)
+            }
         )
     }
 
-    /// Through the events a start listens to: each of the five refreshes the wallet, and private Paykit follows with the
-    /// new balance already published.
-    func testEachOnchainEventOfTheNodeRefreshesTheWalletThenPrivatePaykit() async throws {
+    /// What the wallet's events ask for: the new balance is shown at once, and private Paykit looks at the contacts that
+    /// were paid, or at all of them. The node's own on-chain events do neither any more.
+    func testAnOnchainEventPublishesTheBalanceAndPrivatePaykitLooksAtItsContacts() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
         let node = FakeNodeLifecycle()
         let reader = FakeOnchainReader()
         let wallet = makeWallet(node, onchainReader: reader)
-        var calls: [(addresses: [String]?, spendable: Int)] = []
-        wallet.privatePaykitOnchainActivity.received = { calls.append(($0, $1.spendableOnchainBalanceSats)) }
-        wallet.privatePaykitOnchainActivity.changed = { calls.append((nil, $0.spendableOnchainBalanceSats)) }
+        var calls: [[String]?] = []
+        wallet.privatePaykitOnchainActivity.received = { addresses, _ in calls.append(addresses) }
+        wallet.privatePaykitOnchainActivity.changed = { _ in calls.append(nil) }
         try await wallet.start()
         let send = try XCTUnwrap(node.onEvent)
         defer { node.onEvent = nil }
+        let actions = wallet.onchainRouterActions(notice: { _ in })
 
-        let txid = String(repeating: "ab", count: 32)
-        let outputs = ["first", nil, "second"].enumerated().map { index, address in
-            LDKNode.TxOutput(scriptpubkey: "0014", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 1, n: UInt32(index))
-        }
-        let details = LDKNode.TransactionDetails(amountSats: 1000, inputs: [], outputs: outputs)
-        let cases: [(LDKNode.Event, [String]?)] = [
-            (.onchainTransactionReceived(txid: txid, details: details), ["first", "second"]),
-            (
-                .onchainTransactionConfirmed(txid: txid, blockHash: "hash", blockHeight: 900, confirmationTime: 1, details: details),
-                ["first", "second"]
-            ),
-            (.onchainTransactionReplaced(txid: txid, conflicts: ["cd"]), nil),
-            (.onchainTransactionReorged(txid: txid), nil),
-            (.onchainTransactionEvicted(txid: txid), nil),
-        ]
-        for (index, (event, addresses)) in cases.enumerated() {
-            let spendable = (index + 1) * 1000
+        for spendable in [1000, 2000] {
             reader.set(total: UInt64(spendable), spendable: UInt64(spendable))
-            send(Bitkit.NodeEvent(ldk: event))
-            XCTAssertEqual(calls.count, index, "Private Paykit waits for the refresh")
-            for _ in 0 ..< 500 where calls.count == index {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            guard calls.count == index + 1 else { return XCTFail("Nothing followed event \(index)") }
-            XCTAssertEqual(calls[index].addresses, addresses)
-            XCTAssertEqual(calls[index].spendable, spendable)
+            await actions.refreshBalance()
+            XCTAssertEqual(wallet.spendableOnchainBalanceSats, spendable)
         }
+        XCTAssertTrue(calls.isEmpty)
+        await actions.replacePaidContactAddresses(["first"])
+        await actions.replaceUsedContactAddresses()
+        XCTAssertEqual(calls, [["first"], nil])
+
+        send(Bitkit.NodeEvent(ldk: .onchainTransactionEvicted(txid: String(repeating: "ab", count: 32))))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testTheOnchainWalletOpensBeforeTheNodeIsBuiltAndReadsItsAddressesAfterTheStart() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        // It takes a while, and the node waits for it
+        let wallet = makeWallet(node, openOnchainWallet: {
+            try? await Task.sleep(for: .milliseconds(100))
+            node.recordOpen()
+        })
+        try await wallet.start()
+        XCTAssertEqual(node.events, ["openOnchain", "setup", "start"])
+        for _ in 0 ..< 200 where node.afterStarts == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(node.afterStarts, 1)
+        node.onEvent = nil
+    }
+
+    /// The node is about to start then, so nobody is told that it does not run.
+    func testWaitForNodeToRunWaitsWhileTheOnchainWalletOpens() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let hold = Hold()
+        let wallet = makeWallet(node, openOnchainWallet: { await hold.wait() })
+        let start = Task { try await wallet.start() }
+        await hold.waitUntilReached()
+        XCTAssertEqual(wallet.nodeLifecycleState, .starting)
+        XCTAssertEqual(node.events, [])
+        let wait = Task { await wallet.waitForNodeToRun() }
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+        hold.release()
+        try await start.value
+        let runs = await wait.value
+        XCTAssertTrue(runs)
+        node.onEvent = nil
+    }
+
+    /// A wipe can give up before the store is gone, or after it. The wallet is still there in the first case, and in both
+    /// the next start opens one.
+    func testAWipeThatGivesUpLetsTheOnchainWalletOpenAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-wipe-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        let settings = FakeSettings(directory: directory, log: log)
+        let service = OnchainWalletService(
+            core: core.seam, environment: settings.seam,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") }),
+            createdMark: settings.createdMark
+        )
+        let starter = OnchainWalletStarter(wallet: service, environment: OnchainWalletStarterEnvironment(
+            allowsWork: { true }, addressTypes: { (.nativeSegwit, [.nativeSegwit]) }, reconcileAccounts: {}
+        ))
+        starter.start()
+        _ = core.willOpen()
+        var isOpen = await starter.ensureOpen()
+        XCTAssertTrue(isOpen)
+
+        core.deleteError = NodeFailure()
+        await assertThrowsAsync { try await WalletViewModel.wipeOnchainWallet(0, service: service, starter: starter) }
+        XCTAssertTrue(starter.readiness.isOpen, "Its store is still there")
+        core.deleteError = nil
+        _ = core.willOpen()
+        isOpen = await starter.ensureOpen()
+        XCTAssertTrue(isOpen)
+        XCTAssertEqual(core.opens.count, 2)
+
+        // A later step of the wipe fails
+        try await WalletViewModel.wipeOnchainWallet(0, service: service, starter: starter)
+        XCTAssertFalse(starter.readiness.isOpen)
+        _ = core.willOpen()
+        isOpen = await starter.ensureOpen()
+        XCTAssertTrue(isOpen)
+        XCTAssertEqual(core.opens.count, 3)
+        await starter.stop()
+    }
+
+    func testAWipeDuringTheOpenKeepsTheNodeFromStarting() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let hold = Hold()
+        let wallet = makeWallet(node, openOnchainWallet: { await hold.wait() })
+        let start = Task { try await wallet.start() }
+        await hold.waitUntilReached()
+        let wipe = Task { try await wallet.stopForWipe() }
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+        hold.release()
+        do {
+            try await start.value
+            XCTFail("The node started into a wipe")
+        } catch {}
+        try await wipe.value
+        XCTAssertFalse(node.events.contains("setup"), "\(node.events)")
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
     }
 
     func testWipeStopsANodeLeftBuiltByAFailedStartThenWipesItsStorage() async throws {
@@ -165,9 +282,144 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await wallet.stopForWipe()
         try await wallet.wipe()
 
-        XCTAssertEqual(node.events, ["stop", "wipeStorage"])
+        XCTAssertEqual(node.events, ["stop", "wipeOnchain", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    /// What was sent to Spark and is not claimed yet is the wiped wallet's money, in the app's memory and in its preferences.
+    func testAWipeForgetsTheDepositsSentToSpark() async throws {
+        snapshotAppDefaultsDomain()
+        let spark = SparkManager.shared
+        addTeardownBlock { await SparkManager.shared.forgetDeposits() }
+        spark.forgetDeposits()
+        spark.onDepositBroadcast(txid: String(repeating: "ab", count: 32), amountSats: 30000, generation: spark.walletGeneration)
+        XCTAssertEqual(spark.pendingDepositSats, 30000)
+        XCTAssertEqual(SparkSentDeposits().load().count, 1)
+        let wallet = makeWallet(FakeNodeLifecycle())
+
+        try await wallet.stopForWipe()
+        try await wallet.wipe()
+
+        XCTAssertEqual(spark.pendingDepositSats, 0)
+        XCTAssertTrue(spark.deposits.isEmpty)
+        XCTAssertTrue(SparkSentDeposits().load().isEmpty)
+    }
+
+    /// The funding is paid, and the mark of its activity still hangs when the wallet is wiped.
+    func testAHandOffThatWaitsWhenAWipeBeginsKeepsNoDeposit() async throws {
+        snapshotAppDefaultsDomain()
+        let spark = SparkManager.shared
+        addTeardownBlock { await SparkManager.shared.forgetDeposits() }
+        for isWiped in [false, true] {
+            spark.forgetDeposits()
+            let gate = AsyncGate()
+            let waits = expectation(description: "The mark waits")
+            let handOff = Task {
+                await SparkFundingRecovery.handOff(
+                    txid: String(repeating: "ab", count: 32), amountSats: 30000, limit: .seconds(60),
+                    markTransfer: { _ in
+                        waits.fulfill()
+                        await gate.wait()
+                    }
+                )
+            }
+            await fulfillment(of: [waits], timeout: 5)
+            if isWiped {
+                let wallet = makeWallet(FakeNodeLifecycle())
+                try await wallet.stopForWipe()
+                try await wallet.wipe()
+            }
+
+            gate.open()
+            let isKept = await handOff.value
+
+            XCTAssertEqual(isKept, !isWiped)
+            XCTAssertEqual(spark.pendingDepositSats, isWiped ? 0 : 30000)
+            XCTAssertEqual(SparkSentDeposits().load().count, isWiped ? 0 : 1)
+        }
+    }
+
+    /// A created wallet has no history, so its first open owes no scan. A restored or imported one owes it.
+    func testACreatedWalletOpensWithoutAScanAndARestoredOneOwesIt() async throws {
+        snapshotAppDefaultsDomain()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-flows-\(UUID().uuidString)")
+        let seed = KeychainEntryType.bip39Mnemonic(index: 0)
+        let passphrase = KeychainEntryType.bip39Passphrase(index: 0)
+        let earlier = try (Keychain.loadString(key: seed), Keychain.loadString(key: passphrase))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            for (key, value) in [(seed, earlier.0), (passphrase, earlier.1)] {
+                try? Keychain.delete(key: key)
+                if let value {
+                    try? Keychain.saveString(key: key, str: value)
+                }
+            }
+        }
+        try? Keychain.delete(key: seed)
+
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        let settings = FakeSettings(directory: directory, log: log)
+        let service = OnchainWalletService(
+            core: core.seam, environment: settings.seam,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") }),
+            createdMark: settings.createdMark
+        )
+        let writer = WalletSeedWriter(
+            stopOnchainWallet: { try await service.stop(within: $0) },
+            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, isRestore: $1, within: $2) },
+            markCreated: { try settings.createdMark.write(walletIndex: $0, mnemonic: $1, passphrase: $2) },
+            openOnchainWallet: { _ = try? await service.open(walletIndex: $0) }
+        )
+        let wallet = makeWallet(FakeNodeLifecycle(), onchainWallet: service)
+        let markUrl = FakeSettings.markUrl(directory)
+        // The fake settings answer their own seed at the open, so the mark is made with it
+        let opensSettingsSeed = WalletSeedWriter(
+            stopOnchainWallet: writer.stopOnchainWallet, replaceOnchainWallet: writer.replaceOnchainWallet,
+            markCreated: { index, _, passphrase in
+                try settings.createdMark.write(walletIndex: index, mnemonic: FakeSettings.mnemonic, passphrase: passphrase)
+            },
+            openOnchainWallet: writer.openOnchainWallet
+        )
+
+        _ = core.willOpen()
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, writer: opensSettingsSeed)
+        XCTAssertEqual(core.opens.count, 1)
+        let created = try await service.facts()
+        XCTAssertFalse(created.scanOwed)
+        XCTAssertFalse(created.importOwed)
+
+        try await wallet.wipe()
+        try Keychain.delete(key: seed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markUrl.path))
+        for (index, isImport) in [false, true].enumerated() {
+            // The second one is what the import from React Native runs
+            _ = core.willOpen()
+            try await StartupHandler.restoreWallet(
+                mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, writer: writer
+            )
+            XCTAssertEqual(core.opens.count, index + 1, "The start opens it, after the restore of the backup")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: markUrl.path))
+            _ = try await service.open(walletIndex: 0)
+            let restored = try await service.facts()
+            XCTAssertTrue(restored.scanOwed)
+            try Keychain.delete(key: seed)
+        }
+    }
+
+    /// Without its record, the next wallet would pass for one updated in place as long as ldk-node's files are there.
+    func testAWipeWhoseOnchainStoreCannotBeDeletedKeepsTheNodesFilesAndCanRunAgain() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        node.onchainWipeError = NodeFailure()
+        await assertThrowsAsync { try await wallet.wipe() } _: { XCTAssertTrue($0 is NodeFailure) }
+        XCTAssertEqual(node.events, ["wipeOnchain"])
+
+        node.onchainWipeError = nil
+        try await wallet.wipe()
+        XCTAssertEqual(node.events, ["wipeOnchain", "wipeOnchain", "wipeStorage"])
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {
@@ -198,7 +450,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         await assertThrowsAsync { try await start.value }
         try await wallet.stopForWipe()
         try await wallet.wipe()
-        XCTAssertEqual(node.events, ["setup", "start", "stop", "wipeStorage"])
+        XCTAssertEqual(node.events, ["setup", "start", "stop", "wipeOnchain", "wipeStorage"])
     }
 
     func testWipeWaitsForAFailingStartInFlightBeforeStopping() async throws {
