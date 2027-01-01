@@ -1848,7 +1848,7 @@ struct AppScene: View {
         ))
         Task {
             let obstacle = await prepare(request, for: preparation) { try await opening?.destinations.value ?? destinations }
-            guard preparation.resolvedRoute == nil else {
+            guard preparation.resolvedRoute == nil, preparation.unfundedSource == nil else {
                 paymentRequests.endOpening(preparation.openingId)
                 return
             }
@@ -1886,6 +1886,7 @@ struct AppScene: View {
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                hasSyncedSavings: request.period != nil || wallet.hasSyncedOnchainSinceStart,
                 isCurrentScan: { isCurrent(preparation) }
             )
             // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
@@ -1895,6 +1896,9 @@ struct AppScene: View {
                   let route = approvedRoute ?? PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
             else {
                 guard app.didRejectScannedPayment else { return .unavailable }
+                if let source = app.unfundedSource, !paymentRequests.isOver(request.id) {
+                    _ = preparation.showUnfundedRequest(source, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
+                }
                 markPaymentRequestShown(request)
                 return nil
             }
@@ -1924,6 +1928,9 @@ struct AppScene: View {
 
     private var isPaymentRequestPreparationInvalid: Bool {
         guard let paymentRequestPreparation else { return false }
+        if paymentRequestPreparation.unfundedSource != nil, let request = paymentRequestPreparation.request {
+            return !isCurrent(paymentRequestPreparation) || paymentRequests.isOver(request.id)
+        }
         if paymentRequestPreparation.resolvedRoute != nil {
             return !paymentRequestPreparation.ownsSheet(sheets) ||
                 (paymentRequestPreparation.isSuspendedForAppLock &&

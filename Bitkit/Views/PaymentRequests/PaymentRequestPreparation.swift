@@ -5,6 +5,8 @@ import SwiftUI
 final class PaymentRequestPreparation {
     private(set) var request: PaykitIncomingRequest?
     private(set) var resolvedRoute: SendRoute?
+    /// A read-only review until dismissed. Funding the wallet does not start a new payment.
+    private(set) var unfundedSource: WalletType?
     /// Whose wallet lists it. That one can be open before the identity is signed in.
     private let identity: String?
     /// The user's opening of the request, nil when it opened by itself.
@@ -58,14 +60,24 @@ final class PaymentRequestPreparation {
         identity != nil && identity == self.identity
     }
 
+    func showUnfundedRequest(_ source: WalletType, identity: String?, app: AppViewModel, sheets: SheetViewModel) -> Bool {
+        guard !Task.isCancelled, ownsSheet(sheets), let paymentContext,
+              let request = visibleRequest(identity: identity, paymentContext: app.contactPaymentContext),
+              paymentContext.incomingPaymentRequest?.id == request.id, request.isPayable, !request.isPastExpiry,
+              request.period == nil, firstPayment == nil, !app.paykitUsesUsdt else { return false }
+        unfundedSource = source
+        return true
+    }
+
     func clear() {
         request = nil
+        unfundedSource = nil
         resolvedRoute = nil
         isSuspendedForAppLock = false
     }
 
     func dismiss(app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed) {
-        if isSuspendedForAppLock {
+        if isSuspendedForAppLock || unfundedSource != nil {
             releaseSend(app: app, wallet: wallet, speed: speed)
         }
         clear()
@@ -122,7 +134,7 @@ final class PaymentRequestPreparation {
         app: AppViewModel,
         sheets: SheetViewModel
     ) -> Bool {
-        guard !Task.isCancelled, ownsSheet(sheets), paymentContext != nil,
+        guard !Task.isCancelled, unfundedSource == nil, ownsSheet(sheets), paymentContext != nil,
               visibleRequest(identity: identity, paymentContext: app.contactPaymentContext) != nil
         else { return false }
         firstPayment?.opened(route)

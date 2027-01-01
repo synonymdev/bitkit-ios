@@ -805,6 +805,92 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertFalse(context.acceptsLightningInvoiceAmount(satoshis: 500))
     }
 
+    func testAnUnfundedRequestStaysReadableWithoutBecomingASend() async throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let lightning = LightningInvoice(
+            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        let cases: [(WalletType, PaykitDestination, BitkitCore.Scanner)] = [
+            (.lightning, destination(PaykitBitcoin.lightningBolt11, "invoice"), .lightning(invoice: lightning)),
+            (.onchain, destination(onchainEndpoint, contactPayAddress), contactPayInvoice),
+        ]
+        for (source, target, invoice) in cases {
+            let stores = PaykitStoreBackups(directory: FileManager.default.temporaryDirectory)
+            let payments = PaykitAutomaticPayments(wallet: { nil }, isEnabled: { false })
+            let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores, automaticPayments: payments)
+            defer { sheets.hideSheetIfActive(.send) }
+            let app = AppViewModel(
+                sheetViewModel: sheets, navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                              totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                    canSendLightning: { _ in false }, decodeInvoice: { _ in invoice }, canRouteThroughSpark: { false }
+                )
+            )
+            let context = requestContext([target])
+            let request = try XCTUnwrap(context.incomingPaymentRequest)
+            let preparation = PaymentRequestPreparation(request: request, identity: "payer")
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation) {
+                preparation.dismiss(app: app, wallet: WalletViewModel(), speed: .normal)
+            })
+            XCTAssertNil(preparation.claimSend(for: context, app: app))
+            try await app.handleScannedData(target.value, claimedContactPaymentContext: context)
+            let refused = try XCTUnwrap(app.unfundedSource)
+            XCTAssertEqual(refused, source)
+            XCTAssertFalse(preparation.showUnfundedRequest(refused, identity: "other", app: app, sheets: sheets))
+            XCTAssertTrue(preparation.showUnfundedRequest(refused, identity: "payer", app: app, sheets: sheets))
+            XCTAssertEqual(preparation.unfundedSource, source)
+            XCTAssertEqual(preparation.request?.id, request.id)
+            XCTAssertFalse(preparation.complete(route: .confirm, identity: "payer", app: app, sheets: sheets))
+            XCTAssertNil(preparation.resolvedRoute)
+            XCTAssertFalse(app.hasSendPaymentTarget)
+            sheets.hideSheet()
+            XCTAssertNil(app.contactPaymentContext)
+        }
+    }
+
+    func testARequestDoesNotReportInsufficientSavingsBeforeTheFirstSync() async throws {
+        let context = requestContext([destination(onchainEndpoint, contactPayAddress)])
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false }, decodeInvoice: { _ in self.contactPayInvoice }, canRouteThroughSpark: { false }
+            )
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: context, hasSyncedSavings: false)
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+    }
+
+    func testALnurlRequestWaitsOnlyForAChannelThatCouldPay() {
+        defer { ToastWindowManager.shared.hideToast() }
+        for outbound in [0, 10000] {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                              totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: false,
+                                              channelOutboundSats: UInt64(outbound)) },
+                    canSendLightning: { _ in false }
+                )
+            )
+            app.contactPaymentContext = requestContext([destination(PaykitBitcoin.lightningLnurl, "lnurl1xyz")])
+            app.handleLnurlPayInvoice(LnurlPayData(
+                uri: "lnurl1xyz", callback: "", minSendable: 1000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+                allowsNostr: false, nostrPubkey: nil
+            ))
+            XCTAssertEqual(app.didRejectScannedPayment, outbound == 0)
+            XCTAssertEqual(app.lnurlPayData != nil, outbound > 0)
+            // A Savings sync before reconnection must not turn the channel wait into a refusal.
+            XCTAssertEqual(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: false), outbound > 0)
+            XCTAssertFalse(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: true))
+        }
+    }
+
     func testARequestOpenedWhileItsChannelConnectsGoesOnToConfirm() async throws {
         let context = requestContext([destination(PaykitBitcoin.lightningBolt11, "invoice")])
         let app = AppViewModel(
@@ -866,6 +952,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
         try await app.handleScannedData("invoice")
         XCTAssertNil(app.scannedLightningInvoice)
         XCTAssertTrue(app.didRejectScannedPayment, "Its opener would say a second time that it can't be paid")
+        XCTAssertNil(app.unfundedSource)
     }
 
     func testOnchainInvoiceBelowMinimumOpensAmount() {

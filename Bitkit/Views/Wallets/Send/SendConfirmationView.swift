@@ -23,6 +23,7 @@ struct SendConfirmationView: View {
     let requestPinCheck: () async -> Bool
     let routingCacheResetAttempted: Bool
     var preparingRequest: PaykitIncomingRequest?
+    var unfundedSource: WalletType?
     @Binding var isAmountReviewRequired: Bool
     var amountIsRoot = false
     /// True while the send sheet is still loading the fee rate and choosing the funding source.
@@ -448,14 +449,19 @@ struct SendConfirmationView: View {
     }
 
     var body: some View {
-        confirmationContent
+        if unfundedSource != nil {
+            // No routing, fee work or payment tasks on a read-only request.
+            confirmationPresentation
+        } else {
+            confirmationContent
+        }
     }
 
     private var confirmationLayout: some View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(
                 title: reviewTitle,
-                showBackButton: !navigationPath.isEmpty && !swipeLock.isLocked,
+                showBackButton: unfundedSource == nil && !navigationPath.isEmpty && !swipeLock.isLocked,
                 action: AnyView(SendContactHeaderAvatar(publicKey: preparingRequest?.payee))
             )
 
@@ -538,7 +544,12 @@ struct SendConfirmationView: View {
 
             Spacer(minLength: 16)
 
-            if !UIScreen.main.isSmall || !showDetails {
+            if let unfundedSource {
+                BodySSBText(t(unfundedSource == .lightning ? "other__pay_insufficient_spending" : "other__pay_insufficient_savings"))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.bottom, 24)
+                    .accessibilityIdentifier("PaymentRequestInsufficientFunds")
+            } else if !UIScreen.main.isSmall || !showDetails {
                 CustomButton(
                     title: showDetails ? t("common__hide_details") : t("common__show_details"),
                     size: .small,
@@ -568,14 +579,15 @@ struct SendConfirmationView: View {
             SwipeButton(
                 title: t("wallet__send_swipe"),
                 accentColor: accentColor,
-                isDisabled: isSwipeDisabled,
-                isLoading: isSwipeLoading,
+                isDisabled: unfundedSource != nil || isSwipeDisabled,
+                isLoading: unfundedSource == nil && isSwipeLoading,
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns,
                 confirms: swipeConfirms,
                 onSwipe: beginSwipe,
                 onComplete: paySwiped
             )
+            .disabled(unfundedSource != nil)
         }
         // The payment's inputs stay as swiped while the swipe runs
         .allowsHitTesting(!swipeLock.isLocked)

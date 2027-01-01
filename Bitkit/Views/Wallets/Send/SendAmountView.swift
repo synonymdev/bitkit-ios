@@ -226,6 +226,18 @@ struct SendAmountView: View {
         return max(availableAmount, sparkWithdrawalBalanceSats)
     }
 
+    private var canShowRequestShortfall: Bool {
+        guard !hwSend.isActive, !hwSend.isFundingSourceLoading else { return false }
+        if selectedFundingSource == .savings {
+            return wallet.hasSyncedOnchainSinceStart
+        }
+        if wallet.hasUsableChannels {
+            return true
+        }
+        guard let channels = wallet.channels else { return wallet.channelCount == 0 }
+        return LightningService.outboundSats(channels) <= amountSats
+    }
+
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
         guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil else { return false }
@@ -333,21 +345,41 @@ struct SendAmountView: View {
 
                 Divider()
 
-                NumberPad(
-                    type: app.paykitUsesUsdt ? .decimal : amountViewModel.getNumberPadType(currency: currency),
-                    errorKey: amountViewModel.errorKey,
-                    isDisabled: !canEditAmount
-                ) { key in
-                    amountConversion.reset()
-                    if app.paykitUsesUsdt {
-                        usdtAmount = NumberPadInputHandler.handleInput(
-                            key: key,
-                            current: usdtAmount,
-                            maxLength: 21,
-                            maxDecimals: 6
+                if let request = app.contactPaymentContext?.incomingPaymentRequest, request.period == nil,
+                   !app.paykitUsesUsdt, amountSats > inputCapSats, !isValidAmount
+                {
+                    let note = request.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                    VStack(spacing: 24) {
+                        PaymentRequestSummary(
+                            contactName: contactsManager.shownContact(request.payee)?.displayName ?? PubkyPublicKeyFormat
+                                .displayTruncated(request.payee),
+                            note: note.isEmpty ? nil : note,
+                            accentColor: selectedSourceColor
                         )
-                    } else {
-                        amountViewModel.handleNumberPadInput(key, currency: currency)
+                        if canShowRequestShortfall {
+                            BodySSBText(t(selectedFundingSource == .spending ? "other__pay_insufficient_spending" :
+                                    "other__pay_insufficient_savings"))
+                                .accessibilityIdentifier("PaymentRequestInsufficientFunds")
+                        }
+                    }
+                    .frame(height: NumberPad.contentHeight)
+                } else {
+                    NumberPad(
+                        type: app.paykitUsesUsdt ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                        errorKey: amountViewModel.errorKey,
+                        isDisabled: !canEditAmount
+                    ) { key in
+                        amountConversion.reset()
+                        if app.paykitUsesUsdt {
+                            usdtAmount = NumberPadInputHandler.handleInput(
+                                key: key,
+                                current: usdtAmount,
+                                maxLength: 21,
+                                maxDecimals: 6
+                            )
+                        } else {
+                            amountViewModel.handleNumberPadInput(key, currency: currency)
+                        }
                     }
                 }
 
