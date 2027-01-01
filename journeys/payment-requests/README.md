@@ -37,7 +37,11 @@ step says otherwise.
   a sheet still closing or an open drawer, and never before that first feed read. A request whose
   review was shown, by itself or from the bell, never opens by itself again, across relaunches and
   identity switches, until the wallet is wiped. One the user opens shows the review at once, its swipe
-  busy until the ways to pay it are known.
+  busy until the ways to pay it are known. If Spending or Savings cannot cover a one-time
+  bitcoin request, its review stays open with the shortfall notice (`PaymentRequestInsufficientFunds`)
+  and a disabled swipe. Close it and open it again from the bell to check the balance again.
+  When choosing a Bitcoin source on Amount, an amount above the selected source’s limit shows
+  the requester and note in place of the disabled keypad. Other sources remain selectable.
 - The review is Send's Confirm screen (`PaymentRequestConfirm`, titled Payment Request): the amount,
   From and For ("Not specified" without a note), and the swipe (`GRAB`). Show details
   (`SendConfirmToggleDetails`) has the source (`SendConfirmAssetButton`: Spending, Savings or a

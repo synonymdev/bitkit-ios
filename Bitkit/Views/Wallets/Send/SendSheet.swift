@@ -379,8 +379,9 @@ struct SendSheet: View {
         flow.rootOverride ?? flow.rootRoute
     }
 
+    /// Keep the fixed summary while loading and when the request cannot be funded. Neither may start a payment.
     private var isPreparingRequest: Bool {
-        config.preparation != nil && flow.incomingPaymentRequest == nil
+        config.preparation != nil && (flow.incomingPaymentRequest == nil || config.preparation?.unfundedSource != nil)
     }
 
     /// Whether the fee rate and the funding source of a review are still worked out.
@@ -389,7 +390,8 @@ struct SendSheet: View {
     }
 
     private var isMissingLnurlPayData: Bool {
-        guard app.lnurlPayData == nil, !app.isHandlingScannedData, !flow.isSubmittingPayment else { return false }
+        guard app.lnurlPayData == nil, !app.isHandlingScannedData, !flow.isSubmittingPayment,
+              config.preparation?.unfundedSource == nil else { return false }
         return Self.isLnurlPayRoute(flow.navigationPath.last ?? currentRoot)
     }
 
@@ -970,7 +972,7 @@ struct SendSheet: View {
 
     /// Nothing judges, funds or pays a contact's payment read while the node was off until it was read again.
     private var holdsContactPayment: Bool {
-        app.contactPaymentAwaitsNode || flow.isReadingHeldPayment
+        app.contactPaymentAwaitsNode || flow.isReadingHeldPayment || config.preparation?.unfundedSource != nil
     }
 
     /// A request's invoice that Spark alone pays doesn't wait for the node, as any other invoice Spark can pay.
@@ -1194,7 +1196,7 @@ struct SendSheet: View {
         .task(id: config.preparation?.resolvedRoute) {
             if let preparation = config.preparation {
                 preparation.appeared()
-                guard let route = preparation.resolvedRoute,
+                guard preparation.unfundedSource == nil, let route = preparation.resolvedRoute,
                       preparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
                 else { return }
                 preparation.isSuspendedForAppLock = false
@@ -1207,7 +1209,7 @@ struct SendSheet: View {
         }
         .onChange(of: heldRequestTooLow, initial: true) { _, amountSats in
             guard let amountSats else { return }
-            Logger.info("A payment request is refused without the node", context: "SendSheet")
+            Logger.info("A payment request lacks Spending funds", context: "SendSheet")
             // The same words as once the node runs.
             showInsufficientSpendingToast(invoiceAmount: amountSats, spendingBalance: SparkManager.shared.balanceSats)
         }
@@ -1358,6 +1360,8 @@ struct SendSheet: View {
     private var content: some View {
         if isPreparingRequest, config.preparation?.request == nil {
             Color.clear
+        } else if config.preparation?.unfundedSource != nil {
+            viewForRoute(.confirm)
         } else if shouldShowSyncOverlay {
             SendSyncScreen(isOnchain: wallet.channels?.isEmpty != false)
                 .transition(.opacity)
@@ -1596,7 +1600,7 @@ struct SendSheet: View {
         )
     }
 
-    /// The amount of a held request that the node's start can't make payable, so it is refused at once.
+    /// A held request the node's start can't make payable can show its shortfall at once.
     private var heldRequestTooLow: UInt64? {
         guard app.contactPaymentAwaitsNode, wallet.nodeLifecycleState != .running, !flow.isReadingHeldPayment,
               !app.isHandlingScannedData, flow.didStartSetup, isCurrentPresentation, !isPreparingRequest, !hasSubmittedPayment,
@@ -1697,6 +1701,7 @@ struct SendSheet: View {
     /// Says why the payment can't be made now that the node runs, unless reading it did already.
     private func closeHeldPayment(_ context: ContactPaymentContext, error: Error?) {
         if context.incomingPaymentRequest != nil {
+            if error == nil, let source = app.unfundedSource, keepUnfundedRequest(source) { return }
             if let error = error as? PaykitAmountError {
                 app.toast(error)
             } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
@@ -1851,7 +1856,7 @@ struct SendSheet: View {
     }
 
     /// Validates the onchain request amount and balance, showing setup failure feedback when invalid.
-    private func validateOnchainBalanceAndDismissIfInsufficient(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
+    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
         if app.contactPaymentContext?.incomingPaymentRequest != nil, invoiceAmount < Env.dustLimit {
             showPaymentSetupFailure(
                 title: t("wallet__lnurl_pay__error_min__title"),
@@ -1872,7 +1877,8 @@ struct SendSheet: View {
                         "other__pay_insufficient_savings_amount_description",
                         variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
                     ),
-                    accessibilityIdentifier: "InsufficientSavingsToast"
+                    accessibilityIdentifier: "InsufficientSavingsToast",
+                    unfundedSource: .onchain
                 )
                 return false
             }
@@ -1903,17 +1909,27 @@ struct SendSheet: View {
         showPaymentSetupFailure(
             title: t("other__pay_insufficient_spending"),
             description: description,
-            accessibilityIdentifier: "InsufficientSpendingToast"
+            accessibilityIdentifier: "InsufficientSpendingToast",
+            unfundedSource: .lightning
         )
     }
 
-    private func showPaymentSetupFailure(title: String, description: String, accessibilityIdentifier: String) {
+    private func keepUnfundedRequest(_ source: WalletType) -> Bool {
+        guard isCurrentPresentation, !hasSubmittedPayment, !isExpiredCode, let preparation = config.preparation,
+              let request = preparation.request, !paymentRequests.isOver(request.id) else { return false }
+        return preparation.showUnfundedRequest(source, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
+    }
+
+    private func showPaymentSetupFailure(
+        title: String, description: String, accessibilityIdentifier: String, unfundedSource: WalletType? = nil
+    ) {
         app.toast(
             type: .error,
             title: title,
             description: description,
             accessibilityIdentifier: accessibilityIdentifier
         )
+        if let unfundedSource, keepUnfundedRequest(unfundedSource) { return }
         sheets.hideSheet()
     }
 
@@ -2025,7 +2041,7 @@ struct SendSheet: View {
                         LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0,
                         hwWalletManager.maximumFundingBalanceSats
                     )
-                    guard validateOnchainBalanceAndDismissIfInsufficient(
+                    guard validateOnchainBalance(
                         invoiceAmount: onchainAmount ?? onchainInvoice.amountSatoshis,
                         onchainBalance: onchainBalance
                     ) else {
@@ -2050,7 +2066,7 @@ struct SendSheet: View {
                     flow.hasValidatedAfterSync = true
                     return .ready
                 } else {
-                    // For pure lightning invoices, show error toast and dismiss sheet
+                    // A pure Lightning invoice has no Savings fallback.
                     let spendingBalance = (LightningService.shared.balances?.totalLightningBalanceSats ?? 0)
                         + (LightningService.shared.channelFreeRail?.balanceSats ?? 0)
                     showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: spendingBalance)
@@ -2077,7 +2093,7 @@ struct SendSheet: View {
             ) {
                 return .waiting
             }
-            guard validateOnchainBalanceAndDismissIfInsufficient(
+            guard validateOnchainBalance(
                 invoiceAmount: requestedAmount ?? onchainInvoice.amountSatoshis,
                 onchainBalance: onchainBalance
             ) else {
@@ -2283,7 +2299,7 @@ struct SendSheet: View {
             route: app.paykitRoute, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart
         ) else { return true }
         let maximumAvailable = max(savingsAvailable ?? 0, hardwareSources.map(\.available).max() ?? 0)
-        _ = validateOnchainBalanceAndDismissIfInsufficient(
+        _ = validateOnchainBalance(
             invoiceAmount: amountSats,
             onchainBalance: maximumAvailable
         )
@@ -2351,6 +2367,7 @@ struct SendSheet: View {
                 requestPinCheck: requestPinCheck,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
+                unfundedSource: config.preparation?.unfundedSource,
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
                 isSetupPending: isConfirmSetupPending,
@@ -2359,7 +2376,7 @@ struct SendSheet: View {
                 onRunChange: { flow.confirmSwipeRuns($0) },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
                 onDestinationChanged: { await reviewChangedDestination($0) },
-                ownsSend: { ownsSendState }
+                ownsSend: { config.preparation?.unfundedSource == nil && ownsSendState }
             )
         case let .hardwareSign(send):
             HwSendSignView(
@@ -2468,7 +2485,7 @@ struct SendSheet: View {
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.confirmSwipeRuns($0) },
                 onDestinationChanged: { await reviewChangedDestination($0) },
-                ownsSend: { ownsSendState }
+                ownsSend: { config.preparation?.unfundedSource == nil && ownsSendState }
             )
         case .lnurlWithdrawAmount:
             LnurlWithdrawAmount {

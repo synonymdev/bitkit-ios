@@ -16,11 +16,13 @@
     <action>Close Receive; verify the review appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
     <action>Tap the bell and verify "First request" and "Second request" each appear once with their original amounts; tap See All (id "PaymentRequestsSeeAll") and verify the Payment Requests screen (id "PaymentRequestsScreen") lists both under PAYMENT REQUESTS, still unpaid</action>
     <action>Return Home and open the menu (id "HeaderMenu")</action>
-    <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
+    <action>On the requester, send a Spending-only Payment Request above the payer's available balance with the note "Unaffordable request"</action>
     <action>On the payer, wait for the request to arrive and verify no review covers the open drawer</action>
-    <action>Close the drawer; verify an insufficient-balance toast appears once and no payable review stays open</action>
+    <action>Close the drawer. Verify one insufficient-balance toast and that the review still shows the requester, the amount, "Unaffordable request" and insufficient funds (id "PaymentRequestInsufficientFunds")</action>
+    <action>Verify the swipe (id "GRAB") is dimmed without a spinner, then close the review without paying</action>
     <action>Open Receive and close it; verify the unaffordable request does not open again or repeat its toast</action>
-    <action>Tap the bell and tap Pay on "Unaffordable request"; verify this explicit attempt shows the insufficient-balance toast again and no payment was made</action>
+    <action>Tap the bell and tap Pay on "Unaffordable request". Verify the same read-only review and toast appear again and no payment was made. Close the review</action>
+    <action>Enable USDT on both test wallets. Give the payer a positive Spark balance and no USDT. Offer Spending, Savings and USDT on another bitcoin request above both bitcoin balances with the note "Choose source". On the payer, verify Amount shows the requester, the note, the fixed amount and the source selector. Switch between Savings and Spending. Verify the insufficient balance message names the selected source and Continue remains disabled. Close without paying</action>
     <action>Terminate and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>
   </actions>
 </journey>

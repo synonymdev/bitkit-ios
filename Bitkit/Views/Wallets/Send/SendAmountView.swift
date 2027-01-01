@@ -333,21 +333,41 @@ struct SendAmountView: View {
 
                 Divider()
 
-                NumberPad(
-                    type: app.paykitUsesUsdt ? .decimal : amountViewModel.getNumberPadType(currency: currency),
-                    errorKey: amountViewModel.errorKey,
-                    isDisabled: !canEditAmount
-                ) { key in
-                    amountConversion.reset()
-                    if app.paykitUsesUsdt {
-                        usdtAmount = NumberPadInputHandler.handleInput(
-                            key: key,
-                            current: usdtAmount,
-                            maxLength: 21,
-                            maxDecimals: 6
+                if let request = app.contactPaymentContext?.incomingPaymentRequest, request.period == nil,
+                   !app.paykitUsesUsdt, amountSats > inputCapSats, !isValidAmount
+                {
+                    let note = request.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                    VStack(spacing: 24) {
+                        PaymentRequestSummary(
+                            contactName: contactsManager.shownContact(request.payee)?.displayName ?? PubkyPublicKeyFormat
+                                .displayTruncated(request.payee),
+                            note: note.isEmpty ? nil : note,
+                            accentColor: selectedSourceColor
                         )
-                    } else {
-                        amountViewModel.handleNumberPadInput(key, currency: currency)
+                        if !hwSend.isActive, !hwSend.isFundingSourceLoading {
+                            BodySSBText(t(selectedFundingSource == .spending ? "other__pay_insufficient_spending" :
+                                    "other__pay_insufficient_savings"))
+                                .accessibilityIdentifier("PaymentRequestInsufficientFunds")
+                        }
+                    }
+                    .frame(height: NumberPad.contentHeight)
+                } else {
+                    NumberPad(
+                        type: app.paykitUsesUsdt ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                        errorKey: amountViewModel.errorKey,
+                        isDisabled: !canEditAmount
+                    ) { key in
+                        amountConversion.reset()
+                        if app.paykitUsesUsdt {
+                            usdtAmount = NumberPadInputHandler.handleInput(
+                                key: key,
+                                current: usdtAmount,
+                                maxLength: 21,
+                                maxDecimals: 6
+                            )
+                        } else {
+                            amountViewModel.handleNumberPadInput(key, currency: currency)
+                        }
                     }
                 }
 

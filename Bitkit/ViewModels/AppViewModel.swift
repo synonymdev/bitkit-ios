@@ -264,7 +264,19 @@ class AppViewModel: ObservableObject {
     private var payAgainAnswer: CheckedContinuation<Bool, Never>?
     private var payAgainEnds: AnyCancellable?
 
-    private(set) var didRejectScannedPayment = false
+    private enum ScanRefusal {
+        case insufficientFunds(WalletType)
+        case other
+    }
+
+    private var scanRefusal: ScanRefusal?
+    var didRejectScannedPayment: Bool { scanRefusal != nil }
+
+    var unfundedSource: WalletType? {
+        guard case let .insufficientFunds(source) = scanRefusal else { return nil }
+        return source
+    }
+
     /// Whether the invoice of the scanned code was sent before, as last asked. The code is then only reviewed over Lightning,
     /// where the swipe shows the earlier payment. While it can't be told, which is nil, the code stays there too, but Savings
     /// and hardware wallets are still offered, and choosing one asks again.
@@ -682,7 +694,7 @@ class AppViewModel: ObservableObject {
 
     /// Shows insufficient spending balance toast with amount-specific or generic description
     private func showInsufficientSpendingToast(invoiceAmount: UInt64, spendingBalance: UInt64) {
-        didRejectScannedPayment = true
+        scanRefusal = .insufficientFunds(.lightning)
         let amountNeeded = invoiceAmount > spendingBalance ? invoiceAmount - spendingBalance : 0
         let description = amountNeeded > 0
             ? t(
@@ -703,7 +715,7 @@ class AppViewModel: ObservableObject {
     private func validateIncomingOnchainPaymentRequestAmount(_ amount: UInt64) -> Bool {
         let isPaymentRequest = contactPaymentContext?.incomingPaymentRequest != nil
         guard amount < Env.dustLimit, isPaymentRequest || amount > 0 else { return true }
-        didRejectScannedPayment = true
+        scanRefusal = .other
         toast(
             type: .error,
             title: t("wallet__lnurl_pay__error_min__title"),
@@ -724,7 +736,7 @@ class AppViewModel: ObservableObject {
         guard hasSyncedSavings else { return true }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
-                didRejectScannedPayment = true
+                scanRefusal = .insufficientFunds(.onchain)
                 let amountNeeded = invoiceAmount - onchainBalance
                 toast(
                     type: .error,
@@ -740,7 +752,7 @@ class AppViewModel: ObservableObject {
         } else {
             // Zero-amount invoice: user must have some balance to proceed
             guard onchainBalance > 0 else {
-                didRejectScannedPayment = true
+                scanRefusal = .other
                 toast(
                     type: .error,
                     title: t("other__pay_insufficient_savings"),
@@ -1373,7 +1385,7 @@ extension AppViewModel {
             }
         }
         scannedDataHandlingId = handlingId
-        didRejectScannedPayment = false
+        scanRefusal = nil
         defer {
             if scannedDataHandlingId == handlingId {
                 scannedDataHandlingId = nil
@@ -1559,7 +1571,7 @@ extension AppViewModel {
                     isCurrentScan: isCurrentScanGeneration
                 )
                 guard !refusesHardwareCode(after: earlier, in: sendPresentationID) else {
-                    didRejectScannedPayment = true
+                    scanRefusal = .other
                     return
                 }
                 hardwareCodeInvoice = codeInvoice
@@ -1881,7 +1893,7 @@ extension AppViewModel {
     }
 
     private func rejectExpiredInvoiceScan() {
-        didRejectScannedPayment = true
+        scanRefusal = .other
         toast(
             type: .error,
             title: t("other__scan_err_decoding"),
@@ -2096,7 +2108,7 @@ extension AppViewModel {
     func handleLnurlPayInvoice(_ data: LnurlPayData) {
         let requestedAmount = contactPaymentContext?.requestedSats(.lnurl)
         if let requestedAmount, !validateLnurlAmount(data, amountSats: requestedAmount) {
-            didRejectScannedPayment = true
+            scanRefusal = .other
             // The node wouldn't change that.
             contactPaymentAwaitsNode = false
             return
