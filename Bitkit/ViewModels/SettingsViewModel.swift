@@ -680,6 +680,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
         }
+        guard !WalletSession.isCallerEnded else { return }
         do {
             try await lightningService.sync()
             Logger.info(

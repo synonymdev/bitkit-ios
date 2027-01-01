@@ -1717,6 +1717,7 @@ class WalletViewModel: ObservableObject {
     /// Use this for any event that may have changed balances or channel state
     func refreshAndSyncState() async {
         await updateBalanceState()
+        guard !WalletSession.isCallerEnded else { return }
         syncState()
     }
 
@@ -1794,7 +1795,9 @@ class WalletViewModel: ObservableObject {
         isExiting ? (outsideExitSats ?? 0) : balanceSats
     }
 
+    /// Saves nothing once its wallet is wiped: the wipe already cleared these values for the next one.
     func updateBalanceState() async {
+        guard !WalletSession.isCallerEnded else { return }
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
             // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
@@ -1812,8 +1815,7 @@ class WalletViewModel: ObservableObject {
         do {
             try? await transferService.syncTransferStates()
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
-            // A wiped wallet's balance is not shown in the next one.
-            try WalletSession.requireCallerActive()
+            guard !WalletSession.isCallerEnded else { return }
             let spark = SparkManager.shared
             balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
             balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
@@ -1842,7 +1844,9 @@ class WalletViewModel: ObservableObject {
                 selectedType: selectedType,
                 monitoredTypes: monitoredTypes
             ) {
-                channelFundableBalanceSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                let fundableSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                guard !WalletSession.isCallerEnded else { return }
+                channelFundableBalanceSats = fundableSats
             }
 
             // Get force close timelock from active transfers
@@ -1854,6 +1858,7 @@ class WalletViewModel: ObservableObject {
             }
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
+            guard !WalletSession.isCallerEnded else { return }
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(

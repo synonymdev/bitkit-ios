@@ -377,13 +377,19 @@ final class PaykitReceiptService {
             let key = paymentId.lowercased()
             guard let receipts = self.candidates[key], let identity = self.identity else { return }
             self.statuses[key] = .sending
-            for candidate in receipts {
+            for candidate in receipts where !WalletSession.isCallerEnded {
                 await self.issue(candidate, identity: identity)
             }
-            if await !self.publish(self.candidates.values.flatMap(\.self), identity: identity, generation: generation) {
+            let found = self.candidates.values.flatMap(\.self)
+            if await !self.publish(found, identity: identity, generation: generation), self.isCurrent(generation) {
                 self.statuses[key] = .failed
             }
         }
+    }
+
+    /// Whether a pass may still keep what it read: not once its wallet is wiped.
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == wipeGeneration && !WalletSession.isCallerEnded
     }
 
     func resetForWipe() {
@@ -458,6 +464,7 @@ final class PaykitReceiptService {
                     continue
                 }
                 await issue(candidate, identity: current)
+                try WalletSession.requireCallerActive()
                 attemptedReceiptIds.insert(candidate.receiptId)
             }
             await publish(found, identity: current, generation: generation)
@@ -468,7 +475,6 @@ final class PaykitReceiptService {
 
     private func issue(_ candidate: PaykitReceiptCandidate, identity: String) async {
         do {
-            try WalletSession.requireCallerActive()
             let view = try await sdk.issueReceipt(
                 counterparty: candidate.counterparty, draft: candidate.draft(), expectedIdentity: identity, priority: .background
             )
@@ -481,11 +487,14 @@ final class PaykitReceiptService {
     /// Returns false when it could not read the issued receipts and left the statuses as they were.
     @discardableResult
     private func publish(_ found: [PaykitReceiptCandidate], identity: String, generation: Int) async -> Bool {
+        guard isCurrent(generation) else { return true }
         guard var views = await readIssuedViews() else { return false }
+        guard isCurrent(generation) else { return true }
         let queued = found.filter { views[$0.receiptId]?.status == .accessQueued && !isSent($0, views, identity: identity, generation: generation) }
         var unreachable: [String] = []
         if !queued.isEmpty {
             unreachable = await drain(queued, identity: identity)
+            guard isCurrent(generation) else { return true }
             guard let drained = await readIssuedViews() else { return false }
             views = drained
         }
@@ -504,7 +513,7 @@ final class PaykitReceiptService {
             }
             updated[candidate.receive.statusKey] = .combined(updated[candidate.receive.statusKey], status)
         }
-        guard generation == wipeGeneration else { return true }
+        guard isCurrent(generation) else { return true }
         statuses = updated
         return true
     }
@@ -516,7 +525,7 @@ final class PaykitReceiptService {
         generation: Int
     ) -> Bool {
         if views[candidate.receiptId]?.status == .accessSent {
-            if generation == wipeGeneration {
+            if isCurrent(generation) {
                 delivery.markSent(identity: identity, receiptId: candidate.receiptId)
             }
             return true
@@ -538,9 +547,8 @@ final class PaykitReceiptService {
             counterparties.append(candidate.counterparty)
         }
         var unreachable: [String] = []
-        for counterparty in counterparties {
+        for counterparty in counterparties where !WalletSession.isCallerEnded {
             do {
-                try WalletSession.requireCallerActive()
                 _ = try await sdk.processOutboundPrivateMessages(
                     counterparty: counterparty, priority: .background, expectedIdentity: identity
                 )
@@ -595,13 +603,14 @@ final class PaykitReceiptService {
         }.min()
         var receives: [PaykitRecordedReceive] = []
         for case let .onchain(activity) in activities where activity.txType == .received && activity.confirmed && activity.doesExist {
+            guard !WalletSession.isCallerEnded else { break }
             let txid = activity.txId.lowercased()
             let address = activity.address.lowercased()
             var outputs: [String: UInt64]?
             let afterEndpoint = endpointsSince.map { Date(timeIntervalSince1970: TimeInterval(activity.timestamp)) >= $0 } ?? false
             if afterEndpoint || mentions.contains(where: { $0.contains(txid) || (!address.isEmpty && $0.contains(address)) }) {
                 outputs = outputsByTxid[txid]
-                if outputs == nil, let read = await transactionOutputs(txid) {
+                if outputs == nil, let read = await transactionOutputs(txid), !WalletSession.isCallerEnded {
                     outputsByTxid[txid] = read
                     outputs = read
                 }

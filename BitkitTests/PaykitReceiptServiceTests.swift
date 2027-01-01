@@ -273,6 +273,20 @@ final class PaykitReceiptServiceTests: XCTestCase {
 
     // MARK: - Service
 
+    func testAReconcileStoppedByAWipeKeepsNothing() async throws {
+        let sdk = try FakeReceiptSdk(requests: [lightningPaidRequest()])
+        let service = makeService(sdk)
+        let sessions = Bitkit.WalletSessions()
+        sdk.onDrain = { sessions.end() }
+
+        try await sessions.bound {
+            await service.reconcile()
+        }
+
+        XCTAssertEqual(sdk.drainedCounterparties, [Self.buyer])
+        XCTAssertEqual(service.statuses, [:], "The next wallet must not show the wiped one's receipts")
+    }
+
     func testAReconcileOfAWipedWalletIssuesNothing() async throws {
         let sdk = try FakeReceiptSdk(requests: [lightningPaidRequest()])
         let service = makeService(sdk)
