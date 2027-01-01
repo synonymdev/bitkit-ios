@@ -110,6 +110,9 @@ final class SendPresentationState {
     /// The first Savings sync found the Spending review unpayable while a screen on top of Confirm showed, so it is
     /// decided again when Confirm shows.
     var rechecksSpendingOnConfirm = false
+    /// Savings were known only under a running swipe that pays from Spending, so the target is decided once that swipe
+    /// ended without paying.
+    var validatesAfterSwipe = false
     /// Waits for a sync before savings are refused as too low, for the target of `savingsWaitGeneration`.
     var savingsWait: Task<Void, Never>?
     var savingsWaitGeneration: UUID?
@@ -253,6 +256,7 @@ final class SendPresentationState {
         hasValidatedAfterSync = false
         fallbackAwaitsSavings = false
         rechecksSpendingOnConfirm = false
+        validatesAfterSwipe = false
         missedValidationOnRecipientStep = false
         syncTimedOut = false
         channelWaitExpired = false
@@ -782,7 +786,28 @@ struct SendSheet: View {
         flow.swipeHoldsSource && paysFromSavings
     }
 
+    /// A running swipe keeps the source it was approved with, so what savings change for it waits for its end.
+    private func validateForSavingsUnlessSwipeRuns() {
+        if flow.swipeHoldsSource {
+            flow.validatesAfterSwipe = true
+        } else if !hasSubmittedPayment {
+            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+        }
+    }
+
+    /// Runs the validation a swipe held back, once a review shows again. A payment that went out never returns to one.
+    private func runValidationAfterSwipe() {
+        let route = flow.navigationPath.last ?? currentRoot
+        guard flow.validatesAfterSwipe, route == .confirm || route == .lnurlPayConfirm, !flow.swipeHoldsSource, !hasSubmittedPayment,
+              !isPreparingRequest, app.hasSendPaymentTarget, canValidate else { return }
+        flow.validatesAfterSwipe = false
+        // The retry of a failed payment may have decided it already
+        guard !flow.hasValidatedAfterSync else { return }
+        validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+    }
+
     private func runDeferredSpendingRecheck() {
+        runValidationAfterSwipe()
         guard flow.rechecksSpendingOnConfirm, (flow.navigationPath.last ?? currentRoot) == .confirm, !flow.swipeHoldsSource,
               !isPreparingRequest, app.hasSendPaymentTarget, canValidate else { return }
         flow.rechecksSpendingOnConfirm = false
@@ -1049,6 +1074,7 @@ struct SendSheet: View {
                 flow.hasValidatedAfterSync = false
                 flow.fallbackAwaitsSavings = false
                 flow.rechecksSpendingOnConfirm = false
+                flow.validatesAfterSwipe = false
                 flow.channelWaitExpired = false
                 flow.quickPayAwaitsValidation = false
             }
@@ -1127,8 +1153,8 @@ struct SendSheet: View {
                 flow.hasValidatedAfterSync = false
             }
             guard Self.reviewsBitcoinTarget(route), !isPreparingRequest,
-                  app.hasSendPaymentTarget, canValidate, !hasSubmittedPayment, !swipePaysFromSavings else { return }
-            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                  app.hasSendPaymentTarget, canValidate, !swipePaysFromSavings else { return }
+            validateForSavingsUnlessSwipeRuns()
         }
         .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
             guard !isPreparingRequest else { return }
@@ -1241,6 +1267,7 @@ struct SendSheet: View {
         flow.savingsWait?.cancel()
         flow.savingsWait = nil
         flow.savingsWaitGeneration = nil
+        flow.validatesAfterSwipe = false
         if retainsReview {
             flow.didStartSetup = false
             flow.isSetupPending = true
@@ -1311,6 +1338,7 @@ struct SendSheet: View {
         flow.hasValidatedAfterSync = false
         flow.fallbackAwaitsSavings = false
         flow.rechecksSpendingOnConfirm = false
+        flow.validatesAfterSwipe = false
         flow.quickPayAwaitsValidation = false
         // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
         flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay
@@ -1424,8 +1452,8 @@ struct SendSheet: View {
             flow.hasEndedSavingsWait = true
             // The end of the sync itself may have decided it already
             guard !flow.hasValidatedAfterSync, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), !isPreparingRequest,
-                  app.hasSendPaymentTarget, canValidate, !hasSubmittedPayment, !swipePaysFromSavings else { return }
-            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                  app.hasSendPaymentTarget, canValidate, !swipePaysFromSavings else { return }
+            validateForSavingsUnlessSwipeRuns()
         }
         return true
     }
