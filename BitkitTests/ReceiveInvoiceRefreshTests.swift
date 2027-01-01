@@ -1779,8 +1779,8 @@ private final class GatedReceiveWallet: WalletViewModel {
     let endpointSyncStarted = XCTestExpectation(description: "Public endpoint sync suspended")
     private var endpointSync: CheckedContinuation<Void, Never>?
 
-    override var hasUsableChannels: Bool {
-        usableChannels ?? super.hasUsableChannels
+    override var canReceiveLightning: Bool {
+        usableChannels ?? super.canReceiveLightning
     }
 
     override func refreshAndSyncState() async {}
