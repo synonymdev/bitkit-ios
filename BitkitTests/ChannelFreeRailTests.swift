@@ -1059,7 +1059,7 @@ extension ChannelFreeRailTests {
     }
 
     private func listOnSpark(_ status: Bitkit.LightningPaymentStatus, timestamp: UInt64 = 100) {
-        rail.payments = try [Bitkit.ChannelFreeRailPayment(
+        rail.payments = [Bitkit.ChannelFreeRailPayment(
             paymentHash: Self.readInvoice.paymentHash, direction: .outbound, status: status, preimage: nil, timestamp: timestamp
         )]
     }
@@ -1617,7 +1617,7 @@ extension ChannelFreeRailTests {
     private func sendOverACompetingSparkSend(
         listedAs status: Bitkit.LightningPaymentStatus,
         afterCompeting: @escaping () -> Void = {}
-    ) async throws -> PaymentHash {
+    ) async throws -> String {
         let hash = Self.readInvoice.paymentHash
         let service = Bitkit.LightningService.shared
         try await holdForTheOperators()
@@ -2644,7 +2644,7 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
         maxFeeSats: UInt64?,
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
-    ) async throws -> PaymentHash {
+    ) async throws -> String {
         onSend?()
         if let refusal {
             throw refusal

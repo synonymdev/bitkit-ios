@@ -59,7 +59,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts.remember(contact, forPaymentHash: hash)
 
         // The relaunch records the send from Spark's history; the send flow that would set its contact is gone.
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(Bitkit.LightningPayment(
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(LightningPayment(
             id: hash, direction: .outbound, status: .succeeded, amountSats: 300, feeSats: 1, invoice: "lnbcrt1", timestamp: 100
         ))
 
@@ -77,8 +77,8 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
         defer { ActivityService.sentPaymentContacts = previous }
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "d5", count: 16)
-        func send(_ status: Bitkit.LightningPaymentStatus, at timestamp: UInt64) -> Bitkit.LightningPayment {
-            Bitkit.LightningPayment(
+        func send(_ status: LightningPaymentStatus, at timestamp: UInt64) -> LightningPayment {
+            LightningPayment(
                 id: hash, direction: .outbound, status: status, amountSats: 300, feeSats: 1, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
@@ -95,8 +95,8 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testAnOlderSparkAttemptsFailureKeepsTheLaterFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "e7", count: 16)
-        func failed(at timestamp: UInt64, amountSats: UInt64, feeSats: UInt64) -> Bitkit.LightningPayment {
-            Bitkit.LightningPayment(
+        func failed(at timestamp: UInt64, amountSats: UInt64, feeSats: UInt64) -> LightningPayment {
+            LightningPayment(
                 id: hash, direction: .outbound, status: .failed, amountSats: amountSats, feeSats: feeSats, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
@@ -113,8 +113,8 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testALaterSparkAttemptsFailureReplacesAnEarlierFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "f8", count: 16)
-        func failed(at timestamp: UInt64, amountSats: UInt64) -> Bitkit.LightningPayment {
-            Bitkit.LightningPayment(
+        func failed(at timestamp: UInt64, amountSats: UInt64) -> LightningPayment {
+            LightningPayment(
                 id: hash, direction: .outbound, status: .failed, amountSats: amountSats, feeSats: 1, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
