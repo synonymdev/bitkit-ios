@@ -5,6 +5,33 @@ import XCTest
 /// The rules of the screens that read `OnchainReadiness`.
 @MainActor
 final class OnchainReadinessScreensTests: XCTestCase {
+    func testAViewIsFreshOnlyAfterASyncOfThisRunThatWasNotFollowedByAFailedOne() {
+        var readiness = OnchainReadiness.ready
+        XCTAssertFalse(readiness.isViewFresh, "no sync yet")
+        readiness.lastSyncAt = Date()
+        XCTAssertTrue(readiness.isViewFresh)
+        readiness.lastSyncFailed = true
+        XCTAssertFalse(readiness.isViewFresh)
+        readiness.lastSyncFailed = false
+        readiness.state = .catchingUp
+        XCTAssertFalse(readiness.isViewFresh)
+        readiness.state = .ready
+        readiness.isOpen = false
+        XCTAssertFalse(readiness.isViewFresh)
+    }
+
+    func testAViewIsCompleteOnlyWhenNothingIsOwed() {
+        var fresh = OnchainReadiness.ready
+        XCTAssertFalse(fresh.isViewComplete, "no sync yet")
+        fresh.lastSyncAt = Date()
+        XCTAssertTrue(fresh.isViewComplete)
+        for owed in [\OnchainReadiness.scanOwed, \.importOwed, \.syncOwed, \.scanRunning, \.lastSyncFailed] {
+            var readiness = fresh
+            readiness[keyPath: owed] = true
+            XCTAssertFalse(readiness.isViewComplete, "\(owed)")
+        }
+    }
+
     private func drawn(
         _ address: String = "address", tab: ReceiveQr.ReceiveTab = .savings, isShown: Bool = true, isCovered: Bool = false, isActive: Bool = true,
         showsRequest: Bool = true, isWaiting: Bool = false

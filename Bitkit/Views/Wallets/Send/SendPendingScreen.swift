@@ -67,7 +67,13 @@ struct SendPendingScreen: View {
     @State private var refreshingOrdinaryOutcome = false
     @State private var showingRetryConfirmation = false
     @State private var retryFeeRate = ""
+    /// The rate of the earlier tries when the dialog offered a higher one. It does not follow what is typed.
+    @State private var raisedFeeRate: UInt32?
     @State private var refusedRetry: RefusedRetry?
+    /// The lowest rate the wallet named for a retry of `attemptId`, asked when the dialog opens.
+    @State private var namedRetryRate: (attemptId: UUID, rate: UInt64)?
+    /// The wallet is asked for the rate a retry starts from.
+    @State private var findingRetryRate = false
     @State private var retryingOnchain = false
     @State private var pendingOnchainProof: PendingPaykitPaymentProof?
     @State private var retryApprovalMessage: String?
@@ -77,6 +83,11 @@ struct SendPendingScreen: View {
     @State private var isSparkExitFunding = false
     /// A confirmed transaction that is not the payment spent one of its coins: ending it sends nothing.
     @State private var coinsSpentElsewhere = false
+    /// Some coins of the payment are missing, and those that are left can cancel it.
+    @State private var isCoinMissing = false
+    /// The payment whose cancel with the coins that were left is out and in no block yet, so either of the two can win.
+    @State private var cancelWaiting: OnchainSendAttempt?
+    @State private var offerRound = 0
     @State private var showingAbandonConfirmation = false
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
@@ -120,11 +131,17 @@ struct SendPendingScreen: View {
         refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0 : nil }
     }
 
+    /// The lowest rate the wallet named for a retry, when it refused one or was asked.
+    private var lowestRetryRate: UInt64? {
+        let named = namedRetryRate.flatMap { $0.attemptId == onchainAttempt?.id ? $0.rate : nil }
+        return [currentRefusal?.refusal.minFeeRate, named].compactMap { $0 }.max()
+    }
+
     private var pendingAmountSats: UInt64? {
         if let sparkWithdrawal {
             return sparkWithdrawal.amountSats
         }
-        return pendingHardwareWalletId == nil ? onchainAttempt?.amountSats ?? pendingOnchainProof?.onchainAmountSats ?? wallet
+        return pendingHardwareWalletId == nil ? onchainAttempt?.settledAmountSats ?? pendingOnchainProof?.onchainAmountSats ?? wallet
             .sendAmountSats : pendingOnchainProof?.onchainAmountSats
     }
 
@@ -183,16 +200,24 @@ struct SendPendingScreen: View {
             if pendingHardwareWalletId == nil,
                Self.offersRetry(
                    onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
-                   refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
+                   coinsSpentElsewhere: coinsSpentElsewhere, refusal: currentRefusal.flatMap { $0.isEarlierOpen ? $0.refusal : nil }
                ),
-               !ordinarySendResolved, !onchainStateUnavailable
+               !ordinarySendResolved, !onchainStateUnavailable, cancelWaiting == nil
             {
                 CustomButton(
-                    title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
+                    title: t("wallet__onchain_retry_original"), variant: .secondary,
+                    isDisabled: retryingOnchain || abandoningOnchain || findingRetryRate
                 ) {
-                    retryFeeRate = String(Self.retryFeeRate(
-                        onchainAttempt, refusedMinimum: currentRefusal?.refusal.minFeeRate, openPayments: OnchainOpenPayments.shared.list
-                    ))
+                    // A second tap while the wallet is asked does nothing
+                    guard !findingRetryRate else { return }
+                    let asked = onchainAttempt?.id
+                    await findRetryRate()
+                    // The payment can have ended meanwhile
+                    guard asked != nil, asked == onchainAttempt?.id, onchainAttempt?.canRetrySamePayment == true, !ordinarySendResolved
+                    else { return }
+                    let (minimum, open) = (lowestRetryRate, OnchainOpenPayments.shared.list)
+                    retryFeeRate = String(Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: open))
+                    raisedFeeRate = Self.raisedFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: open)
                     showingRetryConfirmation = true
                 }
                 .accessibilityIdentifier("RetryOriginalOnchainPayment")
@@ -200,8 +225,11 @@ struct SendPendingScreen: View {
             }
 
             if abandonableAttempt != nil, pendingHardwareWalletId == nil, !ordinarySendResolved {
-                CustomButton(title: t("wallet__onchain_abandon"), variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain) {
-                    showingAbandonConfirmation = true
+                CustomButton(title: abandonTitle, variant: .secondary, isDisabled: abandoningOnchain || retryingOnchain || findingRetryRate) {
+                    // The offer can be older than the last sync, and the note says why it can be cancelled
+                    let offered = abandonableAttempt?.id
+                    await refreshCancelOffer()
+                    showingAbandonConfirmation = offered != nil && abandonableAttempt?.id == offered
                 }
                 .accessibilityIdentifier("AbandonExpiredOnchainPayment")
                 .padding(.bottom, abandoningOnchain ? 8 : 16)
@@ -230,9 +258,7 @@ struct SendPendingScreen: View {
             }
         }
         .alert(t("wallet__onchain_retry_original"), isPresented: $showingRetryConfirmation) {
-            if onchainAttempt?.isMaxAmount != true {
-                TextField(t("wallet__onchain_retry_fee"), text: $retryFeeRate).keyboardType(.numberPad)
-            }
+            TextField(t("wallet__onchain_retry_fee"), text: $retryFeeRate).keyboardType(.numberPad)
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
                 guard let rate = Self.retryRate(typed: retryFeeRate) else {
@@ -243,11 +269,7 @@ struct SendPendingScreen: View {
             }
             .disabled(Self.retryRate(typed: retryFeeRate) == nil)
         } message: {
-            Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
-                "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
-                "address": onchainAttempt?.address ?? "",
-                "fee": String(onchainAttempt?.recoveryContext?.satsPerVbyte ?? 1),
-            ]))
+            Text(onchainAttempt.map { Self.retryNote($0, isSparkExitFunding: isSparkExitFunding, raisedFeeRate: raisedFeeRate) } ?? "")
         }
         .alert(retryApprovalTitle, isPresented: Binding(
             get: { retryApprovalMessage != nil },
@@ -262,13 +284,15 @@ struct SendPendingScreen: View {
         } message: {
             Text(retryApprovalMessage ?? "")
         }
-        .alert(t("wallet__onchain_abandon"), isPresented: $showingAbandonConfirmation) {
+        .alert(abandonTitle, isPresented: $showingAbandonConfirmation) {
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
                 Task { await abandonExpiredPayment() }
             }
         } message: {
-            Text(t(Self.abandonNoteKey(abandonableAttempt, coinsSpentElsewhere: coinsSpentElsewhere)))
+            Text(t(Self.abandonNoteKey(
+                abandonableAttempt, coinsSpentElsewhere: coinsSpentElsewhere, isCoinMissing: isCoinMissing
+            )))
         }
         .onChange(of: isReviewingRecovery, initial: true) { _, reviewing in
             updatePaymentReview(reviewing)
@@ -278,6 +302,12 @@ struct SendPendingScreen: View {
             releaseScanHold()
             if isOffered {
                 scanHold = onchain.requests.holdScan(.cancel)
+            }
+        }
+        .onChange(of: coinsSpentElsewhere && onchain.current.isViewComplete && !showingAbandonConfirmation) { _, canTell in
+            // What was read before, or while the dialog was open, changed nothing
+            if canTell {
+                Task { await refreshCancelOffer() }
             }
         }
         .keepsScreenAwake(abandonableAttempt != nil && onchain.current.cancelRefusal != nil)
@@ -376,7 +406,7 @@ struct SendPendingScreen: View {
                 await refreshVisibleOrdinaryOutcome()
             }
         }
-        .task {
+        .task(id: offerRound) {
             // The request can end, or a failed check recover, while this screen stays open.
             while paymentHash == nil, abandonableAttempt == nil, Self.readsNodeOnchainAttempts(sparkWithdrawal: sparkWithdrawal),
                   !Task.isCancelled
@@ -385,7 +415,7 @@ struct SendPendingScreen: View {
                     guard await loadAbandonableAttempt() else { return }
                 }
                 guard abandonableAttempt == nil else { return }
-                do { try await Task.sleep(for: .seconds(30)) }
+                do { try await Task.sleep(for: .seconds(cancelWaiting == nil ? 30 : 2)) }
                 catch { return }
             }
         }
@@ -393,9 +423,13 @@ struct SendPendingScreen: View {
             applyPendingResolutionIfNeeded(resolution)
         }
         .onReceive(activityList.activitiesChangedPublisher.receive(on: DispatchQueue.main)) { _ in
-            Task { await refreshVisibleOrdinaryOutcome() }
+            Task {
+                await refreshVisibleOrdinaryOutcome()
+                await refreshCancelOffer()
+            }
         }
         .onReceive(OnchainOpenPayments.shared.publisher.receive(on: DispatchQueue.main)) { openPayments in
+            Task { await refreshCancelOffer() }
             if refusedRetry?.stands(with: openPayments) == false {
                 refusedRetry = nil
             }
@@ -465,17 +499,22 @@ struct SendPendingScreen: View {
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
     /// exit no longer needing it shows the release in its place. The retry itself checks the exit again before dispatch.
-    /// Nor after a `refusal` for another payment, which has to be dealt with first.
+    /// Nor beside the removal of a payment that can never confirm, because its coins were spent elsewhere or are gone,
+    /// nor after a `refusal` for another payment, which has to be dealt with first.
     static func offersRetry(
-        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, refusal: OnchainRefusal? = nil
+        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, coinsSpentElsewhere: Bool = false,
+        refusal: OnchainRefusal? = nil
     ) -> Bool {
-        guard refusal?.earlierTxid == nil else { return false }
+        guard refusal?.earlierTxid == nil, !(coinsSpentElsewhere && releaseOffered) else { return false }
         return attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
     }
 
-    static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false) -> String {
+    static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false, isCoinMissing: Bool = false) -> String {
         if coinsSpentElsewhere {
             return "wallet__onchain_abandon_spent_note"
+        }
+        if isCoinMissing {
+            return "wallet__onchain_cancel_left_note"
         }
         if attempt?.isBlocktankFunding == true {
             return "wallet__onchain_abandon_transfer_note"
@@ -502,12 +541,34 @@ struct SendPendingScreen: View {
         ))
     }
 
+    /// Asks the wallet whether the rate the retry starts from is enough, and keeps the one it names. It is asked once, and
+    /// the dialog does not wait longer than `retryRateWait` for it.
+    @MainActor
+    private func findRetryRate() async {
+        guard let attempt = onchainAttempt else { return }
+        findingRetryRate = true
+        defer { findingRetryRate = false }
+        let start = Self.retryFeeRate(attempt, refusedMinimum: lowestRetryRate, openPayments: OnchainOpenPayments.shared.list)
+        // Goes on when the screen is left, as the wallet holds coins until it has answered
+        let answer = Task {
+            let mayPayLess = await !proofService.isSparkExitFunding(attempt)
+            return await attemptService.namedRetryFeeRate(
+                using: OnchainWallets.sending, attempt: attempt, satsPerVbyte: start, mayPayLess: mayPayLess
+            )
+        }
+        if let named = await answer.value(within: Self.retryRateWait) ?? nil {
+            namedRetryRate = (attempt.id, max(named, lowestRetryRate ?? 0))
+        }
+    }
+
     @MainActor
     private func retryOriginalPayment(feeRate: UInt32) async {
         guard !ordinarySendResolved, !retryingOnchain, let original = onchainAttempt, original.canRetrySamePayment else { return }
         retryingOnchain = true
         defer { retryingOnchain = false }
         let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
+        // A Spark exit needs the amount it asked for. Asked again here, as the exit may have started to need it since
+        let mayPayLess = await !proofService.isSparkExitFunding(original)
         do {
             try OnchainSendAgain(open: original).checkOrder()
             let result = try await OnchainSendAgain.retry(
@@ -526,15 +587,15 @@ struct SendPendingScreen: View {
                 send: { paymentDeadline, authorize in
                     try await attemptService.retrySamePayment(
                         using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                        mayPayLess: mayPayLess,
                         approvePrepared: { prepared in
                             guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                            let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
-                                t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
+                            let message = Self.retryApprovalText(prepared, address: original.address, feeSats: fee)
                             guard await requestRetryApproval(message) else { throw CancellationError() }
                             if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
                                 guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
                             }
-                            if fee > original.amountSats / 2 {
+                            if fee > prepared.recipientAmountSats / 2 {
                                 guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
                             }
                         },
@@ -574,7 +635,37 @@ struct SendPendingScreen: View {
         self.scanHold = nil
     }
 
+    /// What the dialog that asks for the fee rate says: whether the amount can change, why the rate is higher than before,
+    /// and what the payment pays now.
+    static func retryNote(_ attempt: OnchainSendAttempt, isSparkExitFunding: Bool, raisedFeeRate: UInt32? = nil) -> String {
+        let canPayLess = attempt.isMaxAmount && !attempt.hasFixedAmount && !isSparkExitFunding
+        let texts = [
+            t(canPayLess ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note"),
+            raisedFeeRate.map { t("wallet__send_retry_higher_fee", variables: ["rate": String($0)]) },
+            attempt.address + "\n" + CurrencyFormatter.formatSats(attempt.settledAmountSats),
+        ]
+        return texts.compactMap { $0 }.joined(separator: "\n\n")
+    }
+
+    /// What the user approves before a retry is sent. Another amount than the newest transaction pays is named with it.
+    static func retryApprovalText(_ prepared: PreparedOnchainSend, address: String, feeSats: UInt64) -> String {
+        let amount = CurrencyFormatter.formatSats(prepared.recipientAmountSats)
+        var lines = [address, amount]
+        if let previous = prepared.insteadOfSats {
+            lines.append(t(
+                "wallet__send_retry_smaller_amount",
+                variables: ["amount": "₿ \(amount)", "previous": "₿ \(CurrencyFormatter.formatSats(previous))"]
+            ))
+        }
+        if prepared.isAmountUnchecked {
+            lines.append(t("wallet__send_amount_changed_title"))
+        }
+        lines.append(t("wallet__send_fee_total", variables: ["feeSats": String(feeSats)]))
+        return lines.joined(separator: "\n")
+    }
+
     private static let maxRetryFeeRate: UInt32 = 999
+    private static let retryRateWait: Duration = .seconds(3)
 
     /// The rate typed for a retry, nil when it is none. Today's estimates set no limit: the payment can have paid more, and
     /// a retry has to pay more than it did.
@@ -583,18 +674,35 @@ struct SendPendingScreen: View {
     }
 
     /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
-    /// names the rate when that is not enough. A send of everything is retried at its own rate, which the user cannot change.
+    /// names the rate when that is not enough. A send of everything has no coins left for a higher fee, so it starts from
+    /// its own rate until a later version, which pays less, went out at a higher one.
     /// A dropped transaction is offered at its own rate, at which it is sent again as it is.
     static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?, openPayments: [OnchainOpenPayment]) -> UInt32 {
-        guard let attempt, let recovery = attempt.recoveryContext else { return 1 }
-        guard !attempt.isMaxAmount else { return recovery.satsPerVbyte }
+        guard let attempt, let recovery = attempt.recoveryContext, let earlier = earlierFeeRate(attempt, openPayments: openPayments)
+        else { return 1 }
+        let staysAtRate = earlier.isDropped || (attempt.isMaxAmount && earlier.rate == recovery.satsPerVbyte)
+        let next = UInt64(earlier.rate) + (staysAtRate ? 0 : 1)
+        return UInt32(min(max(next, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+    }
+
+    /// The rate of the earlier tries, when a retry is offered at a higher one.
+    static func raisedFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?, openPayments: [OnchainOpenPayment]) -> UInt32? {
+        guard let attempt, let earlier = earlierFeeRate(attempt, openPayments: openPayments) else { return nil }
+        let offered = retryFeeRate(attempt, refusedMinimum: refusedMinimum, openPayments: openPayments)
+        return offered > earlier.rate ? earlier.rate : nil
+    }
+
+    /// The rate of the newest transaction when the network dropped it, else the highest of all.
+    private static func earlierFeeRate(
+        _ attempt: OnchainSendAttempt, openPayments: [OnchainOpenPayment]
+    ) -> (rate: UInt32, isDropped: Bool)? {
+        guard let recovery = attempt.recoveryContext else { return nil }
         if let open = openPayments.first(where: { !attempt.candidateTxids.isDisjoint(with: $0.txids) }), open.state == .dropped,
            let ownRate = recovery.feeRate(for: open.txid)
         {
-            return UInt32(min(max(UInt64(ownRate), refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+            return (ownRate, true)
         }
-        let highest = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)
-        return UInt32(min(max(UInt64(highest) + 1, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+        return (max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0), false)
     }
 
     private static func invalidRetryFeeText(max: UInt32) -> String {
@@ -619,18 +727,123 @@ struct SendPendingScreen: View {
             .toastDescription(for: error)
     }
 
+    /// Reads an offered cancel again, which can rest on a coin that was missing and is back.
+    @MainActor
+    private func refreshCancelOffer() async {
+        guard !showingAbandonConfirmation, !abandoningOnchain,
+              Self.readsOfferAgain(isOffered: abandonableAttempt != nil, readiness: onchain.current)
+        else { return }
+        let checksAgain = await loadAbandonableAttempt()
+        if checksAgain, abandonableAttempt == nil {
+            offerRound += 1
+        }
+    }
+
+    /// While savings are not ready the wallet cannot tell whether a coin is missing, so the offer stays as it was.
+    static func readsOfferAgain(isOffered: Bool, readiness: OnchainReadiness) -> Bool {
+        isOffered && readiness.cancelRefusal == nil
+    }
+
+    /// Whether the removal of a payment that can never confirm stays offered: a look that failed (`isSpent` is nil), or one
+    /// at an incomplete view, does not tell that the coins are back.
+    static func keepsRemoval(isOffered: Bool, isSpent: Bool?, readiness: OnchainReadiness) -> Bool {
+        guard isOffered, isSpent != true else { return false }
+        return isSpent == nil || !readiness.isViewComplete
+    }
+
     /// Returns whether to check again later. Transfers do not come back once unavailable, so one check decides a
     /// Blocktank funding.
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
-        guard let attempt = try? await attemptService.blockingAttempt() else { return true }
+        if let cancelWaiting, await hasEnded(cancelWaiting) {
+            return false
+        }
+        let current: OnchainSendAttempt?
+        do { current = try await attemptService.blockingAttempt() }
+        catch { return true }
+        guard let attempt = current else {
+            abandonableAttempt = nil
+            return true
+        }
+        let sending = OnchainWallets.sending
         // One search of the wallet per refresh
-        let spentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: OnchainWallets.sending)) == true
+        let isSpent = try? await OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: sending)
+        let isRemovalOffered = coinsSpentElsewhere && abandonableAttempt?.id == attempt.id
+        guard !Self.keepsRemoval(isOffered: isRemovalOffered, isSpent: isSpent, readiness: onchain.current) else { return true }
+        let spentElsewhere = isSpent == true
+        // The cancel this phone sent is in a block: nothing is left to ask
+        if spentElsewhere, attempt.releaseWaitsForBlock == true {
+            guard await proofService.endConfirmedCancel(wallet: sending) else { return true }
+            showCancelled()
+            return false
+        }
+        let isWaiting = spentElsewhere ? false : await OnchainSendAttemptService.isReleaseWaiting(attempt, wallet: sending)
+        let offer = isWaiting ? nil : await proofService.onchainCancelOffer(attempt, coinsSpentElsewhere: spentElsewhere, wallet: sending)
+        // What the user is asked, or approved, does not change under the dialog
+        guard !showingAbandonConfirmation, !abandoningOnchain else { return true }
+        if isWaiting {
+            cancelWaiting = attempt
+            abandonableAttempt = nil
+            return true
+        }
+        cancelWaiting = nil
         coinsSpentElsewhere = spentElsewhere
-        abandonableAttempt = await proofService.onchainCancelIsOffered(attempt, coinsSpentElsewhere: spentElsewhere) ? attempt : nil
+        isCoinMissing = offer == .coinMissing
+        abandonableAttempt = offer == nil ? nil : attempt
         return !attempt.isBlocktankFunding
     }
 
+    private var abandonTitle: String {
+        t(isCoinMissing ? "wallet__onchain_cancel_left" : "wallet__onchain_abandon")
+    }
+
+    /// Whether the payment whose cancel was waited for has ended, either way.
+    @MainActor
+    private func hasEnded(_ waiting: OnchainSendAttempt) async -> Bool {
+        guard !ordinarySendResolved else { return true }
+        do {
+            let current = try await attemptService.journalAttempt()
+            guard let current, current.id == waiting.id else {
+                showCancelled()
+                return true
+            }
+            guard current.status == .accepted else { return false }
+            tellCancelLost()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @MainActor
+    private func showCancelled() {
+        cancelWaiting = nil
+        abandonableAttempt = nil
+        app.toast(type: .success, title: t(coinsSpentElsewhere ? "wallet__onchain_abandon_spent_done" : "wallet__onchain_abandon_done"))
+        sheets.hideSheet()
+    }
+
+    /// Said only by the screen that showed the cancel waiting.
+    @MainActor
+    private func tellCancelLost() {
+        guard cancelWaiting != nil else { return }
+        cancelWaiting = nil
+        app.toast(type: .info, title: t("wallet__onchain_cancel_lost"))
+    }
+
+    /// A cancel with the coins that were left ends nothing before it is in a block. Returns whether one is waited for now.
+    @MainActor
+    private func waitsForCancel(of attempt: OnchainSendAttempt) async -> Bool {
+        guard let current = try? await attemptService.journalAttempt(), current.id == attempt.id, current.releaseWaitsForBlock == true
+        else { return false }
+        cancelWaiting = current
+        isCoinMissing = false
+        abandonableAttempt = nil
+        offerRound += 1
+        return true
+    }
+
+    @MainActor
     private func abandonExpiredPayment() async {
         guard !abandoningOnchain, let attempt = abandonableAttempt else { return }
         if let refusal = onchain.current.cancelRefusal {
@@ -641,12 +854,14 @@ struct SendPendingScreen: View {
         abandoningOnchain = true
         defer { abandoningOnchain = false }
         do {
+            // It can go on after the retry dialog opened, and holds the coins the cancel spends
+            await attemptService.waitForRateLookup()
             try await proofService.abandonUnbroadcastOnchainPayment(
                 context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
                 wallet: OnchainWallets.sending,
                 approveRelease: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                    retryApprovalTitle = t("wallet__onchain_abandon")
+                    retryApprovalTitle = abandonTitle
                     defer { retryApprovalTitle = t("wallet__onchain_retry_original") }
                     let message = t("wallet__onchain_abandon_release", variables: ["fee": CurrencyFormatter.formatSats(fee)])
                     guard await requestRetryApproval(message) else { throw CancellationError() }
@@ -661,12 +876,13 @@ struct SendPendingScreen: View {
                     }
                 }
             )
-            abandonableAttempt = nil
-            app.toast(type: .success, title: t(coinsSpentElsewhere ? "wallet__onchain_abandon_spent_done" : "wallet__onchain_abandon_done"))
-            sheets.hideSheet()
+            guard await !waitsForCancel(of: attempt) else { return }
+            showCancelled()
         } catch is CancellationError {
             return
         } catch OnchainSendAbandonError.releasePending {
+            // Its outcome is not known: it can win, so nothing else is offered until that is read
+            guard await !waitsForCancel(of: attempt) else { return }
             app.toast(type: .info, title: t("wallet__onchain_abandon_pending"))
         } catch {
             Logger.warn("Could not release on-chain payment: \(error)", context: "SendPendingScreen")
@@ -675,6 +891,10 @@ struct SendPendingScreen: View {
                 return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)
             }
             app.toast(error)
+            // After a reorg the coins can be back, which the next look tells
+            if coinsSpentElsewhere {
+                Task { await refreshCancelOffer() }
+            }
         }
     }
 
@@ -745,6 +965,7 @@ struct SendPendingScreen: View {
             else { return }
         }
         ordinarySendResolved = true
+        tellCancelLost()
         app.prepareResolvedOnchainContactContext(resolution, isHardware: pendingHardwareWalletId != nil)
         navigationPath.append(.recoveredSuccess(
             paymentId: resolution.transactionId, walletId: resolution.walletId, requestId: resolution.requestId
@@ -763,6 +984,9 @@ struct SendPendingScreen: View {
         }
         if pendingHardwareWalletId != nil {
             return t("wallet__onchain_hardware_pending")
+        }
+        if cancelWaiting != nil {
+            return t("wallet__onchain_cancel_waiting")
         }
         switch onchainAttempt?.status {
         case .rejected:
@@ -826,6 +1050,7 @@ struct SendPendingScreen: View {
                                           walletId: OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex))
         else { return }
         ordinarySendResolved = true
+        tellCancelLost()
         foundActivity = .onchain(resolution.activity)
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true

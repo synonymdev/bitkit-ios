@@ -192,6 +192,25 @@ struct PaykitPaymentStateBackup: Codable {
         }
 
         struct Input: Codable { let txid: String; let vout: String }
+
+        /// A value that does not fail the backup it is in when it is not what it should be.
+        struct Lenient<Value: Codable>: Codable {
+            let value: Value?
+
+            init(_ value: Value) {
+                self.value = value
+            }
+
+            init(from decoder: Decoder) throws {
+                value = try? Value(from: decoder)
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.singleValueContainer()
+                try container.encode(value)
+            }
+        }
+
         struct Followup: Codable {
             let feeSats: String
             let tags: [String]
@@ -229,6 +248,12 @@ struct PaykitPaymentStateBackup: Codable {
         let transfer: Transfer?
         /// A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
         let sparkFunding: Bool?
+        /// A version whose entry in the two maps is missing or wrong is unknown. When none of the three fields is there,
+        /// every version pays the same and spends all original inputs.
+        let isAmountFixed: Lenient<Bool>?
+        /// Each version's amount, a decimal string.
+        let candidateAmounts: Lenient<[String: Lenient<String>]>?
+        let candidateInputs: Lenient<[String: Lenient<[Input]>]>?
 
         init(_ attempt: OnchainSendAttempt, wallet: Wallet, billingPeriod: PaykitBillingPeriod? = nil) throws {
             // A winner the journal did not build is not written: see `OnchainSendAttempt.forBackup`
@@ -284,6 +309,13 @@ struct PaykitPaymentStateBackup: Codable {
                                 originalOrderClientBalanceSats: String($0.clientBalanceSats), originalOrderFeeSats: String(fee))
             }
             sparkFunding = attempt.isSparkFunding ? true : nil
+            isAmountFixed = attempt.isAmountFixed.map { Lenient($0) }
+            candidateAmounts = attempt.recoveryContext?.candidateAmounts.map { amounts in
+                Lenient(amounts.mapValues { Lenient(String($0)) })
+            }
+            candidateInputs = attempt.recoveryContext?.candidateInputs.map { versions in
+                Lenient(versions.mapValues { inputs in Lenient(inputs.map { Input(txid: $0.txid.lowercased(), vout: String($0.vout)) }) })
+            }
         }
 
         func restored(wallet destination: Wallet, proofs: [PendingPaykitPaymentProof]) throws -> (OnchainSendAttempt, [PendingPaykitPaymentProof]) {
@@ -369,6 +401,7 @@ struct PaykitPaymentStateBackup: Codable {
                                                       originalOrderFeeSats: number(value.originalOrderFeeSats))
             }
             guard orderId == nil || orderContext != nil else { throw invalidBackup("Missing original transfer context") }
+            let hasVersionDetails = isAmountFixed != nil || candidateAmounts != nil || candidateInputs != nil
             let attempt = OnchainSendAttempt(id: id, walletId: destinationWalletId, requestId: restoredRequest, orderId: orderId,
                                              address: address, amountSats: amount, isMaxAmount: isMaxAmount, status: state, txid: txid,
                                              rejectionReason: rejectionReason, localFollowupComplete: false,
@@ -376,9 +409,33 @@ struct PaykitPaymentStateBackup: Codable {
                                              recoveryContext: OnchainSendRecoveryContext(inputs: inputs ?? [], satsPerVbyte: rate,
                                                                                          paymentIdentity: payerIdentity,
                                                                                          candidateTxids: candidateTxids, candidateFeeRates: rates,
-                                                                                         candidateFeeSats: miningFees),
-                                             sparkFunding: sparkFunding)
+                                                                                         candidateFeeSats: miningFees,
+                                                                                         candidateAmounts: hasVersionDetails
+                                                                                             ? versionAmounts(upTo: amount) : nil,
+                                                                                         candidateInputs: hasVersionDetails
+                                                                                             ? versionInputs() : nil),
+                                             sparkFunding: sparkFunding,
+                                             // One that cannot be read must not let the payment get smaller
+                                             isAmountFixed: isAmountFixed.map { $0.value ?? true })
             return (attempt, restoredProofs)
+        }
+
+        private func versionAmounts(upTo asked: UInt64) -> [String: UInt64] {
+            (candidateAmounts?.value ?? [:]).filter { candidateTxids.contains($0.key) }.compactMapValues { entry in
+                guard let value = entry.value, let amount: UInt64 = try? number(value), amount > 0, amount <= asked else { return nil }
+                return amount
+            }
+        }
+
+        private func versionInputs() -> [String: [OnchainOutpoint]] {
+            (candidateInputs?.value ?? [:]).filter { candidateTxids.contains($0.key) }.compactMapValues { entry in
+                guard let inputs = entry.value, !inputs.isEmpty else { return nil }
+                let coins = inputs.compactMap { input -> OnchainOutpoint? in
+                    guard validTxid(input.txid), let vout: UInt32 = try? number(input.vout) else { return nil }
+                    return OnchainOutpoint(txid: input.txid, vout: vout)
+                }
+                return coins.count == inputs.count && Set(coins).count == coins.count ? coins : nil
+            }
         }
 
         private func validTxid(_ value: String) -> Bool {

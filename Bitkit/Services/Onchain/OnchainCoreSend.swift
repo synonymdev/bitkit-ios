@@ -45,39 +45,124 @@ struct OnchainCoreSend: Sendable {
     }
 
     /// A transaction that replaces the payment's at another rate. When the wallet tracks one of them, it raises the
-    /// newest of those: the replacement spends its coins. When it tracks none (made by ldk-node, restored, or the app
-    /// died before the hand-over), it builds the payment again from the original coins, which bitkit-core spends
-    /// exactly when they are named. Either way at most one transaction of the payment confirms.
+    /// newest of those: the replacement spends its coins and pays the same. When it tracks none (made by ldk-node,
+    /// restored, or the app died before the hand-over), or only one that pays another amount than the newest, it builds
+    /// the newest amount again from the original coins, which bitkit-core spends exactly when they are named. Either way
+    /// at most one transaction of the payment confirms.
     ///
     /// At its own rate a dropped one is handed over again as it is, and nothing is built: bitkit-core counts it when
-    /// it asks what a replacement pays, and a payment of everything has no coin left to pay more with.
+    /// it asks what a replacement pays.
+    ///
+    /// A payment of everything has nothing left for a higher fee. When its amount is not fixed, it is then built anew
+    /// with a smaller one, see `prepareSmaller`.
     func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend {
         try PaykitPaymentRequest.checkPaymentDeadline(deadline)
+        guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
         let view = try await WalletView(wallet)
+        let candidates = view.candidates(of: attempt.orderedCandidates)
+        let tracked = candidates.last { view.row($0) != nil || view.transaction($0) != nil }
+        if let tracked, let row = view.row(tracked), row.state == .dropped,
+           let ownRate = recovery.feeRate(for: tracked).map({ UInt64($0) }), satsPerVByte <= ownRate
+        {
+            guard satsPerVByte == ownRate else { throw OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: ownRate) }
+            guard let amount = await amount(of: tracked, in: attempt) else { throw OnchainSendAttemptError.retryStillChecking }
+            let once = OnchainBroadcastOnce()
+            return await PreparedOnchainSend(
+                txid: tracked, inputs: inputs(of: tracked, in: attempt).map { Array($0) } ?? recovery.inputs,
+                recipientAmountSats: amount, miningFeeSats: row.feeSats,
+                broadcast: { try await once.run { try await broadcastAgain(tracked, deadline: deadline) } }
+            )
+        }
+        var versions: [Set<OnchainOutpoint>?] = []
+        for candidate in candidates {
+            await versions.append(inputs(of: candidate, in: attempt))
+        }
         let rate = OnchainWalletService.feeRate(satsPerVByte: satsPerVByte)
-        if let tracked = view.candidates(of: attempt.orderedCandidates).last(where: { view.row($0) != nil || view.transaction($0) != nil }) {
-            if let row = view.row(tracked), row.state == .dropped, let recovery = attempt.recoveryContext,
-               let ownRate = recovery.feeRate(for: tracked).map({ UInt64($0) }), satsPerVByte <= ownRate
-            {
-                guard satsPerVByte == ownRate else { throw OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: ownRate) }
-                let once = OnchainBroadcastOnce()
-                return PreparedOnchainSend(
-                    txid: tracked, inputs: recovery.inputs, recipientAmountSats: attempt.amountSats, miningFeeSats: row.feeSats,
-                    broadcast: { try await once.run { try await broadcastAgain(tracked, deadline: deadline) } }
+        let newestAmount = await newestAmount(of: attempt)
+        let built: any PreparedOnchainSendProtocol
+        do {
+            if let tracked, await paysNewestAmount(tracked, newestAmount: newestAmount, in: attempt) {
+                built = try await wallet.preparedBump(txid: tracked, feeRate: rate)
+            } else {
+                // The user agrees to the whole amount anew when nothing tells what was approved last
+                built = try await wallet.preparedSend(
+                    address: attempt.address, amountSats: newestAmount ?? attempt.amountSats, feeRate: rate, utxos: recovery.inputs.map(\.core)
                 )
             }
-            return try await prepared(wallet.preparedBump(txid: tracked, feeRate: rate), deadline: deadline)
+        } catch {
+            guard attempt.isMaxAmount, Self.hasNothingLeft(error) else { throw error }
+            guard !attempt.hasFixedAmount else { throw OnchainSendAttemptError.retryAmountFixed }
+            // Its coins count as spent until it is known to be off the network
+            if let tracked, view.row(tracked)?.state != .dropped {
+                throw OnchainSendAttemptError.retryStillChecking
+            }
+            // Without it nothing tells whether the amount would get smaller
+            guard let newestAmount else { throw OnchainSendAttemptError.retryStillChecking }
+            return try await prepareSmaller(attempt, than: newestAmount, versions: versions, feeRate: rate, deadline: deadline)
         }
-        guard let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
-        return try await prepared(
-            wallet.preparedSend(address: attempt.address, amountSats: attempt.amountSats, feeRate: rate, utxos: inputs.map(\.core)),
-            deadline: deadline
-        )
+        let retry = prepared(built, deadline: deadline)
+        guard attempt.conflicts(retry.inputs, withEvery: versions) else {
+            await retry.release()
+            throw OnchainSendAttemptError.retryConstruction
+        }
+        return retry
     }
 
-    /// A send of the original coins, and of no other, to an address of this wallet. Every transaction of the payment
-    /// spends those coins, so none can confirm once this one does. It pays more than each of them, so it replaces
-    /// one a server still holds.
+    /// Everything the original coins hold to the same address, so the recipient gets less than from the newest version.
+    /// It spends no other coin and shares one with every version. The wallet leaves out coins that are not worth their
+    /// fee; when that takes the shared one, the rate is too high for these coins.
+    private func prepareSmaller(
+        _ attempt: OnchainSendAttempt, than newestAmount: UInt64, versions: [Set<OnchainOutpoint>?], feeRate: OnchainFeeRate,
+        deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend {
+        let smaller = try await prepared(
+            wallet.preparedSendAll(address: attempt.address, feeRate: feeRate, utxos: attempt.recoveryContext?.inputs.map(\.core)),
+            deadline: deadline
+        )
+        if OnchainSendAttempt.coins(smaller.inputs).isSubset(of: attempt.originalCoins),
+           attempt.conflicts(smaller.inputs, withEvery: versions), smaller.recipientAmountSats < newestAmount
+        {
+            return smaller
+        }
+        await smaller.release()
+        throw OnchainWalletError.UneconomicalOutputs
+    }
+
+    private static func hasNothingLeft(_ error: any Error) -> Bool {
+        switch error {
+        case OnchainWalletError.NoChangeOutput, OnchainWalletError.InsufficientFunds: true
+        default: false
+        }
+    }
+
+    /// Whether a bump of the version `txid` pays what the user approved last. One that the journal does not list was
+    /// made by bitkit-core, which keeps the amount of what it bumps.
+    private func paysNewestAmount(_ txid: String, newestAmount: UInt64?, in attempt: OnchainSendAttempt) async -> Bool {
+        if !attempt.containsCandidate(txid) || attempt.recoveryContext?.candidateTxids.last?.caseInsensitiveCompare(txid) == .orderedSame {
+            return true
+        }
+        guard let newestAmount else { return false }
+        return await amount(of: txid, in: attempt) == newestAmount
+    }
+
+    private func newestAmount(of attempt: OnchainSendAttempt) async -> UInt64? {
+        guard let newest = attempt.recoveryContext?.candidateTxids.last else { return attempt.newestAmountSats }
+        return await amount(of: newest, in: attempt)
+    }
+
+    /// What the version `txid` pays the address, nil when neither the journal nor the wallet tells it.
+    private func amount(of txid: String, in attempt: OnchainSendAttempt) async -> UInt64? {
+        if let amount = attempt.amount(of: txid) {
+            return amount
+        }
+        guard let details = await storedDetails(txid), details.outputs.allSatisfy({ $0.value >= 0 }) else { return nil }
+        return OnchainSpender(details, txid: txid, feeSats: nil).paidSats(to: attempt.address)
+    }
+
+    /// A send of the original coins, and of no other, to an address of this wallet. It shares a coin with every version of
+    /// the payment, those of the journal and those bitkit-core made of them, so none can confirm once this one does. It
+    /// pays more than each of them, so it replaces one a server still holds. When it does not share one, or when nothing
+    /// tells what a version spends, it is refused: that version could confirm beside it.
     ///
     /// The rate starts just above the payment's highest and follows what bitkit-core answers:
     /// - `ReplacementFeeTooLow` names a rate, since bitkit-core counts every transaction it handed out on these coins
@@ -87,10 +172,22 @@ struct OnchainCoreSend: Sendable {
     /// - `UneconomicalOutputs`: once at the lowest rate that may still replace. When a rate at or above one that was
     ///   refused this way is needed, that error is thrown and the attempt waits; the two answers are never followed
     ///   in turns.
-    func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+    ///
+    /// With `onlyRemaining` it spends those of the original coins that can be spent now, see `missingCoins`.
+    func prepareCancel(_ attempt: OnchainSendAttempt, onlyRemaining: Bool = false) async throws -> PreparedOnchainSend {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
+        let left = onlyRemaining ? try await spendable() : attempt.originalCoins
+        let coins = recovery.inputs.filter { left.contains($0.lowercased) }
+        guard !coins.isEmpty else { throw OnchainWalletError.UtxoNotSpendable }
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        var spentByVersions: [Set<OnchainOutpoint>] = []
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt) else { throw OnchainSendAbandonError.mayStillConfirm }
+            spentByVersions.append(spent)
+        }
         let highestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0))
-        let candidateFee = OnchainSendAttemptService.highestCandidateFee(attempt)
+        let candidateFee = max(OnchainSendAttemptService.highestCandidateFee(attempt), versions.compactMap { view.fee(of: $0) }.max() ?? 0)
         let address = try await cancelAddress(attempt)
         // The lowest rate that may be asked, raised when bitkit-core names one
         var floor = OnchainWalletService.feeRate(satsPerVByte: highestRate + 1).satPerKwu
@@ -103,7 +200,7 @@ struct OnchainCoreSend: Sendable {
             let built: any PreparedOnchainSendProtocol
             do {
                 built = try await wallet.preparedSendAll(
-                    address: address, feeRate: OnchainFeeRate(satPerKwu: rate), utxos: recovery.inputs.map(\.core)
+                    address: address, feeRate: OnchainFeeRate(satPerKwu: rate), utxos: coins.map(\.core)
                 )
             } catch {
                 switch OnchainError.of(error)?.kind {
@@ -119,11 +216,15 @@ struct OnchainCoreSend: Sendable {
                 continue
             }
             let release = prepared(built, deadline: nil)
-            if OnchainSendAttemptService.releaseOutbids(release, attempt) {
+            let spendsOnlyOriginals = OnchainSendAttempt.coins(release.inputs).isSubset(of: attempt.originalCoins)
+            let conflicts = attempt.conflicts(release.inputs, withEvery: spentByVersions)
+            if spendsOnlyOriginals, conflicts, let fee = release.miningFeeSats, fee > candidateFee {
                 return release
             }
             await release.release()
-            guard let fee = release.miningFeeSats, fee > 0 else { break }
+            guard spendsOnlyOriginals, let fee = release.miningFeeSats, fee > 0 else { break }
+            // A higher rate only leaves out more coins
+            guard conflicts else { throw OnchainSendAbandonError.mayStillConfirm }
             // The same transaction at the rate whose fee is just above the best-paying candidate's
             let (scaled, overflow) = (candidateFee + 1).multipliedReportingOverflow(by: rate)
             guard !overflow else { break }
@@ -131,6 +232,15 @@ struct OnchainCoreSend: Sendable {
             floor = max(floor, rate)
         }
         throw OnchainSendAttemptError.retryConstruction
+    }
+
+    /// What the version `txid` spends, nil when neither the journal nor the wallet tells it.
+    private func inputs(of txid: String, in attempt: OnchainSendAttempt) async -> Set<OnchainOutpoint>? {
+        await attempt.inputs(of: txid, stored: storedInputs(txid))
+    }
+
+    private func storedInputs(_ txid: String) async -> [OnchainOutpoint]? {
+        await storedDetails(txid)?.inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }
     }
 
     /// How often a cancel is built before it gives up. Each round follows one answer of bitkit-core.
@@ -291,7 +401,10 @@ struct OnchainCoreSend: Sendable {
         let candidates = view.candidates(of: txids)
         guard !candidates.isEmpty else { return .unlisted }
         func accepted(_ txid: String) -> OnchainBroadcastStatus {
-            .accepted(txid: txid, feeSats: view.transaction(txid)?.feeSats ?? view.row(txid)?.feeSats)
+            .accepted(
+                txid: txid, feeSats: view.transaction(txid)?.feeSats ?? view.row(txid)?.feeSats,
+                isConfirmed: view.transaction(txid)?.isConfirmed == true
+            )
         }
         if let confirmed = candidates.first(where: { view.transaction($0)?.isConfirmed == true }) {
             return accepted(confirmed)
@@ -363,13 +476,86 @@ struct OnchainCoreSend: Sendable {
                 continue
             }
             guard !details.outputs.isEmpty, details.outputs.allSatisfy({ $0.value >= 0 }) else { return nil }
-            return OnchainSpender(
-                txid: transaction.txid, feeSats: transaction.feeSats,
-                outputs: details.outputs.map { .init(address: $0.scriptpubkeyAddress, sats: UInt64($0.value)) }
-            )
+            return OnchainSpender(details, txid: transaction.txid, feeSats: transaction.feeSats)
         }
         return nil
     }
+
+    /// The original coins that cannot be spent now, when those that are left can cancel the payment: nil when none or all
+    /// are missing, when a version shares no coin with those that are left, or when the wallet has an entry for one in any
+    /// state. A dropped one can be sent again as it is, which is the way out then.
+    ///
+    /// A coin that a pending transaction of this wallet spends is not missing. What such a transaction spends may not be
+    /// readable: then it may be that coin, and it is waited for too.
+    func missingCoins(_ attempt: OnchainSendAttempt) async throws -> Set<OnchainOutpoint>? {
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        guard !versions.contains(where: { view.row($0) != nil || view.transaction($0) != nil }) else { return nil }
+        let left = try await attempt.originalCoins.intersection(spendable())
+        let missing = attempt.originalCoins.subtracting(left)
+        guard !left.isEmpty, !missing.isEmpty else { return nil }
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt), !spent.isDisjoint(with: left) else { return nil }
+        }
+        for txid in view.pending {
+            guard let spent = await storedInputs(txid), !spent.isEmpty, missing.isDisjoint(with: OnchainSendAttempt.coins(spent)) else { return nil }
+        }
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
+        return missing
+    }
+
+    /// Looks one level behind the coins of the attempt: at the transaction that paid a missing one. When another
+    /// transaction spent a coin of that parent, the parent cannot confirm any more and its coin does not come back.
+    ///
+    /// That ends the attempt only when every version spends the coin, those bitkit-core made included, and when nothing is
+    /// left open: not for one restored from a backup, for which another phone can have made a version without the coin, nor
+    /// with a version whose coins are unknown. The other transaction must be `goneDepth` blocks deep, since nothing is
+    /// sent here that would exclude the payment after a reorg.
+    func isCoinGone(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        guard attempt.restoredFromBackup != true, !attempt.originalCoins.isEmpty else { return false }
+        let tip = try await wallet.status()
+        let view = try await WalletView(wallet)
+        let versions = view.candidates(of: attempt.orderedCandidates)
+        guard !versions.isEmpty, !versions.contains(where: view.isLive) else { return false }
+        var shared: Set<OnchainOutpoint>?
+        for version in versions {
+            guard let spent = await inputs(of: version, in: attempt) else { return false }
+            shared = shared?.intersection(spent) ?? spent
+        }
+        let missing = try await (shared ?? []).subtracting(spendable())
+        var isGone = false
+        for parent in Set(missing.map(\.txid)) where !isGone {
+            isGone = await hasLostACoin(parent, view: view, versions: versions, tip: tip.tipHeight)
+        }
+        guard isGone else { return false }
+        // The heights are compared with the tip they were read with, or not at all
+        guard try await wallet.status().tipHash == tip.tipHash else { throw OnchainSendAbandonError.syncUnavailable }
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
+        return true
+    }
+
+    /// Whether a transaction that is none of the versions spent a coin of `parent`, and is deep enough below the tip.
+    private func hasLostACoin(_ parent: String, view: WalletView, versions: [String], tip: UInt32) async -> Bool {
+        guard view.transaction(parent)?.isConfirmed != true, let stored = await storedInputs(parent), !stored.isEmpty else { return false }
+        let coins = OnchainSendAttempt.coins(stored)
+        for transaction in view.confirmed {
+            let txid = transaction.txid.lowercased()
+            guard let height = transaction.confirmationHeight, height > 0, height <= tip, tip - height + 1 >= Self.goneDepth,
+                  txid != parent, !versions.contains(txid), let spent = await storedInputs(txid)
+            else { continue }
+            if !coins.isDisjoint(with: OnchainSendAttempt.coins(spent)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func spendable() async throws -> Set<OnchainOutpoint> {
+        try await OnchainSendAttempt.coins(wallet.listSpendableOutputs().map { OnchainUtxo(core: $0).outpoint })
+    }
+
+    /// How deep the transaction has to be that took a coin of a payment for good.
+    private static let goneDepth: UInt32 = 6
 
     /// The children among the wallet's broadcast records with the transactions their inputs spend, for the link from
     /// a boosted transaction to its child. A child without stored details is left for a later call, and one
@@ -385,6 +571,13 @@ struct OnchainCoreSend: Sendable {
             children.append((row.txid, parents, row.state == .dropped))
         }
         return children
+    }
+}
+
+private extension OnchainSpender {
+    /// The caller has checked that no output is negative.
+    init(_ details: BitkitCore.TransactionDetails, txid: String, feeSats: UInt64?) {
+        self.init(txid: txid, feeSats: feeSats, outputs: details.outputs.map { .init(address: $0.scriptpubkeyAddress, sats: UInt64($0.value)) })
     }
 }
 
@@ -424,6 +617,24 @@ private struct WalletView {
 
     func transaction(_ txid: String) -> OnchainWalletTransaction? {
         transactions[txid.lowercased()]
+    }
+
+    /// Listed, or handed over with a record that is not dropped.
+    func isLive(_ txid: String) -> Bool {
+        transaction(txid) != nil || row(txid).map { $0.state != .dropped } ?? false
+    }
+
+    /// Every transaction that has an outcome to wait for: not confirmed and not dropped.
+    var pending: [String] {
+        Set(rows.keys).union(transactions.keys).filter { isLive($0) && transactions[$0]?.isConfirmed != true }
+    }
+
+    var confirmed: [OnchainWalletTransaction] {
+        transactions.values.filter(\.isConfirmed)
+    }
+
+    func fee(of txid: String) -> UInt64? {
+        row(txid)?.feeSats ?? transaction(txid)?.feeSats
     }
 
     /// `txids` in their order, then every record that replaces one of them: a replacement the journal did not get to

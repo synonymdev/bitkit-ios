@@ -50,6 +50,17 @@ struct OnchainReadiness: Equatable, Sendable {
         isOpen && state == .ready && syncedOnce && !scanOwed
     }
 
+    /// A sync of this run of the app succeeded, and none failed since. A height that was stored before a reorg can be
+    /// wrong until then.
+    var isViewFresh: Bool {
+        isOpen && state == .ready && lastSyncAt != nil && !lastSyncFailed
+    }
+
+    /// What the wallet lists is complete, so what it does not list is not on the network as far as the server knows.
+    var isViewComplete: Bool {
+        isViewFresh && !scanOwed && !importOwed && !syncOwed && !scanRunning
+    }
+
     /// The number shown is not final.
     var isSyncing: Bool {
         guard case .unavailable = state else { return state == .catchingUp || scanOwed }

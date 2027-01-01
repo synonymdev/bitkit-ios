@@ -867,6 +867,10 @@
 "wallet__onchain_abandon_exit_note" = "Ten wymuszony transfer nie potrzebuje już tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła jej monety do Twojego portfela, aby nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.";
 "wallet__onchain_abandon_spent_note" = "Inna potwierdzona transakcja wydała monety tej płatności, więc ta płatność nigdy nie zostanie potwierdzona. Jej usunięcie niczego nie wysyła i nie kosztuje opłaty.";
 "wallet__onchain_abandon_spent_done" = "Płatność usunięta. Inna transakcja wydała jej monety.";
+"wallet__onchain_cancel_left" = "Anuluj płatność";
+"wallet__onchain_cancel_left_note" = "Brakuje niektórych monet tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła pozostałe do Twojego portfela. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Kosztuje to opłatę sieciową.";
+"wallet__onchain_cancel_waiting" = "Anulowanie zostało wysłane. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Do tego czasu nie możesz wysyłać z Oszczędności.";
+"wallet__onchain_cancel_lost" = "Pierwsza płatność doszła do skutku, więc nie została anulowana.";
 "watch_only_accounts__active_section" = "Aktywne konta";
 "watch_only_accounts__copy_xpub" = "Kopiuj xpub";
 "watch_only_accounts__description" = "Każdy zatwierdzony serwer Paykit otrzymuje osobne konto Bitcoin. Wyłącz śledzenie, aby przestać wczytywać konto bez usuwania historii jego portfela.";
@@ -1934,6 +1938,10 @@
 "wallet__send_retry_address_unsettled" = "Wcześniejsza płatność na ten adres nie jest jeszcze rozliczona. Spróbuj ponownie za kilka minut.";
 "wallet__send_retry_fee_fixed" = "Bitkit nie może zmienić opłaty tej płatności. Wyślij ją ponownie z tą samą opłatą lub poczekaj na potwierdzenie.";
 "wallet__send_retry_fee_minimum" = "Ta ponowna próba wymaga co najmniej {rate} sat/vB. Pierwsza płatność nadal może dojść do skutku.";
+"wallet__send_retry_higher_fee" = "Wcześniejsza próba zapłaciła {rate} sat/vB. Ponowna próba wymaga wyższej opłaty, aby ją zastąpić.";
+"wallet__send_retry_amount_fixed" = "Ta płatność wysłała wszystkie swoje monety, a jej kwota jest stała. Opłatę będzie można podnieść, gdy będziesz mieć inne potwierdzone monety.";
+"wallet__send_retry_checking" = "Bitkit nadal sprawdza tę płatność. Spróbuj innej opłaty za kilka minut.";
+"wallet__send_retry_smaller_amount" = "Przy tej opłacie odbiorca otrzyma {amount} zamiast {previous}.";
 "wallet__send_unknown_prompt_text" = "Wysłano {amount} do {recipient}, a Bitkit jeszcze nie wie, czy płatność dotarła do sieci. Poczekaj na nią, zamiast płacić drugi raz.";
 "wallet__send_unknown_prompt_text_no_amount" = "Wysłano wcześniejszą płatność do {recipient}, a Bitkit jeszcze nie wie, czy dotarła do sieci. Poczekaj na nią, zamiast płacić drugi raz.";
 "wallet__send_fee_candidate_unavailable" = "Sprawdzonej transakcji nie można już wysłać. Nic nie zostało wysłane. Sprawdź płatność i spróbuj ponownie.";
@@ -1944,7 +1952,7 @@
 "wallet__onchain_unavailable_storage" = "Nie można teraz otworzyć oszczędności. Twoje bitcoiny są bezpieczne. Zwolnij miejsce w pamięci i uruchom Bitkit ponownie.";
 "wallet__onchain_catching_up" = "Twoje bitcoiny są bezpieczne. Oszczędności wciąż się synchronizują. Po zakończeniu można będzie wysyłać z oszczędności.";
 "wallet__onchain_retry_invalid_fee" = "Wprowadź stawkę opłaty jako liczbę całkowitą od 1 do {max} sat/vB.";
-"wallet__onchain_retry_max_note" = "Ponów wysłanie {amount} sats na {address} przy użyciu tych samych oryginalnych monet i oryginalnej stawki opłaty {fee} sat/vB. Wysłanie wszystkiego nie zostawia monet na wyższą opłatę bez zmniejszenia kwoty dla odbiorcy. Kwota pozostaje bez zmian. Nie może to utworzyć osobnej płatności.";
+"wallet__onchain_retry_max_note" = "Podaj autoryzowaną stawkę opłaty w sat/vB. Przy innej opłacie odbiorca może otrzymać inną kwotę. Bitkit najpierw ją pokaże.";
 "usdt__address" = "Adres odbiorcy";
 "usdt__amount" = "Kwota";
 "usdt__bridge_attention" = "Most wymaga uwagi";

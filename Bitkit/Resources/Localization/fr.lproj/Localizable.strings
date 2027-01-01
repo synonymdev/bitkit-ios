@@ -868,6 +868,10 @@
 "wallet__onchain_abandon_exit_note" = "Ce transfert forcé n'a plus besoin de ce paiement. Bitkit vérifie d'abord le réseau, puis renvoie ses pièces vers votre portefeuille afin qu'il ne soit jamais confirmé. Cela coûte des frais de réseau.";
 "wallet__onchain_abandon_spent_note" = "Une autre transaction confirmée a dépensé les pièces de ce paiement, qui ne pourra donc jamais être confirmé. Le retirer n\'envoie rien et ne coûte aucuns frais.";
 "wallet__onchain_abandon_spent_done" = "Paiement retiré. Une autre transaction a dépensé ses pièces.";
+"wallet__onchain_cancel_left" = "Annuler le paiement";
+"wallet__onchain_cancel_left_note" = "Des pièces de ce paiement sont manquantes. Bitkit vérifie d'abord le réseau, puis renvoie les autres vers votre portefeuille. Le premier paiement peut encore aboutir jusqu'à la confirmation de l'annulation. Cela coûte des frais de réseau.";
+"wallet__onchain_cancel_waiting" = "L'annulation a été envoyée. Le premier paiement peut encore aboutir jusqu'à la confirmation de l'annulation. D'ici là, vous ne pouvez pas envoyer depuis l'épargne.";
+"wallet__onchain_cancel_lost" = "Le premier paiement a abouti, il n'a donc pas été annulé.";
 "watch_only_accounts__active_section" = "Comptes actifs";
 "watch_only_accounts__copy_xpub" = "Copier la xpub";
 "watch_only_accounts__description" = "Chaque serveur Paykit approuvé reçoit un compte Bitcoin distinct. Désactivez le suivi pour décharger un compte sans supprimer l'historique de son portefeuille.";
@@ -1935,6 +1939,10 @@
 "wallet__send_retry_address_unsettled" = "Un paiement précédent à cette adresse n'est pas encore réglé. Réessayez dans quelques minutes.";
 "wallet__send_retry_fee_fixed" = "Bitkit ne peut pas modifier les frais de ce paiement. Renvoyez-le avec les mêmes frais ou attendez sa confirmation.";
 "wallet__send_retry_fee_minimum" = "Cette nouvelle tentative nécessite au moins {rate} sat/vB. Le premier paiement peut encore aboutir.";
+"wallet__send_retry_higher_fee" = "Une tentative précédente a payé {rate} sat/vB. Une nouvelle tentative nécessite des frais plus élevés pour la remplacer.";
+"wallet__send_retry_amount_fixed" = "Ce paiement a envoyé toutes ses pièces et son montant est fixe. Ses frais pourront être augmentés dès que vous aurez d'autres pièces confirmées.";
+"wallet__send_retry_checking" = "Bitkit vérifie encore ce paiement. Essayez d'autres frais dans quelques minutes.";
+"wallet__send_retry_smaller_amount" = "Avec ces frais, le destinataire reçoit {amount} au lieu de {previous}.";
 "wallet__send_unknown_prompt_text" = "Vous avez envoyé {amount} à {recipient} et Bitkit ne sait pas encore si le paiement a atteint le réseau. Attendez-le au lieu de payer une seconde fois.";
 "wallet__send_unknown_prompt_text_no_amount" = "Vous avez envoyé un paiement précédent à {recipient} et Bitkit ne sait pas encore s'il a atteint le réseau. Attendez-le au lieu de payer une seconde fois.";
 "wallet__send_fee_candidate_unavailable" = "La transaction que vous avez vérifiée ne peut plus être envoyée. Rien n'a été envoyé. Vérifiez le paiement et réessayez.";
@@ -1945,7 +1953,7 @@
 "wallet__onchain_unavailable_storage" = "Votre épargne ne peut pas être ouverte pour le moment. Vos bitcoins sont en sécurité. Libérez de l'espace de stockage et redémarrez Bitkit.";
 "wallet__onchain_catching_up" = "Vos bitcoins sont en sécurité. Votre épargne est encore en cours de synchronisation. Vous pourrez envoyer depuis l'épargne une fois celle-ci terminée.";
 "wallet__onchain_retry_invalid_fee" = "Saisissez un taux de frais entier compris entre 1 et {max} sat/vB.";
-"wallet__onchain_retry_max_note" = "Réessayer l'envoi de {amount} sats à {address} avec les mêmes UTXO d'origine et le taux de frais d'origine de {fee} sat/vB. Un envoi total ne laisse aucun UTXO pour des frais plus élevés sans réduire le montant du destinataire. Le montant reste inchangé. Cela ne peut pas créer de paiement séparé.";
+"wallet__onchain_retry_max_note" = "Saisissez le taux de frais que vous autorisez en sat/vB. Avec d'autres frais, le destinataire peut recevoir un montant différent. Bitkit l'affiche d'abord.";
 "usdt__address" = "Adresse du destinataire";
 "usdt__amount" = "Montant";
 "usdt__bridge_attention" = "Le pont requiert une action";

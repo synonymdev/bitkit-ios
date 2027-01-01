@@ -280,6 +280,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         // Local-only release state the backup never carries.
         original.releaseApproved = true
         original.releaseTxid = String(repeating: "77", count: 32)
+        original.releaseWaitsForBlock = true
         try store.save([original])
         let reopened = OnchainSendAttemptService(store: store)
         try await reopened.restoreBackup(restored)
@@ -921,6 +922,109 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertFalse(winner.localFollowupComplete)
     }
 
+    /// Asking for the lowest rate builds a retry, frees it and changes nothing. A rate between two whole ones is rounded up.
+    func testAskingForTheLowestRetryRateChangesNothing() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
+        let original = try XCTUnwrap(store.snapshot().first)
+        let broadcasts = sender.broadcasts
+        sender.txid = String(repeating: "cd", count: 32)
+        func named(_ rate: UInt32, of attempt: OnchainSendAttempt) async -> UInt64? {
+            await service.namedRetryFeeRate(using: sender, attempt: attempt, satsPerVbyte: rate, mayPayLess: false)
+        }
+
+        for (error, expected) in [
+            (OnchainWalletError.ReplacementFeeTooLow(minSatPerKwu: 501), 3),
+            (.ReplacementFeeTooLow(minSatPerKwu: 1001), 5),
+            (.FeeRateTooLow(minSatPerKwu: 500), 2),
+            (.InsufficientFunds, nil),
+        ] as [(OnchainWalletError, UInt64?)] {
+            sender.onPrepare = { throw error }
+            let rate = await named(2, of: original)
+            XCTAssertEqual(rate, expected, "\(error)")
+        }
+        XCTAssertEqual(sender.releases, [])
+
+        sender.onPrepare = nil
+        let built = await named(5, of: original)
+        XCTAssertNil(built)
+        XCTAssertEqual(sender.releases, [sender.txid], "the coins stay held")
+        XCTAssertEqual(sender.lastRetry?.isAmountFixed, true)
+
+        // An open approval holds the coins, so nothing is built beside it
+        let preparations = sender.preparations
+        _ = try? await service.retrySamePayment(
+            using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid), satsPerVbyte: 5,
+            approvePrepared: { _ in
+                let beside = await named(2, of: original)
+                XCTAssertNil(beside)
+                throw CancellationError()
+            }, authorize: { _, _ in }
+        )
+        XCTAssertEqual(sender.preparations, preparations + 1)
+        XCTAssertEqual(sender.broadcasts, broadcasts)
+        XCTAssertEqual(store.snapshot(), [original])
+    }
+
+    /// A retry approved while the wallet is still asked waits until its coins are free. A second one is refused as ever.
+    func testARetryWaitsUntilTheWalletIsNoLongerAskedForTheRate() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        sender.result = .unknown(txid: sender.txid)
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
+        let original = try XCTUnwrap(store.snapshot().first)
+        let broadcasts = sender.broadcasts
+        let retryTxid = String(repeating: "cd", count: 32)
+        sender.txid = retryTxid
+        sender.result = .unknown(txid: retryTxid)
+        let asked = expectation(description: "the wallet is asked")
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        sender.onPrepare = {
+            asked.fulfill()
+            for await _ in answers {}
+        }
+        let lookup = Task { await service.namedRetryFeeRate(using: sender, attempt: original, satsPerVbyte: 2, mayPayLess: false) }
+        await fulfillment(of: [asked], timeout: 5)
+        // The retry that goes first is held until the other one has ended, else the two could run one after the other
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        sender.onPrepare = {
+            XCTAssertEqual(sender.releases, [retryTxid], "built over the coins of the look")
+            for await _ in ends {}
+        }
+
+        let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
+        let refused = expectation(description: "one of the two is refused")
+        let retries = (0 ..< 2).map { _ in
+            Task {
+                let outcome = try? await service.retrySamePayment(using: sender, context: context, satsPerVbyte: 2, authorize: { _, _ in })
+                if outcome == nil {
+                    refused.fulfill()
+                }
+                return outcome
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(sender.broadcasts, broadcasts)
+        answer.finish()
+
+        let named = await lookup.value
+        XCTAssertNil(named)
+        await fulfillment(of: [refused], timeout: 5)
+        end.finish()
+        var outcomes: [OnchainSendOutcome?] = []
+        for retry in retries {
+            await outcomes.append(retry.value)
+        }
+        XCTAssertEqual(outcomes.compactMap(\.self), [.unknown(txid: retryTxid)])
+        XCTAssertEqual(sender.broadcasts, broadcasts + 1)
+    }
+
     func testOriginalWinnerRetainsItsRateAfterHigherFeeSuccessorIsPrepared() async throws {
         let store = MemoryAttemptStore()
         let followup = CapturingWinningFeeFollowup()
@@ -1044,26 +1148,93 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(sender.preparations, 2)
     }
 
-    func testMaxRetryRejectsFeeIncreaseBeforePreparationOrAuthorization() async throws {
-        let store = MemoryAttemptStore()
+    /// A payment of everything whose first transaction pays 1234, with a wallet that builds the next one as told.
+    private func paymentOfEverything(_ store: MemoryAttemptStore) async throws
+        -> (service: OnchainSendAttemptService, sender: PreparedAttemptNodeMock, original: OnchainSendAttempt)
+    {
         let service = OnchainSendAttemptService(store: store)
         let sender = PreparedAttemptNodeMock()
+        sender.inputs = [sender.inputs[0], OnchainOutpoint(txid: String(repeating: "ee", count: 32), vout: 1)]
         _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
                                    satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: true)
-        let original = try XCTUnwrap(store.snapshot().first)
         sender.txid = String(repeating: "cd", count: 32)
-        var authorizationCount = 0
-        do {
+        return try (service, sender, XCTUnwrap(store.snapshot().first))
+    }
+
+    func testASmallerRetryIsApprovedWithBothAmountsAndKept() async throws {
+        let store = MemoryAttemptStore()
+        let (service, sender, original) = try await paymentOfEverything(store)
+        let both = sender.inputs
+        sender.amount = 1000
+        sender.inputs = [both[0]]
+        var approved: [Bitkit.PreparedOnchainSend] = []
+        func retry(_ rate: UInt32) async throws {
+            let current = try XCTUnwrap(store.snapshot().first)
             _ = try await service.retrySamePayment(
-                using: sender, context: OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid),
-                satsPerVbyte: 3, authorize: { _, _ in authorizationCount += 1 }
+                using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: current.txid),
+                satsPerVbyte: rate, mayPayLess: true, approvePrepared: { approved.append($0) }, authorize: { _, _ in }
             )
-            XCTFail("A send-all retry cannot fund a higher fee without changing the original amount or inputs")
-        } catch {}
-        XCTAssertEqual(sender.preparations, 1)
+        }
+        try await retry(5)
+        XCTAssertEqual(sender.lastRetry?.hasFixedAmount, false)
+        XCTAssertEqual(approved.last?.insteadOfSats, 1234)
+        XCTAssertEqual(approved.last?.isAmountUnchecked, false)
+        let kept = try XCTUnwrap(store.snapshot().first)
+        XCTAssertEqual(kept.amountSats, 1234, "what was asked stays")
+        XCTAssertEqual(kept.newestAmountSats, 1000)
+        XCTAssertEqual(kept.inputs(of: sender.txid), [both[0]])
+
+        // The same amount again names no other one
+        sender.txid = String(repeating: "ce", count: 32)
+        try await retry(6)
+        XCTAssertNil(approved.last?.insteadOfSats)
+        // It never goes back up
+        sender.txid = String(repeating: "cf", count: 32)
+        sender.amount = 1100
+        do {
+            try await retry(7)
+            XCTFail("paid more than the newest version")
+        } catch OnchainSendAttemptError.retryConstruction {}
+        XCTAssertEqual(approved.count, 2)
+        XCTAssertEqual(sender.releases.last, sender.txid)
+        XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids.count, 3)
+    }
+
+    func testARetryPaysLessOnlyWhenItMayAndFromTheOriginalCoins() async throws {
+        let store = MemoryAttemptStore()
+        let (service, sender, original) = try await paymentOfEverything(store)
+        let both = sender.inputs
+        sender.amount = 1000
+        let stranger = OnchainOutpoint(txid: String(repeating: "dd", count: 32), vout: 0)
+        for (mayPayLess, inputs) in [(false, both), (true, both + [stranger]), (true, [stranger])] {
+            sender.inputs = inputs
+            do {
+                _ = try await service.retrySamePayment(
+                    using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid),
+                    satsPerVbyte: 5, mayPayLess: mayPayLess, authorize: { _, _ in XCTFail("asked to authorize it") }
+                )
+                XCTFail("sent \(inputs)")
+            } catch OnchainSendAttemptError.retryConstruction {}
+            XCTAssertEqual(sender.lastRetry?.hasFixedAmount, !mayPayLess)
+        }
         XCTAssertEqual(sender.broadcasts, 1)
-        XCTAssertEqual(authorizationCount, 0)
+        XCTAssertEqual(sender.releases.count, 3)
         XCTAssertEqual(store.snapshot().first, original)
+    }
+
+    func testARetryWhoseEarlierAmountIsUnknownSaysSo() async throws {
+        let store = MemoryAttemptStore()
+        let (_, sender, original) = try await paymentOfEverything(store)
+        var unknown = original
+        unknown.recoveryContext?.candidateAmounts = [:]
+        try store.save([unknown])
+        var approved: Bitkit.PreparedOnchainSend?
+        _ = try await OnchainSendAttemptService(store: store).retrySamePayment(
+            using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: original.txid),
+            satsPerVbyte: 5, mayPayLess: true, approvePrepared: { approved = $0 }, authorize: { _, _ in }
+        )
+        XCTAssertEqual(approved?.isAmountUnchecked, true)
+        XCTAssertNil(approved?.insteadOfSats)
     }
 
     func testExplicitRetryUsesOriginalMaxReceiptAndRetainsEveryCandidate() async throws {
@@ -2108,6 +2279,14 @@ extension TestSendWallet {
         throw OnchainSendAttemptError.retryUnavailable
     }
 
+    func prepareCancelWithRemainingCoins(_: OnchainSendAttempt) async throws -> Bitkit.PreparedOnchainSend {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func canCancelWithRemainingCoins(_: OnchainSendAttempt, syncsFirst _: Bool) async throws -> Bool {
+        false
+    }
+
     func broadcastStatus(txids _: [String]) async throws -> OnchainBroadcastStatus {
         .unlisted
     }
@@ -2118,6 +2297,10 @@ extension TestSendWallet {
 
     func confirmedSpender(of _: [OnchainOutpoint], notIn _: Set<String>) async throws -> OnchainSpender? {
         nil
+    }
+
+    func isCoinGone(_: OnchainSendAttempt) async throws -> Bool {
+        false
     }
 }
 
@@ -2249,6 +2432,7 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     var lastFeeRate: UInt32?
     var lastMax: Bool?
     var lastInputs: [OnchainOutpoint]?
+    var lastRetry: OnchainSendAttempt?
     var onBroadcast: (() async throws -> Void)?
     var onPrepare: (() async throws -> Void)?
     var result: OnchainSendOutcome?
@@ -2256,6 +2440,9 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     var onNativeQueueDispatch: (() -> Void)?
     var status: OnchainBroadcastStatus = .unlisted
     var spender: OnchainSpender?
+    var isCoinGone = false
+    /// The status of single transactions, before `status`.
+    var statuses: [String: OnchainBroadcastStatus] = [:]
     var statusError: Error?
 
     var beforeNodeStop: (() async -> Void)?
@@ -2280,21 +2467,26 @@ final class PreparedAttemptNodeMock: TestSendWallet, @unchecked Sendable {
     func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> Bitkit
         .PreparedOnchainSend
     {
-        try await prepare(
+        lastRetry = attempt
+        return try await prepare(
             address: attempt.address, sats: attempt.amountSats, rate: satsPerVByte, utxos: attempt.recoveryContext?.inputs,
             isMaxAmount: false, deadline: deadline
         )
     }
 
-    func broadcastStatus(txids _: [String]) async throws -> OnchainBroadcastStatus {
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
         if let statusError {
             throw statusError
         }
-        return status
+        return txids.compactMap { statuses[$0] }.first ?? status
     }
 
     func confirmedSpender(of _: [OnchainOutpoint], notIn _: Set<String>) async throws -> OnchainSpender? {
         spender
+    }
+
+    func isCoinGone(_: OnchainSendAttempt) async throws -> Bool {
+        isCoinGone
     }
 
     private func prepare(

@@ -3032,6 +3032,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     var tipHeight: UInt32 = 0
+    /// Asked at every read of the status.
+    var tipHash: () -> String = { "" }
 
     // The events are kept out of `calls`, so that the tests of the other calls read as they did before the pump
 
@@ -3292,7 +3294,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func status() async throws -> OnchainWalletStatus {
-        try call("status") { OnchainWalletStatus(tipHeight: tipHeight, tipHash: "", latestSyncTimestamp: nil, electrumUrl: $0.electrumUrl) }
+        try call("status") { OnchainWalletStatus(tipHeight: tipHeight, tipHash: tipHash(), latestSyncTimestamp: nil, electrumUrl: $0.electrumUrl) }
     }
 
     func stop() async throws {
@@ -3442,9 +3444,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         try call("listAccounts") { $0.accounts }
     }
 
-    private static func coin(_ txid: String) -> OnchainWalletUtxo {
+    static func coin(_ txid: String, vout: UInt32 = 1) -> OnchainWalletUtxo {
         OnchainWalletUtxo(
-            txid: txid, vout: 1, valueSats: 1000, address: nil, account: OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0),
+            txid: txid, vout: vout, valueSats: 1000, address: nil, account: OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0),
             keychain: .external, derivationIndex: 0, isConfirmed: true, confirmationHeight: 1
         )
     }

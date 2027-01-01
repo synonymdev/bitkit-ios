@@ -207,7 +207,14 @@ struct SendAmountView: View {
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
         guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil, isMaximumOn else { return false }
-        return amountSats == availableAmount && amountSats > 0
+        return amountSats == availableAmount && amountSats > 0 &&
+            !Self.isAskedAmount(amountSats, onchain: app.scannedOnchainInvoice, lightning: app.scannedLightningInvoice)
+    }
+
+    /// Whether a scanned invoice asks for exactly this amount. The payee needs it whole then, so it is never sent as
+    /// "everything", which may pay less, also when it takes all coins.
+    static func isAskedAmount(_ amountSats: UInt64, onchain: OnChainInvoice?, lightning: LightningInvoice?) -> Bool {
+        amountSats > 0 && (onchain?.amountSatoshis == amountSats || lightning?.amountSatoshis == amountSats)
     }
 
     var body: some View {

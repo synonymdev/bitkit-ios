@@ -1391,6 +1391,35 @@ actor OnchainWalletService: OnchainBackend {
         try await readySender().prepareCancel(attempt)
     }
 
+    func prepareCancelWithRemainingCoins(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+        try await readySender().prepareCancel(attempt, onlyRemaining: true)
+    }
+
+    func canCancelWithRemainingCoins(_ attempt: OnchainSendAttempt, syncsFirst: Bool) async throws -> Bool {
+        guard attempt.canCancelWithRemainingCoins, attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              await environment.readiness().isViewComplete
+        else { return false }
+        if syncsFirst {
+            try await syncBeforeCancel()
+        }
+        guard let missing = try await readySender().missingCoins(attempt), await areTypesOn(missing),
+              await environment.readiness().isViewComplete,
+              try await confirmedSpender(of: attempt.recoveryContext?.inputs ?? [], notIn: attempt.candidateTxids) == nil
+        else { return false }
+        return try await !isCoinGone(attempt)
+    }
+
+    /// A type that is switched off does not show its coins: one of those only seems to be missing.
+    private func areTypesOn(_ coins: Set<OnchainOutpoint>) async -> Bool {
+        let types = environment.addressTypes()
+        for coin in coins {
+            guard let type = await OnchainSpentTypes.type(of: coin, details: environment.transactionDetails),
+                  type == types.selected || types.monitored.contains(type)
+            else { return false }
+        }
+        return true
+    }
+
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome {
         try await readySender().bumpFeeByRbf(txid: txid, satsPerVByte: satsPerVByte)
     }
@@ -1415,6 +1444,11 @@ actor OnchainWalletService: OnchainBackend {
     /// `OnchainScanRunning` as it is while a scan runs, for the server is not the reason then.
     func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex) else { return false }
+        try await syncBeforeCancel()
+        return try await readySender().candidatesNeverReachedNetwork(attempt)
+    }
+
+    private func syncBeforeCancel() async throws {
         do {
             try await sync()
         } catch let error as OnchainScanRunning {
@@ -1422,11 +1456,18 @@ actor OnchainWalletService: OnchainBackend {
         } catch {
             throw OnchainSendAbandonError.syncUnavailable
         }
-        return try await readySender().candidatesNeverReachedNetwork(attempt)
     }
 
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
         try await sender(requireOpen()).confirmedSpender(of: coins, notIn: candidates)
+    }
+
+    /// Only the view of a sync that succeeded in this run of the app can tell: a height from before a reorg cannot.
+    func isCoinGone(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              await environment.readiness().isViewFresh
+        else { return false }
+        return try await readySender().isCoinGone(attempt)
     }
 
     /// The one check every prepare, fee bump and child passes: the wallet sends nothing before it was complete once,
@@ -2405,6 +2446,8 @@ struct OnchainWalletEnvironment: Sendable {
         await CoreService.shared.activity.unlinkCpfpChild($0, parents: $1)
     }
 
+    /// What the app knows of this wallet's last sync. Nothing is known by default.
+    var readiness: @MainActor @Sendable () -> OnchainReadiness = { OnchainReadiness() }
     /// Asks for a sync after a payment was handed over again, or was found not to be dropped any more.
     var requestSync: @Sendable () -> Void = {}
     /// Called after each read of the wallet's events: after an open, a sync and a send.
@@ -2427,6 +2470,7 @@ struct OnchainWalletEnvironment: Sendable {
         prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
         ldkNodeRan: { OnchainLdkIndexImport.ldkNodeLeftFiles(walletIndex: $0) },
         readLdkIndexes: OnchainLdkIndexImport.liveReader,
+        readiness: { OnchainReadinessSource.shared.current },
         requestSync: { Task { @MainActor in OnchainWalletStarter.shared.requestSync(afterChange: true) } },
         eventsDrained: { await OnchainOpenPayments.shared.refresh() }
     )

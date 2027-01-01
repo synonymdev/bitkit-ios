@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import XCTest
 
 final class SparkExitFundingReleaseTests: XCTestCase {
@@ -33,6 +34,14 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         EsploraUtxo(txid: txid, vout: 0, value: value, status: EsploraTxStatus(confirmed: false))
     }
 
+    func testSendPendingOffersNoRetryBesideTheRemovalOfAPaymentThatCanNeverConfirm() {
+        let send = attempt()
+        XCTAssertFalse(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true, coinsSpentElsewhere: true))
+        XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true), "It can still confirm")
+        XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: false, coinsSpentElsewhere: true),
+                      "Without the removal the payment keeps a way out")
+    }
+
     func testSendPendingRetriesAnExitFundingUntilItsReleaseIsOffered() {
         let send = attempt()
         XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: false))
@@ -54,6 +63,99 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.retryFeeRate(nil, refusedMinimum: nil, openPayments: []), 1)
         XCTAssertEqual(["1", "4", "999"].map(SendPendingScreen.retryRate(typed:)), [1, 4, 999], "whatever the estimates are")
         XCTAssertEqual(["", "0", "1000", "1.5", "-1"].map(SendPendingScreen.retryRate(typed:)), [nil, nil, nil, nil, nil])
+    }
+
+    private func everything(isAmountFixed: Bool) -> OnchainSendAttempt {
+        var send = OnchainSendAttempt(
+            id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qto",
+            amountSats: 5000, isMaxAmount: true, status: .unknown, txid: candidate
+        )
+        send.isAmountFixed = isAmountFixed
+        send.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [], satsPerVbyte: 4, paymentIdentity: nil, candidateTxids: [candidate], candidateFeeRates: [candidate: 4]
+        )
+        return send
+    }
+
+    func testAPaymentOfEverythingIsOfferedAtItsOwnRateUntilALaterVersionPaidMore() {
+        var send = everything(isAmountFixed: false)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 4)
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: 9, openPayments: []), 9)
+        send.recoveryContext?.candidateFeeRates?["second"] = 7
+        XCTAssertEqual(SendPendingScreen.retryFeeRate(send, refusedMinimum: nil, openPayments: []), 8)
+    }
+
+    func testTheRetryTellsWhetherTheAmountCanChange() {
+        let changes = t("wallet__onchain_retry_max_note"), stays = t("wallet__onchain_retry_note")
+        XCTAssertNotEqual(changes, stays)
+        let recipient = "\n\nbcrt1qto\n" + CurrencyFormatter.formatSats(5000)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: false), isSparkExitFunding: false), changes + recipient)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: false), isSparkExitFunding: true), stays + recipient)
+        XCTAssertEqual(SendPendingScreen.retryNote(everything(isAmountFixed: true), isSparkExitFunding: false), stays + recipient)
+    }
+
+    func testTheRetryNamesTheEarlierRateOnlyWhenItStartsAboveIt() {
+        let second = String(repeating: "cd", count: 32)
+        func raised(
+            _ send: OnchainSendAttempt, refusedMinimum: UInt64? = nil, _ state: OnchainOpenPayment.State? = nil
+        ) -> UInt32? {
+            let open = state.map { OnchainOpenPayment(txids: [candidate, second], txid: second, state: $0, source: .attempt) }
+            return SendPendingScreen.raisedFeeRate(send, refusedMinimum: refusedMinimum, openPayments: [open].compactMap { $0 })
+        }
+        var send = attempt()
+        send.recoveryContext?.candidateTxids = [candidate, second]
+        send.recoveryContext?.candidateFeeRates = [candidate: 9, second: 7]
+        XCTAssertEqual(raised(send), 9, "the highest one")
+        XCTAssertNil(raised(send, .dropped), "it is sent again as it is")
+        XCTAssertEqual(raised(send, refusedMinimum: 12, .dropped), 7)
+        send.recoveryContext?.candidateFeeRates = [candidate: 999]
+        XCTAssertNil(raised(send), "the field takes no more")
+
+        var all = everything(isAmountFixed: false)
+        XCTAssertNil(raised(all), "it starts from its own rate")
+        XCTAssertEqual(raised(all, refusedMinimum: 6), 4)
+        all.recoveryContext?.candidateFeeRates?["second"] = 7
+        XCTAssertEqual(raised(all), 7)
+
+        let note = SendPendingScreen.retryNote(send, isSparkExitFunding: false, raisedFeeRate: 9).components(separatedBy: "\n\n")
+        XCTAssertEqual(note.count, 3)
+        XCTAssertEqual(note[1], t("wallet__send_retry_higher_fee", variables: ["rate": "9"]))
+        XCTAssertTrue(note[1].contains("9"))
+    }
+
+    func testTheCancelWithRemainingCoinsSaysThatThePaymentCanStillGoThrough() {
+        XCTAssertEqual(SendPendingScreen.abandonNoteKey(attempt(), isCoinMissing: true), "wallet__onchain_cancel_left_note")
+        XCTAssertEqual(
+            SendPendingScreen.abandonNoteKey(attempt(), coinsSpentElsewhere: true, isCoinMissing: true), "wallet__onchain_abandon_spent_note"
+        )
+    }
+
+    func testTheApprovalNamesAnAmountThatChanged() {
+        var prepared = Bitkit.PreparedOnchainSend(
+            txid: candidate, inputs: [], recipientAmountSats: 99000, broadcast: { throw CancellationError() }
+        )
+        let changed = t("wallet__send_amount_changed_title")
+        func text() -> String {
+            SendPendingScreen.retryApprovalText(prepared, address: "bcrt1qto", feeSats: 440)
+        }
+        XCTAssertEqual(text().components(separatedBy: "\n").count, 3)
+        XCTAssertTrue(text().contains("440"))
+        prepared.insteadOfSats = 100_000
+        XCTAssertTrue(text().contains("₿ \(CurrencyFormatter.formatSats(99000))"), text())
+        XCTAssertTrue(text().contains("₿ \(CurrencyFormatter.formatSats(100_000))"), text())
+        XCTAssertFalse(text().contains(changed))
+        prepared.insteadOfSats = nil
+        prepared.isAmountUnchecked = true
+        XCTAssertTrue(text().contains(changed))
+    }
+
+    func testAnAmountFromAnInvoiceIsNeverSentAsEverything() {
+        let invoice = OnChainInvoice(address: "bcrt1qto", amountSatoshis: 5000, label: nil, message: nil, params: nil)
+        let open = OnChainInvoice(address: "bcrt1qto", amountSatoshis: 0, label: nil, message: nil, params: nil)
+        XCTAssertTrue(SendAmountView.isAskedAmount(5000, onchain: invoice, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(5001, onchain: invoice, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(5000, onchain: open, lightning: nil))
+        XCTAssertFalse(SendAmountView.isAskedAmount(0, onchain: open, lightning: nil))
     }
 
     func testADroppedPaymentIsOfferedAtItsOwnRateSoThatItIsSentAsItIs() {

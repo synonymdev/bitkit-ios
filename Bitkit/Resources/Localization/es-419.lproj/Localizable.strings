@@ -868,6 +868,10 @@
 "wallet__onchain_abandon_exit_note" = "Esta transferencia forzada ya no necesita este pago. Bitkit primero revisa la red y luego devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_spent_note" = "Otra transacción confirmada gastó las monedas de este pago, por lo que este pago nunca podrá confirmarse. Quitarlo no envía nada y no tiene comisión.";
 "wallet__onchain_abandon_spent_done" = "Pago quitado. Otra transacción gastó sus monedas.";
+"wallet__onchain_cancel_left" = "Cancelar pago";
+"wallet__onchain_cancel_left_note" = "Faltan algunas monedas de este pago. Bitkit primero revisa la red y luego devuelve las demás a tu billetera. El primer pago todavía puede completarse hasta que se confirme la cancelación. Esto cuesta una comisión de red.";
+"wallet__onchain_cancel_waiting" = "Se envió la cancelación. El primer pago todavía puede completarse hasta que se confirme la cancelación. Hasta entonces no puedes enviar desde Ahorros.";
+"wallet__onchain_cancel_lost" = "El primer pago se completó, así que no se canceló.";
 "watch_only_accounts__active_section" = "Cuentas activas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor de Paykit aprobado recibe una cuenta de Bitcoin separada. Desactive el seguimiento para descargar una cuenta sin eliminar el historial de su billetera.";
@@ -1927,6 +1931,10 @@
 "wallet__send_retry_address_unsettled" = "Un pago anterior a esta dirección aún no está resuelto. Inténtalo de nuevo en unos minutos.";
 "wallet__send_retry_fee_fixed" = "Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.";
 "wallet__send_retry_fee_minimum" = "Este reintento necesita al menos {rate} sat/vB. El primer pago todavía puede completarse.";
+"wallet__send_retry_higher_fee" = "Un intento anterior pagó {rate} sat/vB. Un reintento necesita una comisión más alta para reemplazarlo.";
+"wallet__send_retry_amount_fixed" = "Este pago envió todas sus monedas y su monto es fijo. Podrás subir la comisión cuando tengas otras monedas confirmadas.";
+"wallet__send_retry_checking" = "Bitkit todavía está comprobando este pago. Prueba otra comisión en unos minutos.";
+"wallet__send_retry_smaller_amount" = "Con esta comisión, el destinatario recibe {amount} en lugar de {previous}.";
 "wallet__send_unknown_prompt_text" = "Enviaste {amount} a {recipient} y Bitkit aún no sabe si el pago llegó a la red. Espera en lugar de pagar por segunda vez.";
 "wallet__send_unknown_prompt_text_no_amount" = "Enviaste un pago anterior a {recipient} y Bitkit aún no sabe si llegó a la red. Espera en lugar de pagar por segunda vez.";
 "wallet__send_fee_candidate_unavailable" = "La transacción que revisó ya no se puede enviar. No se envió nada. Revise el pago e inténtelo de nuevo.";
@@ -1937,7 +1945,7 @@
 "wallet__onchain_unavailable_storage" = "En este momento no se pueden abrir sus ahorros. Sus bitcoins están a salvo. Libere espacio de almacenamiento y reinicie Bitkit.";
 "wallet__onchain_catching_up" = "Sus bitcoins están a salvo. Sus ahorros aún se están sincronizando. Podrá enviar desde ahorros cuando termine.";
 "wallet__onchain_retry_invalid_fee" = "Introduzca una tarifa en número entero de 1 a {max} sat/vB.";
-"wallet__onchain_retry_max_note" = "Reintentar {amount} sats a {address} con las mismas monedas originales y la tarifa original de {fee} sat/vB. Enviar todo no deja monedas para una comisión mayor sin reducir el monto del destinatario. El monto no cambia. Esto no puede crear un pago aparte.";
+"wallet__onchain_retry_max_note" = "Ingresa la tasa de comisión que autorizas en sat/vB. Con otra comisión, el destinatario puede recibir un monto distinto. Bitkit lo muestra primero.";
 "usdt__address" = "Dirección de destino";
 "usdt__amount" = "Monto";
 "usdt__bridge_attention" = "El puente requiere atención";
