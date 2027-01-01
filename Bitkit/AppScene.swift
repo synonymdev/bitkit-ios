@@ -1886,6 +1886,7 @@ struct AppScene: View {
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                hasSyncedSavings: request.period != nil || wallet.hasSyncedOnchainSinceStart,
                 isCurrentScan: { isCurrent(preparation) }
             )
             // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.

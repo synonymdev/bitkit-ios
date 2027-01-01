@@ -850,6 +850,44 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
+    func testARequestDoesNotReportInsufficientSavingsBeforeTheFirstSync() async throws {
+        let context = requestContext([destination(onchainEndpoint, contactPayAddress)])
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false }, decodeInvoice: { _ in self.contactPayInvoice }
+            )
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: context, hasSyncedSavings: false)
+        XCTAssertFalse(app.didRejectScannedPayment)
+        XCTAssertNotNil(app.scannedOnchainInvoice)
+    }
+
+    func testALnurlRequestWaitsOnlyForAChannelThatCouldPay() {
+        defer { ToastWindowManager.shared.hideToast() }
+        for outbound in [0, 10000] {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                              totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: false,
+                                              channelOutboundSats: UInt64(outbound)) },
+                    canSendLightning: { _ in false }
+                )
+            )
+            app.contactPaymentContext = requestContext([destination(PaykitBitcoin.lightningLnurl, "lnurl1xyz")])
+            app.handleLnurlPayInvoice(LnurlPayData(
+                uri: "lnurl1xyz", callback: "", minSendable: 1000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+                allowsNostr: false, nostrPubkey: nil
+            ))
+            XCTAssertEqual(app.didRejectScannedPayment, outbound == 0)
+            XCTAssertEqual(app.lnurlPayData != nil, outbound > 0)
+        }
+    }
+
     func testARequestOpenedWhileItsChannelConnectsGoesOnToConfirm() async throws {
         let context = requestContext([destination(PaykitBitcoin.lightningBolt11, "invoice")])
         let app = AppViewModel(

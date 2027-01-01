@@ -226,6 +226,18 @@ struct SendAmountView: View {
         return max(availableAmount, sparkWithdrawalBalanceSats)
     }
 
+    private var canShowRequestShortfall: Bool {
+        guard !hwSend.isActive, !hwSend.isFundingSourceLoading else { return false }
+        if selectedFundingSource == .savings {
+            return wallet.hasSyncedOnchainSinceStart
+        }
+        if wallet.hasUsableChannels {
+            return true
+        }
+        guard let channels = wallet.channels else { return wallet.channelCount == 0 }
+        return LightningService.outboundSats(channels) <= amountSats
+    }
+
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
         guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil else { return false }
@@ -344,7 +356,7 @@ struct SendAmountView: View {
                             note: note.isEmpty ? nil : note,
                             accentColor: selectedSourceColor
                         )
-                        if !hwSend.isActive, !hwSend.isFundingSourceLoading {
+                        if canShowRequestShortfall {
                             BodySSBText(t(selectedFundingSource == .spending ? "other__pay_insufficient_spending" :
                                     "other__pay_insufficient_savings"))
                                 .accessibilityIdentifier("PaymentRequestInsufficientFunds")

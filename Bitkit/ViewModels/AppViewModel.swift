@@ -2128,7 +2128,11 @@ extension AppViewModel {
         }
 
         let lightningBalance = paymentState.totalLightningBalanceSats
-        if let requestedAmount, !scanPaymentOperations.canSendLightning(requestedAmount) {
+        // Send waits for a reconnecting channel just as it does for a BOLT11 request.
+        let isOneTimeRequest = contactPaymentContext?.incomingPaymentRequest.map { $0.period == nil } ?? false
+        if let requestedAmount, !scanPaymentOperations.canSendLightning(requestedAmount),
+           !(isOneTimeRequest && Self.awaitsChannel(paymentState, amountSats: requestedAmount))
+        {
             showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: lightningBalance)
             return
         }
