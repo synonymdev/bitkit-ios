@@ -605,7 +605,8 @@ struct AppScene: View {
         appEventContent
     }
 
-    private var configuredContent: some View {
+    /// The modifiers are split over three properties: in one chain they are too long for the compiler to type-check.
+    private var contentWithTasks: some View {
         mainContent
             .appSheet(
                 sheets, item: $sheets.forgotPinSheetItem,
@@ -685,6 +686,10 @@ struct AppScene: View {
                 }
             }
             .task { await handlePendingPaykitSubscriptionNotification() }
+    }
+
+    private var contentWithHandlers: some View {
+        contentWithTasks
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
@@ -736,6 +741,10 @@ struct AppScene: View {
                     }
                 }
             }
+    }
+
+    private var configuredContent: some View {
+        contentWithHandlers
             .environmentObject(app)
             .environmentObject(navigation)
             .environmentObject(network)
