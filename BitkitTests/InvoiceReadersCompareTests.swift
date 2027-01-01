@@ -6,36 +6,74 @@ import XCTest
 /// Compares ldk-node's reader of BOLT 11 invoices with `Bolt11`, which takes its place. The invoices are signed with
 /// throwaway keys. No test here connects Spark, and no text that would make bitkit-core ask the network reaches it.
 final class InvoiceReadersCompareTests: XCTestCase {
-    func testBothReadersReadEveryInvoiceAsItWasMade() async throws {
-        let invoices = try Self.fixture().valid
-        XCTAssertGreaterThan(invoices.count, 150)
-        for invoice in invoices {
-            for text in [invoice.invoice, invoice.invoice.uppercased()] {
-                let expected = Reading(
-                    paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: invoice.network,
-                    createdAt: invoice.timestamp, expiresAt: Self.expiresAt(invoice.timestamp, invoice.expiry)
-                )
-                XCTAssertEqual(try? Self.readWithLdkNode(text), expected, "ldk-node: \(invoice.name)")
-                let reading = try? await Self.readWithCore(text)
-                XCTAssertEqual(reading, expected, "core: \(invoice.name)")
+    /// How the readers differ on the invoices of one list, by name.
+    private struct Differences {
+        /// Both read it alike, but ldk-node finds another payee.
+        var otherPayee: Set<String> = []
+        var onlyCore: Set<String> = []
+        var onlyLdkNode: Set<String> = []
+        /// Anything else, with what was read.
+        var unexpected: [String] = []
+
+        mutating func compare(_ name: String, core: Reading?, ldkNode: Reading?) {
+            guard core != ldkNode else { return }
+            guard let core else {
+                onlyLdkNode.insert(name)
+                return
+            }
+            if ldkNode == nil {
+                onlyCore.insert(name)
+            } else if ldkNode?.with(payee: core.payee) == core {
+                otherPayee.insert(name)
+            } else {
+                unexpected.append("\(name): core \(core), ldk-node \(String(describing: ldkNode))")
             }
         }
     }
 
-    /// Text that is no invoice, or an unusual one. An answer of core where ldk-node refuses would be a weaker check.
-    func testCoreAcceptsNothingThatLdkNodeRefuses() async throws {
-        var onlyLdkNode: Set<String> = []
-        for text in try Self.fixture().other {
-            let ldkNode = try? Self.readWithLdkNode(text.text)
-            let core = try? await Self.readWithCore(text.text)
-            if ldkNode != nil, core == nil {
-                onlyLdkNode.insert(text.name)
-            } else {
-                XCTAssertEqual(core, ldkNode, text.name)
+    /// ldk-node checks the signature over the invoice as it would write it itself, core over the text as it was signed. The
+    /// two differ when a number in the text has a zero digit in front. ldk-node then finds a payee who did not sign, and
+    /// refuses the invoice when it names its payee.
+    func testBothReadersReadEveryInvoiceAsItWasMade() async throws {
+        let invoices = try Self.fixture().valid
+        XCTAssertGreaterThan(invoices.count, 150)
+        var differences = Differences()
+        for invoice in invoices {
+            let expected = Reading(
+                paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: invoice.network,
+                createdAt: invoice.timestamp, expiresAt: Self.expiresAt(invoice.timestamp, invoice.expiry), payee: invoice.payee
+            )
+            for text in [invoice.invoice, invoice.invoice.uppercased()] {
+                let core = try? await Self.readWithCore(text)
+                if core != expected {
+                    differences.unexpected.append("\(invoice.name): core \(String(describing: core))")
+                }
+                differences.compare(invoice.name, core: expected, ldkNode: Self.ldkNodeReading(text))
             }
         }
+        let withZeroInFront: Set = ["zero expiry", "expiry with a zero digit in front", "final CLTV delta with a zero digit in front"]
+        XCTAssertEqual(differences.unexpected, [])
+        XCTAssertEqual(differences.otherPayee, withZeroInFront)
+        XCTAssertEqual(differences.onlyCore, Set(withZeroInFront.map { "\($0), payee named" }))
+    }
+
+    /// Text that is no invoice, or an unusual one.
+    func testTheReadersDifferOnlyOnTheseUnusualTexts() async throws {
+        let fixture = try Self.fixture()
+        let signer = try XCTUnwrap(fixture.valid.first?.payee)
+        var differences = Differences()
+        for text in fixture.other {
+            let core = try? await Self.readWithCore(text.text)
+            if let core, core.payee != signer {
+                differences.unexpected.append("\(text.name): core finds another payee, \(core)")
+            }
+            differences.compare(text.name, core: core, ldkNode: Self.ldkNodeReading(text.text))
+        }
+        XCTAssertEqual(differences.unexpected, [])
+        XCTAssertEqual(differences.otherPayee, ["leading zeros"])
+        XCTAssertEqual(differences.onlyCore, ["leading zeros, payee named"])
         // Bitkit has no simnet, and core gives an amount of zero as no amount
-        XCTAssertEqual(onlyLdkNode, ["simnet", "zero amount"])
+        XCTAssertEqual(differences.onlyLdkNode, ["simnet", "zero amount"])
     }
 
     /// Core would look these up or read another request in them.
@@ -93,11 +131,22 @@ final class InvoiceReadersCompareTests: XCTestCase {
         let network: String
         let createdAt: UInt64
         let expiresAt: Int
+        let payee: String?
+
+        func with(payee: String?) -> Reading {
+            Reading(
+                paymentHash: paymentHash, amountMsat: amountMsat, network: network, createdAt: createdAt, expiresAt: expiresAt, payee: payee
+            )
+        }
     }
 
     private static func expiresAt(_ timestamp: UInt64, _ expiry: UInt64) -> Int {
         let (sum, overflow) = timestamp.addingReportingOverflow(expiry)
         return overflow ? .max : Int(clamping: sum)
+    }
+
+    private static func ldkNodeReading(_ text: String) -> Reading? {
+        try? readWithLdkNode(text)
     }
 
     private static func readWithLdkNode(_ text: String) throws -> Reading {
@@ -111,12 +160,18 @@ final class InvoiceReadersCompareTests: XCTestCase {
         }
         return Reading(
             paymentHash: String(invoice.paymentHash()), amountMsat: invoice.amountMilliSatoshis(), network: network,
-            createdAt: invoice.secondsSinceEpoch(), expiresAt: expiresAt(invoice.secondsSinceEpoch(), invoice.expiryTimeSeconds())
+            createdAt: invoice.secondsSinceEpoch(), expiresAt: expiresAt(invoice.secondsSinceEpoch(), invoice.expiryTimeSeconds()),
+            payee: invoice.recoverPayeePubKey()
         )
     }
 
     private static func readWithCore(_ text: String) async throws -> Reading {
         let invoice = try await Bolt11.parse(text)
+        // The app does not use the payee. Here it shows over which text core checked the signature.
+        var payee: String?
+        if case let .lightning(decoded) = try await decode(invoice: text.lowercased()) {
+            payee = decoded.payeeNodeId?.hex
+        }
         let network = switch invoice.network {
         case .bitcoin: "bitcoin"
         case .testnet: "testnet"
@@ -125,7 +180,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
         }
         return Reading(
             paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat, network: network, createdAt: invoice.createdAt,
-            expiresAt: invoice.expiresAt
+            expiresAt: invoice.expiresAt, payee: payee
         )
     }
 
@@ -140,6 +195,7 @@ final class InvoiceReadersCompareTests: XCTestCase {
             let network: String
             let timestamp: UInt64
             let expiry: UInt64
+            let payee: String
         }
 
         struct Other: Decodable {
