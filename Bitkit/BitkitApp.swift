@@ -206,6 +206,7 @@ struct BitkitApp: App {
             try? TrezorCredentialStorage.deleteAll()
         }
         _ = ToastWindowManager.shared
+        ActivityService.walletTransactionDetails = { await OnchainWallets.reading.transactionDetails(txid: $0, walletIndex: $1) }
     }
 
     var body: some Scene {

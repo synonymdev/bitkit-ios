@@ -7,6 +7,7 @@ import SwiftUI
 /// Manages balance calculations including pending transfers
 class BalanceManager {
     private let lightningService: LightningService
+    private let onchainReader: any OnchainReader
     private let transferService: TransferService
     private let coreService: CoreService
 
@@ -16,10 +17,12 @@ class BalanceManager {
 
     init(
         lightningService: LightningService = .shared,
+        onchainReader: (any OnchainReader)? = nil,
         transferService: TransferService,
         coreService: CoreService = .shared
     ) {
         self.lightningService = lightningService
+        self.onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
         self.transferService = transferService
         self.coreService = coreService
     }
@@ -30,7 +33,7 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        guard var balanceDetails = await MainActor.run(body: { lightningService.balances }) else {
+        guard var reading = await onchainReader.balanceReading() else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
         }
         let channels = await MainActor.run { lightningService.channels } ?? []
@@ -38,13 +41,13 @@ class BalanceManager {
 
         // A sweep, current or saved on its transfer, is matched against the wallet's spendable outputs, read together
         // with the balances.
-        var outputs: [SpendableUtxo] = []
-        let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
+        let hasSweepTxid = reading.node.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
-        if hasSweepTxid, let snapshot = await lightningService.balancesAndOutputs() {
-            balanceDetails = snapshot.balances
-            outputs = snapshot.outputs
+        if hasSweepTxid, let snapshot = await onchainReader.balanceReadingWithOutputs() {
+            reading = snapshot
         }
+        let balanceDetails = reading.node
+        let outputs = reading.outputs
 
         let pendingChannelsSats = await getPendingChannelsSats(
             transfers: activeTransfers,
@@ -71,7 +74,7 @@ class BalanceManager {
         let toSavingsAmount = pendingCloseAmount
         let toSpendingAmount = pendingChannelsSats
 
-        let totalOnchainSats = balanceDetails.totalOnchainBalanceSats.minusOrZero(onchainToSubtract)
+        let totalOnchainSats = reading.onchain.totalSats.minusOrZero(onchainToSubtract)
         let totalLightningSats = balanceDetails.totalLightningBalanceSats
             .minusOrZero(pendingChannelsSats)
             .minusOrZero(lightningToSubtract)
@@ -91,7 +94,7 @@ class BalanceManager {
             "Active transfers: \(activeTransfers.count)"
         )
         Logger.debug(
-            "Balances in ldk-node: onchain=\(balanceDetails.totalOnchainBalanceSats) lightning=\(balanceDetails.totalLightningBalanceSats)"
+            "Balances in ldk-node: onchain=\(reading.onchain.totalSats) lightning=\(balanceDetails.totalLightningBalanceSats)"
         )
         Logger.debug(
             "Balances in state: onchain=\(totalOnchainSats) lightning=\(totalLightningSats) toSavings=\(toSavingsAmount) toSpending=\(toSpendingAmount) lnSubtract=\(lightningToSubtract)"
@@ -152,7 +155,7 @@ class BalanceManager {
     private func getCloseTransferAmounts(
         transfers: [Transfer],
         balanceDetails: BalanceDetails,
-        outputs: [SpendableUtxo],
+        outputs: [OnchainUtxo],
         exitInTransfer: (transferId: String, sats: UInt64)? = nil
     ) async -> (lightningToSubtract: UInt64, onchainToSubtract: UInt64, pendingAmount: UInt64) {
         var lightningToSubtract: UInt64 = 0
@@ -240,7 +243,7 @@ class BalanceManager {
         channelId: String,
         pendingSweeps: [PendingSweepBalance],
         earlierTxids: Set<String> = [],
-        outputs: [SpendableUtxo]
+        outputs: [OnchainUtxo]
     ) -> [(txid: String, sats: UInt64)] {
         let txids = Set(sweepShares(channelId: channelId, pendingSweeps: pendingSweeps).keys).union(earlierTxids)
 

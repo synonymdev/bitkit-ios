@@ -17,6 +17,10 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         return OnchainBalance(totalSats: balance.totalSats, spendableSats: balance.spendableSats)
     }
 
+    func addressBalanceSats(address: String) async throws -> UInt64 {
+        try await lightning.getAddressBalance(address: address)
+    }
+
     func newAddress(account: OnchainAccount?) async throws -> OnchainAddress {
         guard let account else {
             let info = try await lightning.newAddressInfo()

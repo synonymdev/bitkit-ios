@@ -381,12 +381,27 @@ actor OnchainWalletService: OnchainBackend {
         return OnchainBalance(totalSats: balance.totalSats, spendableSats: balance.spendableSats)
     }
 
+    /// Asks the wallet's server; the address need not be the wallet's.
+    func addressBalanceSats(address: String) async throws -> UInt64 {
+        try await core.addressBalanceSats(address, wallet().status().electrumUrl)
+    }
+
     // MARK: - Addresses
 
     /// Fails with `OnchainWalletImportPending` while what ldk-node handed out of the account is not known, and with
     /// `OnchainWalletScanOwed` while the account owes a scan. Returns no address at or below the account's floor, and
     /// none whose floor is not written.
     func newAddress(account: OnchainAccount?) async throws -> OnchainAddress {
+        try await nextAddress(of: account, isCurrent: nil)
+    }
+
+    /// As `newAddress(account:)`. `isCurrent` is asked inside the wallet's turn, right before the address is revealed:
+    /// a request that is no longer wanted throws `CancellationError` and uses up no address.
+    func newAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        try await nextAddress(of: account, isCurrent: isCurrent)
+    }
+
+    private func nextAddress(of account: OnchainAccount?, isCurrent: (@Sendable () -> Bool)?) async throws -> OnchainAddress {
         try await storeTurn.withTurn {
             let open = try requireOpen()
             // Named, so that the floor is written for the account the address came from
@@ -406,6 +421,9 @@ actor OnchainWalletService: OnchainBackend {
             // The reveal at the open or at the account's load may have failed. bitkit-core does nothing when the
             // store is there already.
             try await Self.revealToFloor(open.wallet, floors, target)
+            if let isCurrent, !isCurrent() {
+                throw CancellationError()
+            }
             let info = try await open.wallet.newAddressInfoForAccount(
                 addressType: target.addressType.core, accountIndex: target.accountIndex
             )
@@ -437,6 +455,12 @@ actor OnchainWalletService: OnchainBackend {
     /// would be: with `OnchainWalletImportPending` while what ldk-node handed out of the account is not known, and
     /// with `OnchainWalletScanOwed` while the account owes a scan. At or below the floor it returns in every state.
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
+        try await revealReceiveAddresses(account: account, toIndex: toIndex, isCurrent: { true })
+    }
+
+    /// As `revealReceiveAddresses(account:toIndex:)`. `isCurrent` is asked inside the wallet's turn, right before
+    /// addresses are revealed: a request that is no longer wanted throws `CancellationError` and reveals nothing.
+    func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32, isCurrent: @escaping @Sendable () -> Bool) async throws {
         try await storeTurn.withTurn {
             let open = try requireOpen()
             guard toIndex <= Self.maxRevealIndex else { throw OnchainRevealLimitError() }
@@ -451,6 +475,7 @@ actor OnchainWalletService: OnchainBackend {
             if floors.isScanOwed(account) {
                 throw OnchainWalletScanOwed()
             }
+            guard isCurrent() else { throw CancellationError() }
             try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0 }
         }
     }
@@ -1499,6 +1524,8 @@ struct OnchainWalletCore: Sendable {
     var deleteStore: @Sendable (_ storagePath: String) async throws -> Void
     /// Whether the store directory holds a store file that is not empty.
     var storeExists: @Sendable (_ storagePath: String) -> Bool
+    /// What an address holds, asked of the server at `electrumUrl`.
+    var addressBalanceSats: @Sendable (_ address: String, _ electrumUrl: String) async throws -> UInt64
 
     /// The file bitkit-core keeps a store in.
     static let storeFileName = "onchain_wallet.sqlite"
@@ -1520,7 +1547,8 @@ struct OnchainWalletCore: Sendable {
                 let file = URL(fileURLWithPath: $0).appendingPathComponent(storeFileName).path
                 let size = (try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? UInt64
                 return (size ?? 0) > 0
-            }
+            },
+            addressBalanceSats: { try await onchainGetAddressInfo(address: $0, electrumUrl: $1, network: network).balance }
         )
     }
 }

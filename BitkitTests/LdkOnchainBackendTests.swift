@@ -165,8 +165,13 @@ final class LdkOnchainBackendTests: XCTestCase {
             ("balance", { _ = try await backend.balance(account: account) }),
             ("newAddress", { _ = try await backend.newAddress(account: nil) }),
             ("newAddress of a type", { _ = try await backend.newAddress(account: account) }),
+            ("newAddress asked with a check", { _ = try await backend.newAddress(account: account, isCurrent: { true }) }),
+            ("addressBalanceSats", { _ = try await backend.addressBalanceSats(address: address) }),
             ("addressAt", { _ = try await backend.addressAt(account: account, keychain: .receive, index: 0) }),
             ("revealReceiveAddresses", { try await backend.revealReceiveAddresses(account: account, toIndex: 1) }),
+            ("revealReceiveAddresses asked with a check", {
+                try await backend.revealReceiveAddresses(account: account, toIndex: 1, isCurrent: { true })
+            }),
             ("setPrimaryAddressType", { try await backend.setPrimaryAddressType(.taproot) }),
             ("addMonitoredAddressType", { try await backend.addMonitoredAddressType(.taproot) }),
             ("removeMonitoredAddressType", { try await backend.removeMonitoredAddressType(.taproot) }),

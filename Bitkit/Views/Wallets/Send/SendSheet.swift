@@ -1385,7 +1385,7 @@ struct SendSheet: View {
                 hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                 amountSats: wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0,
                 // A hardware wallet that can pay is counted through hasHardwareFunding below
-                storedBalanceSats: LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0
+                storedBalanceSats: OnchainWallets.reading.lastBalance?.spendableSats ?? 0
             ),
             isContactPayment: Self.contactRoutePending(
                 hasContactPayment: app.contactPaymentContext != nil,
@@ -1501,7 +1501,7 @@ struct SendSheet: View {
     }
 
     private var currentOnchainBalanceSats: UInt64 {
-        max(LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0, hwWalletManager.maximumFundingBalanceSats)
+        max(OnchainWallets.reading.lastBalance?.spendableSats ?? 0, hwWalletManager.maximumFundingBalanceSats)
     }
 
     /// The node's Savings can predate a deposit until its on-chain wallet syncs after it starts, so a refusal waits for
@@ -1729,7 +1729,7 @@ struct SendSheet: View {
 
                     // Validate onchain balance BEFORE navigating
                     let onchainBalance = max(
-                        LightningService.shared.balances?.spendableOnchainBalanceSats ?? 0,
+                        OnchainWallets.reading.lastBalance?.spendableSats ?? 0,
                         hwWalletManager.maximumFundingBalanceSats
                     )
                     guard validateOnchainBalanceAndDismissIfInsufficient(

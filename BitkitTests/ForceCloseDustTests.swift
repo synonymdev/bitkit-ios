@@ -88,18 +88,27 @@ final class ForceCloseDustTests: XCTestCase {
         XCTAssertEqual(closed.balanceOnCloseSats, 388)
     }
 
-    func testWalletHoldsAnUnconfirmedSweep() {
-        let sweep = LDKNode.PaymentDetails(
-            id: "sweep",
-            kind: .onchain(txid: "valid-sweep-txid", status: .unconfirmed),
-            amountMsat: 309_000,
-            feePaidMsat: nil,
-            direction: .inbound,
-            status: .pending,
-            latestUpdateTimestamp: 0
-        )
+    // MARK: - Whether a sweep may be judged as dust
 
-        XCTAssertTrue(TransferService.walletHolds(txid: "valid-sweep-txid", payments: [sweep]))
-        XCTAssertFalse(TransferService.walletHolds(txid: "rejected-sweep-txid", payments: [sweep]))
+    private func changeType(sweepTxid: String?, listed: Set<String>?) async -> Bitkit.AddressType? {
+        snapshotAppDefaults("selectedAddressType")
+        UserDefaults.standard.set("taproot", forKey: "selectedAddressType")
+        let reader = FakeOnchainReader()
+        reader.txids = listed
+        return await Bitkit.TransferService(lightningService: .shared, onchainReader: reader).dustJudgingChangeType(sweepTxid: sweepTxid)
+    }
+
+    func testASweepTheWalletHoldsIsNotJudged() async {
+        let held = await changeType(sweepTxid: "ABCD", listed: ["abcd"])
+        XCTAssertNil(held, "In either case of its letters")
+        let rejected = await changeType(sweepTxid: "rejected", listed: ["abcd"])
+        XCTAssertEqual(rejected, .taproot)
+    }
+
+    func testNoSweepIsJudgedWithoutTheWalletsList() async {
+        let unreadable = await changeType(sweepTxid: "abcd", listed: nil)
+        XCTAssertNil(unreadable)
+        let neverBroadcast = await changeType(sweepTxid: nil, listed: nil)
+        XCTAssertEqual(neverBroadcast, .taproot, "A sweep without a transaction needs no list")
     }
 }

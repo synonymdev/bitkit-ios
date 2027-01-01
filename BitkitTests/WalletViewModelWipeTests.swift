@@ -27,6 +27,8 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     var stopReleasesNode = true
     /// Runs inside `setup`, to hold a start in flight.
     var duringSetup: (() async -> Void)?
+    /// What the last start gave to be called with the node's events.
+    var onEvent: (@MainActor (Bitkit.NodeEvent) -> Void)?
 
     var events: [String] {
         lock.withLock { _events }
@@ -42,8 +44,9 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         hasNode = true
     }
 
-    func start(onEvent _: (@MainActor (Bitkit.NodeEvent) -> Void)?) async throws {
+    func start(onEvent: (@MainActor (Bitkit.NodeEvent) -> Void)?) async throws {
         record("start")
+        self.onEvent = onEvent
         if let startError {
             throw startError
         }
@@ -89,6 +92,7 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     private func makeWallet(
         _ node: FakeNodeLifecycle,
+        onchainReader: (any OnchainReader)? = nil,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
     ) -> WalletViewModel {
         // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
@@ -97,12 +101,57 @@ final class WalletViewModelWipeTests: XCTestCase {
         snapshotAppDefaults(cleanupDoneKey, ElectrumConfigService.reachedServerKey)
         UserDefaults.standard.set(true, forKey: cleanupDoneKey)
         return WalletViewModel(
+            onchainReader: onchainReader,
             nodeLifecycle: node,
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
         )
+    }
+
+    /// Through the events a start listens to: each of the five refreshes the wallet, and private Paykit follows with the
+    /// new balance already published.
+    func testEachOnchainEventOfTheNodeRefreshesTheWalletThenPrivatePaykit() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)
+        let node = FakeNodeLifecycle()
+        let reader = FakeOnchainReader()
+        let wallet = makeWallet(node, onchainReader: reader)
+        var calls: [(addresses: [String]?, spendable: Int)] = []
+        wallet.privatePaykitOnchainActivity.received = { calls.append(($0, $1.spendableOnchainBalanceSats)) }
+        wallet.privatePaykitOnchainActivity.changed = { calls.append((nil, $0.spendableOnchainBalanceSats)) }
+        try await wallet.start()
+        let send = try XCTUnwrap(node.onEvent)
+        defer { node.onEvent = nil }
+
+        let txid = String(repeating: "ab", count: 32)
+        let outputs = ["first", nil, "second"].enumerated().map { index, address in
+            LDKNode.TxOutput(scriptpubkey: "0014", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 1, n: UInt32(index))
+        }
+        let details = LDKNode.TransactionDetails(amountSats: 1000, inputs: [], outputs: outputs)
+        let cases: [(LDKNode.Event, [String]?)] = [
+            (.onchainTransactionReceived(txid: txid, details: details), ["first", "second"]),
+            (
+                .onchainTransactionConfirmed(txid: txid, blockHash: "hash", blockHeight: 900, confirmationTime: 1, details: details),
+                ["first", "second"]
+            ),
+            (.onchainTransactionReplaced(txid: txid, conflicts: ["cd"]), nil),
+            (.onchainTransactionReorged(txid: txid), nil),
+            (.onchainTransactionEvicted(txid: txid), nil),
+        ]
+        for (index, (event, addresses)) in cases.enumerated() {
+            let spendable = (index + 1) * 1000
+            reader.set(total: UInt64(spendable), spendable: UInt64(spendable))
+            send(Bitkit.NodeEvent(ldk: event))
+            XCTAssertEqual(calls.count, index, "Private Paykit waits for the refresh")
+            for _ in 0 ..< 500 where calls.count == index {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard calls.count == index + 1 else { return XCTFail("Nothing followed event \(index)") }
+            XCTAssertEqual(calls[index].addresses, addresses)
+            XCTAssertEqual(calls[index].spendable, spendable)
+        }
     }
 
     func testWipeStopsANodeLeftBuiltByAFailedStartThenWipesItsStorage() async throws {

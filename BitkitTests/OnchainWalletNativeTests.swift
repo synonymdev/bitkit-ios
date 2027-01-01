@@ -53,7 +53,8 @@ final class OnchainWalletNativeTests: XCTestCase {
                 return wallet
             },
             deleteStore: live.deleteStore,
-            storeExists: live.storeExists
+            storeExists: live.storeExists,
+            addressBalanceSats: live.addressBalanceSats
         )
         let environment = OnchainWalletEnvironment(
             isRestorePending: { false },

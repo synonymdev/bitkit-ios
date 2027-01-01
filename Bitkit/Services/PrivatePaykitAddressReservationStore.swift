@@ -36,12 +36,12 @@ actor PrivatePaykitAddressReservationStore {
         var isUsed: (String) async throws -> Bool
 
         static let live = AddressOperations(
-            next: { try await LdkOnchainBackend.shared.newAddress(account: OnchainAccount(addressType: $0), isCurrent: $1) },
+            next: { try await OnchainWallets.sending.newAddress(account: OnchainAccount(addressType: $0), isCurrent: $1) },
             resolve: {
-                try await LdkOnchainBackend.shared.addressAt(account: OnchainAccount(addressType: $0), keychain: .receive, index: $1).address
+                try await OnchainWallets.sending.addressAt(account: OnchainAccount(addressType: $0), keychain: .receive, index: $1).address
             },
             reveal: {
-                try await LdkOnchainBackend.shared.revealReceiveAddresses(account: OnchainAccount(addressType: $0), toIndex: $1, isCurrent: $2)
+                try await OnchainWallets.sending.revealReceiveAddresses(account: OnchainAccount(addressType: $0), toIndex: $1, isCurrent: $2)
             },
             isUsed: { try await CoreService.shared.utility.isAddressUsed(address: $0) }
         )

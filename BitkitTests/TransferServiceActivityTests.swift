@@ -1323,6 +1323,7 @@ private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unche
 final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendable {
     var currentWalletIndex = 0
     var known: Set<String> = []
+    var addressBalances: [String: UInt64] = [:]
     var sendingWallet: AnyObject? {
         nil
     }
@@ -1346,6 +1347,17 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     }
 
     func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32) async throws {}
+
+    func addressBalanceSats(address: String) async throws -> UInt64 {
+        guard let sats = addressBalances[address] else { throw OnchainSendAttemptError.retryUnavailable }
+        return sats
+    }
+
+    func newAddress(account _: OnchainAccount, isCurrent _: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32, isCurrent _: @escaping @Sendable () -> Bool) async throws {}
 
     func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
         []

@@ -5,15 +5,16 @@ import XCTest
 final class BalanceManagerSweepTests: XCTestCase {
     private let channelId = "closed-channel"
 
-    private func output(txid: String, vout: UInt32 = 0, sats: UInt64 = 389) -> SpendableUtxo {
-        SpendableUtxo(outpoint: OutPoint(txid: txid, vout: vout), valueSats: sats)
+    /// A coin as the balance derivation gets it: ldk-node's, in the app's type.
+    private func output(txid: String, vout: UInt32 = 0, sats: UInt64 = 389) -> OnchainUtxo {
+        OnchainUtxo(ldk: SpendableUtxo(outpoint: OutPoint(txid: txid, vout: vout), valueSats: sats))
     }
 
     private func broadcastSweep(channel: String, txid: String) -> PendingSweepBalance {
         .broadcastAwaitingConfirmation(channelId: channel, latestBroadcastHeight: 800_000, latestSpendingTxid: txid, amountSatoshis: 500)
     }
 
-    private func held(_ sweeps: [PendingSweepBalance], _ outputs: [SpendableUtxo]) -> [UInt64] {
+    private func held(_ sweeps: [PendingSweepBalance], _ outputs: [OnchainUtxo]) -> [UInt64] {
         BalanceManager.heldSweeps(channelId: channelId, pendingSweeps: sweeps, outputs: outputs).map(\.sats)
     }
 
