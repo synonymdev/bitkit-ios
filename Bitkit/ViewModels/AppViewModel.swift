@@ -270,7 +270,9 @@ class AppViewModel: ObservableObject {
     }
 
     private var scanRefusal: ScanRefusal?
-    var didRejectScannedPayment: Bool { scanRefusal != nil }
+    var didRejectScannedPayment: Bool {
+        scanRefusal != nil
+    }
 
     var unfundedSource: WalletType? {
         guard case let .insufficientFunds(source) = scanRefusal else { return nil }

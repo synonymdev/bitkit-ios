@@ -1701,7 +1701,9 @@ struct SendSheet: View {
     /// Says why the payment can't be made now that the node runs, unless reading it did already.
     private func closeHeldPayment(_ context: ContactPaymentContext, error: Error?) {
         if context.incomingPaymentRequest != nil {
-            if error == nil, let source = app.unfundedSource, keepUnfundedRequest(source) { return }
+            if error == nil, let source = app.unfundedSource, keepUnfundedRequest(source) {
+                return
+            }
             if let error = error as? PaykitAmountError {
                 app.toast(error)
             } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
@@ -1929,7 +1931,9 @@ struct SendSheet: View {
             description: description,
             accessibilityIdentifier: accessibilityIdentifier
         )
-        if let unfundedSource, keepUnfundedRequest(unfundedSource) { return }
+        if let unfundedSource, keepUnfundedRequest(unfundedSource) {
+            return
+        }
         sheets.hideSheet()
     }
 
