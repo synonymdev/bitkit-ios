@@ -28,16 +28,19 @@ final class Bolt11Tests: XCTestCase {
     }
 
     func testACancelledReadIsNoInvalidInvoice() async {
+        // Passes every check before core's, which refuses it
+        let withoutData = "lnbc25u1gq3jfx"
+        XCTAssertTrue(ScannedPaymentRequest.isBolt11Invoice(withoutData))
         let read = Task {
             while !Task.isCancelled {
                 await Task.yield()
             }
-            return try await Bolt11.parse(Self.badChecksum)
+            return try await Bolt11.parse(withoutData)
         }
         read.cancel()
         do {
             _ = try await read.value
-            XCTFail("Read an invoice with a wrong checksum")
+            XCTFail("Read an invoice without data")
         } catch {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
