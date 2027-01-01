@@ -2599,7 +2599,15 @@ struct SendConfirmationView: View {
                     )
                 }
                 if let manualAllowanceAttemptId {
-                    await PaykitAllowanceExecutor.shared.manualLightningPaymentSent(attemptId: manualAllowanceAttemptId, paymentHash: paymentHash)
+                    do {
+                        try await PaykitAllowanceExecutor.shared.manualLightningPaymentSent(
+                            attemptId: manualAllowanceAttemptId, paymentHash: paymentHash
+                        )
+                    } catch {
+                        // Nothing is sent, and a started proof would hide the request
+                        await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
+                        throw error
+                    }
                 }
                 createdMetadataPaymentId = paymentHash
                 await createPreActivityMetadata(paymentId: paymentHash, paymentHash: paymentHash)

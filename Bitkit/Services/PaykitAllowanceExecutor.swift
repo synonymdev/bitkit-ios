@@ -512,6 +512,9 @@ actor PaykitAllowanceExecutor {
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
+    /// Manual payments from the start of their attempt until they are marked as going out or have ended. Recovery would take
+    /// one in between for never sent.
+    private var manualRuns: [UUID: ManualRun] = [:]
     /// Requests whose payment in progress already sent its acceptance on failure, so autoPay does not send it again.
     private var acceptanceSentRequestIds = Set<PaykitPaymentRequest.ID>()
     private(set) var activeIdentity: String?
@@ -731,7 +734,7 @@ actor PaykitAllowanceExecutor {
                     counterparty: occurrence.key.request.counterparty
                 )
                 // A payment in progress owns its attempts; checked per occurrence, since one can start while this loop awaits.
-                guard !inFlightRequestIds.contains(requestId) else { continue }
+                guard !isBeingPaid(requestId) else { continue }
                 for attempt in occurrence.attempts {
                     switch attempt.status {
                     case .prepared:
@@ -744,7 +747,7 @@ actor PaykitAllowanceExecutor {
                         }
                         // Read now: a payment of it can have run and gone out while this pass waited for the lookup of another one
                         let stage = localState(identity: identity).journal.first { $0.attemptId == attempt.attemptId }?.stage
-                        guard !inFlightRequestIds.contains(requestId), !(stage.map(Self.sentStages.contains) ?? false) else { continue }
+                        guard !isBeingPaid(requestId), !(stage.map(Self.sentStages.contains) ?? false) else { continue }
                         try await record(attemptId: attempt.attemptId, outcome: .failed, identity: identity)
                     case .submitted, .unknown:
                         if try await settleWhenKnown(attempt, identity: identity) == .stillOpen, attempt.status == .submitted {
@@ -1647,6 +1650,13 @@ actor PaykitAllowanceExecutor {
         guard let identity = activeIdentity, request.billingPeriod == nil, request.direction == .incoming,
               request.isAllowancePayable, PublicPaykitService.MethodId(rawValue: paymentEndpointIdentifier).map({ $0 != .usdtArbitrum }) == true
         else { return nil }
+        let run = UUID()
+        manualRuns[run] = ManualRun(requestId: request.id)
+        defer {
+            if manualRuns[run]?.attemptId == nil {
+                manualRuns[run] = nil
+            }
+        }
         // A ledger read back older than this wallet's records may offer the request again; it is never paid twice.
         if localState(identity: identity).hasSentPayment(request.id) {
             Logger.info("Stopped a manual payment: this wallet already paid the request", context: "PaykitAllowance")
@@ -1695,6 +1705,7 @@ actor PaykitAllowanceExecutor {
                 return nil
             }
             setStage(.submitted, attemptId: prepared.attemptId, identity: identity)
+            manualRuns[run]?.attemptId = prepared.attemptId
             Logger.info("Reported a manual payment to the allowance ledger", context: "PaykitAllowance")
             return prepared.attemptId
         } catch let error as PaykitAllowanceManualPaymentError {
@@ -1705,8 +1716,12 @@ actor PaykitAllowanceExecutor {
         }
     }
 
-    func manualLightningPaymentSent(attemptId: String, paymentHash: String) {
-        guard let identity = activeIdentity else { return }
+    /// Called right before a manual Lightning payment is sent. Nothing may be sent when this throws, as for an on-chain one.
+    func manualLightningPaymentSent(attemptId: String, paymentHash: String) throws {
+        guard let identity = activeIdentity, !hasTerminalStage(attemptId: attemptId, identity: identity) else {
+            throw PaykitAllowanceError.unavailable
+        }
+        defer { endManualRun(attemptId: attemptId) }
         updateLocalState(identity: identity) { state in
             guard let index = state.journal.firstIndex(where: { $0.attemptId == attemptId }) else { return }
             state.journal[index].paymentHash = paymentHash.lowercased()
@@ -1729,11 +1744,23 @@ actor PaykitAllowanceExecutor {
             throw PaykitAllowanceError.unavailable
         }
         try setStageDurably(.sending, attemptId: attemptId, identity: identity)
+        endManualRun(attemptId: attemptId)
+    }
+
+    /// From here on recovery tells by the stage or by the outcome what became of the payment.
+    private func endManualRun(attemptId: String) {
+        manualRuns = manualRuns.filter { $0.value.attemptId != attemptId }
+    }
+
+    /// Whether a payment of the request runs here, so its attempts are not recovery's to settle.
+    private func isBeingPaid(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        inFlightRequestIds.contains(requestId) || manualRuns.values.contains { $0.requestId == requestId }
     }
 
     /// Returns whether the outcome was recorded.
     @discardableResult
     func finishManualPayment(attemptId: String, outcome: Paykit.PaymentOutcome, transactionId: String? = nil) async -> Bool {
+        defer { endManualRun(attemptId: attemptId) }
         guard let identity = activeIdentity else { return false }
         if let transactionId {
             updateLocalState(identity: identity) { state in
@@ -1779,6 +1806,12 @@ actor PaykitAllowanceExecutor {
     }
 
     private struct JournalEntryMissing: Error {}
+
+    private struct ManualRun {
+        let requestId: PaykitPaymentRequest.ID
+        /// Nil until the ledger has admitted the attempt.
+        var attemptId: String?
+    }
 
     /// Saved before the handoff: a failed save throws, so no automatic payment leaves uncounted.
     private func rememberSpend(_ spend: PaykitAllowanceLocalState.AutomaticSpend, identity: String) throws {
