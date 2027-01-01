@@ -1182,6 +1182,200 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertTrue(isSubmittingPayment, "The original payment owns the retained submission flag")
     }
 
+    /// The app lock replaces Confirm while a swipe of it still waits. The first payment of a subscription stands in for the
+    /// swipe of each Confirm, which a test can't make.
+    func testASwipeOnAReplacedConfirmPaysOnceWhicheverWaitEndsFirst() async {
+        for firstEndsFirst in [true, false] {
+            let name = firstEndsFirst ? "the earlier swipe ends its wait first" : "the later swipe ends its wait first"
+            let send = replacedConfirm()
+            let waits = [Hold(), Hold()]
+            var reads = 0
+            send.wallet.whileReadingMaximum = {
+                reads += 1
+                if reads <= waits.count {
+                    await waits[reads - 1].wait()
+                }
+            }
+            let first = send.open()
+            await eventually("\(name): the first swipe waits") { reads == 1 }
+            close(first)
+            let second = send.open()
+            defer { close(second) }
+            await eventually("\(name): the second swipe waits") { reads == 2 }
+
+            waits[firstEndsFirst ? 0 : 1].release()
+            await eventually("\(name): that swipe ends") { send.setup.endedRuns == 1 }
+            XCTAssertEqual(send.wallet.payments.count, firstEndsFirst ? 0 : 1, "\(name): only the later swipe pays")
+            waits[firstEndsFirst ? 1 : 0].release()
+            await eventually("\(name): both swipes end") { send.setup.endedRuns == 2 }
+            XCTAssertEqual(send.wallet.payments.count, 1, "\(name): one send, one payment")
+            XCTAssertFalse(send.isSubmitting, name)
+        }
+    }
+
+    func testASwipeThatPaysAlreadyKeepsTheSendOnAReplacedConfirm() async throws {
+        let send = replacedConfirm()
+        let broadcast = Hold()
+        send.wallet.untilSent = { await broadcast.wait() }
+        let first = send.open()
+        await eventually("the first swipe pays") { send.wallet.payments.count == 1 }
+        close(first)
+        let second = send.open()
+        defer { close(second) }
+        XCTAssertNil(send.app.swipeOwner.begin(), "No other swipe of the send starts")
+        try await Task.sleep(for: .milliseconds(500))
+        broadcast.release()
+        await eventually("the first swipe ends") { !send.isSubmitting }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(send.wallet.payments.count, 1)
+        XCTAssertNotNil(send.app.swipeOwner.begin(), "A swipe that ended lets go of the send")
+    }
+
+    /// The lock alone takes nothing from the swipe that was made.
+    func testAReplacedConfirmWithoutAnotherSwipeStillPaysOnce() async {
+        let send = replacedConfirm()
+        let wait = Hold()
+        var reads = 0
+        send.wallet.whileReadingMaximum = {
+            reads += 1
+            await wait.wait()
+        }
+        let first = send.open()
+        await eventually("the swipe waits") { reads == 1 }
+        close(first)
+        send.setup.isPending = true
+        let second = send.open()
+        defer { close(second) }
+        wait.release()
+        await eventually("the swipe ends") { send.setup.endedRuns == 1 }
+        XCTAssertEqual(send.wallet.payments.count, 1)
+    }
+
+    func testAPaymentChangedOnAReplacedConfirmIsNotPaidByTheEarlierSwipe() async throws {
+        let changes: [(String, (ReplacedConfirm) -> Void)] = [
+            ("amount", { $0.wallet.sendAmountSats = 7000 }),
+            ("fee", { $0.wallet.selectedFeeRateSatsPerVByte = 5 }),
+            ("coins", { $0.wallet.selectedUtxos = [OnchainUtxo(
+                outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 50000
+            )] }),
+            ("recipient", { $0.app.scannedOnchainInvoice = OnChainInvoice(
+                address: "bcrt1qother", amountSatoshis: 0, label: nil, message: nil, params: nil
+            ) }),
+            ("source", { $0.app.selectedWalletToPayFrom = .lightning }),
+            ("USDT", { $0.app.paykitUsesUsdt = true }),
+            ("quote", { $0.app.paykitPaymentTerms = PaykitRequestPricing.Payment(
+                amount: PaykitAmount(asset: .btc, atomic: 6007), quoteId: "another", validFrom: nil, expiresAt: nil
+            ) }),
+            ("an open screen", { $0.path = [.feeRate] }),
+        ]
+        for (name, change) in changes {
+            let send = replacedConfirm()
+            let wait = Hold()
+            var reads = 0
+            send.wallet.whileReadingMaximum = {
+                reads += 1
+                await wait.wait()
+            }
+            let first = send.open()
+            await eventually("\(name): the swipe waits") { reads == 1 }
+            close(first)
+            send.setup.isPending = true
+            let second = send.open()
+            defer { close(second) }
+            try await Task.sleep(for: .milliseconds(200))
+            change(send)
+            wait.release()
+            await eventually("\(name): the swipe ends") { send.setup.endedRuns == 1 }
+            XCTAssertEqual(send.wallet.payments, [], "\(name): nobody swiped the change")
+        }
+    }
+
+    func testAReplacedConfirmIsHeldWhileTheEarlierSwipePays() async throws {
+        let send = replacedConfirm()
+        send.setup.isPending = true
+        let swipe = try XCTUnwrap(send.app.swipeOwner.begin())
+        try swipe.claim()
+        let holds = SwipeBackState.confirmSwipeHolds
+        let window = send.open()
+        defer { close(window) }
+        await eventually("its inputs are held") { SwipeBackState.confirmSwipeHolds == holds + 1 }
+        swipe.end()
+        await eventually("they are free again") { SwipeBackState.confirmSwipeHolds == holds }
+    }
+
+    func testAWarningThatGoesWithItsConfirmIsAnsweredNo() async {
+        let send = replacedConfirm()
+        send.wallet.totalOnchainSats = 7000
+        let window = send.open()
+        await eventually("the warning shows") { window.rootViewController?.presentedViewController != nil }
+        close(window)
+        await eventually("the swipe ends") { send.setup.endedRuns == 1 }
+        XCTAssertEqual(send.wallet.payments, [])
+    }
+
+    /// The leg goes out through Spark, which refuses it here before sending. Each try opens one failure.
+    func testAContactsSparkLegIsTriedOnceFromAReplacedConfirm() async {
+        let send = replacedConfirm()
+        let endpoint = PaykitEndpoint(methodId: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue, value: invoice.address)
+        send.app.paykitRoute = PaykitRouteUi(
+            endpoints: [endpoint],
+            offersSparkLeg: true,
+            serviceLeg: ServiceRouteLeg(
+                service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(6007), debit: .sats(6307),
+                atomicity: "trusted", validUntilUnix: 0
+            )
+        )
+        send.app.selectedWalletToPayFrom = .lightning
+        let settings = SettingsViewModel.shared
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        let waits = [Hold(), Hold()]
+        send.setup.answerPin = {
+            await waits[min(send.setup.pinChecks.count, 2) - 1].wait()
+            return true
+        }
+        let first = send.open()
+        await eventually("the first swipe is authorized") { send.setup.pinChecks.count == 1 }
+        close(first)
+        let second = send.open()
+        defer { close(second) }
+        await eventually("the second swipe is authorized") { send.setup.pinChecks.count == 2 }
+        waits[0].release()
+        await eventually("the first swipe ends") { send.setup.endedRuns == 1 }
+        XCTAssertEqual(send.path.count, 0, "The earlier swipe sends nothing")
+        waits[1].release()
+        await eventually("both swipes end", timeout: .seconds(20)) { send.setup.endedRuns == 2 }
+        XCTAssertEqual(send.path.count, 1, "One try of the leg")
+    }
+
+    private func replacedConfirm() -> ReplacedConfirm {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = false
+        settings.coinSelectionMethod = .autopilot
+        let send = ReplacedConfirm()
+        send.sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        send.app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+        send.app.scannedOnchainInvoice = invoice
+        send.app.selectedWalletToPayFrom = .onchain
+        (send.wallet.sendAmountSats, send.wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+        (send.wallet.totalLightningSats, send.wallet.totalOnchainSats) = (1_000_000, 1_000_000)
+        send.setup.isPending = false
+        send.setup.pays = true
+        send.open = { [unowned self, unowned send] in
+            host(
+                app: send.app, wallet: send.wallet, sheets: send.sheets,
+                path: Binding(get: { send.path }, set: { send.path = $0 }), setup: send.setup,
+                isSubmittingPayment: Binding(get: { send.isSubmitting }, set: { send.isSubmitting = $0 })
+            )
+        }
+        return send
+    }
+
     func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async throws {
         try await assertALinkWaitsForItsOwnSwipe(isBeingDecodedAtTheSwipe: false)
     }
@@ -2129,6 +2323,18 @@ private struct AnsweringRetainedSends: HwRetainedSendStoring {
     func delete(walletId _: String) throws {}
 }
 
+/// What outlives a Confirm that the app lock replaces.
+@MainActor
+private final class ReplacedConfirm {
+    let app = AppViewModel()
+    let wallet = ControlledSendWallet(operation: .fee)
+    let sheets = SheetViewModel()
+    let setup = SendConfirmationTestSetup()
+    var path: [SendRoute] = []
+    var isSubmitting = false
+    var open: () -> UIWindow = { UIWindow() }
+}
+
 @MainActor
 private final class ControlledSendWallet: WalletViewModel {
     enum Operation { case fee, manualUtxos, selection }
@@ -2167,6 +2373,9 @@ private final class ControlledSendWallet: WalletViewModel {
     var whileSending: () -> Void = {}
     /// What Savings can send now, when that is less than the maximum under review.
     var maximumNow: UInt64?
+    var whileReadingMaximum: () async -> Void = {}
+    /// A payment from Savings is on its way until this ends.
+    var untilSent: () async -> Void = {}
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -2281,6 +2490,7 @@ private final class ControlledSendWallet: WalletViewModel {
         payments.append("\(address) \(sats)")
         reviewedFees.append(reviewedMiningFeeSats)
         whileSending()
+        await untilSent()
         throw onchainEnd
     }
 
@@ -2291,7 +2501,8 @@ private final class ControlledSendWallet: WalletViewModel {
     }
 
     override func shrunkMaximum(address _: String) async throws -> UInt64? {
-        maximumNow
+        await whileReadingMaximum()
+        return maximumNow
     }
 
     func resume() {

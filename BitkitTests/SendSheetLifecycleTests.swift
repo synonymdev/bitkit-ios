@@ -149,6 +149,136 @@ final class SendSheetLifecycleTests: XCTestCase {
                       "A later contact payment must not be blocked by the dismissed Send")
     }
 
+    /// A contact's payment stays on Confirm while savings are waited for, so their answer can come under its swipe.
+    func testSavingsKnownUnderASwipeFromSpendingAreDecidedWhenItEnds() async throws {
+        enum Moment: CaseIterable { case firstSync, endOfWait }
+        enum End: CaseIterable { case cancelled, failed, paid, closed }
+        for moment in Moment.allCases {
+            for end in End.allCases {
+                try await checkSavingsKnownUnderASwipe(name: "\(moment), \(end)", waits: moment == .endOfWait) { @MainActor flow, app, sheets in
+                    func isDecided() -> Bool {
+                        app.scannedLightningInvoice == nil
+                    }
+                    switch end {
+                    case .cancelled:
+                        flow.navigationPath = []
+                        flow.runningConfirmSwipes = 0
+                        await eventually("\(moment): a cancelled swipe ends the deferral") { isDecided() }
+                    case .failed:
+                        flow.navigationPath = [.failure(SendFailureContext(error: CancellationError(), retryRoute: .confirm))]
+                        flow.runningConfirmSwipes = 0
+                        try await Task.sleep(for: .milliseconds(300))
+                        XCTAssertFalse(isDecided(), "\(moment): nothing is decided behind the failure")
+                        flow.navigationPath = []
+                        await eventually("\(moment): Confirm decides after a failure") { isDecided() }
+                    case .paid:
+                        flow.navigationPath = [.success(paymentId: "paid")]
+                        flow.runningConfirmSwipes = 0
+                        try await Task.sleep(for: .milliseconds(300))
+                        XCTAssertFalse(isDecided(), "\(moment): a paid send is left alone")
+                        XCTAssertEqual(flow.navigationPath, [.success(paymentId: "paid")])
+                    case .closed:
+                        sheets.hideSheet(reason: "Closed under the swipe")
+                        XCTAssertFalse(flow.validatesAfterSwipe, "\(moment): a closed sheet keeps no deferral")
+                        self.setUnifiedContactTarget(app)
+                        flow.navigationPath = []
+                        flow.runningConfirmSwipes = 0
+                        try await Task.sleep(for: .milliseconds(300))
+                        XCTAssertFalse(isDecided(), "\(moment): a closed sheet decides nothing for the next send")
+                        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first payment of a subscription stands in for the swipe, which a test can't make. Leaving the PIN screen cancels it.
+    func testACancelledPinEndsEveryHoldOfItsSwipe() async throws {
+        let settings = SettingsViewModel.shared
+        let before = (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100)
+        addTeardownBlock { @MainActor in
+            (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100) = before
+        }
+        (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100) = (true, true, false, false)
+        let sync = Hold()
+        let (app, sheets, _, window, wallet) = makeHost(wallet: .reading(from: FakeOnchainReader()) { await sync.wait() })
+        defer {
+            sync.release()
+            sheets.hideSheet(reason: "Test cleanup")
+            app.resetSendState()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        setUnifiedContactTarget(app)
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+        wallet.totalLightningSats = 1_000_000
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        await eventually("the PIN is asked for") { flow.navigationPath.last == .pin && !flow.pinCheckContinuations.isEmpty }
+        XCTAssertEqual(flow.runningConfirmSwipes, 1)
+        XCTAssertTrue(flow.swipeHoldsSource)
+        try await Task.sleep(for: .milliseconds(500))
+
+        flow.navigationPath.removeLast()
+        await eventually("the swipe ends") { flow.runningConfirmSwipes == 0 }
+        XCTAssertTrue(flow.pinCheckContinuations.isEmpty)
+        XCTAssertEqual(flow.confirmSwipeHolds, 0)
+        XCTAssertFalse(flow.swipeHoldsSource, "What waits for the swipe can go on")
+    }
+
+    private func setUnifiedContactTarget(_ app: AppViewModel) {
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest")
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "lnbcrt-contact", paymentHash: Data(repeating: 1, count: 32), amountSatoshis: 5000, timestampSeconds: 0,
+            expirySeconds: 3600, isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qcontact", amountSatoshis: 5000, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+    }
+
+    private func checkSavingsKnownUnderASwipe(
+        name: String, waits: Bool, end: (SendPresentationState, AppViewModel, SheetViewModel) async throws -> Void
+    ) async throws {
+        let readiness = OnchainReadinessSource()
+        readiness.current.state = waits ? .catchingUp : .ready
+        let sync = Hold()
+        let (app, sheets, _, window, wallet) = makeHost(
+            wallet: .reading(from: FakeOnchainReader(), readiness: readiness) { await sync.wait() }
+        )
+        defer {
+            sync.release()
+            sheets.hideSheet(reason: "Test cleanup")
+            app.resetSendState()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        setUnifiedContactTarget(app)
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        await eventually("\(name): the send is set up") { flow.didStartSetup && !flow.isSetupPending }
+
+        if waits {
+            wallet.hasSyncedOnchainSinceStart = true
+            await eventually("\(name): savings are waited for") { flow.savingsWait != nil }
+            XCTAssertFalse(flow.hasValidatedAfterSync)
+        }
+        flow.runningConfirmSwipes = 1
+        flow.navigationPath = [.pin]
+        try await Task.sleep(for: .milliseconds(100))
+        if waits {
+            readiness.current.state = .ready
+            sync.release()
+            await eventually("\(name): the wait ends") { flow.hasEndedSavingsWait }
+        } else {
+            wallet.hasSyncedOnchainSinceStart = true
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning, "\(name): the swipe keeps its source")
+        XCTAssertNotNil(app.scannedLightningInvoice, "\(name): the swipe keeps its invoice")
+        XCTAssertNotNil(sheets.sendSheetItem, "\(name): the sheet stays open under the swipe")
+        try await end(flow, app, sheets)
+    }
+
     func testTransientSendUnmountKeepsCurrentLnurlState() async throws {
         let (app, sheets, prompt, window, _) = makeHost()
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
@@ -591,7 +721,8 @@ final class SendSheetLifecycleTests: XCTestCase {
                           lnurlPayData: LnurlPayData? = nil,
                           scenePhase: ScenePhase? = nil,
                           scanPaymentOperations: ScanPaymentOperations? = nil,
-                          tags: TagManager? = nil)
+                          tags: TagManager? = nil,
+                          wallet: WalletViewModel? = nil)
         -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel)
     {
         snapshotAppDefaultsDomain()
@@ -607,7 +738,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             app.lnurlPayData = lnurlPayData
             app.selectedWalletToPayFrom = .lightning
         }
-        let wallet = WalletViewModel()
+        let wallet = wallet ?? WalletViewModel()
         wallet.channelCount = 0
         wallet.channels = []
         wallet.nodeLifecycleState = .running
