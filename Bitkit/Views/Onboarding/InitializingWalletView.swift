@@ -6,6 +6,8 @@ struct InitializingWalletView: View {
     @State private var percentage: Double = 0
     @State private var timer: Timer?
     @State private var shouldStopAnimation = false
+    /// `isStarted` for the timer, whose closure keeps the view it was made with.
+    @State private var hasStarted: Bool
 
     let isStarted: Bool
     let onComplete: () -> Void
@@ -16,6 +18,7 @@ struct InitializingWalletView: View {
         onComplete: @escaping () -> Void
     ) {
         self.isStarted = isStarted
+        _hasStarted = State(initialValue: isStarted)
         _percentage = State(initialValue: initialPercentage)
         self.onComplete = onComplete
     }
@@ -104,10 +107,10 @@ struct InitializingWalletView: View {
                     timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
                         if percentage < 100 {
                             // Base increment speed
-                            let baseIncrement: Double = isStarted ? 1.2 : 0.5
+                            let baseIncrement: Double = hasStarted ? 1.2 : 0.5
 
-                            // Progressive slowdown if isStarted is false
-                            let increment: Double = if !isStarted {
+                            // Progressive slowdown until the wallet has started
+                            let increment: Double = if !hasStarted {
                                 if percentage >= 80 {
                                     baseIncrement * 0.125 // Halved three times (0.5 * 0.5 * 0.5)
                                 } else if percentage >= 70 {
@@ -126,6 +129,7 @@ struct InitializingWalletView: View {
                     }
                 }
                 .onChange(of: isStarted) { _, finish in
+                    hasStarted = finish
                     if finish && percentage >= 99.9 {
                         percentage = 100
                         handleCompletion()
