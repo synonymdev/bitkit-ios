@@ -5,7 +5,7 @@
     completes. The amount is fixed: tapping it on Confirm does not open Amount.
 
     Precondition: onboarded dev wallet on regtest with at least 50 000 confirmed sats in Savings,
-    a running synced node, Coin Selection set to Autopilot, and a regtest address the wallet does not
+    synced, Coin Selection set to Autopilot, and a regtest address the wallet does not
     own. Start on the wallet home screen.
 
     iOS: the simulator has no camera, so set the clipboard with

@@ -108,7 +108,7 @@ build_app() {
   fi
 
   if bool_enabled "$ATTACH_LOGS"; then
-    # Logger mirrors app and LDK lines to the device console (subsystem to.bitkit), so `just logs` can follow them
+    # Logger mirrors app lines to the device console (subsystem to.bitkit), so `just logs` can follow them
     xcodebuild_args+=(BITKIT_CONSOLE_LOGS=YES)
   fi
 

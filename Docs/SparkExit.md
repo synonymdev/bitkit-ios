@@ -89,8 +89,8 @@ Reminders warn when funding is still missing and before a timelock's deadline.
 
 ## What the UI blocks
 
-`SparkManager.detachForExit` takes Spark off Lightning, so payments and invoices go to the channels only. During an
-exit:
+`SparkManager.detachForExit` takes Spark off Lightning, so the app makes no Lightning payments and no invoices. During
+an exit:
 
 - Spark sends and withdrawals are refused (`SparkSpends`), and the send sheet never offers Spark.
 - The exiting leaves leave Spending (only Spark funds outside the exit stay), and Transfer to Savings sees no Spark

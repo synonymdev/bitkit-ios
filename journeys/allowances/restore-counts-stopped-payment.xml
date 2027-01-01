@@ -1,6 +1,6 @@
 <journey name="Restore Counts Stopped Payment">
   <description>
-    A payer stopped right after handing an automatic payment to the node, then wiped and restored
+    A payer stopped right after handing an automatic payment to Spark, then wiped and restored
     from its recovery phrase, still counts that payment: the app backs up the spend as the payment
     leaves, before its usual scheduled backup. The payer is never launched again between the stop and
     the wipe, so only that immediate backup can carry the spend. The stop follows the app log's

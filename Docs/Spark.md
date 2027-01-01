@@ -39,7 +39,7 @@ Networks:
   from Bitkit's Esplora, `https://api.bitkit.to/electrs`.
 - Regtest uses Lightspark's hosted regtest, with `SPARK_CHAIN_SERVICE_URL` when set, or bitkit-docker's local Spark
   stack when a debug build sets `SPARK_LOCAL_CONFIG_B64` and `SPARK_LOCAL_CHAIN_URL` with the local E2E backend.
-- Other networks have no Spark: Spending there is channels only.
+- Other networks have no Spark, so they have no Spending balance and no Lightning payments.
 
 `SparkManager.readsSavingsChain` says whether Spark reads the same chain as Savings: on mainnet always, on regtest when
 Spark reads Bitkit's chain (`SPARK_CHAIN_SERVICE_URL` set), or with the local stack whose Spark and Electrum hosts
@@ -49,12 +49,14 @@ the two.
 
 ## Lifecycle
 
-- `WalletViewModel` starts Spark alongside the node. Spark keeps running while the node stops in background.
+- `WalletViewModel.start` starts Spark next to the on-chain wallet; neither waits for the other. A start of Spark that
+  failed is tried again when the app returns to the foreground or the network comes back. Going to the background does
+  not disconnect Spark.
 - After connecting, `SparkManager` imports any restored exit data, refreshes, and on first run syncs the wallet and its
   activity.
 - The SDK's events go to `SparkManager.onSdkEvent`: syncs and deposits refresh the state, payment events record
-  activity and reach the node event handlers through `LightningService.emitChannelFreeRailEvent`, and a changed exit
-  state marks the `SPARK_EXIT` backup.
+  activity and reach the app's payment event handlers through `LightningService.emitChannelFreeRailEvent`, and a changed
+  exit state marks the `SPARK_EXIT` backup.
 - Wiping the wallet closes Spark to new spends, drains exit work, disconnects the SDK and deletes its data and the exit
   files.
 

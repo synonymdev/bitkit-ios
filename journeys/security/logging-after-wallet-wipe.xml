@@ -14,6 +14,6 @@
     <action>Wait for Home; if offered security setup for the new wallet, tap Later</action>
     <action>Open Settings, select Advanced (id "Tab-advanced"), open Dev Settings (id "DevSettings"), and tap Show Logs</action>
     <action>Verify Log Files contains the session log with the same file name recorded before the wipe</action>
-    <action>Open that session log and verify it contains the new wallet's initialization messages, including Node started, rather than an empty file or Log file not found</action>
+    <action>Open that session log and verify it contains the new wallet's initialization messages, including Connected Spark wallet on 'regtest', rather than an empty file or Log file not found</action>
   </actions>
 </journey>

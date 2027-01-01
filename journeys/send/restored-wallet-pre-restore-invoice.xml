@@ -9,8 +9,8 @@
     the last check, as long as nothing leaves the wallet. The operator answers, the unsynced case and the failed-send
     retry are covered by ChannelFreeRailTests.
 
-    Preconditions: two Debug builds on two simulators, each with Spark connected on its regtest (no key needed), no
-    Lightning channel and QuickPay disabled. The payer has a Spark balance of at least 5,000 sats from Lightspark's
+    Preconditions: two Debug builds on two simulators, each with Spark connected on its regtest (no key needed)
+    and QuickPay disabled. The payer has a Spark balance of at least 5,000 sats from Lightspark's
     regtest faucet, sent to the deposit address its Spark connection screen shows (id "SparkDepositAddress"). Bitkit's
     own invoices carry no Spark address, so the payer pays them over Lightning through Spark's provider. The journey
     wipes the payer half way through, so do not run it against a wallet whose funds matter. Do all steps within the

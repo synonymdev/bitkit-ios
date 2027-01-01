@@ -2,7 +2,7 @@
   <description>
     Verifies explicit fee approval and normal spend authentication for retrying one original software
     on-chain payment. Precondition: an onboarded funded dev wallet, payment PIN enabled, biometrics
-    disabled, a synced node, and a retained unresolved prepared-send receipt with its exact original
+    disabled, synced Savings, and a retained unresolved prepared-send receipt with its exact original
     recipient, amount, inputs and
     candidate transaction IDs. Creating a controlled refusal or response-loss fixture is not provided
     by the Capabilities table and remains in Manual Tests. A seeded Pending fixture must be labelled
@@ -12,7 +12,7 @@
     Shop request completes once without a new request. Local activity alone
     cannot prove these checks. See prepared-fee-recovery.md in this directory for the four shared
     manual fee-recovery cases and platform adaptations. Record native fault coverage separately.
-      iOS adaptations: Max recovery keeps the original fee rate without an editable field because the original drain has no higher-fee headroom. The UI also checks wallet.getFeeLimits().maxFee (at most 999). For channel funding, manually verify reopening the original Pending after expiry or failed local completion creates no new order or broadcast, and that accepted original funding keeps its sent transfer activity and resolves the attempt without a transfer record (`restoreAcceptedTransfer`). During retry preparation/authentication, check original-winner races and wallet/payer changes; backup must retain the original guarded amount, inputs and candidates. These extra channel-funding and backup checks extend the common actions rather than replace their wording.
+      iOS adaptations: Max recovery keeps the original fee rate without an editable field because the original drain has no higher-fee headroom. The UI also checks wallet.getFeeLimits().maxFee (at most 999). For a channel funding that an older version left open, manually verify reopening the original Pending after expiry or failed local completion creates no new order or broadcast, and that accepted original funding keeps its sent transfer activity and resolves the attempt without a transfer record (`restoreAcceptedTransfer`). During retry preparation/authentication, check original-winner races and wallet/payer changes; backup must retain the original guarded amount, inputs and candidates. These extra channel-funding and backup checks extend the common actions rather than replace their wording.
   </description>
   <actions>
     <action>Open the retained original payment's Pending screen and record its displayed transaction ID</action>

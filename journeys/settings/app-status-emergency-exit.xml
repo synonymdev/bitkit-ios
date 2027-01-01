@@ -6,11 +6,11 @@
     funding waits to confirm. The row opens the exit's progress screen, and leaving that screen returns to App Status.
     With no active exit the row shows Spark's connection again. An exit paid from savings cannot be cancelled and runs
     for days, so the row's return to the connection once an exit ends is covered by unit tests, not here. An exit takes
-    Spark off the Lightning rail, so with no usable channel Lightning Connection stops reading "Using Spark" while it
+    Spark off the Lightning rail, so Lightning Connection stops reading "Using Spark" while it
     runs. iOS keeps the single Spark row of its v64 App Status design in place of Android's "Emergency Exit" row.
 
     Precondition: dev build on regtest with Spark connected, a Spark balance and savings that can pay the exit's
-    fee funding. The wallet has no Lightning channel. Start a force transfer from Spark (spark emergency exit journey), paid from savings, and
+    fee funding. Start a force transfer from Spark (spark emergency exit journey), paid from savings, and
     swipe to start it. Starting a force transfer takes the Spark balance out of Spending for days, so use a throwaway
     wallet. Start on the wallet home screen.
   </description>

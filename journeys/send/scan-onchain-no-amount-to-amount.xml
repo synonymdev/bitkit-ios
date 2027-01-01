@@ -3,7 +3,7 @@
     Verifies that pasting or scanning an on-chain BIP21 request without an amount still opens the
     Send amount screen, so the user can choose the amount before Confirm.
 
-    Precondition: onboarded dev wallet on regtest with confirmed Savings funds, a running synced node,
+    Precondition: onboarded dev wallet on regtest with confirmed, synced Savings funds
     and a regtest address the wallet does not own. Start on the wallet home screen.
 
     iOS: the simulator has no camera, so set the clipboard with

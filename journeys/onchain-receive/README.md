@@ -19,10 +19,11 @@ and restores a public test seed; the rest is covered by `OnchainEventPumpTests`.
 
 ## Adapted from Android
 
-- `confirmed-only-background-notification.xml` is not ported. It covers Android's
-  `LightningNodeService` foreground service, which posts a "Payment Received" notification while the
-  app is in the background. iOS has no foreground node service and the notification extension only
-  acknowledges wake pushes without starting the node, so there is no iOS path to drive.
+- `confirmed-only-background-notification.xml` is not ported. It covers the
+  `LightningNodeService` foreground service of Android up to its node removal, which posts a "Payment
+  Received" notification while the app is in the background. iOS has no such service and the
+  notification extension only acknowledges wake pushes without opening the wallet, so there is no iOS
+  path to drive.
 - `mempool-then-confirmed-single-sheet.xml` drops the final "no Payment Received notification" check
   for the same reason.
 - Android skips confirmed-only receives while a backup restore runs; on iOS the wallet stays closed until

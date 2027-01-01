@@ -9,7 +9,7 @@ user requires one, while automatic payments never prompt.
 The restore journey checks that a payer restored from its recovery phrase keeps its allowance history.
 `allowance-paused-after-restore.xml` checks that the restored payer pays nothing automatically until it
 taps Resume, also after a relaunch. `restore-counts-stopped-payment.xml` checks that a payer stopped
-right after handing a payment to the node, then wiped and restored, still counts that payment.
+right after handing a payment to Spark, then wiped and restored, still counts that payment.
 
 ## Setup
 
@@ -22,8 +22,7 @@ contacts and linked, exactly as for [`../subscriptions/README.md`](../subscripti
 instance plays the payer (the one that sets the allowance), the other the payee (the one that sends
 requests). Automatic payments pay only the payee's private Lightning invoice; a request the payee
 can take only on-chain asks as an ordinary Payment Request. The payer needs a spending balance
-above 50,000 sats with a usable channel, and the payee needs receiving capacity; fund both through
-the staging LSP.
+above 50,000 sats and the payee a connected Spark wallet.
 
 Allow notifications for Bitkit on both instances when it asks: the payer's "Payment Executed" and
 "Limit Reached" events and the payee's "Allowance Added" event post a local notification when they can, and fall back to an in-app toast that the
@@ -50,7 +49,8 @@ staging regtest LSP, with Paykit built from pubky/paykit-rs#161, and the set, ac
 ask-above-limit and end flows again on two iOS simulators. A $2 and a $4 request were paid
 about two seconds after arriving, a $20 request asked, the third $4 request on a $10 monthly cap
 raised Limit Reached, ending the allowance from either side stopped automatic payments, and a payer
-killed right after handing the payment to the node never paid twice after relaunch.
+killed right after handing the payment to the Lightning node, which the app still had then, never paid
+twice after relaunch.
 
 ## Identifiers used
 
