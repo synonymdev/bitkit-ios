@@ -8,6 +8,7 @@ private struct StepFailure: Error {}
 final class WalletViewModelWipeTests: XCTestCase {
     private func makeWallet(
         onchainReader: (any OnchainReader)? = nil,
+        onchainReadiness: OnchainReadinessSource? = nil,
         openOnchainWallet: @escaping @MainActor () async -> Void = {},
         startSpark: @escaping @MainActor (Int) async -> Void = { _ in },
         syncOnchainWallet: @escaping @MainActor () async -> Void = {},
@@ -19,7 +20,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             onchainReader: onchainReader ?? FakeOnchainReader(),
             transferService: Bitkit.TransferService(),
             feeEstimatesManager: FeeEstimatesManager(),
-            onchainReadiness: OnchainReadinessSource(),
+            onchainReadiness: onchainReadiness ?? OnchainReadinessSource(),
             openOnchainWallet: openOnchainWallet,
             startSpark: startSpark,
             syncOnchainWallet: syncOnchainWallet,
@@ -200,6 +201,43 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertTrue(isOpen)
         XCTAssertEqual(core.opens.count, 3)
         await starter.stop()
+    }
+
+    /// The header shows errors from the first sync of a wallet on, and the wallet after a wipe starts over.
+    func testTheHeaderShowsErrorsFromTheFirstSyncOfEachWalletOn() async throws {
+        snapshotAppDefaultsDomain()
+        let source = OnchainReadinessSource()
+        let reader = FakeOnchainReader()
+        reader.set(total: 5000, spendable: 4000)
+        let wallet = makeWallet(onchainReader: reader, onchainReadiness: source)
+        func header() -> HealthStatus {
+            let node = AppStatusHelper.bitcoinNodeStatus(isOnline: true, hasReachedElectrum: true, savings: source.current)
+            return AppStatusHelper.headerStatus(node, internet: .ready, hasSynced: wallet.hasSyncedOnchainSinceStart)
+        }
+        func sync(succeeds: Bool) async {
+            source.current.lastSyncFailed = !succeeds
+            if succeeds {
+                source.current.lastSyncAt = Date()
+            }
+            await wallet.publishSavings()
+        }
+        for name in ["first wallet", "wallet after a wipe"] {
+            await sync(succeeds: false)
+            XCTAssertEqual(header(), .ready, name)
+            await sync(succeeds: true)
+            XCTAssertEqual(header(), .ready, name)
+            await sync(succeeds: false)
+            XCTAssertEqual(header(), .error, name)
+
+            // Opened again, or moved to a server that does not answer
+            source.current = OnchainReadiness()
+            await sync(succeeds: false)
+            XCTAssertEqual(header(), .error, name)
+
+            // As the starter leaves it when its wallet is wiped
+            source.current = OnchainReadiness()
+            try await wallet.wipe()
+        }
     }
 
     /// What was sent to Spark and is not claimed yet is the wiped wallet's money, in the app's memory and in its preferences.

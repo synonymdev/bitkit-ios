@@ -313,15 +313,6 @@ class AppViewModel: ObservableObject {
     @Published private(set) var paykitOnchainPaymentResolution: PaykitOnchainPaymentResolution?
     private var handlingPaykitOnchainResolutions: Set<PaykitOnchainPaymentResolution> = []
 
-    /// App status init - shows "ready" until node is actually running
-    /// This prevents flashing error status during startup/background transitions
-    @Published var appStatusInit: Bool = false
-
-    /// Called when node reaches running state
-    func markAppStatusInit() {
-        appStatusInit = true
-    }
-
     func retainDeepLink(_ url: URL, whileLocked: Bool = false) {
         if let lastRoutedDeepLink, lastRoutedDeepLink.url == url,
            currentDate().timeIntervalSince(lastRoutedDeepLink.date) < Self.duplicateDeepLinkWindow

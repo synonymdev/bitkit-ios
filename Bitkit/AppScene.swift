@@ -1598,7 +1598,6 @@ struct AppScene: View {
 
     private func handleWalletStarted(_ isStarted: Bool) {
         if isStarted {
-            app.markAppStatusInit()
             // A restore whose first wallet start failed recovered no swaps; any later start does.
             if didCompleteWalletBackupRestore {
                 restorePubkySwaps()
