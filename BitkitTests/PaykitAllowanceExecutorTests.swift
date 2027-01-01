@@ -1620,6 +1620,42 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertFalse(harness.log.entries.contains("processOutboundPrivateMessages"))
     }
 
+    func testAPaymentStoppedByAWipeStaysOpenWhenItsInvoiceMayHaveBeenSentEarlier() async throws {
+        defer { Bitkit.WalletSessions.shared.open() }
+        let harness = AllowanceHarness(sentEarlier: [AllowanceHarness.paymentHash])
+        let gate = await harness.payer.holdLightning()
+        await harness.payer.setLightningError(Bitkit.WalletSessionEnded())
+        let request = try Fixtures.paymentRequest()
+
+        let payment = Task { await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey) }
+        await Self.waitUntil { harness.log.entries.contains("payLightning") }
+        Bitkit.WalletSessions.shared.end()
+        gate.open()
+        _ = await payment.value
+
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes, [Paykit.PaymentOutcomeReport(attemptId: AllowanceSdkMock.automaticAttemptId, outcome: .unknown)])
+    }
+
+    func testAManualPaymentStoppedByAWipeStaysOpenWhenItsInvoiceMayHaveBeenSentEarlier() async throws {
+        defer { Bitkit.WalletSessions.shared.open() }
+        let harness = AllowanceHarness(sentEarlier: [AllowanceHarness.paymentHash])
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(
+            request, paymentEndpointIdentifier: Fixtures.lightningIdentifier, paymentHash: AllowanceHarness.paymentHash
+        )
+        let attemptId = try XCTUnwrap(begun)
+
+        try await Bitkit.WalletSessions.shared.carried {
+            Bitkit.WalletSessions.shared.end()
+            _ = await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .failed)
+        }
+
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes, [Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: .unknown)])
+    }
+
     func testUncertainLightningSubmissionErrorKeepsTheReservation() async throws {
         let harness = AllowanceHarness()
         await harness.payer.setLightningError(AllowanceMockError.unsupported)
@@ -3269,12 +3305,15 @@ private struct AllowanceHarness {
     let lookup: AllowanceLightningLookupMock
     let executor: PaykitAllowanceExecutor
 
-    init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment()) {
+    init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment(), sentEarlier: Set<String> = []) {
         sdk = AllowanceSdkMock(log: log)
         payer = AllowancePayerMock(log: log, payment: payment)
         lookup = AllowanceLightningLookupMock(log: log)
         let clock = clock
-        executor = PaykitAllowanceExecutor(sdk: sdk, store: store, payer: payer, lightningLookup: lookup, now: { clock.now() })
+        executor = PaykitAllowanceExecutor(
+            sdk: sdk, store: store, payer: payer, lightningLookup: lookup, now: { clock.now() },
+            mayHaveSent: { sentEarlier.contains($0) }
+        )
     }
 
     static func candidate(blocked: Paykit.AllowanceAccountingBlock? = nil) -> Paykit.AllowanceCandidate {

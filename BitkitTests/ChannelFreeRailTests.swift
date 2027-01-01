@@ -182,6 +182,24 @@ extension ChannelFreeRailTests {
         XCTAssertNil(rail.sentBolt11)
     }
 
+    func testAWipedWalletsInvoiceMayHaveBeenSentOnceTriedOrOnceItsAttemptsAreForgotten() async throws {
+        defer { Bitkit.WalletSessions.shared.open() }
+        let service = Bitkit.LightningService.shared
+        service.recordLdkAttempt(paymentHash: "aa")
+
+        try await Bitkit.WalletSessions.shared.carried {
+            Bitkit.WalletSessions.shared.end()
+            XCTAssertTrue(service.mayHaveSent(paymentHash: "AA"))
+            XCTAssertFalse(service.mayHaveSent(paymentHash: "bb"))
+
+            service.forgetRailAttempts()
+            XCTAssertTrue(service.mayHaveSent(paymentHash: "bb"), "With its attempts forgotten, none kept says nothing")
+        }
+
+        Bitkit.WalletSessions.shared.open()
+        XCTAssertFalse(service.mayHaveSent(paymentHash: "bb"), "The next wallet has sent nothing")
+    }
+
     func testAnInvoiceSentOverTheNodeIsNotSentThroughSparkWhileTheNodeCantListIt() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared

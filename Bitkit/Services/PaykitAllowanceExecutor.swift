@@ -506,6 +506,8 @@ actor PaykitAllowanceExecutor {
     private let payer: any PaykitAllowancePaying
     private let lightningLookup: any PaykitLightningPaymentProofLookingUp
     private let now: @Sendable () -> Date
+    /// Whether an earlier send of an invoice may have paid it, told without the node, which a wipe stops.
+    private let mayHaveSent: @Sendable (String) -> Bool
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
@@ -518,8 +520,10 @@ actor PaykitAllowanceExecutor {
         store: any PaykitAllowanceStoring = PaykitAllowanceKeychainStore(),
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        mayHaveSent: @escaping @Sendable (String) -> Bool = { LightningService.shared.mayHaveSent(paymentHash: $0) }
     ) {
+        self.mayHaveSent = mayHaveSent
         self.sdk = sdk
         self.store = store
         self.payer = payer
@@ -891,7 +895,8 @@ actor PaykitAllowanceExecutor {
         return await payer.removeLightningProof(paymentHash: paymentHash, requestId: entry.requestId, identity: identity)
     }
 
-    private func record(attemptId: String, outcome: Paykit.PaymentOutcome, identity: String) async throws {
+    private func record(attemptId: String, outcome reported: Paykit.PaymentOutcome, identity: String) async throws {
+        let outcome = reported == .failed && isLeftOpenByWipe(attemptId: attemptId, identity: identity) ? .unknown : reported
         try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: outcome))
         // A settlement and recovery can both record one failure; only the call that ends the attempt releases its list.
         let entry = applyJournalOutcome(attemptId: attemptId, outcome: outcome, identity: identity, onlyIfOpen: outcome == .failed)
@@ -899,6 +904,15 @@ actor PaykitAllowanceExecutor {
             sendQueuedAcceptance(of: entry)
             await releaseConsumedPaymentList(of: entry, identity: identity)
         }
+    }
+
+    /// A wipe stops a send before the wallet looked for an earlier one of its invoice, so the attempt is no proof that the
+    /// request is unpaid. Its failure would let the request be paid again.
+    private func isLeftOpenByWipe(attemptId: String, identity: String) -> Bool {
+        guard WalletSession.isCallerEnded else { return false }
+        // The wipe may have deleted the journal already, and with it the invoice to look for.
+        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attemptId }) else { return true }
+        return entry.paymentHash.map(mayHaveSent) ?? false
     }
 
     /// No proof follows a failed automatic payment, so the acceptance queued for it is sent now, whichever path recorded

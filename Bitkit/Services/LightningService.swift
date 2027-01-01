@@ -272,6 +272,8 @@ class LightningService: NodeLifecycleService {
     private var attemptRecords = 0
     /// Per store key, the `attemptRecords` count at each hash's latest record.
     private var attemptRecordedAt: [String: [String: Int]] = [:]
+    /// The wiped wallet whose kept attempts are gone.
+    private var attemptsForgottenOf: WalletSession?
     /// Node sends under way, counted per hash, so a listing that shows only an earlier failed attempt doesn't drop their
     /// hash, and one send ending leaves a repeat send of the invoice in flight.
     private var ldkSendsInFlight: [String: Int] = [:]
@@ -2041,6 +2043,20 @@ class LightningService: NodeLifecycleService {
         return inFlight.union(attemptsRecorded(since: mark.records, key: key))
     }
 
+    /// Whether either rail may have been sent this invoice, from the kept attempts alone. True once the wipe of the
+    /// caller's wallet forgot them, as none kept then says nothing.
+    func mayHaveSent(paymentHash: String) -> Bool {
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
+        return eventCallbackLock.withLock {
+            if attemptsForgottenOf === session || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
+                return true
+            }
+            return [Self.ldkAttemptsKey, Self.railAttemptsKey].contains {
+                railAttemptsStore.stringArray(forKey: $0)?.contains(paymentHash.lowercased()) ?? false
+            }
+        }
+    }
+
     private func hasRailAttempt(paymentHash: String) -> Bool {
         hasAttempt(paymentHash: paymentHash, key: Self.railAttemptsKey)
     }
@@ -2051,9 +2067,18 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// Callers hold `eventCallbackLock`.
+    private func noteForgottenAttempts() {
+        let session = WalletSessions.shared.current
+        if session.isEnded {
+            attemptsForgottenOf = session
+        }
+    }
+
     /// Called when the rail's wallet is wiped, as its payments and invoices go with it.
     func forgetRailAttempts() {
         eventCallbackLock.withLock {
+            noteForgottenAttempts()
             railAttemptsStore.removeObject(forKey: Self.uncertainRailSendsKey)
             railAttemptsStore.removeObject(forKey: Self.railAttemptsKey)
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.railAttemptsKey))
@@ -2067,6 +2092,7 @@ class LightningService: NodeLifecycleService {
     /// Called when the node's wallet is wiped, as its payments go with it.
     func forgetLdkAttempts() {
         eventCallbackLock.withLock {
+            noteForgottenAttempts()
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsKey)
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
