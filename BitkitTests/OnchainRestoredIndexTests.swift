@@ -381,4 +381,104 @@ final class OnchainRestoredIndexTests: XCTestCase {
         json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(backup)) as? [String: Any])
         XCTAssertEqual(json["onchainReceiveIndexes"] as? [String: Int], ["nativeSegwit": 40, "nestedSegwit": 0])
     }
+
+    // MARK: - For earlier versions
+
+    private let contacts: [String: UInt32] = ["nativeSegwit": 5, "taproot": 3]
+
+    /// v3.2.1 restores its own wallet, which knows the addresses up to 7. A transfer from Spark was paid to 8, which only
+    /// this version showed. 5 is a contact's.
+    func testTheReservedIndexIsRaisedToTheOneThatReceivedCoins() async throws {
+        let wallet = try await restore([:], node: 7)
+        try await service.syncAndScan()
+        let shown = try await nextIndex()
+        XCTAssertEqual(shown, 8)
+        try await service.sync()
+        var reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, contacts, "an address that was only shown is not in it")
+
+        pay(8, in: wallet)
+        try await service.sync()
+
+        reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 8, "taproot": 3])
+        reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 8])
+        reserved = await service.reservedIndexesForBackup(["nativeSegwit": 41], walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 41], "a higher one of a contact stays")
+
+        // The backup may be written while the wallet is closed
+        try await service.stop()
+        restartApp()
+        reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 8, "taproot": 3])
+    }
+
+    func testAnAddressWhoseCoinsWereSpentStillCounts() async throws {
+        let wallet = try await restore([:], node: 7)
+        pay(6, in: wallet)
+        paid.pay("spend", "somebody else")
+        wallet.listedTxids.append("spend")
+        try await service.syncAndScan()
+        let reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 6])
+    }
+
+    func testChangeAndOtherAccountsDoNotCount() async throws {
+        settings.addAccount(index: 1)
+        let wallet = try await restore([:], node: 7)
+        for address in ["nativeSegwit/0/change/9", "nativeSegwit/1/12"] {
+            paid.pay(address, address)
+            wallet.listedTxids.append(address)
+        }
+        try await service.syncAndScan()
+        let reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, contacts)
+        XCTAssertEqual(try record().paidIndexes, [:])
+    }
+
+    func testPaymentsFarPastTheFloorThatAScanFoundCount() async throws {
+        let wallet = try await restore([:], node: 7)
+        pay(990, in: wallet)
+        pay(1900, in: wallet)
+        try await service.syncAndScan()
+        let reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 1900])
+    }
+
+    func testAPaymentThatCannotBeReadYetCountsAfterTheNextSync() async throws {
+        let wallet = try await restore([:], node: 7)
+        pay(8, in: wallet)
+        paid.forget("tx8")
+        try await service.syncAndScan()
+        var reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, contacts)
+        paid.pay("tx8", "nativeSegwit/0/8")
+        try await service.sync()
+        reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 8, "taproot": 3])
+    }
+
+    func testWithoutARecordTheReservedIndexesStayAsTheyAre() async throws {
+        var reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, contacts)
+        reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
+        XCTAssertNil(reserved)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("wallet0/floors/floors.json"), withIntermediateDirectories: true
+        )
+        reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
+        XCTAssertEqual(reserved, contacts)
+    }
+
+    func testOnlyAHigherPaidIndexMarksTheBackupAsChanged() throws {
+        var changes = 0
+        let heard = OnchainRevealFloorStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { heard.cancel() }
+        for index in [UInt32(0), 8, 8, 3] {
+            try floorStore.update(walletIndex: 0) { [nativeSegwit] in ($0 ?? OnchainWalletFloors()).paid(nativeSegwit, at: index) }
+        }
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(try record().paidIndexes, [nativeSegwit.floorKey: 8])
+    }
 }

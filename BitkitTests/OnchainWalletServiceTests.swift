@@ -3349,7 +3349,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     ) async throws -> [OnchainAddressInfo] {
         try call("addresses") { _ in
             (startIndex ..< startIndex + count).map {
-                OnchainAddressInfo(index: $0, address: "\(Self.label(addressType, accountIndex))/\($0)", keychain: keychain)
+                OnchainAddressInfo(
+                    index: $0, address: "\(Self.label(addressType, accountIndex))/\(keychain == .internal ? "change/" : "")\($0)", keychain: keychain
+                )
             }
         }
     }

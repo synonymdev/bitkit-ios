@@ -83,6 +83,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The syncs after the owed scan that could not decide on a number in `restoredIndexes`.
     var undecidedSyncs: [String: Int] = [:]
     static let maxUndecidedSyncs = 3
+    /// The highest receive index of each main account that is known to have received coins, by `OnchainAccount.floorKey`.
+    /// For the backup only.
+    var paidIndexes: [String: UInt32] = [:]
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -101,6 +104,14 @@ struct OnchainWalletFloors: Codable, Equatable {
         guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
         var copy = self
         copy.floors[account.floorKey] = index
+        return copy
+    }
+
+    /// It never goes down either, also when the payment is dropped later.
+    func paid(_ account: OnchainAccount, at index: UInt32) -> OnchainWalletFloors {
+        guard paidIndexes[account.floorKey].map({ $0 < index }) ?? true else { return self }
+        var copy = self
+        copy.paidIndexes[account.floorKey] = index
         return copy
     }
 
@@ -426,6 +437,7 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
                 try write(next, walletIndex)
                 let before = stored?.receiveIndexes ?? [:]
                 isBackupChanged = next.receiveIndexes.contains { type, index in before[type].map { $0 < index } ?? true }
+                    || next.paidIndexes != stored?.paidIndexes ?? [:]
             } else {
                 try remove(walletIndex)
             }
@@ -506,5 +518,6 @@ extension OnchainWalletFloors {
         offTypesLooked = try container.decodeIfPresent(Bool.self, forKey: .offTypesLooked) ?? false
         restoredIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .restoredIndexes) ?? [:]
         undecidedSyncs = try container.decodeIfPresent([String: Int].self, forKey: .undecidedSyncs) ?? [:]
+        paidIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .paidIndexes) ?? [:]
     }
 }
