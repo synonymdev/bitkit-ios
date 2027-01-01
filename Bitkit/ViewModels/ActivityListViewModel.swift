@@ -318,22 +318,22 @@ class ActivityListViewModel: ObservableObject {
     // MARK: - Boost Methods
 
     static func boost(
-        activityId: String, feeRate: UInt32, wallet: any OnchainBackend, activities: ActivityService,
+        activityId: String, prepared: PreparedOnchainSend, activities: ActivityService,
         attempts: OnchainSendAttemptService = .shared, handOn: @escaping OnchainHandOn = OnchainPaymentFollowers.handOn
     ) async throws -> OnchainSendOutcome {
         let sent = OnchainBoostOutcome()
-        var address = ""
-        if case let .onchain(activity)? = try await activities.getActivity(id: activityId) {
-            address = activity.address
-        }
         do {
+            var address = ""
+            if case let .onchain(activity)? = try await activities.getActivity(id: activityId) {
+                address = activity.address
+            }
             try await activities.boostOnchainTransaction(activityId: activityId) { [address] txid, isCpfp in
                 // A transaction of the payment that has no outcome yet is raised from Send Pending only.
                 guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
                 let outcome = if isCpfp {
-                    try await wallet.accelerateByCpfp(txid: txid, satsPerVByte: UInt64(feeRate), destination: nil)
+                    try await prepared.sendBoost()
                 } else {
-                    try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate)) { replacement in
+                    try await prepared.sendBoost { replacement in
                         try await handOn(OnchainReplacement(
                             txid: replacement.lowercased(), earlierTxids: [txid], address: address,
                             walletIndex: LightningService.shared.currentWalletIndex, mayFundSpending: true
@@ -346,7 +346,10 @@ class ActivityListViewModel: ObservableObject {
             }
         } catch {
             // Once the boost is out, a record that fails does not make it a failed one
-            guard sent.value != nil else { throw error }
+            guard sent.value != nil else {
+                await prepared.release()
+                throw error
+            }
             Logger.error("Failed to record the boost of activity \(activityId): \(error)", context: "ActivityListViewModel.boost")
         }
         guard let outcome = sent.value else { throw OnchainSendAttemptError.unresolved }
@@ -366,10 +369,10 @@ class ActivityListViewModel: ObservableObject {
 
     /// Boosts the activity's transaction. `accepted`: the boost is out and recorded. `unknown`: it may be out; the
     /// wallet's events show it when it arrives. A boost that was not sent throws.
-    func boost(activityId: String, feeRate: UInt32) async throws -> OnchainSendOutcome {
+    func boost(activityId: String, prepared: PreparedOnchainSend) async throws -> OnchainSendOutcome {
         do {
             let outcome = try await Self.boost(
-                activityId: activityId, feeRate: feeRate, wallet: OnchainWallets.sending, activities: coreService.activity
+                activityId: activityId, prepared: prepared, activities: coreService.activity
             )
             // Refresh the activities after boosting
             await syncState()

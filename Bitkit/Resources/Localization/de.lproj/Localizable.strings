@@ -1611,9 +1611,14 @@
 "wallet__boost_fee_custom" = "Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Lege deine benutzerdefinierte Gebühr unten fest.";
 "wallet__boost_fee_recomended" = "Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Hier ist eine Empfehlung:";
 "wallet__boost_fee_error" = "Wir konnten die Gebühr nicht laden. Bitte versuche es erneut.";
-"wallet__boost_fee_not_set" = "Bitte lege vor dem Beschleunigen einen Gebührensatz fest.";
 "wallet__boost_recomended_button" = "Empfohlene Gebühr verwenden";
 "wallet__boost_swipe" = "Zum Beschleunigen wischen";
+"wallet__boost_error_descendant" = "Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Beschleunige stattdessen die spätere Zahlung.";
+"wallet__boost_error_fee_fixed" = "Bitkit kann die Gebühr dieser Zahlung nicht ändern. Warte, bis sie bestätigt ist.";
+"wallet__boost_error_funds" = "Dein Sparguthaben reicht für diese Gebühr nicht aus. Wähle eine niedrigere Gebühr.";
+"wallet__boost_error_no_change" = "Diese Zahlung hat alle ihre Coins gesendet, daher kann ihre Gebühr nicht erhöht werden.";
+"wallet__boost_fee_added" = "{amount} mehr als jetzt";
+"wallet__boost_fee_changed" = "Die Gebühr hat sich geändert, daher wurde nichts gesendet. Prüfe die neue Gebühr und wische erneut.";
 "wallet__payment_received" = "Bitcoin empfangen";
 "wallet__receipt_failed" = "Beleg konnte nicht gesendet werden";
 "wallet__receipt_sending" = "Beleg wird gesendet";
@@ -1912,6 +1917,8 @@
 "wallet__send_dropped_prompt_title" = "Eine frühere Zahlung hat das Netzwerk nicht erreicht";
 "wallet__send_dropped_prompt_view" = "Frühere Zahlung ansehen";
 "wallet__send_error_address_unsettled" = "Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Bitte um eine neue Adresse oder versuche es in etwa einer Stunde erneut.";
+"wallet__send_coins_changed" = "Eine der Münzen für diese Zahlung wurde inzwischen ausgegeben, deshalb hat Bitkit andere gewählt. Die Netzwerkgebühr beträgt jetzt {amount}. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
+"wallet__send_error_coin_gone" = "Eine der Münzen, die du gewählt hast, ist nicht mehr verfügbar. Es wurde nichts gesendet. Wähle deine Münzen erneut.";
 "wallet__send_error_coins_not_worth_fee" = "Bei dieser Gebühr kostet das Senden der Coins mehr, als sie wert sind. Wähle eine niedrigere Gebühr.";
 "wallet__send_error_parent_dropped" = "Sende zuerst die frühere Zahlung erneut, von der diese abhängt.";
 "wallet__send_error_unconfirmed_chain" = "Vor diesen Coins stehen zu viele unbestätigte Transaktionen. Warte auf eine Bestätigung und versuche es erneut.";

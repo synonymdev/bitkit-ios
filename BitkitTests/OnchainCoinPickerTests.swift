@@ -226,6 +226,23 @@ final class OnchainCoinPickerTests: XCTestCase {
         XCTAssertNil(maximum, "cannot be read")
     }
 
+    @MainActor
+    func testACoinIsLostOnlyWhenTheWalletSaysSo() async {
+        let wallet = WalletViewModel(
+            onchainBackend: backend, transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore()),
+            openPayments: payments
+        )
+        var isLost = await wallet.hasLostCoin()
+        XCTAssertFalse(isLost, "no coins are named")
+        wallet.selectedUtxos = [coins[0], coins[1]]
+        isLost = await wallet.hasLostCoin()
+        XCTAssertFalse(isLost)
+        backend.outputs = [coins[0], coins[2]]
+        isLost = await wallet.hasLostCoin()
+        XCTAssertTrue(isLost)
+    }
+
     /// Without this every swipe would prepare the same coins and be refused again.
     @MainActor
     func testAPaymentThatIsDroppedMeanwhileMakesTheAppPickAgain() async throws {

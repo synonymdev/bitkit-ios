@@ -267,13 +267,13 @@ final class OnchainCoreSendTests: XCTestCase {
     func testABoostReportsAcceptedAndUnknown() async throws {
         let bump = FakePreparedSend()
         wallet.onPrepare = { _ in bump }
-        let accepted = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: notFollowed)
+        let accepted = try await send.prepareBumpFeeByRbf(txid: original, satsPerVByte: 4).sendBoost(handOn: notFollowed)
         XCTAssertEqual(accepted, .accepted(txid: bump.id))
 
         let child = FakePreparedSend()
         child.result = .unknown(txid: child.id, feeSats: 300)
         wallet.onPrepare = { _ in child }
-        let unknown = try await send.accelerateByCpfp(txid: original, satsPerVByte: 5, destination: nil)
+        let unknown = try await send.prepareAccelerateByCpfp(txid: original, satsPerVByte: 5).sendBoost()
         XCTAssertEqual(unknown, .unknown(txid: child.id))
         XCTAssertEqual(wallet.prepares, ["bump \(original) @1000", "child \(original) @1250 nil"])
         XCTAssertEqual(bump.cancels + child.cancels, 0)
@@ -287,7 +287,7 @@ final class OnchainCoreSendTests: XCTestCase {
             wallet.listedTransactions = []
             wallet.broadcastRecords = leavesRecord ? [row(bump.id, .unknown, kind: .feeBump, replaces: original)] : []
             wallet.listBroadcastsError = leavesRecord ? nil : OnchainWalletError.Internal(reason: "store")
-            let outcome = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: notFollowed)
+            let outcome = try await send.prepareBumpFeeByRbf(txid: original, satsPerVByte: 4).sendBoost(handOn: notFollowed)
             XCTAssertEqual(outcome, .unknown(txid: bump.id))
             XCTAssertEqual(bump.cancels, 0, "A boost that may be out keeps its coins")
         }
@@ -302,8 +302,8 @@ final class OnchainCoreSendTests: XCTestCase {
         for (index, built) in [refused, failed].enumerated() {
             wallet.onPrepare = { _ in built }
             await assertNotSent {
-                index == 0 ? try await self.send.bumpFeeByRbf(txid: self.original, satsPerVByte: 4, handOn: notFollowed)
-                    : try await self.send.accelerateByCpfp(txid: self.original, satsPerVByte: 4, destination: "bcrt1qdest")
+                index == 0 ? try await self.send.prepareBumpFeeByRbf(txid: self.original, satsPerVByte: 4).sendBoost(handOn: notFollowed)
+                    : try await self.send.prepareAccelerateByCpfp(txid: self.original, satsPerVByte: 4).sendBoost()
             }
             XCTAssertEqual(built.cancels, 1)
         }
@@ -322,7 +322,7 @@ final class OnchainCoreSendTests: XCTestCase {
                 onNotSent: { told.withLock { $0.append("not sent") } }, onRefused: { told.withLock { $0.append("refused") } }
             )
         }
-        _ = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4, handOn: handOn)
+        _ = try await send.prepareBumpFeeByRbf(txid: original, satsPerVByte: 4).sendBoost(handOn: handOn)
         XCTAssertEqual(told.withLock { $0 }, [bump.id, "sent"])
 
         let refused = FakePreparedSend()
@@ -333,14 +333,14 @@ final class OnchainCoreSendTests: XCTestCase {
         for (built, end) in [(refused, "refused"), (failed, "not sent")] {
             told.withLock { $0 = [] }
             wallet.onPrepare = { _ in built }
-            await assertNotSent { try await self.send.bumpFeeByRbf(txid: self.original, satsPerVByte: 4, handOn: handOn) }
+            await assertNotSent { try await self.send.prepareBumpFeeByRbf(txid: self.original, satsPerVByte: 4).sendBoost(handOn: handOn) }
             XCTAssertEqual(told.withLock { $0 }, [built.id, end])
         }
 
         let unsaved = FakePreparedSend()
         wallet.onPrepare = { _ in unsaved }
         do {
-            _ = try await send.bumpFeeByRbf(txid: original, satsPerVByte: 4) { _ in throw CocoaError(.fileWriteUnknown) }
+            _ = try await send.prepareBumpFeeByRbf(txid: original, satsPerVByte: 4).sendBoost { _ in throw CocoaError(.fileWriteUnknown) }
             XCTFail("A boost nothing follows was sent")
         } catch {
             XCTAssertTrue(error is CocoaError, "\(error)")
@@ -1504,7 +1504,7 @@ final class OnchainCoreSendTests: XCTestCase {
             (.ReplacementFeeTooLow(minSatPerKwu: 3001), .replacementFeeTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001)),
             (.FeeRateTooLow(minSatPerKwu: 3001), .feeRateTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001)),
             (.TransactionMayFundChannel, .mayFundChannel),
-            (.NoChangeOutput, .useCpfp),
+            (.NoChangeOutput, .nothingForFee),
             (.TransactionNotReplaceable, .useCpfp),
             (.Timeout, .connection),
             (.WalletStopped, .notReady),
@@ -1695,8 +1695,8 @@ final class OnchainWalletServiceSendTests: XCTestCase {
             ("sendAll", { _ = try await self.service.prepareSendAll(address: "bcrt1qto", satsPerVByte: 1, utxos: nil, deadline: nil) }),
             ("retry", { _ = try await self.service.prepareRetry(self.attempt(), satsPerVByte: 3, deadline: nil) }),
             ("cancel", { _ = try await self.service.prepareCancel(self.attempt()) }),
-            ("bump", { _ = try await self.service.bumpFeeByRbf(txid: self.txid, satsPerVByte: 3, handOn: notFollowed) }),
-            ("child", { _ = try await self.service.accelerateByCpfp(txid: self.txid, satsPerVByte: 3, destination: nil) }),
+            ("bump", { _ = try await self.service.prepareBumpFeeByRbf(txid: self.txid, satsPerVByte: 3) }),
+            ("child", { _ = try await self.service.prepareAccelerateByCpfp(txid: self.txid, satsPerVByte: 3) }),
         ]
         for (name, call) in calls {
             do {
@@ -2160,10 +2160,10 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertNotEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qchange")
     }
 
-    func testAChildWithoutADestinationIsHandedOverWithoutOne() async throws {
+    func testAChildIsHandedOverWithoutADestination() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
-        _ = try await service.accelerateByCpfp(txid: txid, satsPerVByte: 3, destination: nil)
+        _ = try await service.prepareAccelerateByCpfp(txid: txid, satsPerVByte: 3)
         XCTAssertEqual(wallet.prepares, ["child \(txid) @750 nil"])
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("newAddress") })
     }

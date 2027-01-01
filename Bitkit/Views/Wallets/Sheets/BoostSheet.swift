@@ -26,12 +26,11 @@ struct BoostSheet: View {
     let config: BoostSheetItem
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
-    @State private var fee: BoostFee
-    @State private var fetchingFees = false
+    @StateObject private var fee: BoostFee
 
     init(config: BoostSheetItem) {
         self.config = config
-        _fee = State(initialValue: BoostFee(activity: config.onchainActivity))
+        _fee = StateObject(wrappedValue: BoostFee(activity: config.onchainActivity))
     }
 
     private var onchainActivity: OnchainActivity {
@@ -43,12 +42,27 @@ struct BoostSheet: View {
     }
 
     private var fiatFeeString: String {
-        guard fee.totalSats > 0,
-              let converted = currency.convert(sats: fee.totalSats)
+        guard let totalSats = fee.totalSats,
+              let converted = currency.convert(sats: totalSats)
         else {
             return ""
         }
         return converted.formattedWithSymbol(withSpace: true)
+    }
+
+    /// The fee is asked for and nothing is known against it yet.
+    private var isFetchingFee: Bool {
+        fee.totalSats == nil && fee.note == nil
+    }
+
+    @ViewBuilder
+    private var addedFee: some View {
+        if let addedSats = fee.addedSats {
+            BodySSBText(
+                t("wallet__boost_fee_added", variables: ["amount": "₿ \(CurrencyFormatter.formatSats(addedSats))"]), textColor: .textSecondary
+            )
+            .accessibilityIdentifier("BoostAddedFee")
+        }
     }
 
     var body: some View {
@@ -57,10 +71,11 @@ struct BoostSheet: View {
                 SheetHeader(title: t("wallet__boost_title"))
 
                 VStack(alignment: .leading, spacing: 16) {
-                    BodySText(t("wallet__boost_fee_recomended"))
+                    BodySText(fee.note ?? t("wallet__boost_fee_recomended"))
+                        .accessibilityIdentifier("BoostNote")
 
                     // Fee display section
-                    if fee.edited != nil {
+                    if fee.isEditing {
                         // Edit mode UI
                         VStack(spacing: 16) {
                             HStack {
@@ -83,12 +98,16 @@ struct BoostSheet: View {
                                     BodySSBText("₿ \(fee.rate)/vbyte")
                                     if fee.rate > 0 {
                                         HStack(spacing: 6) {
-                                            MoneyText(
-                                                sats: Int(fee.totalSats),
-                                                size: .bodySSB,
-                                                symbol: true,
-                                                color: Color.textSecondary
-                                            )
+                                            if let totalSats = fee.totalSats {
+                                                MoneyText(
+                                                    sats: Int(clamping: totalSats),
+                                                    size: .bodySSB,
+                                                    symbol: true,
+                                                    color: Color.textSecondary
+                                                )
+                                            } else if isFetchingFee {
+                                                BodySSBText("…", textColor: .textSecondary)
+                                            }
 
                                             BodySSBText(
                                                 TransactionSpeed.getFeeTierLocalized(
@@ -99,6 +118,7 @@ struct BoostSheet: View {
                                                 textColor: .textSecondary
                                             )
                                         }
+                                        addedFee
                                     }
                                 }
 
@@ -143,18 +163,16 @@ struct BoostSheet: View {
                             Button(action: { fee.edit() }) {
                                 HStack(spacing: 8) {
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        if fee.recommended != nil {
+                                        if let totalSats = fee.totalSats {
                                             HStack(spacing: 2) {
-                                                BodySSBText("₿ \(fee.totalSats)")
+                                                BodySSBText("₿ \(totalSats)")
 
-                                                if !fetchingFees {
-                                                    Image("pencil")
-                                                        .resizable()
-                                                        .frame(width: 16, height: 16)
-                                                        .foregroundColor(.textPrimary)
-                                                }
+                                                Image("pencil")
+                                                    .resizable()
+                                                    .frame(width: 16, height: 16)
+                                                    .foregroundColor(.textPrimary)
                                             }
-                                        } else if fetchingFees {
+                                        } else if isFetchingFee {
                                             ProgressView()
                                                 .scaleEffect(0.8)
                                         } else {
@@ -162,11 +180,12 @@ struct BoostSheet: View {
                                         }
 
                                         BodySSBText(fiatFeeString, textColor: .textSecondary)
+                                        addedFee
                                     }
                                 }
                             }
                             .buttonStyle(PlainButtonStyle())
-                            .disabled(fee.recommended == nil || fetchingFees)
+                            .disabled(isFetchingFee || fee.rate == 0)
                             .accessibilityIdentifier("CustomFeeButton")
                         }
                         .padding(.vertical, 12)
@@ -176,7 +195,7 @@ struct BoostSheet: View {
 
                 Spacer()
 
-                SwipeButton(title: t("wallet__boost_swipe"), accentColor: .yellowAccent) {
+                SwipeButton(title: t("wallet__boost_swipe"), accentColor: .yellowAccent, isDisabled: !fee.isReady) {
                     try await performBoost()
                 }
             }
@@ -185,29 +204,19 @@ struct BoostSheet: View {
             .accessibilityIdentifier(isIncoming ? "CPFPBoost" : "RBFBoost")
         }
         .task {
-            await fetchFeeRate()
+            await fee.open {
+                try await wallet.setFeeRate(speed: .fast)
+                return wallet.selectedFeeRateSatsPerVByte
+            }
         }
-    }
-
-    private func fetchFeeRate() async {
-        fetchingFees = true
-        defer { fetchingFees = false }
-        do {
-            try await wallet.setFeeRate(speed: .fast)
-            let rate = try await BoostFee.recommendation(
-                for: onchainActivity, fastRate: wallet.selectedFeeRateSatsPerVByte, wallet: OnchainWallets.sending
-            )
-            fee.recommend(rate)
-            Logger.info("Recommended fee rate for the boost: \(fee.rate) sat/vB, calculated: \(rate)", context: "BoostSheet.fetchFeeRate")
-        } catch {
-            // The sheet was closed: there is nobody to tell
-            guard !Task.isCancelled else { return }
-            Logger.error("Failed to fetch fee rate for boost: \(error)", context: "BoostSheet.fetchFeeRate")
-            app.toast(
-                type: .error,
-                title: t("common__error"),
-                description: t("wallet__boost_fee_error")
-            )
+        .onDisappear {
+            fee.close()
+        }
+        .onChange(of: fee.isObsolete) { _, isObsolete in
+            // Another wallet: what is shown belongs to the one before
+            if isObsolete {
+                sheets.hideSheet()
+            }
         }
     }
 
@@ -232,37 +241,13 @@ struct BoostSheet: View {
             context: "BoostSheet.performBoost"
         )
 
-        let feeRateToUse = fee.rate
-        guard feeRateToUse > 0 else {
-            Logger.error("Fee rate not set or invalid when attempting boost: \(feeRateToUse)", context: "BoostSheet.performBoost")
-            app.toast(
-                type: .error,
-                title: t("common__error"),
-                description: t("wallet__boost_fee_not_set")
-            )
-            throw AppError(message: "Fee rate not set", debugMessage: "Fee rate not set or invalid when attempting boost: \(feeRateToUse)")
-        }
-
-        // Additional validation: Check against minimum fee rate
-        guard feeRateToUse >= fee.minRate else {
-            Logger.error("Fee rate too low for boost: \(feeRateToUse) < \(fee.minRate) sat/vbyte", context: "BoostSheet.performBoost")
-            app.toast(
-                type: .error,
-                title: t("common__error"),
-                description: t("wallet__min_possible_fee_rate_msg")
-            )
-            throw AppError(message: "Fee rate too low", debugMessage: "Fee rate \(feeRateToUse) is below minimum \(fee.minRate) sat/vbyte")
-        }
-
-        Logger.info("Using fee rate: \(feeRateToUse) sat/vbyte for boost", context: "BoostSheet.performBoost")
-        Logger.debug(
-            "Estimated fee: \(fee.totalSats) sats", context: "BoostSheet.performBoost"
-        )
+        // The sheet shows why there is nothing to send
+        guard let prepared = await fee.swiped() else { throw CancellationError() }
 
         do {
             // Perform the boost operation via CoreService
             let outcome = try await Self.boost {
-                try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
+                try await activityList.boost(activityId: onchainActivity.id, prepared: prepared)
             }
             refresh: {
                 await OnchainWalletService.shared.drainEventsLogged()
@@ -301,7 +286,7 @@ struct BoostSheet: View {
                 "Boost error details - Type: \(type(of: error)), Description: \(error.localizedDescription)", context: "BoostSheet.performBoost"
             )
             Logger.debug(
-                "Failed boost parameters - TxID: \(onchainActivity.txId), FeeRate: \(feeRateToUse) sat/vbyte, IsIncoming: \(isIncoming)",
+                "Failed boost parameters - TxID: \(onchainActivity.txId), FeeRate: \(fee.rate) sat/vbyte, IsIncoming: \(isIncoming)",
                 context: "BoostSheet.performBoost"
             )
 
@@ -311,6 +296,7 @@ struct BoostSheet: View {
                 description: onchain.current.sendRefusal ?? onchain.current.refusal(t("wallet__boost_error_msg")),
                 accessibilityIdentifier: "BoostFailureToast"
             )
+            fee.sendFailed()
 
             throw error
         }

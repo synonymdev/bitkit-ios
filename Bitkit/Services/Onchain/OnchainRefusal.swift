@@ -45,6 +45,22 @@ extension OnchainError {
         }
     }
 
+    /// For a boost of a payment that is on the network. Nothing was sent, and the payment stays as it is.
+    var refusalOnBoost: OnchainRefusal? {
+        switch kind {
+        case let .replacementFeeTooLow(minimum, _): OnchainRefusal(key: "wallet__send_fee_minimum", minFeeRate: minimum)
+        case let .feeRateTooLow(minimum, _): OnchainRefusal(key: "wallet__send_fee_too_low", minFeeRate: minimum)
+        case let .parentDropped(txid): OnchainRefusal(key: "wallet__send_error_parent_dropped", earlierTxid: txid)
+        case let .hasDescendant(txid): OnchainRefusal(key: "wallet__boost_error_descendant", earlierTxid: txid)
+        case .tooManyUnconfirmed: OnchainRefusal(key: "wallet__send_error_unconfirmed_chain")
+        case .coinsNotWorthFee: OnchainRefusal(key: "wallet__send_error_coins_not_worth_fee")
+        case .insufficientFunds: OnchainRefusal(key: "wallet__boost_error_funds")
+        case .nothingForFee: OnchainRefusal(key: "wallet__boost_error_no_change")
+        case .mayFundChannel, .useCpfp: OnchainRefusal(key: "wallet__boost_error_fee_fixed")
+        default: nil
+        }
+    }
+
     /// For a dropped payment that is sent again unchanged.
     var refusalOnSendAgain: OnchainRefusal? {
         switch kind {

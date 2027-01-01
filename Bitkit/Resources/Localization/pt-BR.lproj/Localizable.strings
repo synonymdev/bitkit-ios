@@ -1624,9 +1624,14 @@
 "wallet__boost_fee_custom" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Configure sua taxa personalizada abaixo.";
 "wallet__boost_fee_recomended" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Aqui está uma recomendação:";
 "wallet__boost_fee_error" = "Não conseguimos carregar a taxa. Tente novamente.";
-"wallet__boost_fee_not_set" = "Defina uma taxa antes de acelerar.";
 "wallet__boost_recomended_button" = "Usar Taxa Sugerida";
 "wallet__boost_swipe" = "Arraste para acelerar";
+"wallet__boost_error_descendant" = "Um pagamento posterior usa o troco deste. Impulsione aquele pagamento.";
+"wallet__boost_error_fee_fixed" = "A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.";
+"wallet__boost_error_funds" = "Sua poupança não é suficiente para esta taxa. Escolha uma taxa menor.";
+"wallet__boost_error_no_change" = "Este pagamento enviou todas as suas moedas, então sua taxa não pode ser aumentada.";
+"wallet__boost_fee_added" = "{amount} a mais do que agora";
+"wallet__boost_fee_changed" = "A taxa mudou, então nada foi enviado. Confira a nova taxa e deslize novamente.";
 "wallet__payment_received" = "Bitcoin Recebido";
 "wallet__receipt_failed" = "Falha ao enviar o recibo";
 "wallet__receipt_sending" = "Enviando recibo";
@@ -1926,6 +1931,8 @@
 "wallet__send_dropped_prompt_title" = "Um pagamento anterior não chegou à rede";
 "wallet__send_dropped_prompt_view" = "Ver o pagamento anterior";
 "wallet__send_error_address_unsettled" = "Um pagamento anterior para este endereço ainda não está concluído. Peça um novo endereço ou tente novamente em cerca de uma hora.";
+"wallet__send_coins_changed" = "Uma das moedas deste pagamento foi gasta nesse meio-tempo, então o Bitkit escolheu outras. A taxa de rede agora é {amount}. Nada foi enviado. Deslize novamente para confirmar.";
+"wallet__send_error_coin_gone" = "Uma das moedas que você escolheu não está mais disponível. Nada foi enviado. Escolha suas moedas novamente.";
 "wallet__send_error_coins_not_worth_fee" = "Com esta taxa, enviar as moedas custa mais do que elas valem. Escolha uma taxa mais baixa.";
 "wallet__send_error_parent_dropped" = "Envie primeiro novamente o pagamento anterior de que este depende.";
 "wallet__send_error_unconfirmed_chain" = "Há transações não confirmadas demais antes destas moedas. Aguarde uma confirmação e tente novamente.";

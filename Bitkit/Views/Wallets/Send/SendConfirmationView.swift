@@ -1407,6 +1407,14 @@ struct SendConfirmationView: View {
                     review: earlierPaymentReview(of: reviewedGeneration, swipe: swipe, review: review)
                 )
                 throw CancellationError()
+            } catch is CoinGoneOnReview {
+                try app.ensurePaysReviewed(of: reviewedGeneration)
+                try await askWithOtherCoins(of: reviewedGeneration, swipe: swipe, reviewedFeeSats: reviewedFeeSats)
+                if isAutomatic {
+                    showManualConfirmation(reason: "a coin of the payment is gone")
+                    return
+                }
+                throw CancellationError()
             } catch is EarlierPaymentNotReplaced {
                 try app.ensurePaysReviewed(of: reviewedGeneration)
                 try await askAgainToReplace(of: reviewedGeneration, swipe: swipe, review: review)
@@ -1491,6 +1499,64 @@ struct SendConfirmationView: View {
         )
         await calculateTransactionFee()
         try app.ensurePaysReviewed(of: reviewedGeneration)
+    }
+
+    /// Nothing was sent, as a coin of the payment was spent meanwhile. Coins that the app picked are picked again and shown
+    /// with their fee for a new swipe. Coins the user picked stay.
+    private func askWithOtherCoins(of reviewedGeneration: UUID, swipe: SendSwipe, reviewedFeeSats: UInt64) async throws {
+        Logger.info("Asking again, a coin of the payment is gone", context: "SendConfirmation")
+        let isCurrentSend = { app.sendStateGeneration == reviewedGeneration }
+        // The answer was for the coins that are gone
+        earlierPayments.forgetAnswer()
+        feeReapproval = nil
+        guard settings.coinSelectionMethod == .autopilot else {
+            // The list to choose from leaves out the coin that is gone
+            try? await wallet.loadAvailableUtxos(isCurrentSend: isCurrentSend)
+            try app.ensurePaysReviewed(of: reviewedGeneration)
+            app.toast(
+                type: .error, title: t("wallet__send_error_tx_failed"), description: t("wallet__send_error_coin_gone"),
+                accessibilityIdentifier: "SendCoinGoneToast"
+            )
+            return
+        }
+        if try await showShrunkMaximum(of: reviewedGeneration, swipe: swipe) {
+            return
+        }
+        do {
+            try await pickCoinsAgain(of: reviewedGeneration)
+        } catch {
+            guard isCurrentSend(), !(error is CancellationError) else { throw CancellationError() }
+            Logger.warn("No other coins for the payment: \(OnchainWalletService.redacted(error))", context: "SendConfirmation")
+            guard OnchainError.of(error)?.kind == .insufficientFunds else {
+                app.toast(type: .error, title: t("other__try_again"))
+                return
+            }
+            let text = OnchainReadinessSource.shared.insufficientSavings(t("other__pay_insufficient_savings_description"))
+            app.toast(
+                type: .error, title: text.title, description: text.description, accessibilityIdentifier: "InsufficientSavingsToast"
+            )
+            return
+        }
+        // Without a fee the review says why
+        guard transactionFee > 0 else { return }
+        let feeSats = UInt64(transactionFee)
+        app.toast(
+            type: .warning, title: t(feeSats == reviewedFeeSats ? "wallet__send_error_tx_failed" : "wallet__send_fee_increased_title"),
+            description: t("wallet__send_coins_changed", variables: ["amount": currency.primaryAmountText(sats: feeSats)]),
+            accessibilityIdentifier: "SendCoinsChangedToast"
+        )
+    }
+
+    /// The wallet refused the payment because of a coin that cannot be spent any more, and nothing was sent.
+    private struct CoinGoneOnReview: Error {}
+
+    /// Whether the wallet can have refused the payment for a coin that is gone. A prepared payment that expired reads the same.
+    static func mayLackACoin(_ error: Error) -> Bool {
+        guard case OnchainSendAttemptError.preDispatch = error else { return false }
+        switch OnchainError.of(error)?.kind {
+        case .coinsSpent, .coinsChanged: return true
+        default: return false
+        }
     }
 
     /// bitkit-core refused the payment and nothing was sent. The request behind it is ready for another swipe.
@@ -2913,6 +2979,14 @@ struct SendConfirmationView: View {
                     isCurrentSend: { isCurrentRefusedSend(address: onchainSend?.address) }
                 ) else { return }
                 throw notReplaced
+            }
+
+            if let onchainSend, newOnchainPayment.isFromSavings, Self.mayLackACoin(error), await wallet.hasLostCoin() {
+                guard await Self.restoreRequestForAnotherSwipe(
+                    contactPaymentContext, app: app, manager: paykitPaymentRequestManager,
+                    isCurrentSend: { isCurrentRefusedSend(address: onchainSend.address) }
+                ) else { return }
+                throw CoinGoneOnReview()
             }
 
             if let onchainSend, let refusal = await earlierPayments.refusal(

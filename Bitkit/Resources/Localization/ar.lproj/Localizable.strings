@@ -1271,8 +1271,13 @@
 "wallet__boost_pending_msg" = "التعزيز قيد الانتظار. تفاصيل المعاملة المحدثة ليست جاهزة بعد.";
 "wallet__boost_fee_recomended" = "قد تتم تسوية معاملتك بشكل أسرع إذا قمت بتضمين رسوم شبكة إضافية. إليك توصية:";
 "wallet__boost_fee_error" = "تعذر علينا تحميل الرسوم. يرجى المحاولة مرة أخرى.";
-"wallet__boost_fee_not_set" = "يرجى تعيين معدل الرسوم قبل التعزيز.";
 "wallet__boost_swipe" = "اسحب للتعزيز";
+"wallet__boost_error_descendant" = "تستخدم دفعة لاحقة باقي هذه الدفعة. عزّز تلك الدفعة بدلًا من ذلك.";
+"wallet__boost_error_fee_fixed" = "لا يمكن لـ Bitkit تغيير رسوم هذه الدفعة. انتظر حتى تتأكد.";
+"wallet__boost_error_funds" = "لا تكفي مدخراتك لدفع هذه الرسوم. اختر رسومًا أقل.";
+"wallet__boost_error_no_change" = "أرسلت هذه الدفعة كل عملاتها، لذلك لا يمكن رفع رسومها.";
+"wallet__boost_fee_added" = "{amount} أكثر من الآن";
+"wallet__boost_fee_changed" = "تغيرت الرسوم، لذلك لم يُرسل شيء. تحقق من الرسوم الجديدة واسحب مرة أخرى.";
 "wallet__payment_received" = "تم استلام Bitcoin";
 "wallet__receipt_failed" = "فشل إرسال الإيصال";
 "wallet__receipt_sending" = "جارٍ إرسال الإيصال";
@@ -1377,6 +1382,8 @@
 "wallet__send_dropped_prompt_title" = "لم تصل دفعة سابقة إلى الشبكة";
 "wallet__send_dropped_prompt_view" = "عرض الدفعة السابقة";
 "wallet__send_error_address_unsettled" = "لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. اطلب عنوانًا جديدًا، أو حاول مرة أخرى بعد ساعة تقريبًا.";
+"wallet__send_coins_changed" = "أُنفقت إحدى عملات هذه الدفعة في هذه الأثناء، لذا اختار Bitkit عملات أخرى. رسوم الشبكة الآن {amount}. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.";
+"wallet__send_error_coin_gone" = "إحدى العملات التي اخترتها لم تعد متاحة. لم يُرسل شيء. اختر عملاتك مرة أخرى.";
 "wallet__send_error_coins_not_worth_fee" = "بهذه الرسوم يكلّف إرسال العملات أكثر من قيمتها. اختر رسومًا أقل.";
 "wallet__send_error_parent_dropped" = "أرسل أولًا الدفعة السابقة التي تعتمد عليها هذه الدفعة مرة أخرى.";
 "wallet__send_error_unconfirmed_chain" = "يسبق هذه العملات عدد كبير جدًا من المعاملات غير المؤكدة. انتظر تأكيدًا ثم حاول مرة أخرى.";

@@ -1610,9 +1610,14 @@
 "wallet__boost_fee_custom" = "Your transaction may settle faster if you include an additional network fee. Set your custom fee below.";
 "wallet__boost_fee_recomended" = "Your transaction may settle faster if you include an additional network fee. Here is a recommendation:";
 "wallet__boost_fee_error" = "We couldn't load the fee. Please try again.";
-"wallet__boost_fee_not_set" = "Please set a fee rate before boosting.";
 "wallet__boost_recomended_button" = "Use Suggested Fee";
 "wallet__boost_swipe" = "Swipe To Boost";
+"wallet__boost_error_descendant" = "A later payment uses the change of this one. Boost that payment instead.";
+"wallet__boost_error_fee_fixed" = "Bitkit cannot change the fee of this payment. Wait until it confirms.";
+"wallet__boost_error_funds" = "Your savings cannot pay this fee. Choose a lower fee.";
+"wallet__boost_error_no_change" = "This payment sent all of its coins, so its fee cannot be raised.";
+"wallet__boost_fee_added" = "{amount} more than now";
+"wallet__boost_fee_changed" = "The fee changed, so nothing was sent. Check the new fee and swipe again.";
 "wallet__payment_received" = "Received Bitcoin";
 "wallet__receipt_failed" = "Receipt failed";
 "wallet__receipt_sending" = "Sending receipt";
@@ -1983,6 +1988,8 @@
 "wallet__send_dropped_prompt_title" = "An earlier payment did not reach the network";
 "wallet__send_dropped_prompt_view" = "View earlier payment";
 "wallet__send_error_address_unsettled" = "An earlier payment to this address is not settled yet. Ask for a new address, or try again in about an hour.";
+"wallet__send_coins_changed" = "One of the coins for this payment was spent meanwhile, so Bitkit picked others. The network fee is now {amount}. Nothing was sent. Swipe again to confirm.";
+"wallet__send_error_coin_gone" = "One of the coins you picked is no longer available. Nothing was sent. Choose your coins again.";
 "wallet__send_error_coins_not_worth_fee" = "At this fee the coins cost more to send than they hold. Choose a lower fee.";
 "wallet__send_error_parent_dropped" = "Send the earlier payment this one depends on again first.";
 "wallet__send_error_unconfirmed_chain" = "Too many unconfirmed transactions come before these coins. Wait for a confirmation and try again.";

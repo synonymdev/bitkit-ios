@@ -1624,9 +1624,14 @@
 "wallet__boost_fee_custom" = "Votre transaction peut être confirmée plus rapidement si vous incluez des frais de réseau supplémentaires. Définissez vos frais personnalisés ci-dessous.";
 "wallet__boost_fee_recomended" = "Votre transaction peut être confirmée plus rapidement si vous incluez des frais de réseau supplémentaires. Voici une recommandation :";
 "wallet__boost_fee_error" = "Nous n'avons pas pu charger les frais. Veuillez réessayer.";
-"wallet__boost_fee_not_set" = "Veuillez définir un taux de frais avant de booster.";
 "wallet__boost_recomended_button" = "Utilise les frais suggérés";
 "wallet__boost_swipe" = "Balayer pour booster";
+"wallet__boost_error_descendant" = "Un paiement ultérieur utilise la monnaie rendue de celui-ci. Boostez plutôt ce paiement ultérieur.";
+"wallet__boost_error_fee_fixed" = "Bitkit ne peut pas modifier les frais de ce paiement. Attendez sa confirmation.";
+"wallet__boost_error_funds" = "Votre épargne ne peut pas payer ces frais. Choisissez des frais plus bas.";
+"wallet__boost_error_no_change" = "Ce paiement a envoyé toutes ses pièces, ses frais ne peuvent donc pas être augmentés.";
+"wallet__boost_fee_added" = "{amount} de plus que maintenant";
+"wallet__boost_fee_changed" = "Les frais ont changé, rien n'a donc été envoyé. Vérifiez les nouveaux frais et glissez à nouveau.";
 "wallet__payment_received" = "Bitcoin reçus";
 "wallet__receipt_failed" = "Échec de l'envoi du reçu";
 "wallet__receipt_sending" = "Envoi du reçu";
@@ -1926,6 +1931,8 @@
 "wallet__send_dropped_prompt_title" = "Un paiement précédent n'a pas atteint le réseau";
 "wallet__send_dropped_prompt_view" = "Voir le paiement précédent";
 "wallet__send_error_address_unsettled" = "Un paiement précédent à cette adresse n'est pas encore réglé. Demandez une nouvelle adresse ou réessayez dans environ une heure.";
+"wallet__send_coins_changed" = "Une des pièces de ce paiement a été dépensée entre-temps, Bitkit en a donc choisi d'autres. Les frais de réseau sont maintenant de {amount}. Rien n'a été envoyé. Glissez à nouveau pour confirmer.";
+"wallet__send_error_coin_gone" = "Une des pièces que vous avez choisies n'est plus disponible. Rien n'a été envoyé. Choisissez à nouveau vos pièces.";
 "wallet__send_error_coins_not_worth_fee" = "À ce niveau de frais, l'envoi des pièces coûte plus que leur valeur. Choisissez des frais plus bas.";
 "wallet__send_error_parent_dropped" = "Renvoyez d'abord le paiement précédent dont celui-ci dépend.";
 "wallet__send_error_unconfirmed_chain" = "Trop de transactions non confirmées précèdent ces pièces. Attendez une confirmation et réessayez.";

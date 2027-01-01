@@ -938,7 +938,7 @@ actor OnchainSendAttemptService {
         } catch {
             let reason = OnchainError.of(error)
             switch reason?.kind {
-            case .insufficientFunds, .cannotBuild, .useCpfp, .amountBelowDust:
+            case .insufficientFunds, .cannotBuild, .useCpfp, .nothingForFee, .amountBelowDust:
                 throw OnchainSendAttemptError.retryConstruction
             case .coinsChanged, .coinsSpent:
                 // A coin of the payment is gone: one of its transactions, or another that pays it, may have confirmed.

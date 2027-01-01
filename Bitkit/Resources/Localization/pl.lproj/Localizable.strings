@@ -1623,9 +1623,14 @@
 "wallet__boost_fee_custom" = "Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Ustaw niestandardową opłatę poniżej.";
 "wallet__boost_fee_recomended" = "Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Oto zalecenie:";
 "wallet__boost_fee_error" = "Nie udało się wczytać opłaty. Spróbuj ponownie.";
-"wallet__boost_fee_not_set" = "Ustaw stawkę opłaty przed przyspieszeniem.";
 "wallet__boost_recomended_button" = "Zastosuj sugerowaną opłatę";
 "wallet__boost_swipe" = "Przesuń, aby przyspieszyć";
+"wallet__boost_error_descendant" = "Późniejsza płatność używa reszty z tej płatności. Przyśpiesz zamiast tego tamtą płatność.";
+"wallet__boost_error_fee_fixed" = "Bitkit nie może zmienić opłaty tej płatności. Poczekaj, aż zostanie potwierdzona.";
+"wallet__boost_error_funds" = "Twoje oszczędności nie wystarczą na tę opłatę. Wybierz niższą opłatę.";
+"wallet__boost_error_no_change" = "Ta płatność wysłała wszystkie swoje monety, więc jej opłaty nie można zwiększyć.";
+"wallet__boost_fee_added" = "o {amount} więcej niż teraz";
+"wallet__boost_fee_changed" = "Opłata się zmieniła, więc nic nie zostało wysłane. Sprawdź nową opłatę i przesuń ponownie.";
 "wallet__payment_received" = "Otrzymano Bitcoinów";
 "wallet__receipt_failed" = "Nie udało się wysłać potwierdzenia";
 "wallet__receipt_sending" = "Wysyłanie potwierdzenia";
@@ -1925,6 +1930,8 @@
 "wallet__send_dropped_prompt_title" = "Wcześniejsza płatność nie dotarła do sieci";
 "wallet__send_dropped_prompt_view" = "Zobacz wcześniejszą płatność";
 "wallet__send_error_address_unsettled" = "Wcześniejsza płatność na ten adres nie jest jeszcze rozliczona. Poproś o nowy adres lub spróbuj ponownie za około godzinę.";
+"wallet__send_coins_changed" = "Jedna z monet tej płatności została w międzyczasie wydana, więc Bitkit wybrał inne. Opłata sieciowa wynosi teraz {amount}. Nic nie zostało wysłane. Przesuń ponownie, aby potwierdzić.";
+"wallet__send_error_coin_gone" = "Jedna z wybranych monet nie jest już dostępna. Nic nie zostało wysłane. Wybierz monety ponownie.";
 "wallet__send_error_coins_not_worth_fee" = "Przy tej opłacie wysłanie monet kosztuje więcej, niż są warte. Wybierz niższą opłatę.";
 "wallet__send_error_parent_dropped" = "Najpierw wyślij ponownie wcześniejszą płatność, od której zależy ta.";
 "wallet__send_error_unconfirmed_chain" = "Te monety poprzedza zbyt wiele niepotwierdzonych transakcji. Poczekaj na potwierdzenie i spróbuj ponownie.";

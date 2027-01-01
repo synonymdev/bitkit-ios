@@ -1505,8 +1505,13 @@
 "wallet__boost_pending_msg" = "L'impuls està pendent. Els detalls actualitzats de la transacció encara no estan disponibles.";
 "wallet__boost_fee_recomended" = "La teva transacció pot liquidar-se més ràpid si incloues una comissió de xarxa addicional. Aquí tens una recomanació:";
 "wallet__boost_fee_error" = "No hem pogut carregar la tarifa. Torna-ho a provar.";
-"wallet__boost_fee_not_set" = "Estableix una taxa de tarifa abans d'accelerar.";
 "wallet__boost_swipe" = "Llisca per impulsar";
+"wallet__boost_error_descendant" = "Un pagament posterior fa servir el canvi d'aquest. Impulsa aquell pagament.";
+"wallet__boost_error_fee_fixed" = "Bitkit no pot canviar la comissió d'aquest pagament. Espera que es confirmi.";
+"wallet__boost_error_funds" = "Els teus estalvis no poden pagar aquesta comissió. Tria'n una de més baixa.";
+"wallet__boost_error_no_change" = "Aquest pagament va enviar totes les seves monedes, així que la seva comissió no es pot apujar.";
+"wallet__boost_fee_added" = "{amount} més que ara";
+"wallet__boost_fee_changed" = "La comissió ha canviat, així que no s'ha enviat res. Revisa la nova comissió i torna a desplaçar.";
 "wallet__payment_received" = "Rebut Bitcoin";
 "wallet__receipt_failed" = "No s'ha pogut enviar el rebut";
 "wallet__receipt_sending" = "S'està enviant el rebut";
@@ -1789,6 +1794,8 @@
 "wallet__send_dropped_prompt_title" = "Un pagament anterior no ha arribat a la xarxa";
 "wallet__send_dropped_prompt_view" = "Mostra el pagament anterior";
 "wallet__send_error_address_unsettled" = "Un pagament anterior a aquesta adreça encara no està resolt. Demana una adreça nova o torna-ho a provar d'aquí a una hora aproximadament.";
+"wallet__send_coins_changed" = "Una de les monedes d'aquest pagament s'ha gastat mentrestant, així que Bitkit n'ha triat d'altres. La tarifa de xarxa ara és de {amount}. No s'ha enviat res. Torna a desplaçar per confirmar.";
+"wallet__send_error_coin_gone" = "Una de les monedes que has triat ja no està disponible. No s'ha enviat res. Torna a triar les monedes.";
 "wallet__send_error_coins_not_worth_fee" = "Amb aquesta comissió, enviar les monedes costa més del que valen. Tria una comissió més baixa.";
 "wallet__send_error_parent_dropped" = "Primer torna a enviar el pagament anterior del qual depèn aquest.";
 "wallet__send_error_unconfirmed_chain" = "Hi ha massa transaccions sense confirmar abans d'aquestes monedes. Espera una confirmació i torna-ho a provar.";

@@ -248,44 +248,19 @@ struct OnchainCoreSend: Sendable {
 
     // MARK: - Boost
 
-    func bumpFeeByRbf(
-        txid: String, satsPerVByte: UInt64, handOn: @Sendable (_ txid: String) async throws -> OnchainHandedOn
-    ) async throws -> OnchainSendOutcome {
-        try await broadcastOnce(
-            wallet.preparedBump(txid: txid, feeRate: OnchainWalletService.feeRate(satsPerVByte: satsPerVByte)), handOn: handOn
+    func prepareBumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await prepared(
+            wallet.preparedBump(txid: txid, feeRate: OnchainWalletService.feeRate(satsPerVByte: satsPerVByte)), deadline: nil
         )
     }
 
-    func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome {
-        try await broadcastOnce(wallet.preparedChild(
-            txid: txid, feeRate: OnchainWalletService.feeRate(satsPerVByte: satsPerVByte), destinationAddress: destination
-        ))
-    }
-
-    /// A boost has no journal: after an error that does not say "nothing was sent" the transaction may be out, and it
-    /// is reported as unknown with its ID. The wallet's events show it when it is.
-    private func broadcastOnce(
-        _ built: any PreparedOnchainSendProtocol,
-        handOn: @Sendable (_ txid: String) async throws -> OnchainHandedOn = { _ in OnchainHandedOn() }
-    ) async throws -> OnchainSendOutcome {
-        let boost = prepared(built, deadline: nil)
-        let handedOn: OnchainHandedOn
-        do {
-            handedOn = try await handOn(boost.txid)
-        } catch {
-            await boost.release()
-            throw error
-        }
-        do {
-            return try await boost.broadcast()
-        } catch let notSent as PreparedOnchainSendNotSubmitted {
-            await boost.release()
-            await handedOn.tell(notSent)
-            throw notSent
-        } catch {
-            Logger.warn("A boost has no known outcome: \(OnchainWalletService.redacted(error))", context: "OnchainCoreSend")
-            return .unknown(txid: boost.txid)
-        }
+    func prepareAccelerateByCpfp(txid: String, satsPerVByte: UInt64) async throws -> PreparedOnchainSend {
+        try await prepared(
+            wallet.preparedChild(
+                txid: txid, feeRate: OnchainWalletService.feeRate(satsPerVByte: satsPerVByte), destinationAddress: nil
+            ),
+            deadline: nil
+        )
     }
 
     // MARK: - Broadcast
@@ -671,5 +646,33 @@ private struct WalletView {
             }
         }
         return candidates
+    }
+}
+
+extension PreparedOnchainSend {
+    /// Sends a boost once `handOn` has saved its ID. When that throws, nothing is sent.
+    ///
+    /// A boost has no journal: after an error that does not say "nothing was sent" the transaction may be out, and it
+    /// is reported as unknown with its ID. The wallet's events show it when it is.
+    func sendBoost(
+        handOn: @Sendable (_ txid: String) async throws -> OnchainHandedOn = { _ in OnchainHandedOn() }
+    ) async throws -> OnchainSendOutcome {
+        let handedOn: OnchainHandedOn
+        do {
+            handedOn = try await handOn(txid)
+        } catch {
+            await release()
+            throw error
+        }
+        do {
+            return try await broadcast()
+        } catch let notSent as PreparedOnchainSendNotSubmitted {
+            await release()
+            await handedOn.tell(notSent)
+            throw notSent
+        } catch {
+            Logger.warn("A boost has no known outcome: \(OnchainWalletService.redacted(error))", context: "OnchainCoreSend")
+            return .unknown(txid: txid)
+        }
     }
 }
