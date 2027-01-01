@@ -1930,7 +1930,14 @@ extension ScannerManagerTests {
     }
 
     func testAnElectrumScanOfAWipedWalletShowsNothingAndKeepsTheScreen() async {
-        defer { Bitkit.WalletSessions.shared.open() }
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer {
+            toasts.hideToast()
+            Bitkit.WalletSessions.shared.open()
+        }
         let scanner = ScannerManager {}
         scanner.electrumScan = { _, _ in
             Bitkit.WalletSessions.shared.end()
@@ -1946,6 +1953,7 @@ extension ScannerManagerTests {
         await scanner.handleScan("first.example:50001", context: .electrum)
 
         XCTAssertEqual(navigation.path, [.electrumSettings, .scanner], "The wiped wallet's scan must not navigate the next one")
+        XCTAssertNil(toasts.currentToast)
     }
 
     func testStaleScanCompletionNeitherBlocksNorReleasesANewerScan() async throws {

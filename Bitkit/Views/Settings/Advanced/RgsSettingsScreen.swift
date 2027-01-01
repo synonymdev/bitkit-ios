@@ -74,19 +74,23 @@ struct RgsSettingsScreen: View {
 
     private func onConnect() {
         let generation = settings.serverConnectionGeneration
-        Task {
-            guard settings.isCurrentServerConnection(generation), let result = await settings.connectToRgsServer(),
-                  settings.isCurrentServerConnection(generation) else { return }
-            showToast(result.success, result.url, result.errorMessage)
+        WalletSessions.shared.carrying {
+            Task {
+                guard settings.isCurrentServerConnection(generation), let result = await settings.connectToRgsServer(),
+                      settings.isCurrentServerConnection(generation) else { return }
+                showToast(result.success, result.url, result.errorMessage)
+            }
         }
     }
 
     private func onReset() {
         let generation = settings.serverConnectionGeneration
-        Task {
-            guard settings.isCurrentServerConnection(generation), let result = await settings.resetRgsToDefault(),
-                  settings.isCurrentServerConnection(generation) else { return }
-            showToast(result.success, result.url, result.errorMessage)
+        WalletSessions.shared.carrying {
+            Task {
+                guard settings.isCurrentServerConnection(generation), let result = await settings.resetRgsToDefault(),
+                      settings.isCurrentServerConnection(generation) else { return }
+                showToast(result.success, result.url, result.errorMessage)
+            }
         }
     }
 

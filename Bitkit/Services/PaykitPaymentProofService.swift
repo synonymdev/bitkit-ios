@@ -1456,8 +1456,6 @@ actor PaykitPaymentProofService {
             // The local deadline gate runs before submitting to the node.
         } else if underlyingError as? PaykitPaymentRequestError == .requestUnavailable {
             // The authorization recheck before submission refused it, for instance for a contact blocked meanwhile.
-        } else if underlyingError is WalletSessionEnded {
-            // The wallet was wiped before the send reached the node or Spark.
         } else if underlyingError is ChannelFreeRailSendRefused {
             // Spark refused it before sending: not connected, not preparable, or over the fee limit.
         } else if let serviceError = underlyingError as? CustomServiceError {

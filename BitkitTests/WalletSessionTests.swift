@@ -160,9 +160,9 @@ final class WalletSessionTests: XCTestCase {
         }
     }
 
-    func testALightningSendRefusedByAWipeCountsAsNotSent() {
-        XCTAssertTrue(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.WalletSessionEnded()))
-        XCTAssertTrue(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.AppError(error: Bitkit.WalletSessionEnded())))
+    func testALightningSendRefusedByAWipeDoesNotCountAsNotSent() {
+        XCTAssertFalse(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.WalletSessionEnded()))
+        XCTAssertFalse(Bitkit.PaykitPaymentProofService.submissionSentNothing(Bitkit.AppError(error: Bitkit.WalletSessionEnded())))
     }
 
     func testAnEventOfAWipedWalletIsNotDelivered() async throws {

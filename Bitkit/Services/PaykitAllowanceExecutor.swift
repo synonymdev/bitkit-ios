@@ -506,8 +506,6 @@ actor PaykitAllowanceExecutor {
     private let payer: any PaykitAllowancePaying
     private let lightningLookup: any PaykitLightningPaymentProofLookingUp
     private let now: @Sendable () -> Date
-    /// Whether an earlier send of an invoice may have paid it, told without the node, which a wipe stops.
-    private let mayHaveSent: @Sendable (String) -> Bool
     /// When this wallet was restored, in seconds since 1970; nil for one created here.
     private let restoredAt: @Sendable () -> Int?
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
@@ -523,11 +521,9 @@ actor PaykitAllowanceExecutor {
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
         now: @escaping @Sendable () -> Date = { Date() },
-        mayHaveSent: @escaping @Sendable (String) -> Bool = { LightningService.shared.mayHaveSent(paymentHash: $0) },
         restoredAt: @escaping @Sendable () -> Int? = { LightningService.shared.sparkRestoredAt }
     ) {
         self.restoredAt = restoredAt
-        self.mayHaveSent = mayHaveSent
         self.sdk = sdk
         self.store = store
         self.payer = payer
@@ -852,22 +848,20 @@ actor PaykitAllowanceExecutor {
         guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attempt.attemptId }) else {
             return nil
         }
+        // The lists can lack a send made before the restore, so only a listed success settles an attempt from before it.
+        let unpaid: Paykit.PaymentOutcome? = restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false ? nil : .failed
         switch entry.stage {
         case .prepared, .submitted:
             // The live journal is written before the node call, but a restored snapshot may predate the send,
             // so a node that knows the payment decides.
-            // Spark's list can lack a send made before the restore, so a payment it doesn't show may still be paid.
-            let isFromBackup = restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false
-            guard let paymentHash = entry.paymentHash else { return isFromBackup ? nil : .failed }
+            guard let paymentHash = entry.paymentHash else { return unpaid }
             switch await lightningLookup.status(paymentHash: paymentHash) {
             case .succeeded:
                 return .succeeded
             case .pending:
                 return nil
-            case .failed:
-                return .failed
-            case .unknown:
-                return isFromBackup ? nil : .failed
+            case .failed, .unknown:
+                return unpaid
             case .unavailable:
                 throw NodeHistoryUnavailable()
             }
@@ -884,7 +878,7 @@ actor PaykitAllowanceExecutor {
             case .succeeded:
                 return .succeeded
             case .failed:
-                return .failed
+                return unpaid
             case .pending, .unknown:
                 return nil
             case .unavailable:
@@ -904,7 +898,8 @@ actor PaykitAllowanceExecutor {
     }
 
     private func record(attemptId: String, outcome reported: Paykit.PaymentOutcome, identity: String) async throws {
-        let outcome = reported == .failed && isLeftOpenByWipe(attemptId: attemptId, identity: identity) ? .unknown : reported
+        // A wiped wallet can't tell whether an earlier send paid the request, and a failure would let it be paid again.
+        let outcome = reported == .failed && WalletSession.isCallerEnded ? .unknown : reported
         try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: outcome))
         // A settlement and recovery can both record one failure; only the call that ends the attempt releases its list.
         let entry = applyJournalOutcome(attemptId: attemptId, outcome: outcome, identity: identity, onlyIfOpen: outcome == .failed)
@@ -912,15 +907,6 @@ actor PaykitAllowanceExecutor {
             sendQueuedAcceptance(of: entry)
             await releaseConsumedPaymentList(of: entry, identity: identity)
         }
-    }
-
-    /// A wipe stops a send before the wallet looked for an earlier one of its invoice, so the attempt is no proof that the
-    /// request is unpaid. Its failure would let the request be paid again.
-    private func isLeftOpenByWipe(attemptId: String, identity: String) -> Bool {
-        guard WalletSession.isCallerEnded else { return false }
-        // The wipe may have deleted the journal already, and with it the invoice to look for.
-        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attemptId }) else { return true }
-        return entry.paymentHash.map(mayHaveSent) ?? false
     }
 
     /// No proof follows a failed automatic payment, so the acceptance queued for it is sent now, whichever path recorded

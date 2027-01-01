@@ -605,7 +605,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             guard !WalletSession.isCallerEnded else { return false }
             await wallet.refreshPublicPaykitAddressIfNeeded()
         }
-        return true
+        return !WalletSession.isCallerEnded
     }
 
     func ensureMonitoring(_ addressType: AddressScriptType) {
