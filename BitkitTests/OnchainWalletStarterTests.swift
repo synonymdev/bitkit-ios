@@ -68,6 +68,30 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertTrue(starter.readiness.isOpen)
     }
 
+    // MARK: - The look for paid addresses
+
+    func testTheLookForPaidAddressesComesAfterTheSyncAndHoldsUpNoOther() async {
+        let hold = Hold()
+        wallet.onPaidLook = { await hold.wait() }
+        let starter = await startedStarter()
+        XCTAssertEqual(wallet.callsBeforePaidLooks.count, 1)
+        XCTAssertEqual(wallet.callsBeforePaidLooks.first?.suffix(2), ["sync", "ahead"])
+        XCTAssertTrue(starter.readiness.syncedOnce)
+        XCTAssertNotNil(starter.readiness.lastSyncAt)
+
+        wallet.onPaidLook = nil
+        await clock.advance(10)
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, 2)
+        hold.release()
+        await clock.settle()
+    }
+
+    func testAFailedSyncLooksForNoPaidAddress() async {
+        wallet.syncError = OnchainWalletNotOpen()
+        _ = await startedStarter()
+        XCTAssertEqual(wallet.callsBeforePaidLooks.count, 0)
+    }
+
     // MARK: - Open
 
     func testTheWalletOpensWhileOffline() async {
@@ -1579,6 +1603,15 @@ private final class FakeStarterWallet: OnchainStarterWallet {
 
     func extendWatchOnlyLookAhead() {
         calls.append("ahead")
+    }
+
+    /// The calls made before each look for paid addresses.
+    private(set) var callsBeforePaidLooks: [[String]] = []
+    var onPaidLook: (@Sendable () async -> Void)?
+
+    func recordPaidIndexes() async {
+        callsBeforePaidLooks.append(calls)
+        await onPaidLook?()
     }
 
     func serverUrl() -> String {
