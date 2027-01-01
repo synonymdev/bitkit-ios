@@ -5,7 +5,6 @@ enum SheetID: String, CaseIterable {
     case appUpdate
     case backup
     case boost
-    case connectionClosed
     case forgotPin
     case highBalance
     case lnurlAuth
@@ -337,18 +336,6 @@ class SheetViewModel: ObservableObject {
         get {
             guard let config = activeSheetConfiguration, config.id == .transferUnavailable else { return nil }
             return TransferUnavailableSheetItem()
-        }
-        set {
-            if newValue == nil {
-                activeSheetConfiguration = nil
-            }
-        }
-    }
-
-    var connectionClosedSheetItem: ConnectionClosedSheetItem? {
-        get {
-            guard let config = activeSheetConfiguration, config.id == .connectionClosed else { return nil }
-            return ConnectionClosedSheetItem()
         }
         set {
             if newValue == nil {

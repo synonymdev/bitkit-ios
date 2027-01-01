@@ -103,7 +103,7 @@ final class TransferServiceActivityTests: XCTestCase {
     @MainActor
     private func makeWallet(attempts: OnchainSendAttemptService, backend: any OnchainBackend = OnchainWallets.sending) -> WalletViewModel {
         WalletViewModel(
-            onchainBackend: backend, transferService: makeService(), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: makeService(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: attempts
         )
     }
@@ -252,7 +252,7 @@ final class TransferServiceActivityTests: XCTestCase {
         defer { subscription.cancel() }
         let view = SendPendingScreen(
             paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
-            routingCacheResetAttempted: false, attemptService: restarted,
+            attemptService: restarted,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
         .environment(PaykitPaymentRequestManager())
@@ -304,7 +304,7 @@ final class TransferServiceActivityTests: XCTestCase {
         let context = OnchainSendPendingContext(attemptId: id, walletId: walletId, txid: txid)
         let view = SendPendingScreen(
             paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
-            routingCacheResetAttempted: false, attemptService: attempts, ordinaryPendingContext: context,
+            attemptService: attempts, ordinaryPendingContext: context,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
         .environment(PaykitPaymentRequestManager())
@@ -435,7 +435,7 @@ final class TransferServiceActivityTests: XCTestCase {
         var path: [SendRoute] = []
         let view = SendPendingScreen(
             paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-            routingCacheResetAttempted: false, hardwareWalletId: walletId, hardwareTransactionId: txid,
+            hardwareWalletId: walletId, hardwareTransactionId: txid,
             hardwarePaymentIdentity: identity, proofService: service,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
@@ -560,7 +560,7 @@ final class TransferServiceActivityTests: XCTestCase {
             navigation.isInverted = !isOriginalContext
             let view = SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-                routingCacheResetAttempted: false, hardwareWalletId: context.1, hardwareTransactionId: context.2,
+                hardwareWalletId: context.1, hardwareTransactionId: context.2,
                 hardwarePaymentIdentity: identity, proofService: service, navigationPath: Binding(get: { path }, set: {
                     navigatedOnMainThread = Thread.isMainThread
                     path = $0
@@ -733,7 +733,7 @@ final class TransferServiceActivityTests: XCTestCase {
         var path: [SendRoute] = []
         let view = SendPendingScreen(
             paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-            routingCacheResetAttempted: false, attemptService: attempts,
+            attemptService: attempts,
             hardwareWalletId: walletId, hardwareTransactionId: txid, hardwarePaymentIdentity: identity, proofService: service,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
@@ -917,7 +917,7 @@ final class TransferServiceActivityTests: XCTestCase {
                 var path: [SendRoute] = []
                 let view = SendPendingScreen(
                     paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
-                    routingCacheResetAttempted: false, attemptService: attempts,
+                    attemptService: attempts,
                     ordinaryPendingContext: .init(
                         attemptId: original.id, walletId: original.walletId, txid: original.txid, isOwnPayment: isOwnPayment
                     ),

@@ -431,8 +431,6 @@
 "lightning__spark_learn__later_text" = "Uw geld komt beschikbaar na 3 bevestigingen, meestal na ongeveer 30 minuten.";
 "lightning__spark_learn__about_title" = "Over uw\n<accent>bestedingssaldo</accent>";
 "lightning__spark_learn__about_text" = "Uw bestedingssaldo gebruikt Spark, beheerd door Lightspark, Breez en Flashnet.\n\nDe veiligheid ervan hangt af van ten minste één operator die eerlijk handelt. Operators kunnen de toegang pauzeren, en om zonder hun medewerking op te nemen moet u zelf een on-chain exit starten.";
-"lightning__connection_closed__title" = "Verbinding Gesloten";
-"lightning__connection_closed__description" = "Het geld op uw bestedingssaldo is overgemaakt naar uw spaargeld.";
 "lightning__funding__button_hw" = "Overboeken van HW-wallet";
 "lightning__order_state__open" = "Verbinding open";
 "lightning__transfer_unavailable__nav_title" = "Overboeking niet beschikbaar";
@@ -741,13 +739,6 @@
 "security__reset_dialog_title" = "Bitkit Resetten?";
 "security__reset_dialog_desc" = "Weet u zeker u uw Bitkit wallet wilt resetten? Heeft u een backup van uw herstelwoorden en wallet data?";
 "security__reset_confirm" = "Ja, Resetten";
-"security__reset_graph_button" = "Netwerkgraaf resetten";
-"security__reset_graph_confirm" = "Ja, resetten";
-"security__reset_graph_dialog_desc" = "Hiermee wordt de gecachte Lightning-netwerkgraaf gewist, zodat deze opnieuw volledig wordt gedownload. Dit kan fouten als “route not found” oplossen. Bitkit start automatisch opnieuw op.";
-"security__reset_graph_dialog_title" = "Netwerkgraaf resetten?";
-"security__reset_graph_error" = "Kon de netwerkgraaf niet resetten. Probeer het opnieuw.";
-"security__reset_graph_success_description" = "Bitkit start over enkele seconden opnieuw op om een nieuwe netwerkgraaf te downloaden.";
-"security__reset_graph_success_title" = "Netwerkgraaf gereset";
 "security__recovery" = "Herstel";
 "security__recovery_text" = "U bent in de herstelmodus van Bitkit terechtgekomen. Hier zijn enkele acties die u kunt uitvoeren als u tegen problemen aanloopt waardoor de app niet volledig functioneert. Herstart de app voor een normale opstart.";
 "security__display_seed" = "Toon Herstelwoorden";
@@ -1045,7 +1036,6 @@
 "settings__adv__monitored_address_types" = "Bewaakte adrestypes";
 "settings__adv__addr_type_failed_title" = "Mislukt";
 "settings__adv__addr_type_change_failed_desc" = "Kon adrestype niet wijzigen. Probeer het opnieuw.";
-"settings__adv__addr_type_node_starting" = "De Lightning-node wordt gestart. Probeer het zo opnieuw.";
 "settings__adv__addr_type_in_use" = "Een onbevestigde betaling gebruikt munten van dit type. Schakel het uit nadat de betaling is bevestigd of nadat je de munten ervan hebt uitgegeven.";
 "settings__adv__addr_type_unverified" = "Een onbevestigde betaling kon niet worden gecontroleerd, dus dit adrestype blijft voorlopig aan. Probeer het later opnieuw.";
 "settings__adv__addr_type_returned_desc" = "{type}-adressen staan weer aan, omdat een vervallen betaling daar munten heeft teruggegeven.";
@@ -1156,8 +1146,6 @@
 "settings__gap__look_ahead" = "Blick nach vorn";
 "settings__gap__look_behind_change" = "Blick hinter den Wandel";
 "settings__gap__look_ahead_change" = "Vorausschauend ändern";
-"settings__rgs__server_url" = "Rapid-Gossip-Sync Server URL";
-"settings__rgs__server_error_description" = "Kon geen verbinding maken met de Rapid-Gossip-Sync server.";
 "settings__wr__error_wr" = "Web Relay Fout";
 "settings__wr__error_url" = "Geef een URL op om mee te verbinden.";
 "settings__wr__error_https" = "Geen geldige HTTPS url.";

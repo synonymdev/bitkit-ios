@@ -14,10 +14,10 @@ final class ConnectionRecoveryService: ObservableObject {
         case finished(failure: String?)
 
         /// The error the recovery screen shows, or nil while the admitted start is still running.
-        func error(nodeFailure: String) -> String? {
+        func error(startFailure: String) -> String? {
             switch self {
             case .notAdmitted: nil
-            case let .finished(failure): failure ?? nodeFailure
+            case let .finished(failure): failure ?? startFailure
             }
         }
     }
@@ -33,7 +33,6 @@ final class ConnectionRecoveryService: ObservableObject {
         let owner: Owner
         let revision: UUID
         var electrum: ElectrumServer?
-        var rgs: String?
     }
 
     struct Editor {
@@ -41,7 +40,6 @@ final class ConnectionRecoveryService: ObservableObject {
         let generation: UUID
         let revision: UUID?
         let electrum: ElectrumServer
-        let rgs: String
     }
 
     private final class Access {
@@ -179,7 +177,10 @@ final class ConnectionRecoveryService: ObservableObject {
         if hasPendingRestore {
             return true
         }
-        do { return try load() != nil } catch { return true }
+        do {
+            guard let data = try load() else { return false }
+            return try !Self.namesNoServer(JSONDecoder().decode(Record.self, from: data))
+        } catch { return true }
     }
 
     func canFinishInitialization(lifecycle: UUID, isRunning: Bool, hasPendingRestore: Bool, didFail: Bool) -> Bool {
@@ -191,8 +192,7 @@ final class ConnectionRecoveryService: ObservableObject {
         let currentOwner = try owner()
         let record = try read(for: currentOwner)
         return Editor(owner: currentOwner, generation: generation, revision: record?.revision,
-                      electrum: record?.electrum ?? ElectrumConfigService(defaults: defaults).getCurrentServer(),
-                      rgs: record?.rgs ?? RgsConfigService(defaults: defaults).getCurrentServerUrl())
+                      electrum: record?.electrum ?? ElectrumConfigService(defaults: defaults).getCurrentServer())
     }
 
     func isCurrent(_ editor: Editor) -> Bool {
@@ -201,19 +201,14 @@ final class ConnectionRecoveryService: ObservableObject {
 
     func save(
         editor: Editor,
-        electrum: ElectrumServer? = nil,
-        rgs: String? = nil,
-        validateEndpoint: @escaping () async throws -> Void = {}
+        electrum: ElectrumServer
     ) async throws {
         try await perform {
             try self.requireCurrent(editor)
-            try await validateEndpoint()
-            try self.requireCurrent(editor)
-            var record = try self.read(for: editor.owner)
-            guard record?.revision == editor.revision else { throw self.failure("Connection settings changed; reopen the editor") }
-            record = Record(version: 1, owner: editor.owner, revision: UUID(),
-                            electrum: electrum ?? record?.electrum, rgs: rgs ?? record?.rgs)
-            guard let record, record.electrum != nil || record.rgs != nil else { return }
+            guard try self.read(for: editor.owner)?.revision == editor.revision else {
+                throw self.failure("Connection settings changed; reopen the editor")
+            }
+            let record = Record(version: 1, owner: editor.owner, revision: UUID(), electrum: electrum)
             let data = try JSONEncoder().encode(record)
             try self.store(data)
             guard try self.load() == data else { throw self.failure("Connection settings could not be saved") }
@@ -228,6 +223,19 @@ final class ConnectionRecoveryService: ObservableObject {
         // The on-chain wallet goes to the server the settings name now
         OnchainWalletStarter.shared.requestSync(afterChange: true)
         return record.revision
+    }
+
+    /// The server that waits for a restore is only owed to one. Any other start goes on with the server of the settings when
+    /// the record cannot be read. The record stays, as the next start may read it.
+    func replayForStart(isRestore: Bool) throws -> UUID? {
+        do {
+            return try replay()
+        } catch {
+            guard !isRestore else { throw error }
+            try checkCurrentOperation()
+            Logger.error(error, context: "Started without the saved connection recovery")
+            return nil
+        }
     }
 
     func restoreRequired(
@@ -251,9 +259,6 @@ final class ConnectionRecoveryService: ObservableObject {
         if let electrum = record.electrum {
             merged["electrumServer"] = electrum.fullUrl
         }
-        if let rgs = record.rgs {
-            merged["rgsServerUrl"] = rgs
-        }
         return merged
     }
 
@@ -267,9 +272,28 @@ final class ConnectionRecoveryService: ObservableObject {
             guard try load() == nil else { throw failure("Connection recovery could not be finalized") }
         } else {
             guard try read(for: boundOwner(access)) == nil else { return }
+            // One that names no server
+            if try load() != nil {
+                try clear()
+            }
         }
         readyGeneration = generation
         onReady()
+    }
+
+    /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start. One that this
+    /// version cannot read goes too: a version that can read it would undo the choice, and it blocks a restore and the
+    /// connection settings of the recovery screen until then. A restore that is still owed needs the record, so it stays for
+    /// it. No screen offers the change then.
+    func serverWasChosen(hasPendingRestore: Bool) {
+        guard !hasPendingRestore else { return }
+        do {
+            if try load() != nil {
+                try clear()
+            }
+        } catch {
+            Logger.error(error, context: "Failed to delete the saved connection recovery")
+        }
     }
 
     func checkCurrentOperation() throws {
@@ -320,14 +344,20 @@ final class ConnectionRecoveryService: ObservableObject {
     private func read(for owner: Owner) throws -> Record? {
         guard let data = try load() else { return nil }
         let record = try JSONDecoder().decode(Record.self, from: data)
+        guard !Self.namesNoServer(record) else { return nil }
         guard record.version == 1, record.owner.walletIndex >= 0,
-              !record.owner.network.isEmpty, !record.owner.binding.isEmpty,
-              record.electrum != nil || record.rgs != nil else { throw failure("Saved connection recovery is unavailable") }
+              !record.owner.network.isEmpty, !record.owner.binding.isEmpty else { throw failure("Saved connection recovery is unavailable") }
         if let server = record.electrum, server.host.isEmpty || !(1 ... 65535).contains(server.port) {
             throw failure("Saved Electrum settings are invalid")
         }
         guard record.owner == owner else { throw failure("Saved connection recovery belongs to another wallet") }
         return record
+    }
+
+    /// A version with ldk-node could save the server of its network graph alone. Such a record asks for nothing now, and
+    /// must not keep the wallet from starting.
+    private static func namesNoServer(_ record: Record) -> Bool {
+        record.version == 1 && record.electrum == nil
     }
 
     private func apply(_ record: Record) throws {
@@ -339,13 +369,6 @@ final class ConnectionRecoveryService: ObservableObject {
                 try ConnectionRecoveryTestFault.check("preferences:readback")
             #endif
             guard defaults.data(forKey: "electrumServer") == data else { throw failure("Electrum settings could not be saved") }
-        }
-        if let rgs = record.rgs {
-            defaults.set(rgs, forKey: "rapidGossipSyncUrl")
-            #if DEBUG
-                try ConnectionRecoveryTestFault.check("preferences:readback")
-            #endif
-            guard defaults.string(forKey: "rapidGossipSyncUrl") == rgs else { throw failure("RGS settings could not be saved") }
         }
         #if DEBUG
             try ConnectionRecoveryTestFault.check("preferences:flush")

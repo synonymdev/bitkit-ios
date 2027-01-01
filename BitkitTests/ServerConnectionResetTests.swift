@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
 import XCTest
 
@@ -10,79 +11,65 @@ final class ServerConnectionResetTests: XCTestCase {
         super.setUp()
         snapshotAppDefaultsDomain()
         settings.resetToDefaults()
+        // The record is in the keychain, which the tests leave alone
+        let forget = settings.forgetRecoveryServer
+        settings.forgetRecoveryServer = {}
         addTeardownBlock { @MainActor in
+            self.settings.forgetRecoveryServer = forget
             self.settings.endServerSettingsWipe()
             self.settings.resetToDefaults()
         }
     }
 
-    func testElectrumRestartSuccessAfterResetCannotSave() async {
-        await verifyLateElectrumRestart(fails: false)
+    /// A change that only asks `move`.
+    private func moving(_ move: @escaping @MainActor (String) async throws -> Void) -> OnchainServerChange {
+        OnchainServerChange(move: move, follow: {}, whileChoosing: { change in await change() })
     }
 
-    func testElectrumRestartFailureAfterResetCannotOverwriteNewForm() async {
-        await verifyLateElectrumRestart(fails: true)
+    func testAMoveThatSucceedsAfterAResetCannotSave() async {
+        await verifyLateMove(fails: false)
     }
 
-    private func verifyLateElectrumRestart(fails: Bool) async {
-        let restart = ConnectionGate<Void>()
+    func testAMoveThatFailsAfterAResetCannotOverwriteTheNewForm() async {
+        await verifyLateMove(fails: true)
+    }
+
+    private func verifyLateMove(fails: Bool) async {
+        settings.forgetRecoveryServer = { XCTFail("The late answer changed the recovery record of the new wallet") }
+        let move = ConnectionGate<Void>()
         setOldElectrumForm()
-        var waitCount = 0
         let connection = Task {
-            await settings.connectToElectrumServer(restartNode: { _, _ in
-                await restart.wait()
+            await settings.connectToElectrumServer(onchain: moving { _ in
+                await move.wait()
                 if fails {
-                    throw TestError.restartFailed
+                    throw TestError.moveFailed
                 }
-            }, waitForConnection: {
-                waitCount += 1
-            }, isNodeRunning: { true })
+            })
         }
-        await restart.assertReached(by: connection)
+        await move.assertReached(by: connection)
         clearServerPreferencesAndReset()
         settings.electrumHost = "new.example.com"
         settings.electrumIsLoading = true
-        restart.resume(())
+        move.resume(())
 
         let result = await connection.value
         XCTAssertNil(result)
-        XCTAssertEqual(waitCount, 0)
         XCTAssertNil(settings.electrumConfigService.getStoredServer())
         XCTAssertEqual(settings.electrumHost, "new.example.com")
         XCTAssertFalse(settings.electrumIsConnected)
         XCTAssertTrue(settings.electrumIsLoading)
     }
 
-    func testElectrumConnectionWaitAfterResetCannotSave() async {
-        let wait = ConnectionGate<Void>()
-        setOldElectrumForm()
-        let connection = Task {
-            await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {
-                await wait.wait()
-            }, isNodeRunning: { true })
-        }
-        await wait.assertReached(by: connection)
-        clearServerPreferencesAndReset()
-        wait.resume(())
-
-        let result = await connection.value
-        XCTAssertNil(result)
-        XCTAssertNil(settings.electrumConfigService.getStoredServer())
-        XCTAssertEqual(settings.electrumCurrentServer, settings.electrumConfigService.getDefaultServer())
-        XCTAssertFalse(settings.electrumIsConnected)
-        XCTAssertFalse(settings.electrumIsLoading)
-    }
-
-    func testWipeDrainsRestartBlocksNewAttemptsAndAllowsConnectionsAfterward() async {
-        let restart = ConnectionGate<Void>()
+    func testAWipeWaitsForTheMoveBlocksNewAttemptsAndAllowsConnectionsAfterward() async {
+        var forgotTheRecord = false
+        settings.forgetRecoveryServer = { forgotTheRecord = true }
+        let move = ConnectionGate<Void>()
         let oldGeneration = settings.serverConnectionGeneration
         setOldElectrumForm()
         let connection = Task {
-            await settings.connectToElectrumServer(restartNode: { _, _ in
-                await restart.wait()
-            }, waitForConnection: {}, isNodeRunning: { true })
+            await settings.connectToElectrumServer(onchain: moving { _ in await move.wait() })
         }
-        await restart.assertReached(by: connection)
+        await move.assertReached(by: connection)
 
         let invalidated = expectation(description: "Wipe invalidates the pending connection")
         let observation = settings.$electrumIsLoading.dropFirst().filter { !$0 }.first().sink { _ in invalidated.fulfill() }
@@ -93,27 +80,28 @@ final class ServerConnectionResetTests: XCTestCase {
             wipeFinished = true
         }
         await fulfillment(of: [invalidated], timeout: 3)
-        XCTAssertFalse(wipeFinished, "Node storage must not be wiped while a restart is still executing")
+        XCTAssertFalse(wipeFinished, "The wallet must not be wiped while it moves to another server")
         XCTAssertFalse(settings.isCurrentServerConnection(oldGeneration))
 
-        let blockedConnection = await settings.connectToElectrumServer(restartNode: { _, _ in
-            XCTFail("No Electrum restart should start during wipe")
-        }, waitForConnection: {}, isNodeRunning: { true })
+        let blockedConnection = await settings.connectToElectrumServer(onchain: moving { _ in
+            XCTFail("No move should start during a wipe")
+        })
         XCTAssertNil(blockedConnection)
 
-        restart.resume(())
+        move.resume(())
         await wipe.value
         let staleResult = await connection.value
         XCTAssertTrue(wipeFinished)
         XCTAssertNil(staleResult)
+        XCTAssertNil(settings.electrumConfigService.getStoredServer(), "The late answer saved the server for the new wallet")
+        XCTAssertFalse(forgotTheRecord, "The late answer changed the recovery record of the new wallet")
         clearServerPreferencesAndReset()
         settings.endServerSettingsWipe()
 
         setOldElectrumForm()
-        let electrumResult = await settings.connectToElectrumServer(
-            restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true }
-        )
+        let electrumResult = await settings.connectToElectrumServer(onchain: moving { _ in })
         XCTAssertEqual(electrumResult?.success, true)
+        XCTAssertTrue(forgotTheRecord)
         XCTAssertEqual(settings.electrumConfigService.getStoredServer()?.host, "old.example.com")
         XCTAssertTrue(settings.electrumIsConnected)
         XCTAssertFalse(settings.electrumIsLoading)
@@ -121,120 +109,162 @@ final class ServerConnectionResetTests: XCTestCase {
 
     func testConnectingToTheServerInUseReportsNoUpdate() async {
         setOldElectrumForm()
-        let changed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        let changed = await settings.connectToElectrumServer(onchain: moving { _ in })
         XCTAssertEqual(changed?.wasInUse, false)
 
         setOldElectrumForm()
-        let again = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        let again = await settings.connectToElectrumServer(onchain: moving { _ in })
         XCTAssertEqual(again?.success, true)
         XCTAssertEqual(again?.wasInUse, true)
         XCTAssertTrue(settings.electrumIsConnected)
 
         // A failure is told whatever the server
         setOldElectrumForm()
-        let failed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { false })
+        let failed = await settings.connectToElectrumServer(onchain: moving { _ in throw TestError.moveFailed })
         XCTAssertEqual(failed?.success, false)
-        XCTAssertNotNil(failed?.errorMessage)
+    }
+
+    // MARK: - Closed Savings
+
+    private struct ClosedSavingsChange {
+        let result: ElectrumConnectionResult?
+        let wallet: FakeOnchainWallet?
+        let forgotTheRecord: Bool
+        let oldServer: String
+    }
+
+    /// A change to "old.example.com" while Savings are closed. `opens` prepares the wallet they open with, nil when they
+    /// cannot open.
+    private func changeWhileClosed(opens prepare: ((FakeOnchainWallet) -> Void)?) async throws -> ClosedSavingsChange {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("server-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        let environment = FakeSettings(directory: directory, log: log)
+        try environment.markCreated()
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment.seam,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors.json") }),
+            createdMark: environment.createdMark
+        )
+        var wallet: FakeOnchainWallet?
+        if let prepare {
+            let opened = core.willOpen()
+            prepare(opened)
+            wallet = opened
+        } else {
+            core.willFail(.Internal(reason: "closed"))
+        }
+        var forgot = false
+        settings.forgetRecoveryServer = { forgot = true }
+        setOldElectrumForm()
+        let result = await settings.connectToElectrumServer(onchain: moving { url in
+            try await OnchainServerChange.move(to: url, wallet: service) { _ = try? await service.open(walletIndex: 0) }
+        })
+        return ClosedSavingsChange(result: result, wallet: wallet, forgotTheRecord: forgot, oldServer: environment.electrumUrl)
+    }
+
+    private func assertNothingChanged(_ change: ClosedSavingsChange, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(change.result?.success, false, file: file, line: line)
+        XCTAssertNil(settings.electrumConfigService.getStoredServer(), file: file, line: line)
+        XCTAssertFalse(change.forgotTheRecord, file: file, line: line)
+        XCTAssertFalse(settings.electrumIsConnected, file: file, line: line)
+    }
+
+    func testClosedSavingsOpenAndAskTheServerBeforeItIsSaved() async throws {
+        let change = try await changeWhileClosed { _ in }
+        XCTAssertEqual(change.result?.success, true)
+        XCTAssertEqual(change.wallet?.calls.contains("sync"), true)
+        XCTAssertEqual(change.wallet?.electrumUrl, settings.electrumConfigService.getStoredServer()?.fullUrl)
+        XCTAssertTrue(change.forgotTheRecord)
+        XCTAssertTrue(settings.electrumIsConnected)
+    }
+
+    func testClosedSavingsThatCannotOpenRefuseTheServer() async throws {
+        let change = try await changeWhileClosed(opens: nil)
+        assertNothingChanged(change)
+        XCTAssertEqual(change.result?.errorMessage, t("wallet__onchain_unavailable"))
+    }
+
+    func testAnUnreachableServerIsNotSavedWhenSavingsWereClosed() async throws {
+        let change = try await changeWhileClosed { $0.syncError = OnchainWalletError.Connection(reason: "down") }
+        assertNothingChanged(change)
+        XCTAssertEqual(change.wallet?.electrumUrl, change.oldServer)
+    }
+
+    func testAServerOfAnotherNetworkIsNotSavedWhenSavingsWereClosed() async throws {
+        let change = try await changeWhileClosed { $0.syncError = OnchainWalletError.ServerNetworkMismatch }
+        assertNothingChanged(change)
+        XCTAssertEqual(change.wallet?.electrumUrl, change.oldServer)
     }
 
     // MARK: - Savings and the server
 
     /// Steps of a change to "old.example.com", each with the server that is saved then.
-    private func change(moveFails: Bool = false, restartFails: Bool = false, isRunning: Bool = true) async -> (steps: [String], success: Bool?) {
+    private func change(moveFails: Bool = false) async -> (steps: [String], success: Bool?) {
         var steps: [String] = []
         let note: (String) -> Void = {
             steps.append("\($0), \(self.settings.electrumConfigService.getStoredServer()?.host ?? "default")")
         }
+        settings.forgetRecoveryServer = { note("forget") }
         setOldElectrumForm()
-        let result = await settings.connectToElectrumServer(
-            restartNode: { _, _ in
-                note("node")
-                if restartFails {
-                    throw TestError.restartFailed
+        let result = await settings.connectToElectrumServer(onchain: OnchainServerChange(
+            move: { _ in
+                note("move")
+                if moveFails {
+                    throw TestError.moveFailed
                 }
             },
-            waitForConnection: {}, isNodeRunning: { isRunning },
-            onchain: OnchainServerChange(
-                move: { _ in
-                    note("move")
-                    if moveFails {
-                        throw TestError.restartFailed
-                    }
-                },
-                follow: { note("follow") },
-                whileChoosing: { change in
-                    note("begin")
-                    let result = await change()
-                    note("end")
-                    return result
-                }
-            )
-        )
+            follow: { note("follow") },
+            whileChoosing: { change in
+                note("begin")
+                let result = await change()
+                note("end")
+                return result
+            }
+        ))
         return (steps, result?.success)
     }
 
-    func testSavingsMoveBeforeTheNodeAndTheServerIsSavedLast() async {
+    func testTheServerIsSavedOnceSavingsReachedIt() async {
         let changed = await change()
         XCTAssertEqual(changed.success, true)
-        XCTAssertEqual(changed.steps, ["begin, default", "move, default", "node, default", "end, old.example.com", "follow, old.example.com"])
+        XCTAssertEqual(changed.steps, [
+            "begin, default", "move, default", "forget, old.example.com", "end, old.example.com", "follow, old.example.com",
+        ])
+        XCTAssertTrue(settings.electrumConfigService.hasReachedCurrentServer)
 
         let again = await change()
         XCTAssertEqual(again.success, true)
-        XCTAssertEqual(again.steps.map { $0.components(separatedBy: ",")[0] }, ["begin", "node", "end", "follow"], "Savings use it already")
+        XCTAssertEqual(
+            again.steps.map { $0.components(separatedBy: ",")[0] }, ["begin", "move", "forget", "end", "follow"],
+            "Savings are asked for the server in use too"
+        )
     }
 
-    func testAServerSavingsCannotUseLeavesTheNodeAlone() async {
+    func testAServerSavingsCannotUseIsNotSaved() async {
         let failed = await change(moveFails: true)
         XCTAssertEqual(failed.success, false)
         XCTAssertEqual(failed.steps, ["begin, default", "move, default", "end, default", "follow, default"])
-    }
-
-    func testAFailedNodeTakesSavingsBack() async {
-        for (restartFails, isRunning) in [(true, true), (false, false)] {
-            let failed = await change(restartFails: restartFails, isRunning: isRunning)
-            XCTAssertEqual(failed.success, false)
-            XCTAssertEqual(failed.steps, ["begin, default", "move, default", "node, default", "end, default", "follow, default"])
-        }
+        XCTAssertFalse(settings.electrumIsLoading)
     }
 
     func testInvalidSettingsStillReturnFailureInsteadOfCancellation() async {
         settings.electrumHost = ""
-        let electrum = await settings.connectToElectrumServer(restartNode: { _, _ in
-            XCTFail("Invalid host should not restart the node")
-        }, waitForConnection: {}, isNodeRunning: { true })
+        let electrum = await settings.connectToElectrumServer(onchain: moving { _ in XCTFail("Invalid host should not move the wallet") })
         XCTAssertEqual(electrum?.success, false)
         XCTAssertFalse(settings.electrumIsLoading)
     }
 
-    func testConnectionFailuresStillReturnResultsAndClearLoading() async {
-        setOldElectrumForm()
-        let electrumFailure = await settings.connectToElectrumServer(restartNode: { _, _ in
-            throw TestError.restartFailed
-        }, waitForConnection: {}, isNodeRunning: { true })
-        XCTAssertEqual(electrumFailure?.success, false)
-        XCTAssertFalse(settings.electrumIsLoading)
-
-        setOldElectrumForm()
-        let stoppedNode = await settings.connectToElectrumServer(
-            restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { false }
-        )
-        XCTAssertEqual(stoppedNode?.success, false)
-        XCTAssertFalse(settings.electrumIsLoading)
-    }
-
     func testCallerCancellationStopsConnectionAndClearsLoadingWithoutReset() async {
-        let restart = ConnectionGate<Void>()
+        let move = ConnectionGate<Void>()
         setOldElectrumForm()
         let connection = Task {
-            await settings.connectToElectrumServer(restartNode: { _, _ in
-                await restart.wait()
-            }, waitForConnection: {
-                XCTFail("Cancelled request must not wait for the connection")
-            }, isNodeRunning: { true })
+            await settings.connectToElectrumServer(onchain: moving { _ in await move.wait() })
         }
-        await restart.assertReached(by: connection)
+        await move.assertReached(by: connection)
         connection.cancel()
-        restart.resume(())
+        move.resume(())
 
         let result = await connection.value
         XCTAssertNil(result)
@@ -244,7 +274,6 @@ final class ServerConnectionResetTests: XCTestCase {
 
     private func clearServerPreferencesAndReset() {
         UserDefaults.standard.removeObject(forKey: "electrumServer")
-        UserDefaults.standard.removeObject(forKey: "rapidGossipSyncUrl")
         settings.resetToDefaults()
     }
 
@@ -255,7 +284,7 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     private enum TestError: Error {
-        case restartFailed
+        case moveFailed
     }
 }
 

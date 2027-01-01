@@ -118,7 +118,7 @@ struct SendOptionsView: View {
         .sheetBackground()
         .padding(.horizontal, 16)
         .onAppear {
-            wallet.syncState()
+            wallet.publishBalance()
             scanner.configure(
                 app: app,
                 contactsManager: contactsManager,

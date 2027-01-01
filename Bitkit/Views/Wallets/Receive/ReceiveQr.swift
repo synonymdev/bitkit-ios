@@ -811,7 +811,6 @@ struct ReceiveQr: View {
     }
 
     enum RequestSource: Equatable {
-        case node
         case spark
         /// The on-chain wallet is open and gives an address. It comes before a saved one, so that the address it gives
         /// does not ask for a second request.
@@ -819,13 +818,11 @@ struct ReceiveQr: View {
         case cachedBitcoin
 
         var hasLightning: Bool {
-            self == .node || self == .spark
+            self == .spark
         }
 
-        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, isSavingsOpen: Bool, hasCachedAddress: Bool) {
-            if isNodeRunning {
-                self = .node
-            } else if canReceiveWithSpark {
+        init?(canReceiveWithSpark: Bool, isSavingsOpen: Bool, hasCachedAddress: Bool) {
+            if canReceiveWithSpark {
                 self = .spark
             } else if isSavingsOpen {
                 self = .savings
@@ -845,7 +842,6 @@ struct ReceiveQr: View {
 
     private var requestSource: RequestSource? {
         RequestSource(
-            isNodeRunning: wallet.nodeLifecycleState == .running,
             canReceiveWithSpark: wallet.canReceiveWithSpark,
             isSavingsOpen: onchain.current.isOpen,
             hasCachedAddress: !wallet.onchainAddress.isEmpty

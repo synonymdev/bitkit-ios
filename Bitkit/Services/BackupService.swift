@@ -16,7 +16,8 @@ enum BackupRestoreFailurePolicy {
         var current = error
         for _ in 0 ..< 8 {
             // A read a client reset retired is cut off like a cancelled one: the restore runs again rather than skip it.
-            if current is CancellationError || current is VssSetupSupersededError || current is ProfileRemovalStore
+            // One that took too long says nothing about the backup either.
+            if current is CancellationError || current is RestoreReadTimeout || current is VssSetupSupersededError || current is ProfileRemovalStore
                 .StoreError || current is ProfileSessionRestoreLocalError || current is PubkyCredentialLocalError
             {
                 return true
@@ -25,6 +26,61 @@ enum BackupRestoreFailurePolicy {
             current = wrapped.underlyingError
         }
         return false
+    }
+}
+
+/// A read of a backup did not answer in time, which never means that there is no backup.
+struct RestoreReadTimeout: LocalizedError {
+    var errorDescription: String? {
+        t("other__try_again")
+    }
+}
+
+/// How long a restore waits for each read of a backup. After a read that took too long each next try waits twice as long.
+/// Kept in memory only.
+final class RestoreReadLimit: @unchecked Sendable {
+    private let first: Duration
+    private let longest: Duration
+    private let lock = NSLock()
+    private var limit: Duration
+    private var hasTimedOut = false
+
+    init(first: Duration = .seconds(60), longest: Duration = .seconds(240)) {
+        self.first = first
+        self.longest = longest
+        limit = first
+    }
+
+    var current: Duration {
+        lock.withLock { limit }
+    }
+
+    func beginRestore() {
+        lock.withLock {
+            if hasTimedOut {
+                limit = min(limit * 2, longest)
+            }
+            hasTimedOut = false
+        }
+    }
+
+    func restored() {
+        lock.withLock {
+            limit = first
+            hasTimedOut = false
+        }
+    }
+
+    func read<T>(_ operation: @escaping () async throws -> T) async throws -> T {
+        let result: Result<T, Error>? = await withDeadline(current) {
+            do { return try await .success(operation()) } catch { return .failure(error) }
+        }
+        try Task.checkCancellation()
+        guard let result else {
+            lock.withLock { hasTimedOut = true }
+            throw RestoreReadTimeout()
+        }
+        return try result.get()
     }
 }
 
@@ -73,6 +129,23 @@ struct WalletBackupRestoreGate {
 
     func hasPendingRestore() throws -> Bool {
         try load() != nil
+    }
+
+    /// Written before the seed the user restores, so that an app that dies before the restore began still owes it. What an
+    /// earlier wallet left is replaced. Throws when the mark is not there afterwards.
+    func markPending() throws {
+        try store(Data())
+        guard try load() == Data() else { throw incompleteRestoreError() }
+    }
+
+    /// For a wallet that is created. A mark can be left of a restore that saved no seed. Throws when it is still there or
+    /// cannot be read: the new wallet would wait for a backup it does not have.
+    func forget() throws {
+        do {
+            try clear()
+        } catch {
+            guard try load() == nil else { throw error }
+        }
     }
 
     func performRestore(_ restore: (Data?) async throws -> Bool) async throws -> Bool {
@@ -172,6 +245,7 @@ class BackupService {
     }
 
     private let vssBackupClient = VssBackupClient.shared
+    private let restoreReadLimit = RestoreReadLimit()
     private let walletRestoreGate: WalletBackupRestoreGate
     private let walletBackupWriter = WalletBackupWriter()
     private let usdtBackupWriter = WalletBackupWriter()
@@ -602,6 +676,12 @@ class BackupService {
             try Task.checkCancellation()
             try requireWipeGeneration(wipeGeneration)
             if isScheduled, shouldSkipBackup(category: category) {
+                throw CancellationError()
+            }
+            // The server still has what the restore needs. The category stays required, and the start after the restore
+            // uploads it. The other two refuse by themselves
+            if category != .wallet, category != .metadata, hasPendingWalletRestore() {
+                Logger.info("No backup of '\(category.rawValue)' while a restore is owed", context: "BackupService")
                 throw CancellationError()
             }
             if category == .usdt, backupData == nil {
@@ -1046,6 +1126,7 @@ class BackupService {
         }
         try await prepareForRestore()
 
+        restoreReadLimit.beginRestore()
         Logger.debug("Full restore starting", context: "BackupService")
 
         do {
@@ -1059,7 +1140,7 @@ class BackupService {
                 let walletData: Data? = if let retainedWalletBackup {
                     retainedWalletBackup
                 } else {
-                    try await vssBackupClient.getObject(key: BackupCategory.wallet.rawValue)?.value
+                    try await restoredObject(BackupCategory.wallet.rawValue)?.value
                 }
                 if let walletData {
                     try walletRestoreGate.retain(walletData)
@@ -1068,11 +1149,19 @@ class BackupService {
                 return try await performFullRestoreFromLatestBackup(retainedWalletBackup: walletData)
             }
             markRestoreComplete(category: .wallet)
+            restartAgeOfHeldBackups()
+            restoreReadLimit.restored()
             Logger.info("Full restore success", context: "BackupService")
         } catch {
             Logger.warn("Full restore error: \(error)", context: "BackupService")
             throw error
         }
+    }
+
+    /// The limit is set inside the client's call, so that a read nobody waits for any more does not hold up the client's
+    /// reset at the next try.
+    private func restoredObject(_ key: String) async throws -> VssItem? {
+        try await vssBackupClient.getObject(key: key, bounded: { [restoreReadLimit] in try await restoreReadLimit.read($0) })
     }
 
     private func prepareForRestore() async throws {
@@ -1104,6 +1193,7 @@ class BackupService {
     }
 
     private func restoreLegacyUsdtRecovery() async throws {
+        restoreReadLimit.beginRestore()
         let retained = try UsdtRecoveryRestoreGate.begin()
         _ = try await connectionRecoveryService.replay()
         await usdtWallet?.pauseForRecoveryRestore()
@@ -1112,7 +1202,7 @@ class BackupService {
         let legacyWallet: Data? = if let retained {
             retained
         } else {
-            try await usdtRecoveryBackup.get(BackupCategory.wallet.rawValue)
+            try await usdtRecoveryBackup.limited(by: restoreReadLimit).get(BackupCategory.wallet.rawValue)
         }
         if let legacyWallet {
             try UsdtRecoveryRestoreGate.retain(legacyWallet)
@@ -1122,7 +1212,7 @@ class BackupService {
 
     private func restoreUsdtRecovery(legacyWallet: Data?) async throws {
         let legacy = try legacyWallet.map { try JSONDecoder().decode(WalletBackupV1.self, from: $0) }
-        try await usdtRecoveryBackup.restore(
+        try await usdtRecoveryBackup.limited(by: restoreReadLimit).restore(
             legacyWallet: legacy?.usdtWallet,
             legacyPaymentState: legacy?.paykitPaymentState?.usdt,
             restoreWallet: { snapshot in
@@ -1260,7 +1350,7 @@ class BackupService {
                 try await PrivatePaykitService.shared.restoreBackup(pendingPaykitSdkBackupState)
             }
 
-            await restoreBlocktankOrders()
+            try await restoreBlocktankOrders()
             // Once the activities and the orders are back, which it marks and counts
             await Self.settleNodeTransfers(duringRestore: true)
 
@@ -1270,9 +1360,7 @@ class BackupService {
             // Always reset PIN settings after restore (PIN is never backed up for security)
             await SettingsViewModel.shared.resetPinSettings()
 
-            // Other category rewrites can run during restore. Metadata remains required until the
-            // wallet restore and any imported reservation backup complete; keep restore observers suppressed.
-            await rewriteMigratedBackups(categoriesNeedingRewrite)
+            requireMigratedBackups(categoriesNeedingRewrite)
 
             return didRestoreWalletBackup
         }
@@ -1568,6 +1656,8 @@ class BackupService {
     }
 
     private func checkForFailedBackups() {
+        // An upload refused while a restore is owed did not fail
+        guard !hasPendingWalletRestore() else { return }
         let currentTime = UInt64(Date().timeIntervalSince1970)
         if hasFailedBackups(at: currentTime) {
             showBackupFailureNotification()
@@ -2211,16 +2301,20 @@ class BackupService {
     func restoreSparkExit() async {
         defaults.set(true, forKey: Self.sparkExitRestorePendingKey)
         do {
-            if let data = try await fetchBackup(BackupCategory.sparkExit.rawValue) {
+            let fetchBackup = fetchBackup
+            let readExit = { [restoreReadLimit] in
+                try await restoreReadLimit.read { try await fetchBackup(BackupCategory.sparkExit.rawValue) }
+            }
+            if let data = try await readExit() {
                 let backup: SparkExitBackupV1
                 do {
                     backup = try JSONDecoder().decode(SparkExitBackupV1.self, from: data)
                 } catch let error as Swift.DecodingError {
                     // A layout this app can't read never becomes readable here, so it is kept apart for an app that can.
                     Logger.warn("Unreadable '\(BackupCategory.sparkExit.rawValue)' backup: \(error)", context: "BackupService")
-                    try await setAsideRejectedSparkExit(data)
+                    try await restoreReadLimit.read { try await self.setAsideRejectedSparkExit(data) }
                     // Another device may have written a backup meanwhile; it is read before anything replaces it.
-                    guard try await fetchBackup(BackupCategory.sparkExit.rawValue) == data else { return }
+                    guard try await readExit() == data else { return }
                     defaults.removeObject(forKey: Self.sparkExitRestorePendingKey)
                     return
                 }
@@ -2281,10 +2375,10 @@ class BackupService {
         return try JSONEncoder().encode(backup)
     }
 
-    /// Re-upload the envelopes whose Core-owned fields the restore had to migrate, so later restores
-    /// read current wallet-scoped entries instead of re-running the legacy path forever. Uploads
-    /// from the rows Core just persisted, so this can only ever publish state Core accepted.
-    private func rewriteMigratedBackups(_ categories: Set<BackupCategory>) async {
+    /// The envelopes whose Core-owned fields the restore had to migrate go up again, so later restores
+    /// read current wallet-scoped entries instead of re-running the legacy path forever. They are uploaded
+    /// once the wallet started, from the rows Core just persisted: the restore waits for no upload.
+    func requireMigratedBackups(_ categories: Set<BackupCategory>) {
         guard !categories.isEmpty else { return }
 
         Logger.info(
@@ -2293,7 +2387,7 @@ class BackupService {
         )
 
         for category in categories {
-            await triggerBackup(category: category)
+            markBackupRequired(category: category, schedule: false)
         }
     }
 
@@ -2317,8 +2411,9 @@ class BackupService {
         retainedData: Data? = nil,
         restoreAction: (Data) async throws -> Void
     ) async throws {
+        var hasStoredCopy = true
         do {
-            let item = retainedData == nil ? try await vssBackupClient.getObject(key: category.rawValue) : nil
+            let item = retainedData == nil ? try await restoredObject(category.rawValue) : nil
             let dataBytes = retainedData ?? item?.value
 
             if let dataBytes {
@@ -2327,6 +2422,7 @@ class BackupService {
                 Logger.info("Restore success for: '\(category.rawValue)'", context: "BackupService")
             } else {
                 Logger.warn("Restore null for: '\(category.rawValue)'", context: "BackupService")
+                hasStoredCopy = false
             }
         } catch {
             // Only a total VSS failure surfaces otherwise, so without the error every category
@@ -2340,7 +2436,24 @@ class BackupService {
         if category == .wallet, try walletRestoreGate.hasPendingRestore() {
             return
         }
+        endRestore(category: category, hasStoredCopy: hasStoredCopy)
+    }
+
+    func endRestore(category: BackupCategory, hasStoredCopy: Bool) {
+        // Without a stored copy nothing replaced a change made while the restore was owed, so it still has to go up
+        guard hasStoredCopy || !getBackupStatus(category: category).isRequired else { return }
         markRestoreComplete(category: category)
+    }
+
+    /// An upload held back while the restore was owed is not late, so its age counts from the end of the restore.
+    func restartAgeOfHeldBackups() {
+        let currentTime = UInt64(Date().timeIntervalSince1970)
+        for category in BackupCategory.allCases where getBackupStatus(category: category).isRequired {
+            updateBackupStatus(category: category) { status in
+                guard status.isRequired else { return status }
+                return BackupItemStatus(synced: status.synced, required: max(status.required, currentTime), running: status.running)
+            }
+        }
     }
 
     /// Saves a restored copy of a merged category as this device's own, so the next write never merges it back as another
@@ -2372,9 +2485,9 @@ class BackupService {
     }
 
     /// Backups made before Blocktank stopped selling channels hold its orders, which the app no longer backs up.
-    private func restoreBlocktankOrders() async {
+    private func restoreBlocktankOrders() async throws {
         do {
-            guard let dataBytes = try await vssBackupClient.getObject(key: Self.blocktankBackupKey)?.value else { return }
+            guard let dataBytes = try await restoredObject(Self.blocktankBackupKey)?.value else { return }
             let payload = try JSONDecoder().decode(BlocktankBackupV1.self, from: AndroidBackupJson.normalized(dataBytes))
 
             try await CoreService.shared.blocktank.upsertOrdersList(payload.orders)
@@ -2386,6 +2499,8 @@ class BackupService {
             }
 
             Logger.info("Restored \(payload.orders.count) orders, \(payload.cjitEntries.count) CJITs", context: "BackupService")
+        } catch let error as RestoreReadTimeout {
+            throw error
         } catch {
             Logger.warn("Restore error for: '\(Self.blocktankBackupKey)': \(error)", context: "BackupService")
         }

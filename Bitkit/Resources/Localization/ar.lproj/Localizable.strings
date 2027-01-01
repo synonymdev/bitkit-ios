@@ -391,8 +391,6 @@
 "lightning__spark_learn__later_text" = "تصبح أموالك متاحة بعد 3 تأكيدات، عادةً خلال 30 دقيقة تقريبًا.";
 "lightning__spark_learn__about_title" = "حول\n<accent>رصيد إنفاقك</accent>";
 "lightning__spark_learn__about_text" = "يستخدم رصيد إنفاقك Spark، التي تشغّلها Lightspark وBreez وFlashnet.\n\nيعتمد أمانه على تصرّف مشغّل واحد على الأقل بأمانة. يمكن للمشغّلين إيقاف الوصول مؤقتًا، ويتطلب السحب دون تعاونهم أن تبدأ خروجًا على السلسلة (on-chain).";
-"lightning__connection_closed__title" = "تم إغلاق الاتصال";
-"lightning__connection_closed__description" = "تم تحويل الأموال في رصيد إنفاقك إلى مدخراتك.";
 "lightning__funding__button_hw" = "تحويل من محفظة الأجهزة";
 "lightning__order_state__open" = "الاتصال مفتوح";
 "lightning__transfer_unavailable__nav_title" = "التحويل غير متاح";
@@ -647,13 +645,6 @@
 "security__reset_dialog_title" = "إعادة تعيين Bitkit؟";
 "security__reset_dialog_desc" = "هل أنت متأكد من رغبتك في إعادة تعيين محفظة Bitkit؟ هل لديك نسخة احتياطية من عبارة الاسترداد وبيانات المحفظة؟";
 "security__reset_confirm" = "نعم، إعادة التعيين";
-"security__reset_graph_button" = "إعادة تعيين مخطط الشبكة";
-"security__reset_graph_confirm" = "نعم، أعد التعيين";
-"security__reset_graph_dialog_desc" = "يمسح هذا مخطط شبكة Lightning المخزن مؤقتًا ليتم تنزيله من جديد. قد يصلح أخطاء «لم يتم العثور على مسار». سيُعاد تشغيل Bitkit تلقائيًا.";
-"security__reset_graph_dialog_title" = "إعادة تعيين مخطط الشبكة؟";
-"security__reset_graph_error" = "تعذرت إعادة تعيين مخطط الشبكة. يرجى المحاولة مرة أخرى.";
-"security__reset_graph_success_description" = "سيُعاد تشغيل Bitkit خلال ثوانٍ قليلة لتنزيل مخطط شبكة جديد.";
-"security__reset_graph_success_title" = "تمت إعادة تعيين مخطط الشبكة";
 "security__recovery" = "الاستعادة";
 "security__recovery_text" = "لقد دخلت وضع استعادة Bitkit. إليك بعض الإجراءات للتنفيذ عند مواجهة مشاكل تمنع التطبيق من العمل بشكل كامل. أعد تشغيل التطبيق لبدء التشغيل العادي.";
 "security__display_seed" = "عرض عبارة البذرة";
@@ -937,7 +928,6 @@
 "settings__adv__monitored_address_types" = "أنواع العناوين المراقبة";
 "settings__adv__addr_type_failed_title" = "فشل";
 "settings__adv__addr_type_change_failed_desc" = "تعذر تغيير نوع العنوان. يرجى المحاولة مرة أخرى.";
-"settings__adv__addr_type_node_starting" = "عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.";
 "settings__adv__addr_type_in_use" = "تستخدم دفعة غير مؤكدة عملات من هذا النوع. أوقفه بعد تأكيد الدفعة، أو بعد أن تنفق عملاتها.";
 "settings__adv__addr_type_unverified" = "تعذّر التحقق من دفعة غير مؤكدة، لذلك يبقى نوع العنوان هذا مفعّلًا حاليًا. يرجى المحاولة مرة أخرى لاحقًا.";
 "settings__adv__addr_type_returned_desc" = "تم تفعيل عناوين {type} مجددًا، لأن دفعة أسقطتها الشبكة أعادت عملات إليها.";
@@ -996,8 +986,6 @@
 "settings__es__protocol" = "البروتوكول";
 "settings__es__button_reset" = "إعادة التعيين إلى الافتراضي";
 "settings__es__button_connect" = "الاتصال بالمضيف";
-"settings__rgs__server_url" = "عنوان URL لخادم Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "تعذر الاتصال بخادم Rapid-Gossip-Sync.";
 "slashtags__your_name" = "اسمك";
 "slashtags__your_name_capital" = "اسمك";
 "slashtags__contact_name" = "اسم جهة الاتصال";

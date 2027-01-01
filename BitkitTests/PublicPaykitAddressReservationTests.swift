@@ -952,11 +952,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             }
         }
 
-        override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
-            await beforeReady?()
-            return true
-        }
-
         override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
             await beforeReady?()
             return true

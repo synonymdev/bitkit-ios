@@ -11,9 +11,12 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     private var service: ConnectionRecoveryService!
 
     func testRetryNotAdmittedKeepsTheRunningStartsStatus() {
-        XCTAssertNil(ConnectionRecoveryService.RetryResult.notAdmitted.error(nodeFailure: "node failed"))
-        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: nil).error(nodeFailure: "node failed"), "node failed")
-        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: "restore failed").error(nodeFailure: "node failed"), "restore failed")
+        XCTAssertNil(ConnectionRecoveryService.RetryResult.notAdmitted.error(startFailure: "start failed"))
+        XCTAssertEqual(ConnectionRecoveryService.RetryResult.finished(failure: nil).error(startFailure: "start failed"), "start failed")
+        XCTAssertEqual(
+            ConnectionRecoveryService.RetryResult.finished(failure: "restore failed").error(startFailure: "start failed"),
+            "restore failed"
+        )
     }
 
     override func setUp() async throws {
@@ -28,6 +31,28 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         service = nil
         defaults = nil
+    }
+
+    func testAStartWithoutARestoreGoesOnWhenTheRecordCannotBeRead() async throws {
+        data = Data("nonsense".utf8)
+        let revision = try await service.perform { try self.service.replayForStart(isRestore: false) }
+        XCTAssertNil(revision)
+        XCTAssertEqual(data, Data("nonsense".utf8), "a start must not delete a record it could not read")
+    }
+
+    func testARestoreFailsWhenTheRecordCannotBeRead() async {
+        data = Data("nonsense".utf8)
+        do {
+            _ = try await service.perform { try self.service.replayForStart(isRestore: true) }
+            XCTFail("no error")
+        } catch {}
+    }
+
+    func testAStorageThatCannotBeReadDoesNotStopAStart() async throws {
+        let locked = ConnectionRecoveryService(owner: { self.currentOwner }, load: { throw CocoaError(.fileReadNoPermission) },
+                                               store: { _ in }, clear: {}, defaults: defaults)
+        let revision = try await locked.perform { try locked.replayForStart(isRestore: false) }
+        XCTAssertNil(revision)
     }
 
     func testStorageFaultSelectorRejectsOnlyItsExactAllowedBoundary() throws {
@@ -53,6 +78,96 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
 
     private var server: ElectrumServer {
         ElectrumServer(host: "localhost", port: 50001, protocolType: .tcp)
+    }
+
+    private var otherServer: ElectrumServer {
+        ElectrumServer(host: "other.example", port: 50002, protocolType: .ssl)
+    }
+
+    /// A version with ldk-node could save the server of its network graph alone.
+    func testARecordOfTheNetworkGraphAloneAsksForNothingAndIsDeleted() async throws {
+        let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
+        let record: [String: Any] = ["version": 1, "owner": owner, "revision": UUID().uuidString, "rgs": "https://rgs.example"]
+        data = try JSONSerialization.data(withJSONObject: record)
+        XCTAssertFalse(service.requiresRestrictedStartup(hasPendingRestore: false))
+        XCTAssertNil(try service.editor().revision)
+        try await service.perform {
+            let revision = try self.service.replay()
+            XCTAssertNil(revision)
+            try self.service.complete(revision: revision, hasPendingRestore: true, isRunning: true)
+            XCTAssertNotNil(self.data)
+            try self.service.complete(revision: revision, hasPendingRestore: false, isRunning: true)
+        }
+        XCTAssertNil(data)
+        XCTAssertNil(defaults.data(forKey: "electrumServer"))
+    }
+
+    func testAChosenServerKeepsTheRecordThatARestoreStillNeeds() async throws {
+        try await service.save(editor: service.editor(), electrum: server)
+        let owed = data
+        service.serverWasChosen(hasPendingRestore: true)
+        XCTAssertNotNil(data)
+        XCTAssertEqual(data, owed)
+    }
+
+    /// A corrupt record, one of a later version with and without a server, and one of another wallet.
+    func testOnlyAChosenServerDeletesARecordThatCannotBeRead() async throws {
+        let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
+        let other: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "other"]
+        let chosen: [String: Any] = ["host": "localhost", "port": 50001, "protocolType": "tcp"]
+        let editor = try service.editor()
+        let records: [(version: Int, owner: [String: Any], electrum: [String: Any]?)] = [
+            (0, owner, nil), (2, owner, nil), (2, owner, chosen), (1, other, chosen),
+        ]
+        for (version, recordOwner, electrum) in records {
+            var record: [String: Any] = ["version": version, "owner": recordOwner, "revision": UUID().uuidString]
+            record["electrum"] = electrum
+            let unreadable = try version == 0 ? Data("nonsense".utf8) : JSONSerialization.data(withJSONObject: record)
+            data = unreadable
+            service.serverWasChosen(hasPendingRestore: false)
+            XCTAssertNil(data, "chosen on the Electrum screen, version \(version)")
+
+            data = unreadable
+            XCTAssertThrowsError(try service.editor(), "version \(version)")
+            do {
+                try await service.save(editor: editor, electrum: server)
+                XCTFail("saved over version \(version)")
+            } catch {}
+            XCTAssertEqual(data, unreadable, "saved by the editor, version \(version)")
+
+            try await service.perform {
+                XCTAssertNil(try self.service.replayForStart(isRestore: false))
+                XCTAssertThrowsError(try self.service.complete(revision: nil, hasPendingRestore: false, isRunning: true))
+                XCTAssertThrowsError(try self.service.mergeRestoredSettings([:]))
+            }
+            XCTAssertEqual(data, unreadable, "after a start, version \(version)")
+            XCTAssertNil(defaults.data(forKey: "electrumServer"))
+        }
+    }
+
+    func testARecordWithAServerAndTheNetworkGraphKeepsItsServer() async throws {
+        let revision = UUID()
+        let record: [String: Any] = [
+            "version": 1, "owner": ["walletIndex": 0, "network": "regtest", "binding": "original"] as [String: Any],
+            "revision": revision.uuidString, "electrum": ["host": "localhost", "port": 50001, "protocolType": "tcp"] as [String: Any],
+            "rgs": "https://rgs.example",
+        ]
+        data = try JSONSerialization.data(withJSONObject: record)
+        let editor = try service.editor()
+        XCTAssertEqual(editor.revision, revision)
+        XCTAssertEqual(editor.electrum, server)
+        try await service.save(editor: editor, electrum: otherServer)
+        XCTAssertEqual(try service.editor().electrum, otherServer)
+        XCTAssertFalse(try String(decoding: XCTUnwrap(data), as: UTF8.self).contains("rgs"))
+    }
+
+    func testAServerChosenOnTheElectrumScreenDropsTheRecordThatWasLeft() async throws {
+        try await service.save(editor: service.editor(), electrum: server)
+        ElectrumConfigService(defaults: defaults).saveServerConfig(otherServer)
+        service.serverWasChosen(hasPendingRestore: false)
+        XCTAssertNil(data)
+        try await service.perform { XCTAssertNil(try self.service.replay()) }
+        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), otherServer)
     }
 
     func testRestrictedEditorRendersWithLocalCorrectionOnCompactDisplay() async throws {
@@ -138,7 +253,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             (view as? UITextField).map { [$0] } ?? view.subviews.flatMap { textFields(in: $0) }
         }
         let fields = textFields(in: host.view)
-        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields.count, 1, "The Electrum server")
         XCTAssertTrue(fields.allSatisfy(\.isEnabled), "The original editor must become usable when startup fails")
     }
 
@@ -155,22 +270,6 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             XCTAssertEqual(ElectrumConfigService(defaults: self.defaults).getCurrentServer(), self.server)
         }
         XCTAssertEqual(data, saved)
-        try await restored.save(editor: restored.editor(), rgs: "")
-        XCTAssertEqual(try JSONDecoder().decode(ConnectionRecoveryService.Record.self, from: XCTUnwrap(data)).rgs, "")
-        XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), server)
-    }
-
-    func testFailedProbeDoesNotOverwriteAcknowledgedCorrection() async throws {
-        try await service.save(editor: service.editor(), electrum: server)
-        let saved = data
-        do {
-            try await service.save(editor: service.editor(), rgs: "https://invalid.example") {
-                throw URLError(.cannotConnectToHost)
-            }
-            XCTFail("Failed probe must be reported")
-        } catch {}
-        XCTAssertEqual(data, saved)
-        XCTAssertNil(defaults.string(forKey: "rapidGossipSyncUrl"))
     }
 
     func testMarkerWriteFailureDoesNotChangePreferences() async throws {
@@ -286,10 +385,10 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         let stale = try service.editor()
         try await service.save(editor: stale, electrum: server)
         let earlier = try service.editor().revision
-        try await service.save(editor: service.editor(), rgs: "https://rgs.example")
+        try await service.save(editor: service.editor(), electrum: otherServer)
         let latest = data
         do {
-            try await service.save(editor: stale, rgs: "https://old.example")
+            try await service.save(editor: stale, electrum: server)
             XCTFail("Stale confirmation must not replace a newer correction")
         } catch {}
         try await service.perform {
@@ -365,7 +464,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             try await service.perform {
                 _ = try self.service.replay()
                 window.rootViewController = UIHostingController(rootView: InitializingWalletView(
-                    nodeLifecycleState: .constant(.running), initialPercentage: 98.75
+                    isStarted: true, initialPercentage: 98.75
                 ) {
                     callbackAfterRemoval = window.rootViewController == nil
                     if self.service.canFinishInitialization(lifecycle: lifecycle, isRunning: true,
@@ -435,7 +534,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             try await recovery.perform {
                 let revision = try recovery.replay()
                 window.rootViewController = UIHostingController(rootView: InitializingWalletView(
-                    nodeLifecycleState: .constant(.running), initialPercentage: 98.75
+                    isStarted: true, initialPercentage: 98.75
                 ) {
                     callbackAfterRemoval = window.rootViewController == nil
                     if recovery
@@ -562,12 +661,12 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertNotNil(data)
     }
 
-    func testWipeDrainsNonCancellableProbeAndRejectsSameSeedOldEditor() async throws {
+    func testAWipeWaitsForAnOperationAndRejectsAnOldEditorOfTheSameSeed() async throws {
         let editor = try service.editor()
         let entered = expectation(description: "Probe entered")
         var release: CheckedContinuation<Void, Never>?
         let save = Task {
-            try await service.save(editor: editor, electrum: server) {
+            try await service.perform {
                 await withCheckedContinuation { release = $0; entered.fulfill() }
             }
         }
@@ -633,32 +732,22 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertFalse(service.isBusy)
     }
 
-    func testIdentityReplacementDuringValidationCannotWrite() async throws {
-        let editor = try service.editor()
-        do {
-            try await service.save(editor: editor, electrum: server) {
-                self.currentOwner = .init(walletIndex: 0, network: "regtest", binding: "replacement")
-            }
-            XCTFail("Replacement must reject old work")
-        } catch {}
-        XCTAssertNil(data)
-        XCTAssertNil(defaults.data(forKey: "electrumServer"))
-    }
-
-    func testCancelledCallerCannotCommitAfterSuspendedProbe() async throws {
-        let editor = try service.editor()
-        let entered = expectation(description: "Probe entered")
+    func testACancelledOperationCannotGoOnAfterItWasSuspended() async {
+        var wentOn = false
+        let entered = expectation(description: "Operation entered")
         var release: CheckedContinuation<Void, Never>?
         let save = Task {
-            try await service.save(editor: editor, electrum: server) {
+            try await service.perform {
                 await withCheckedContinuation { release = $0; entered.fulfill() }
+                try self.service.checkCurrentOperation()
+                wentOn = true
             }
         }
         await fulfillment(of: [entered], timeout: 2)
         save.cancel()
         release?.resume()
         _ = await save.result
-        XCTAssertNil(data)
+        XCTAssertFalse(wentOn)
         XCTAssertFalse(service.isBusy)
     }
 

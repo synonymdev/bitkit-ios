@@ -1,7 +1,6 @@
 @testable import Bitkit
 import enum BitkitCore.OnchainWalletError
 import Combine
-import LDKNode
 import XCTest
 
 /// Tests for the multi-address-type feature in SettingsViewModel.
@@ -17,7 +16,7 @@ final class AddressTypeSettingsTests: XCTestCase {
         snapshotAppDefaultsDomain()
         settings.resetToDefaults()
         settings.addressTypeWork = OnchainAddressTypeWork(
-            wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false },
+            wallet: { ObservingBackend() },
             isHistoryComplete: { true }, spentTypes: { _ in OnchainSpentTypes() }, accountAdded: {}
         )
         addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
@@ -116,13 +115,13 @@ final class AddressTypeSettingsTests: XCTestCase {
 
     // MARK: - A change that was made already
 
-    func testATypeThatIsAlreadyAsAskedForIsNoFailureInEitherWallet() {
+    func testATypeThatIsAlreadyAsAskedForIsNoFailure() {
         let added: [Error] = [
-            NodeError.AddressTypeAlreadyMonitored(message: ""), OnchainWalletError.AddressTypeAlreadyMonitored,
+            OnchainWalletError.AddressTypeAlreadyMonitored,
             Bitkit.AppError(error: OnchainWalletError.AddressTypeAlreadyMonitored),
         ]
         let removed: [Error] = [
-            NodeError.AddressTypeNotMonitored(message: ""), OnchainWalletError.AddressTypeNotMonitored,
+            OnchainWalletError.AddressTypeNotMonitored,
             Bitkit.AppError(error: OnchainWalletError.AddressTypeNotMonitored),
         ]
         for error in added {
@@ -200,10 +199,7 @@ final class AddressTypeSettingsTests: XCTestCase {
         settings.electrumIsConnected = true
         settings.electrumIsLoading = true
 
-        settings.rgsConfigService.saveServerUrl("https://old.example.com")
-
         UserDefaults.standard.removeObject(forKey: "electrumServer")
-        UserDefaults.standard.removeObject(forKey: "rapidGossipSyncUrl")
         settings.resetToDefaults()
 
         let defaultServer = settings.electrumConfigService.getDefaultServer()
@@ -214,8 +210,6 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(settings.electrumSelectedProtocol, defaultServer.protocolType)
         XCTAssertFalse(settings.electrumIsConnected)
         XCTAssertFalse(settings.electrumIsLoading)
-
-        XCTAssertEqual(settings.rgsConfigService.getCurrentServerUrl(), settings.rgsConfigService.getDefaultServerUrl())
     }
 
     // MARK: - Backup/Restore

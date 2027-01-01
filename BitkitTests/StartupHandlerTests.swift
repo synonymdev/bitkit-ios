@@ -31,7 +31,8 @@ final class StartupHandlerTests: XCTestCase {
             await SparkManager.shared.forgetDeposits()
         }
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in },
+            markRestore: {}, forgetRestore: {}
         )
         for isRestore in [false, true] {
             try Keychain.delete(key: seed)
@@ -94,7 +95,7 @@ final class StartupHandlerTests: XCTestCase {
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
             hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in },
-            openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
+            openOnchainWallet: { _ in XCTFail("Opened without a seed") }, markRestore: {}, forgetRestore: {}, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
                     $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats"]
@@ -135,7 +136,7 @@ final class StartupHandlerTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: "addressTypesToMonitor")
         let writer = WalletSeedWriter(
             stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
-            openOnchainWallet: { _ in }
+            openOnchainWallet: { _ in }, markRestore: {}, forgetRestore: {}
         )
         let wallet = WalletViewModel()
         do {
@@ -150,7 +151,7 @@ final class StartupHandlerTests: XCTestCase {
             XCTAssertEqual(error as? WalletSeedError, .refused)
         }
         XCTAssertFalse(wallet.isRestoringWallet)
-        XCTAssertEqual(wallet.nodeLifecycleState, .stopped, "nothing is being set up")
+        XCTAssertFalse(wallet.isInitializing, "nothing is being set up")
         XCTAssertNil(UserDefaults.standard.string(forKey: "addressTypesToMonitor"))
         XCTAssertFalse(try Keychain.exists(key: seed))
 
@@ -162,6 +163,7 @@ final class StartupHandlerTests: XCTestCase {
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {
         let writer = WalletSeedWriter(
             replaceOnchainWallet: { _, _ in XCTFail("Replaced the on-chain wallet") },
+            markRestore: { XCTFail("Marked a restore") },
             deletePassphrase: { _ in XCTFail("Deleted the passphrase") }
         )
         do {

@@ -12,7 +12,8 @@ struct OrphanedKeychainGuard {
     var hasInstallationMarker: () -> Bool
     var createInstallationMarker: () throws -> Void
     var hasNativeMnemonic: () throws -> Bool
-    /// Whether the Lightning storage folder exists, which node setup creates and a reinstall never has.
+    /// Whether this install made a wallet before: the on-chain wallet's store exists, or the folder that ldk-node of an earlier
+    /// version made. A reinstall has neither.
     var hasWalletStorage: () -> Bool
     var hasOrphanedRNKeychain: () throws -> Bool
     var hasRNMnemonic: () throws -> Bool
@@ -23,7 +24,11 @@ struct OrphanedKeychainGuard {
         hasInstallationMarker: { InstallationMarker.exists() },
         createInstallationMarker: { try InstallationMarker.create() },
         hasNativeMnemonic: { try Keychain.exists(key: .bip39Mnemonic(index: 0)) },
-        hasWalletStorage: { FileManager.default.fileExists(atPath: Env.ldkStorage(walletIndex: 0).path) },
+        hasWalletStorage: {
+            [OnchainWalletStorage.storeUrl(walletIndex: 0), Env.ldkStorage(walletIndex: 0)].contains {
+                FileManager.default.fileExists(atPath: $0.path)
+            }
+        },
         hasOrphanedRNKeychain: { try MigrationsService.shared.checkOrphanedRNKeychain() },
         hasRNMnemonic: { try MigrationsService.shared.hasRNMnemonic() },
         wipeKeychain: {
@@ -65,7 +70,7 @@ struct OrphanedKeychainGuard {
                     removeRNKeychain()
                     isRNKeychainRemoved = true
                 }
-                // A node set up on a seed left behind would make it look like this install's. The wipe deletes the seeds
+                // A wallet opened with a seed left behind would make it look like this install's. The wipe deletes the seeds
                 // before anything else, so a failure that leaves none needs no hold, which a retry could never lift.
                 guard !hasRemainingSeed() else { throw WipeFailed(underlying: error) }
                 Logger.warn("No seed remains after the failed wipe, continuing", context: "OrphanedKeychainGuard")

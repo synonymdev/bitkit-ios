@@ -257,7 +257,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(types, [.nativeSegwit, .nestedSegwit, .legacy])
     }
 
-    /// The node, still running beside the wallet, handed out the first address of a type that is off.
+    /// An index reserved for a contact, say, raises the floor of a type that is off.
     func testATypeThatWasUsedSinceTheScanGetsAnotherOneWhileTheLookIsOwed() async throws {
         settings.ldkIndexes = [index("native_segwit", 3)]
         let wallet = try await openUpdated()
@@ -266,8 +266,7 @@ final class OnchainOffTypesLookTests: XCTestCase {
         XCTAssertEqual(types, [.nativeSegwit])
         XCTAssertEqual(scans(wallet), 1)
 
-        settings.ldkIndexes.append(index("taproot", 2))
-        try await service.importLdkIndexes(reread: true)
+        try floorStore.update(walletIndex: 0) { $0?.raise(self.taproot, to: 2) }
         XCTAssertEqual(try record().floors[taproot.floorKey], 2)
         var facts = try await service.facts()
         XCTAssertTrue(facts.scanOwed)

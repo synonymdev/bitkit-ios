@@ -36,7 +36,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             let request = try PaykitPaymentRequest.parseIncoming(record: record, now: Date(), network: .regtest).get()
             let view = SendConfirmationView(
                 navigationPath: .constant([]), isSubmittingPayment: .constant(false), hwSend: HwSendCoordinator(retainedSends: .inMemory()),
-                requestPinCheck: { false }, prepareIncomingPaymentRequest: {}, routingCacheResetAttempted: false,
+                requestPinCheck: { false }, prepareIncomingPaymentRequest: {},
                 preparingRequest: request, isAmountReviewRequired: .constant(false)
             )
             XCTAssertEqual(view.accentColor, accent)
@@ -4112,7 +4112,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertTrue(app.claimContactPaymentContext(context))
         app.paykitUsesUsdt = true
         let wallet = PaymentRequestSendWallet()
-        wallet.nodeLifecycleState = .running
         let view = SubscriptionSheet(config: SubscriptionSheetItem(route: .payment(.amount)))
             .environment(manager)
             .environment(UsdtWalletManager(loadCredentials: { throw CancellationError() }))
@@ -6252,7 +6251,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     func testBelowMinimumOnchainRequestShowsMinimumAndRemainsRetryable() async throws {
-        for nodeIsRunning in [false, true] {
+        for isSparkReady in [false, true] {
             for amount in ["0.00000001", "0.000001", "0.00000546"] {
                 let method = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
                 let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(amount: amount, endpoints: [method.rawValue])])
@@ -6265,7 +6264,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     scanPaymentOperations: ScanPaymentOperations(
                         state: {
                             ScanPaymentState(
-                                awaitsSpark: !nodeIsRunning,
+                                awaitsSpark: !isSparkReady,
                                 spendableOnchainBalanceSats: 100_000,
                                 totalLightningBalanceSats: 0
                             )

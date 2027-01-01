@@ -265,19 +265,52 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertTrue(SparkManager.readsBitkitChain(network: .regtest, chainServiceUrl: "http://127.0.0.1:3002"))
     }
 
-    func testSavingsAreReadOnTheSavedServerWhileTheNodeIsStopped() {
+    func testSavingsAreReadOnTheSavedServer() {
         let chain = "http://\(Env.e2eLocalHost):23090/api"
         let electrum = "tcp://\(Env.e2eLocalHost):60001"
-        for (node, saved, reads): (String?, String, Bool) in [
-            (nil, electrum, true), (nil, "tcp://other.example:60001", false), (electrum, "tcp://other.example:60001", true),
-            ("tcp://other.example:60001", electrum, false),
-        ] {
+        for (saved, reads) in [(electrum, true), ("tcp://other.example:60001", false)] {
             XCTAssertEqual(
-                SparkManager.readsSavingsChain(
-                    fixtureURL: chain, nodeElectrumURL: node, savedElectrumURL: saved, hardwareElectrumURL: electrum
-                ),
-                reads, "\(node ?? "no node"), \(saved)"
+                SparkManager.readsSavingsChain(fixtureURL: chain, savedElectrumURL: saved, hardwareElectrumURL: electrum), reads, saved
             )
+        }
+    }
+
+    /// The next foreground or network return tries again, as after any start that failed.
+    func testSparkDoesNotStartWhileItMayNotAndOwesTheStart() async throws {
+        let spark = SparkManager.shared
+        try XCTSkipUnless(spark.isSupported)
+        let mayStart = spark.mayStart
+        defer { spark.mayStart = mayStart }
+        var asked = 0
+        spark.mayStart = {
+            asked += 1
+            return false
+        }
+        await spark.start(walletIndex: 97)
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(spark.hasStartFailed)
+        XCTAssertFalse(spark.hasConnectFailed)
+        XCTAssertFalse(spark.isReady)
+    }
+
+    /// Recovery disconnects once the connect ended that the start waits for too, so the start can go on after it.
+    func testAStartThatGoesOnAfterADisconnectDoesNotRegisterTheRail() {
+        let spark = SparkManager.shared
+        let lightning = Bitkit.LightningService.shared
+        let (mayStart, rail, history) = (spark.mayStart, lightning.channelFreeRail, lightning.channelFreePaymentHistory)
+        defer {
+            spark.mayStart = mayStart
+            lightning.channelFreeRail = rail
+            lightning.channelFreePaymentHistory = history
+        }
+        lightning.channelFreeRail = nil
+        lightning.channelFreePaymentHistory = nil
+
+        for (isConnected, isAllowed) in [(false, true), (true, false)] {
+            spark.mayStart = { isAllowed }
+            XCTAssertThrowsError(try spark.registerRail(isConnected: isConnected))
+            XCTAssertNil(lightning.channelFreeRail)
+            XCTAssertNil(lightning.channelFreePaymentHistory)
         }
     }
 
@@ -446,6 +479,72 @@ extension SparkPaymentSafetyTests {
         try await send.value
         try await idle.value
         XCTAssertTrue(isIdle)
+    }
+
+    func testRecoveryDisconnectsSparkOnceTheRunningSendEndedAndAdmitsNoOther() async throws {
+        let spends = SparkSpends { false }
+        var release: CheckedContinuation<Void, Never>?
+        var steps: [String] = []
+        let send = Task { @MainActor in
+            try await spends.run {
+                await withCheckedContinuation { release = $0 }
+                steps.append("sent")
+            }
+        }
+        while release == nil {
+            await Task.yield()
+        }
+
+        let stop = Task { @MainActor in
+            await SparkManager.stopForRecovery(spends: spends, timeout: 120, isBusy: { false }, disconnect: { steps.append("disconnect") })
+        }
+        while !spends.isHeld {
+            await Task.yield()
+        }
+        do {
+            try await spends.run { steps.append("second") }
+            XCTFail("a send began while recovery stopped Spark")
+        } catch {
+            XCTAssertTrue(error is Bitkit.ChannelFreeRailSendRefused)
+        }
+        XCTAssertEqual(steps, [])
+
+        release?.resume()
+        try await send.value
+        await stop.value
+        XCTAssertEqual(steps, ["sent", "disconnect"])
+        XCTAssertFalse(spends.isHeld)
+    }
+
+    func testRecoveryLeavesSparkConnectedForASendThatDoesNotEnd() async throws {
+        let spends = SparkSpends { false }
+        var release: CheckedContinuation<Void, Never>?
+        let send = Task { @MainActor in
+            try await spends.run { await withCheckedContinuation { release = $0 } }
+        }
+        while release == nil {
+            await Task.yield()
+        }
+
+        await SparkManager.stopForRecovery(spends: spends, timeout: 0.2, isBusy: { false }, disconnect: { XCTFail("cut a running send") })
+
+        release?.resume()
+        try await send.value
+    }
+
+    func testRecoveryLeavesSparkToAWipeThatCameDuringTheWait() async {
+        var asked = 0
+        await SparkManager.stopForRecovery(spends: SparkSpends { false }, timeout: 1, isBusy: {
+            asked += 1
+            return asked > 1
+        }, disconnect: { XCTFail("disconnected the next wallet") })
+        XCTAssertEqual(asked, 2)
+    }
+
+    func testRecoveryLeavesSparkToAnExitOrAWipe() async {
+        await SparkManager.stopForRecovery(
+            spends: SparkSpends { false }, timeout: 1, isBusy: { true }, disconnect: { XCTFail("disconnected under an exit") }
+        )
     }
 
     /// A send still sending after the wait refuses the exit start before its record exists; Spark is let go, so the

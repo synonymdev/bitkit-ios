@@ -430,8 +430,6 @@
 "lightning__spark_learn__later_text" = "Ваши средства станут доступны после 3 подтверждений, обычно примерно через 30 минут.";
 "lightning__spark_learn__about_title" = "О вашем\n<accent>балансе расходов</accent>";
 "lightning__spark_learn__about_text" = "Ваш баланс расходов использует Spark, который обслуживают Lightspark, Breez и Flashnet.\n\nЕго безопасность зависит от того, что хотя бы один оператор действует честно. Операторы могут приостановить доступ, а для вывода средств без их участия вам нужно инициировать выход в блокчейн (on-chain).";
-"lightning__connection_closed__title" = "Соединение Закрыто";
-"lightning__connection_closed__description" = "Средства на вашем балансе расходов были переведены в ваши сбережения.";
 "lightning__funding__button_hw" = "Перевести с аппаратного кошелька";
 "lightning__order_state__open" = "Соединение Открыто";
 "lightning__transfer_unavailable__nav_title" = "Перевод недоступен";
@@ -740,13 +738,6 @@
 "security__reset_dialog_title" = "Сбросить Bitkit?";
 "security__reset_dialog_desc" = "Вы уверены, что хотите сбросить настройки своего кошелька Bitkit? У вас есть резервная копия фразы восстановления и данных кошелька?";
 "security__reset_confirm" = "Да,\nСбросить";
-"security__reset_graph_button" = "Сбросить Граф Сети";
-"security__reset_graph_confirm" = "Да, Сбросить";
-"security__reset_graph_dialog_desc" = "Кэшированный граф сети Lightning будет очищен и загружен заново с нуля. Это может исправить ошибки «маршрут не найден». Bitkit перезапустится автоматически.";
-"security__reset_graph_dialog_title" = "Сбросить Граф Сети?";
-"security__reset_graph_error" = "Не удалось сбросить граф сети. Пожалуйста, попробуйте снова.";
-"security__reset_graph_success_description" = "Bitkit перезапустится через несколько секунд, чтобы загрузить новый граф сети.";
-"security__reset_graph_success_title" = "Граф Сети Сброшен";
 "security__recovery" = "Восстановление";
 "security__recovery_text" = "Вы вошли в режим восстановления Bitkit. Здесь вы можете выполнить действия для устранения проблем, мешающих полноценной работе приложения. Перезапустите приложение для нормального запуска.";
 "security__display_seed" = "Показать Фразу Восстановления";
@@ -1044,7 +1035,6 @@
 "settings__adv__monitored_address_types" = "Отслеживаемые Типы Адресов";
 "settings__adv__addr_type_failed_title" = "Ошибка";
 "settings__adv__addr_type_change_failed_desc" = "Не удалось изменить тип адреса. Пожалуйста, попробуйте снова.";
-"settings__adv__addr_type_node_starting" = "Узел Lightning запускается. Повторите попытку чуть позже.";
 "settings__adv__addr_type_in_use" = "Неподтверждённый платёж использует монеты этого типа. Отключите его после подтверждения платежа или после того, как потратите его монеты.";
 "settings__adv__addr_type_unverified" = "Не удалось проверить неподтверждённый платёж, поэтому этот тип адреса пока остаётся включённым. Повторите попытку позже.";
 "settings__adv__addr_type_returned_desc" = "Адреса {type} снова включены, потому что отброшенный платёж вернул на них монеты.";
@@ -1154,8 +1144,6 @@
 "settings__gap__reset" = "Сбросить";
 "settings__gap__gap_limit_update_title" = "Gap Limit Обновлен";
 "settings__gap__gap_limit_update_description" = "Изменения вступят в силу после перезапуска приложения.";
-"settings__rgs__server_url" = "URL Сервера Rapid-Gossip-Sync";
-"settings__rgs__server_error_description" = "Не удалось подключиться к серверу Rapid-Gossip-Sync.";
 "settings__wr__error_wr" = "Ошибка Web Relay";
 "settings__wr__error_url" = "Пожалуйста, укажите URL для подключения.";
 "settings__wr__error_https" = "Недействительный HTTPS URL.";

@@ -313,15 +313,6 @@ class AppViewModel: ObservableObject {
     @Published private(set) var paykitOnchainPaymentResolution: PaykitOnchainPaymentResolution?
     private var handlingPaykitOnchainResolutions: Set<PaykitOnchainPaymentResolution> = []
 
-    /// App status init - shows "ready" until node is actually running
-    /// This prevents flashing error status during startup/background transitions
-    @Published var appStatusInit: Bool = false
-
-    /// Called when node reaches running state
-    func markAppStatusInit() {
-        appStatusInit = true
-    }
-
     func retainDeepLink(_ url: URL, whileLocked: Bool = false) {
         if let lastRoutedDeepLink, lastRoutedDeepLink.url == url,
            currentDate().timeIntervalSince(lastRoutedDeepLink.date) < Self.duplicateDeepLinkWindow
@@ -354,7 +345,7 @@ class AppViewModel: ObservableObject {
 
     func routePendingDeepLinkIfReady(
         _ isReady: Bool,
-        nodeIsRunning: Bool = false,
+        isSparkStarting: Bool = false,
         pubkyContactsAreReady: Bool = true,
         handler: (URL) async -> Void
     ) async {
@@ -369,7 +360,7 @@ class AppViewModel: ObservableObject {
         if PubkyContactLink.publicKey(from: url) != nil, !pubkyContactsAreReady {
             return
         }
-        if Self.requiresLightningNode(url), !nodeIsRunning {
+        if isSparkStarting, Self.waitsForSpark(url) {
             return
         }
         pendingDeepLinkURL = nil
@@ -400,12 +391,12 @@ class AppViewModel: ObservableObject {
         PubkyAuthRequest.isProtocolURL(url.absoluteString.removingLightningSchemes())
     }
 
-    /// Whether what the user pasted waits for the node before it is read. Text that is no URL can be anything.
-    static func requiresLightningNode(pasted text: String) -> Bool {
-        URL(string: text).map(requiresLightningNode) ?? true
+    /// Whether what the user pasted waits while Spark starts: an LNURL withdrawal is refused without it. Text that is no URL can be anything.
+    static func waitsForSpark(pasted text: String) -> Bool {
+        URL(string: text).map(waitsForSpark) ?? true
     }
 
-    static func requiresLightningNode(_ url: URL) -> Bool {
+    static func waitsForSpark(_ url: URL) -> Bool {
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             return false
         }
@@ -427,7 +418,7 @@ class AppViewModel: ObservableObject {
         if isBolt11Invoice(url) {
             return false
         }
-        // A retired gift link fails to decode, so its error toast shows without waiting for the node.
+        // A retired gift link fails to decode, so its error toast shows without waiting.
         if url.scheme?.lowercased() == "bitkit",
            url.host?.lowercased().hasPrefix("gift-") == true
         {

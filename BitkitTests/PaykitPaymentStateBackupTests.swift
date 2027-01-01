@@ -1512,6 +1512,41 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         XCTAssertNoThrow(try gate.requireReplacementBackupAllowed())
     }
 
+    /// Marked before the seed was saved, on a server without a backup, after a try that failed.
+    func testARestoreMarkedAheadEndsWhenTheServerHasNoBackup() async throws {
+        var stored: Data? = Data("of an earlier wallet".utf8)
+        let gate = WalletBackupRestoreGate(load: { stored }, store: { stored = $0 }, clear: { stored = nil })
+        try gate.markPending()
+        XCTAssertTrue(try gate.hasPendingRestore())
+        do {
+            _ = try await gate.performRestore { _ in throw PaykitPaymentStateBackupTestError.restoreFailed }
+            XCTFail("no error")
+        } catch PaykitPaymentStateBackupTestError.restoreFailed {}
+        XCTAssertTrue(try gate.hasPendingRestore())
+
+        let didRestore = try await gate.performRestore { retained in
+            XCTAssertNil(retained, "the backup of an earlier wallet")
+            return false
+        }
+        XCTAssertFalse(didRestore)
+        XCTAssertFalse(try gate.hasPendingRestore())
+    }
+
+    func testAMarkThatIsNotKeptIsReported() {
+        let gate = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {})
+        XCTAssertThrowsError(try gate.markPending())
+    }
+
+    func testTheKeychainKeepsTheMarkUntilItIsForgotten() throws {
+        let gate = WalletBackupRestoreGate.keychain
+        try gate.forget()
+        addTeardownBlock { try? gate.forget() }
+        try gate.markPending()
+        XCTAssertTrue(BackupService.shared.hasPendingWalletRestore())
+        try gate.forget()
+        XCTAssertFalse(try gate.hasPendingRestore())
+    }
+
     func testWalletBackupRestoreGateClearsPlaceholderWhenNoWalletPayloadExists() async throws {
         var storedPayload: Data?
         let gate = WalletBackupRestoreGate(
@@ -1539,7 +1574,31 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
             // A read cut off by a client reset or a cancellation stops the restore, so it runs again.
             XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: Bitkit.VssSetupSupersededError()))
             XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: CancellationError()))
+            XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(category, error: RestoreReadTimeout()))
         }
+    }
+
+    func testEachRetryAfterAReadThatTookTooLongWaitsTwiceAsLong() async throws {
+        let limit = RestoreReadLimit(first: .milliseconds(60), longest: .milliseconds(240))
+        XCTAssertEqual(RestoreReadLimit().current, .seconds(60))
+        for expected in [60, 120, 240, 240] {
+            limit.beginRestore()
+            XCTAssertEqual(limit.current, .milliseconds(expected))
+            do {
+                try await limit.read { try? await Task.sleep(for: .seconds(5)) }
+                XCTFail("Waited for a read that does not answer")
+            } catch is RestoreReadTimeout {}
+        }
+        // Another failure does not make the next try wait longer
+        limit.beginRestore()
+        do {
+            try await limit.read { throw URLError(.notConnectedToInternet) }
+        } catch is URLError {}
+        limit.beginRestore()
+        XCTAssertEqual(limit.current, .milliseconds(240))
+        limit.restored()
+        limit.beginRestore()
+        XCTAssertEqual(limit.current, .milliseconds(60))
     }
 
     func testAndroidPaymentStatePreservesPreciseAcceptanceBillingBoundaries() throws {

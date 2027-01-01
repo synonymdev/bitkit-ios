@@ -24,9 +24,6 @@ class StartupHandler {
             UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
             UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
         }, whenSaved: {
-            // A wallet created here has no stored routing data, so its first start skips the one-time cleanup.
-            UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
-
             await forgetVssClient()
             // Loaded at launch, before the kept ones were cleared above
             await SparkManager.shared.forgetDeposits()

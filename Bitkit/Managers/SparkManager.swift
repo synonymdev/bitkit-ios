@@ -58,6 +58,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Whether the phone has a network. The app sets it.
     var isOnline: @MainActor () -> Bool = { true }
     private(set) var walletIndex = 0
+    /// Whether the wallet may start now. The app sets it, and it is asked again right before Spark connects.
+    var mayStart: @MainActor () -> Bool = { true }
+    /// Called after each sync of Spark.
+    var onSynced: @MainActor () async -> Void = {}
     /// What Spark read, which sends and withdrawals use.
     private(set) var balanceSats: UInt64 = 0
     /// The last balance shown, kept while Spark reads 0 after a failed withdrawal or a failed sync; display only.
@@ -194,19 +198,17 @@ final class SparkManager: ChannelFreeLightningRail {
     var readsSavingsChain: Bool {
         Self.readsSavingsChain(
             fixtureURL: Env.localSparkSettings.chainURL,
-            nodeElectrumURL: LightningService.shared.activeElectrumServerUrl,
             savedElectrumURL: ElectrumConfigService().getCurrentServer().fullUrl,
             hardwareElectrumURL: OnChainHwService.getElectrumUrl()
         )
     }
 
-    /// - Parameter nodeElectrumURL: nil while no node is set up. Savings use the saved one then.
     nonisolated static func readsSavingsChain(
-        fixtureURL: String?, nodeElectrumURL: String?, savedElectrumURL: String, hardwareElectrumURL: String
+        fixtureURL: String?, savedElectrumURL: String, hardwareElectrumURL: String
     ) -> Bool {
         if let fixtureURL {
             return Env.sharesLocalSparkChain(
-                sparkURL: fixtureURL, nodeElectrumURL: nodeElectrumURL ?? savedElectrumURL, hardwareElectrumURL: hardwareElectrumURL
+                sparkURL: fixtureURL, nodeElectrumURL: savedElectrumURL, hardwareElectrumURL: hardwareElectrumURL
             )
         }
         return readsBitkitChain(network: Env.network, chainServiceUrl: Env.sparkChainServiceUrl(for: Env.network))
@@ -455,6 +457,12 @@ final class SparkManager: ChannelFreeLightningRail {
 
     func start(walletIndex: Int) async {
         guard let network = Self.sparkNetwork, !isWiping else { return }
+        guard mayStart() else {
+            Logger.info("Spark does not start now: a wipe, a restore, a profile removal or the recovery screen", context: "SparkManager")
+            // The next foreground or network return tries again
+            hasStartFailed = true
+            return
+        }
         // A retry reads as connecting until it fails again.
         hasStartFailed = false
         hasConnectFailed = false
@@ -464,7 +472,10 @@ final class SparkManager: ChannelFreeLightningRail {
             if sdk == nil {
                 if connectTask == nil {
                     let generation = connectGeneration
-                    connectTask = Task { try await connect(walletIndex: walletIndex, network: network, generation: generation) }
+                    connectTask = Task {
+                        guard mayStart() else { throw CancellationError() }
+                        try await connect(walletIndex: walletIndex, network: network, generation: generation)
+                    }
                 }
                 let task = connectTask
                 // A reconnect may have replaced the task while this one was awaited: only the task it awaited is cleared.
@@ -476,12 +487,8 @@ final class SparkManager: ChannelFreeLightningRail {
                 try await task?.value
             }
             // Registered before the first refresh marks Spark ready, so Lightning calls never see it ready while they
-            // still go to LDK, even when that refresh or the activity sync fails. An emergency exit keeps it out.
-            LightningService.shared.channelFreePaymentHistory = self
-            LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
-            if !isExiting {
-                LightningService.shared.channelFreeRail = self
-            }
+            // still go to LDK, even when that refresh or the activity sync fails.
+            try registerRail(isConnected: sdk != nil)
             activitiesSynced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,
                 refresh: { try await refresh() },
@@ -497,6 +504,17 @@ final class SparkManager: ChannelFreeLightningRail {
             hasStartFailed = true
             hasConnectFailed = Self.isConnectFailure(error, reachedConnect: didReachConnect, isOnline: isOnline())
             Logger.error("Failed to start Spark wallet: \(error)", context: "SparkManager")
+        }
+    }
+
+    /// Refused once the recovery screen or a wipe disconnects Spark, which waits for the same connect as the start does.
+    /// An emergency exit keeps Spark from paying.
+    func registerRail(isConnected: Bool) throws {
+        guard isConnected, !isWiping, mayStart() else { throw CancellationError() }
+        LightningService.shared.channelFreePaymentHistory = self
+        LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
+        if !isExiting {
+            LightningService.shared.channelFreeRail = self
         }
     }
 
@@ -638,12 +656,49 @@ final class SparkManager: ChannelFreeLightningRail {
         try deleteData()
     }
 
+    /// The recovery screen shows. Deletes nothing: the next launch connects again.
+    func stopForRecovery() async {
+        let generation = connectGeneration
+        await Self.stopForRecovery(
+            spends: spends, timeout: Self.optimizationWaitSeconds,
+            // Also once a wipe ended during the wait: Spark is of the next wallet then
+            isBusy: { SparkExitManager.shared.isExiting || isWiping || connectGeneration != generation },
+            disconnect: {
+                noteOptimizationCutShort()
+                _ = await disconnectSdk()
+            }
+        )
+    }
+
+    /// A send that runs ends first, and no other begins meanwhile. One that does not end in time keeps Spark connected, and
+    /// so does an exit, which needs it.
+    static func stopForRecovery(
+        spends: SparkSpends, timeout: TimeInterval, isBusy: () -> Bool, disconnect: () async -> Void
+    ) async {
+        guard !isBusy(), !spends.isHeld else { return }
+        do {
+            try await spends.holdForExit(timeout: timeout)
+        } catch {
+            Logger.warn("Spark stays connected on the recovery screen, a send still runs", context: "SparkManager")
+            return
+        }
+        defer { spends.release() }
+        guard !isBusy() else { return }
+        await disconnect()
+    }
+
     private func disconnectForWipe() async -> Error? {
+        let error = await disconnectSdk()
+        UserDefaults.standard.removeObject(forKey: Self.optimizationActivityKey)
+        LightningService.shared.forgetRailAttempts()
+        return error
+    }
+
+    private func disconnectSdk() async -> Error? {
         if let connectTask {
             _ = try? await connectTask.value
         }
         connectTask = nil
-        UserDefaults.standard.removeObject(forKey: Self.optimizationActivityKey)
         isOptimizing = false
         if LightningService.shared.channelFreeRail === self {
             LightningService.shared.channelFreeRail = nil
@@ -651,7 +706,6 @@ final class SparkManager: ChannelFreeLightningRail {
         if LightningService.shared.channelFreePaymentHistory === self {
             LightningService.shared.channelFreePaymentHistory = nil
         }
-        LightningService.shared.forgetRailAttempts()
         var disconnectError: Error?
         if let sdk {
             if let listenerId {
@@ -660,7 +714,7 @@ final class SparkManager: ChannelFreeLightningRail {
             do {
                 try await sdk.disconnect()
             } catch {
-                Logger.error("Failed to disconnect Spark before wipe: \(error)", context: "SparkManager")
+                Logger.error("Failed to disconnect Spark: \(error)", context: "SparkManager")
                 disconnectError = error
             }
         }
@@ -2708,6 +2762,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 settle: { await self.settleContactWithdrawal(allowClear: $0) }
             )
             await settleCrossChainSend()
+            await onSynced()
         case .newDeposits, .claimedDeposits:
             await refreshState()
         case let .unclaimedDeposits(deposits):

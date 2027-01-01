@@ -71,13 +71,13 @@ final class SheetViewModelTests: XCTestCase {
         let sheets = SheetViewModel()
         sheets.showSheet(.scanner)
         sheets.showSheet(.send, data: SendConfig(view: .options))
-        sheets.showSheet(.connectionClosed)
+        sheets.showSheet(.receivedTx)
         try await Task.sleep(for: .seconds(1))
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
     }
 
     func testAReceivedTransactionThatWaitsGivesWayToANewerSheet() async throws {
-        for newer in [SheetID.connectionClosed, .send] {
+        for newer in [SheetID.scanner, .send] {
             let sheets = SheetViewModel()
             sheets.showSheet(.receive)
             sheets.showSheet(.receivedTx)

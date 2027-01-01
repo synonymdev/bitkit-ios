@@ -1617,6 +1617,12 @@ actor OnchainSendAttemptService {
         try acceptedTransaction(observed: [txid], walletId: walletId)
     }
 
+    func acceptedTransactionWithOpenFollowup(walletId: String) throws -> String? {
+        guard let attempt = try currentAttempt(), attempt.walletId == walletId, attempt.status == .accepted, attempt.blocksNewSend
+        else { return nil }
+        return attempt.txid
+    }
+
     func acceptedTransaction(observed txids: Set<String>, walletId: String) throws -> String? {
         guard let attempt = try currentAttempt(), attempt.walletId == walletId, attempt.status == .accepted, attempt.blocksNewSend,
               let txid = attempt.txid, txids.contains(where: { $0.caseInsensitiveCompare(txid) == .orderedSame })

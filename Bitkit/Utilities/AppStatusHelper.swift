@@ -50,10 +50,10 @@ struct AppStatusHelper {
         return network.isConnected ? .ready : .error
     }
 
-    static func bitcoinNodeStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
+    static func bitcoinNodeStatus(network: NetworkMonitor) -> HealthStatus {
         bitcoinNodeStatus(
             isOnline: network.isConnected,
-            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer,
+            hasReachedElectrum: ElectrumConfigService().hasReachedCurrentServer,
             savings: OnchainReadinessSource.shared.current
         )
     }
@@ -108,7 +108,7 @@ struct AppStatusHelper {
 
     static func combinedAppStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
         let internetState = internetStatus(network: network)
-        let bitcoinNodeState = bitcoinNodeStatus(from: wallet, network: network)
+        let bitcoinNodeState = bitcoinNodeStatus(network: network)
 
         let exit = SparkExitManager.shared
         let sparkState: HealthStatus? = exitStep(record: exit.record, fundingState: exit.fundingState) != nil

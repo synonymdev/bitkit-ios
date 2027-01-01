@@ -23,33 +23,26 @@ struct SendFailureContext: Hashable {
     /// Stands under the message.
     let note: String?
     let retryRoute: SendRetryRoute
-    let resetRoutingCachesOnRetry: Bool
     let failureType: String
     let paymentRequest: String?
-    let routingCacheResetAttempted: Bool
     let incomingPaymentRequestId: PaykitPaymentRequest.ID?
     let isInitialSubscriptionPayment: Bool
 
     init(
         error: Error,
         retryRoute: SendRetryRoute,
-        routingCacheResetAttempted: Bool = false,
         paymentRequest: String? = nil,
         contactPaymentContext: ContactPaymentContext? = nil,
         note: String? = nil
     ) {
         self.note = note
-        let shouldResetRoutingCaches = shouldResetRoutingCachesOnRetry(for: error)
-
         isInitialSubscriptionPayment = contactPaymentContext?.isInitialSubscriptionPayment == true
         message = isInitialSubscriptionPayment
             ? t("subscriptions__first_payment_failed_description")
             : sendFailureMessage(for: error)
         self.retryRoute = retryRoute
-        resetRoutingCachesOnRetry = shouldResetRoutingCaches && !routingCacheResetAttempted
         failureType = sendFailureType(for: error)
         self.paymentRequest = paymentRequest
-        self.routingCacheResetAttempted = routingCacheResetAttempted
         incomingPaymentRequestId = contactPaymentContext?.incomingPaymentRequest?.id
     }
 }
@@ -144,7 +137,6 @@ final class SendPresentationState {
     var paymentReview: UUID?
     var isReviewingUsdtPayment = false
     var pendingEmbeddedRetryRoute: SendRoute?
-    var routingCacheResetAttempted = false
     var syncTimedOut = false
     /// The wait for Spark timed out for the current target, so a later validation (the first on-chain sync) falls back
     /// without waiting for Spark again.
@@ -1920,7 +1912,6 @@ struct SendSheet: View {
                 hwSend: hwSend,
                 requestPinCheck: requestPinCheck,
                 prepareIncomingPaymentRequest: prepareIncomingPaymentRequest,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
@@ -1972,7 +1963,6 @@ struct SendSheet: View {
         case .quickpay:
             SendQuickpay(
                 navigationPath: $flow.navigationPath,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 replaceQuickPay: replaceQuickPay(with:),
                 sessionID: quickPaySessionID,
                 // A validation that replaced this route while it was held leaves the screen fading out, and it must not
@@ -1992,32 +1982,30 @@ struct SendSheet: View {
                 retryRoute: retryRoute,
                 paymentRequest: paymentRequest,
                 paykitPaymentRequestId: paykitPaymentRequestId,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 ownsSend: { ownsSendState },
                 navigationPath: $flow.navigationPath
             )
         case let .sparkWithdrawalPending(attempt):
             SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: attempt.requestId,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted, sparkWithdrawal: attempt,
+                sparkWithdrawal: attempt,
                 navigationPath: $flow.navigationPath
             )
         case let .onchainPending(context):
             SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted, ordinaryPendingContext: context,
+                ordinaryPendingContext: context,
                 requestPinCheck: requestPinCheck, navigationPath: $flow.navigationPath
             )
         case let .onchainOperationPending(context, requestId):
             SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted, ordinaryPendingContext: context,
+                ordinaryPendingContext: context,
                 requestPinCheck: requestPinCheck, navigationPath: $flow.navigationPath
             )
         case let .hardwarePending(requestId, walletId, transactionId, paymentIdentity):
             SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 hardwareWalletId: walletId, hardwareTransactionId: transactionId,
                 hardwarePaymentIdentity: paymentIdentity,
                 navigationPath: $flow.navigationPath
@@ -2040,10 +2028,7 @@ struct SendSheet: View {
         case let .failure(context):
             SendFailure(
                 context: context,
-                onRetryReady: { didResetRoutingCaches in
-                    if didResetRoutingCaches {
-                        flow.routingCacheResetAttempted = true
-                    }
+                onRetryReady: {
                     if let requestId = context.incomingPaymentRequestId {
                         await retryIncomingPaymentRequest(
                             requestId,
@@ -2066,7 +2051,6 @@ struct SendSheet: View {
                 isSubmittingPayment: $flow.isSubmittingPayment,
                 requestPinCheck: requestPinCheck,
                 prepareIncomingPaymentRequest: prepareIncomingPaymentRequest,
-                routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 ownsSend: { ownsSendState }
@@ -2496,7 +2480,6 @@ struct SendSheet: View {
         let failure = SendFailureContext(
             error: error,
             retryRoute: .confirm,
-            routingCacheResetAttempted: flow.routingCacheResetAttempted,
             contactPaymentContext: context
         )
         replaceRootRoute(with: .failure(failure))

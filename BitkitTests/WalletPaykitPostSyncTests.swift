@@ -28,7 +28,6 @@ final class WalletPaykitPostSyncTests: XCTestCase {
         let source = OnchainReadinessSource()
         let wallet = WalletViewModel(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             onchainReadiness: source
         )

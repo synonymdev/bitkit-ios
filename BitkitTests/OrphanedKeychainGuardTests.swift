@@ -66,6 +66,18 @@ final class OrphanedKeychainGuardTests: XCTestCase {
         }
     }
 
+    /// This version makes no `ldk` folder.
+    func testAWalletMadeWithoutANodeIsNoReinstall() throws {
+        let folders = [OnchainWalletStorage.storeUrl(walletIndex: 0), Env.ldkStorage(walletIndex: 0)]
+        folders.forEach { try? FileManager.default.removeItem(at: $0) }
+        XCTAssertFalse(OrphanedKeychainGuard.live.hasWalletStorage())
+        for folder in folders {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            XCTAssertTrue(OrphanedKeychainGuard.live.hasWalletStorage(), folder.lastPathComponent)
+        }
+    }
+
     func testAnExistingMarkerSkipsTheCheck() throws {
         let harness = Harness()
         harness.hasMarker = true

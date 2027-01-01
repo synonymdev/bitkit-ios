@@ -2,12 +2,11 @@ import SwiftUI
 
 struct WalletConnectionRecoveryView: View {
     let onBack: () -> Void
-    /// Returns a failure to show in place of the node start message, such as a backup restore error.
+    /// Returns a failure to show in place of the general one, such as a backup restore error.
     let onRetry: () async -> ConnectionRecoveryService.RetryResult
     @ObservedObject var recovery = ConnectionRecoveryService.shared
     @State private var editor: ConnectionRecoveryService.Editor
     @State private var electrum = ""
-    @State private var rgs = ""
     @State private var saved = false
     @State private var error: String?
     @State private var work: Task<Void, Never>?
@@ -20,7 +19,6 @@ struct WalletConnectionRecoveryView: View {
         self.recovery = recovery
         _editor = State(initialValue: editor)
         _electrum = State(initialValue: editor.electrum.fullUrl)
-        _rgs = State(initialValue: editor.rgs)
     }
 
     private var canEdit: Bool {
@@ -51,21 +49,6 @@ struct WalletConnectionRecoveryView: View {
                         saveElectrum()
                     }.accessibilityIdentifier("RecoveryElectrumSave")
 
-                    BodyMText(t("settings__rgs__server_url"))
-                    TextField("https://host", text: $rgs)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .accessibilityIdentifier("RecoveryRgsInput")
-                        .disabled(!canEdit)
-                    CustomButton(title: t("settings__es__button_reset"), variant: .secondary,
-                                 isDisabled: !canEdit)
-                    {
-                        rgs = RgsConfigService().getDefaultServerUrl()
-                        error = nil
-                    }.accessibilityIdentifier("RecoveryRgsReset")
-                    CustomButton(title: t("common__save"), isDisabled: !canEdit) {
-                        saveRgs()
-                    }.accessibilityIdentifier("RecoveryRgsSave")
-
                     if saved {
                         BodyMText(t("onboarding__connection_saved")).accessibilityIdentifier("RecoverySaved")
                     }
@@ -80,7 +63,7 @@ struct WalletConnectionRecoveryView: View {
                             error = nil
                             let result = await onRetry()
                             guard !Task.isCancelled, recovery.isCurrent(editor) else { return }
-                            error = result.error(nodeFailure: t("other__lnurl_ln_error_msg"))
+                            error = result.error(startFailure: t("other__lnurl_ln_error_msg"))
                         }
                     }.accessibilityIdentifier("RecoveryRetry")
                 }
@@ -92,7 +75,6 @@ struct WalletConnectionRecoveryView: View {
         .accessibilityIdentifier("WalletConnectionRecovery")
         .onDisappear { work?.cancel() }
         .onChange(of: electrum) { saved = false }
-        .onChange(of: rgs) { saved = false }
     }
 
     private func saveElectrum() {
@@ -109,23 +91,6 @@ struct WalletConnectionRecoveryView: View {
         }
         let server = ElectrumServer(host: host, port: port, protocolType: scheme == "ssl" ? .ssl : .tcp)
         save { owner in try await recovery.save(editor: owner, electrum: server) }
-    }
-
-    private func saveRgs() {
-        let input = rgs.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty || RgsConfigService().getDefaultServerUrl().isEmpty,
-              SettingsViewModel.shared.isValidRgsUrl(input)
-        else {
-            error = t("settings__rgs__server_error_description")
-            return
-        }
-        save { owner in
-            try await recovery.save(editor: owner, rgs: input) {
-                if !input.isEmpty, await !SettingsViewModel.shared.isRgsEndpointReachable(input) {
-                    throw AppError(message: t("settings__rgs__server_error_description"), debugMessage: nil)
-                }
-            }
-        }
     }
 
     private func save(_ action: @escaping (ConnectionRecoveryService.Editor) async throws -> Void) {

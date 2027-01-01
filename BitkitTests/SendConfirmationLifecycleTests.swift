@@ -2060,7 +2060,6 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                         XCTFail("Preparing confirmation must not submit a payment request")
                     }
                 },
-                routingCacheResetAttempted: false,
                 isAmountReviewRequired: Binding(
                     get: { navigation?.flow.isAmountReviewRequired ?? false },
                     set: { navigation?.flow.isAmountReviewRequired = $0 }
@@ -2385,7 +2384,6 @@ private final class ControlledSendWallet: WalletViewModel {
         self.suspendsResumedPreparation = suspendsResumedPreparation
         super.init(
             transferService: TransferService(),
-            sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )
         // These lifecycles run after the first on-chain sync; before it, Confirm defers a Savings fee failure to the sync

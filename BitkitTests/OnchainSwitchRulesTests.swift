@@ -37,23 +37,16 @@ final class OnchainSwitchRulesTests: XCTestCase {
 
     // MARK: - Pull to refresh
 
-    func testThePullWaitsForSavingsAndNotForTheNode() async {
+    func testThePullWaitsForSavingsAlone() async {
         let hold = Hold()
         var steps: [String] = []
-        await WalletPullRefresh.refresh(
-            isNodeRunning: true, savings: { steps.append("savings") },
-            node: {
-                await hold.wait()
-                steps.append("node")
-            }
-        )
+        await WalletPullRefresh.refresh(savings: { steps.append("savings") }, rest: {
+            await hold.wait()
+            steps.append("rest")
+        })
         XCTAssertEqual(steps, ["savings"])
         await hold.waitUntilReached()
         hold.release()
-
-        steps = []
-        await WalletPullRefresh.refresh(isNodeRunning: false, savings: { steps.append("savings") }, node: { XCTFail("Synced a stopped node") })
-        XCTAssertEqual(steps, ["savings"])
     }
 
     // MARK: - Paykit

@@ -24,24 +24,4 @@ final class ServerConfigPersistenceTests: XCTestCase {
         writer.saveServerConfig(newServer)
         XCTAssertEqual(reader.getCurrentServer(), newServer)
     }
-
-    func testRgsConfigReflectsWipeAndSubsequentWalletSettings() throws {
-        let suiteName = "ServerConfigPersistenceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let writer = RgsConfigService(defaults: defaults)
-        let reader = RgsConfigService(defaults: defaults)
-
-        writer.saveServerUrl("https://old.example.com")
-        XCTAssertEqual(reader.getCurrentServerUrl(), "https://old.example.com")
-
-        defaults.removePersistentDomain(forName: suiteName)
-
-        XCTAssertEqual(writer.getCurrentServerUrl(), writer.getDefaultServerUrl())
-        XCTAssertEqual(reader.getCurrentServerUrl(), reader.getDefaultServerUrl())
-        XCTAssertTrue((defaults.persistentDomain(forName: suiteName) ?? [:]).isEmpty)
-
-        writer.saveServerUrl("https://new.example.com")
-        XCTAssertEqual(reader.getCurrentServerUrl(), "https://new.example.com")
-    }
 }

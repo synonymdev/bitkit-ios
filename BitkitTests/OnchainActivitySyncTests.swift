@@ -36,25 +36,22 @@ final class OnchainActivitySyncTests: XCTestCase {
             },
             resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
         ))
-        for state in [NodeLifecycleState.starting, .stopped, .running] {
-            let wallet = WalletViewModel(
-                transferService: TransferService(), sheetViewModel: SheetViewModel(),
-                feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
-                openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
-            )
-            wallet.nodeLifecycleState = state
-            wallet.onchainAddress = "bcrt1qcachedunused"
-            let isPublished = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, allowsLightning: false)
-            XCTAssertTrue(isPublished)
-            XCTAssertEqual(wallet.onchainAddress, "bcrt1qcachedunused")
-            XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qcachedunused")
-            XCTAssertFalse(wallet.isWaitingForReceiveAddress)
-        }
+        let wallet = WalletViewModel(
+            transferService: TransferService(),
+            feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
+            openOnchainWallet: {}, syncOnchainWallet: {}
+        )
+        wallet.onchainAddress = "bcrt1qcachedunused"
+        let isPublished = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, allowsLightning: false)
+        XCTAssertTrue(isPublished)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qcachedunused")
+        XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qcachedunused")
+        XCTAssertFalse(wallet.isWaitingForReceiveAddress)
         hold.release()
     }
 
     @MainActor
-    func testAnUnusedAddressIsKeptWhileTheNodeIsStopped() async throws {
+    func testAnUnusedAddressIsKeptWhileTheWalletIsClosed() async throws {
         snapshotAppDefaultsDomain()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: database.lastPathComponent))
         defer { defaults.removePersistentDomain(forName: database.lastPathComponent) }
@@ -64,13 +61,12 @@ final class OnchainActivitySyncTests: XCTestCase {
             resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
         ))
         let wallet = WalletViewModel(
-            transferService: TransferService(), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
-            openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
+            openOnchainWallet: {}, syncOnchainWallet: {}
         )
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         wallet.onchainAddress = address
-        wallet.nodeLifecycleState = .stopped
         let kept = try await wallet.refreshReusableOnchainAddress()
         XCTAssertEqual(kept, address)
     }
@@ -91,9 +87,9 @@ final class OnchainActivitySyncTests: XCTestCase {
             resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
         ))
         let wallet = WalletViewModel(
-            transferService: TransferService(), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
-            openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
+            openOnchainWallet: {}, syncOnchainWallet: {}
         )
         XCTAssertNil(wallet.savedOnchainRequest)
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
@@ -117,9 +113,9 @@ final class OnchainActivitySyncTests: XCTestCase {
         _ = try? await refresh.value
         // No other could be made before the app ended
         let next = WalletViewModel(
-            transferService: TransferService(), sheetViewModel: SheetViewModel(),
+            transferService: TransferService(),
             feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: OnchainReadinessSource(),
-            openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
+            openOnchainWallet: {}, syncOnchainWallet: {}
         )
         XCTAssertNil(next.savedOnchainRequest)
     }
@@ -147,9 +143,9 @@ final class OnchainActivitySyncTests: XCTestCase {
             let source = OnchainReadinessSource()
             source.requests.isTold = { _ in isTold }
             let wallet = WalletViewModel(
-                transferService: TransferService(), sheetViewModel: SheetViewModel(),
+                transferService: TransferService(),
                 feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: source,
-                openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
+                openOnchainWallet: {}, syncOnchainWallet: {}
             )
             wallet.onchainAddress = address
             _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, allowsLightning: false)

@@ -61,14 +61,6 @@ func isRestoredInvoiceRefusal(_ error: Error) -> Bool {
     return false
 }
 
-func shouldResetRoutingCachesOnRetry(for error: Error) -> Bool {
-    guard let reason = (error as? AppError)?.paymentFailureReason else {
-        return false
-    }
-
-    return reason.shouldResetRoutingCachesOnRetry
-}
-
 func sendFailureType(for error: Error) -> String {
     if let reason = (error as? AppError)?.paymentFailureReason {
         return compactFailureType(String(describing: reason))
@@ -111,7 +103,7 @@ struct SendFailure: View {
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let context: SendFailureContext
-    let onRetryReady: (Bool) async -> Void
+    let onRetryReady: () async -> Void
     let onSecondaryAction: (() -> Void)?
 
     private var title: String {
@@ -189,39 +181,7 @@ struct SendFailure: View {
     }
 
     private func retryPayment() {
-        guard !wallet.isRetryingLightningPayment else { return }
-        wallet.isRetryingLightningPayment = true
-
-        Task { @MainActor in
-            defer {
-                wallet.isRetryingLightningPayment = false
-            }
-
-            do {
-                if context.resetRoutingCachesOnRetry {
-                    var cacheResetError: Error?
-                    do {
-                        try await wallet.resetPaymentRoutingCaches()
-                    } catch {
-                        cacheResetError = error
-                    }
-
-                    try await wallet.start()
-                    let refreshStartedAt = Date()
-
-                    if let cacheResetError {
-                        throw cacheResetError
-                    }
-
-                    try await wallet.waitForPaymentRoutingDataRefresh(startedAt: refreshStartedAt)
-                }
-
-                await onRetryReady(context.resetRoutingCachesOnRetry)
-            } catch {
-                Logger.error("Failed to reset routing caches before payment retry: \(error)", context: "SendFailure")
-                app.toast(error)
-            }
-        }
+        wallet.retryPaymentOnce(onRetryReady)
     }
 
     private func contactSupport() {
@@ -235,7 +195,6 @@ struct SendFailure: View {
 
         Failure type: \(context.failureType)
         Payment method: \(app.selectedWalletToPayFrom)
-        Routing cache reset attempted: \(context.routingCacheResetAttempted ? "Yes" : "No")
 
         Payment request: \(context.paymentRequest ?? supportPaymentRequest())
 

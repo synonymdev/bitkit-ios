@@ -15,7 +15,6 @@ final class QuickPayPaymentCoordinator {
         var appendRoute: (SendRoute) -> Void
         var replaceQuickPay: (SendRoute) -> Void
         var addPendingPaymentHash: (String) -> Void
-        var routingCacheResetAttempted: Bool
     }
 
     private final class InFlightOp {
@@ -436,8 +435,7 @@ final class QuickPayPaymentCoordinator {
         if op.terminalSuccess == false {
             emitFailure(
                 op,
-                error: AppError(message: t("wallet__payment_failed_description"), debugMessage: "QuickPay payment failed"),
-                routingCacheResetAttempted: (op.presentation ?? current).routingCacheResetAttempted
+                error: AppError(message: t("wallet__payment_failed_description"), debugMessage: "QuickPay payment failed")
             )
             return
         }
@@ -448,7 +446,6 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        let attached = op.presentation ?? current
         do {
             let settled = try await wallet.waitForLightningPayment(hash: invoiceHash) { _ in
                 self.emitPending(op)
@@ -458,19 +455,14 @@ final class QuickPayPaymentCoordinator {
         } catch is PaymentTimeoutError {
             emitPending(op)
         } catch {
-            emitFailure(
-                op,
-                error: error,
-                routingCacheResetAttempted: (op.presentation ?? attached).routingCacheResetAttempted
-            )
+            emitFailure(op, error: error)
         }
     }
 
     private func handleDispatchError(_ error: Error, op: InFlightOp) async {
-        let attached = op.presentation
         if Self.isHardReject(error) {
             store.releaseBound(paymentHash: op.invoiceHash)
-            emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
+            emitFailure(op, error: error)
             removeOp(op)
             return
         }
@@ -497,7 +489,7 @@ final class QuickPayPaymentCoordinator {
         case .succeeded:
             emitSuccess(op)
         case .duplicateOfSucceededPayment, .failed, .unchanged:
-            emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
+            emitFailure(op, error: error)
         }
         removeOp(op)
     }
@@ -521,8 +513,7 @@ final class QuickPayPaymentCoordinator {
                     error: AppError(
                         message: t("wallet__payment_failed_description"),
                         debugMessage: "Recovered QuickPay payment failed"
-                    ),
-                    routingCacheResetAttempted: op.presentation?.routingCacheResetAttempted ?? false
+                    )
                 )
             } else {
                 emitPending(op)
@@ -641,7 +632,7 @@ final class QuickPayPaymentCoordinator {
         removeOp(op)
     }
 
-    private func emitFailure(_ op: InFlightOp, error: Error, routingCacheResetAttempted: Bool) {
+    private func emitFailure(_ op: InFlightOp, error: Error) {
         if op.emitted {
             return
         }
@@ -649,7 +640,6 @@ final class QuickPayPaymentCoordinator {
         op.presentation?.appendRoute(.failure(SendFailureContext(
             error: error,
             retryRoute: .quickpay,
-            routingCacheResetAttempted: routingCacheResetAttempted,
             paymentRequest: op.bolt11
         )))
         removeOp(op)
@@ -659,7 +649,6 @@ final class QuickPayPaymentCoordinator {
         presentation.appendRoute(.failure(SendFailureContext(
             error: error,
             retryRoute: .quickpay,
-            routingCacheResetAttempted: presentation.routingCacheResetAttempted,
             paymentRequest: bolt11
         )))
     }

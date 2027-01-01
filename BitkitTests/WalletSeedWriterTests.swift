@@ -12,6 +12,7 @@ private final class RecordingPhone: @unchecked Sendable {
     var allowsWork = true
     var seedIsUnreadable = false
     var marked: String?
+    var owesRestore = false
     /// The step before which the app dies.
     var diesBefore: String?
     /// Runs in the middle of each flow, so that flows started together would overlap.
@@ -72,6 +73,8 @@ private final class RecordingPhone: @unchecked Sendable {
             markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
             forgetRecord: { _, _ in try self.step("forget the record") },
             openOnchainWallet: { _ in try? self.step("open") },
+            markRestore: { try self.step("mark restore") { $0.owesRestore = true } },
+            forgetRestore: { try self.step("forget restore") { $0.owesRestore = false } },
             deletePassphrase: { _ in try self.step("delete passphrase") { $0._passphrase = nil } },
             savePassphrase: { _, passphrase in
                 try self.step("save passphrase") {
@@ -91,7 +94,10 @@ final class WalletSeedWriterTests: XCTestCase {
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: "mine", prepare: { try? phone.step("prepare") }) {
             try? phone.step("saved")
         }
-        XCTAssertEqual(phone.steps, ["stop", "prepare", "mark", "delete passphrase", "save passphrase", "save seed", "saved", "open"])
+        XCTAssertEqual(
+            phone.steps,
+            ["stop", "forget restore", "prepare", "mark", "delete passphrase", "save passphrase", "save seed", "saved", "open"]
+        )
         XCTAssertEqual(phone.marked, "words mine")
         XCTAssertEqual(phone.seed, "words")
         XCTAssertEqual(phone.passphrase, "mine")
@@ -108,8 +114,35 @@ final class WalletSeedWriterTests: XCTestCase {
         ) {
             try? phone.step("saved")
         }
-        XCTAssertEqual(phone.steps, ["replace", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
+        XCTAssertEqual(phone.steps, ["replace", "mark restore", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    /// The next start would open the wallet without its backup, and its uploads would replace that.
+    func testNoSeedIsRestoredWithoutTheMarkOfTheRestore() async {
+        let phone = RecordingPhone()
+        phone.diesBefore = "mark restore"
+        try? await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: false) { XCTFail("saved") }
+        XCTAssertNil(phone.seed)
+        XCTAssertEqual(phone.steps, ["replace"])
+    }
+
+    func testARestoreThatDiesOnceTheSeedIsSavedIsStillOwed() async throws {
+        let phone = RecordingPhone()
+        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: false) {
+            XCTAssertTrue(phone.owesRestore)
+        }
+        XCTAssertTrue(phone.owesRestore, "only the restore itself ends it")
+    }
+
+    func testAnImportLeavesTheMarkOfARestoreAsItIs() async throws {
+        for owesRestore in [false, true] {
+            let phone = RecordingPhone()
+            phone.owesRestore = owesRestore
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
+            XCTAssertEqual(phone.seed, "words")
+            XCTAssertEqual(phone.owesRestore, owesRestore)
+        }
     }
 
     func testAWalletWhoseMarkCannotBeWrittenIsCreatedAnyway() async throws {
@@ -117,7 +150,19 @@ final class WalletSeedWriterTests: XCTestCase {
         phone.diesBefore = "mark"
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
         XCTAssertEqual(phone.seed, "words")
-        XCTAssertEqual(phone.steps, ["stop", "forget the record", "delete passphrase", "save seed", "open"])
+        XCTAssertEqual(phone.steps, ["stop", "forget restore", "forget the record", "delete passphrase", "save seed", "open"])
+    }
+
+    func testNoWordsAreSavedForANewWalletWhileTheMarkOfARestoreIsLeft() async {
+        let phone = RecordingPhone()
+        phone.owesRestore = true
+        phone.diesBefore = "forget restore"
+        do {
+            try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
+            XCTFail("Created a wallet that waits for a backup")
+        } catch {}
+        XCTAssertNil(phone.seed)
+        XCTAssertEqual(phone.steps, ["stop"])
     }
 
     /// The first open can take long, and a wipe that is asked for meanwhile must not wait for it.
@@ -186,7 +231,7 @@ final class WalletSeedWriterTests: XCTestCase {
             XCTAssertEqual(phone.seed, "second")
             XCTAssertNil(phone.passphrase, step)
         }
-        for step in ["replace", "delete passphrase", "save passphrase", "save seed"] {
+        for step in ["replace", "mark restore", "delete passphrase", "save passphrase", "save seed"] {
             let phone = RecordingPhone()
             phone.diesBefore = step
             try? await phone.writer().restore(walletIndex: 0, mnemonic: "first", passphrase: "first", isImport: false) { XCTFail("saved") }
@@ -194,6 +239,7 @@ final class WalletSeedWriterTests: XCTestCase {
             phone.diesBefore = nil
             try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) {}
             XCTAssertEqual(phone.seed, "second")
+            XCTAssertFalse(phone.owesRestore, "a new wallet waits for the backup of another one")
             XCTAssertNil(phone.passphrase, step)
         }
     }
@@ -386,10 +432,11 @@ final class WalletSeedWriterTests: XCTestCase {
             // The open of a created wallet comes after its turn
             var rest = phone.steps.filter { $0 != "open" }[...]
             while let first = rest.first {
+                // A restore has a mark and no passphrase here, and the import the other way round
                 let run = switch first {
                 case "wipe": 1
-                case "stop": 5
-                default: rest.dropFirst(2).first == "save passphrase" ? 4 : 3
+                case "stop": 6
+                default: 4
                 }
                 XCTAssertEqual(run == 1 ? "save seed" : rest.prefix(run).last, "save seed", "\(phone.steps)")
                 rest = rest.dropFirst(run)

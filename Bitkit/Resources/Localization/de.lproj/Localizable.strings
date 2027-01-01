@@ -431,8 +431,6 @@
 "lightning__spark_learn__later_text" = "Dein Guthaben ist nach 3 Bestätigungen verfügbar, meist nach etwa 30 Minuten.";
 "lightning__spark_learn__about_title" = "Über dein\n<accent>Ausgabenguthaben</accent>";
 "lightning__spark_learn__about_text" = "Dein Ausgabenguthaben nutzt Spark, betrieben von Lightspark, Breez und Flashnet.\n\nSeine Sicherheit hängt davon ab, dass mindestens ein Betreiber ehrlich handelt. Betreiber können den Zugriff pausieren, und für eine Auszahlung ohne ihre Mitwirkung musst du einen On-Chain-Exit einleiten.";
-"lightning__connection_closed__title" = "Verbindung geschlossen";
-"lightning__connection_closed__description" = "Das Guthaben auf Ihrem Ausgabensaldo wurde auf Ihr Sparguthaben übertragen.";
 "lightning__funding__button_hw" = "Von HW-Wallet übertragen";
 "lightning__order_state__open" = "Verbindung offen";
 "lightning__transfer_unavailable__nav_title" = "Übertragung nicht verfügbar";
@@ -741,13 +739,6 @@
 "security__reset_dialog_title" = "Bitkit zurücksetzen?";
 "security__reset_dialog_desc" = "Bist du dir sicher, dass du dein Bitkit-Wallet zurücksetzen willst? Hast du ein Backup deiner Wiederherstellungsphrase und deiner Wallet-Daten?";
 "security__reset_confirm" = "Ja, zurücksetzen";
-"security__reset_graph_button" = "Netzwerkgraph zurücksetzen";
-"security__reset_graph_confirm" = "Ja, zurücksetzen";
-"security__reset_graph_dialog_desc" = "Dadurch wird der zwischengespeicherte Lightning-Netzwerkgraph gelöscht und komplett neu heruntergeladen. Das kann „route not found“-Fehler beheben. Bitkit wird automatisch neu gestartet.";
-"security__reset_graph_dialog_title" = "Netzwerkgraph zurücksetzen?";
-"security__reset_graph_error" = "Der Netzwerkgraph konnte nicht zurückgesetzt werden. Bitte versuche es erneut.";
-"security__reset_graph_success_description" = "Bitkit startet in wenigen Sekunden neu, um einen neuen Netzwerkgraph herunterzuladen.";
-"security__reset_graph_success_title" = "Netzwerkgraph zurückgesetzt";
 "security__recovery" = "Wiederherstellung";
 "security__recovery_text" = "Du hast den Wiederherstellungsmodus von Bitkit betreten. Hier sind einige Aktionen, die du ausführen kannst, wenn du auf Probleme stößt, die die vollständige Funktion der App verhindern. Starte die App neu für einen normalen Start.";
 "security__display_seed" = "Seed-Phrase anzeigen";
@@ -1045,7 +1036,6 @@
 "settings__adv__monitored_address_types" = "Überwachte Adress-Typen";
 "settings__adv__addr_type_failed_title" = "Fehlgeschlagen";
 "settings__adv__addr_type_change_failed_desc" = "Der Adresstyp konnte nicht geändert werden. Bitte versuche es erneut.";
-"settings__adv__addr_type_node_starting" = "Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.";
 "settings__adv__addr_type_in_use" = "Eine unbestätigte Zahlung verwendet Coins dieses Typs. Schalte ihn aus, wenn die Zahlung bestätigt ist oder du ihre Coins ausgegeben hast.";
 "settings__adv__addr_type_unverified" = "Eine unbestätigte Zahlung konnte nicht geprüft werden, daher bleibt dieser Adresstyp vorerst aktiviert. Bitte versuche es später noch einmal.";
 "settings__adv__addr_type_returned_desc" = "{type}-Adressen sind wieder aktiviert, weil eine verworfene Zahlung Coins dorthin zurückgegeben hat.";
@@ -1148,8 +1138,6 @@
 "settings__gap__look_ahead" = "Blick nach vorn";
 "settings__gap__look_behind_change" = "Blick hinter den Wandel";
 "settings__gap__look_ahead_change" = "Vorausschauend ändern";
-"settings__rgs__server_url" = "Rapid-Gossip-Sync-Server-URL";
-"settings__rgs__server_error_description" = "Konnte keine Verbindung zum Rapid-Gossip-Sync-Server herstellen.";
 "settings__wr__error_wr" = "Web-Relay-Fehler";
 "settings__wr__error_url" = "Bitte geben Sie eine URL an, mit der Sie sich verbinden möchten.";
 "settings__wr__error_https" = "Keine gültige HTTPS-URL.";

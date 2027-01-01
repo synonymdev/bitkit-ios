@@ -24,7 +24,6 @@ struct SendConfirmationView: View {
     let hwSend: HwSendCoordinator
     let requestPinCheck: () async -> Bool
     let prepareIncomingPaymentRequest: () async throws -> Void
-    let routingCacheResetAttempted: Bool
     var preparingRequest: PaykitPaymentRequest?
     @Binding var isAmountReviewRequired: Bool
     var amountIsRoot = false
@@ -786,7 +785,6 @@ struct SendConfirmationView: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .confirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: app.scannedLightningInvoice?.bolt11,
                 contactPaymentContext: app.contactPaymentContext
             )))
@@ -1342,7 +1340,6 @@ struct SendConfirmationView: View {
                 navigationPath.append(.failure(SendFailureContext(
                     error: error,
                     retryRoute: .confirm,
-                    routingCacheResetAttempted: routingCacheResetAttempted,
                     paymentRequest: nil
                 )))
                 return
@@ -1763,7 +1760,6 @@ struct SendConfirmationView: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .confirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: invoice.bolt11
             )))
         }
@@ -2224,7 +2220,6 @@ struct SendConfirmationView: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .amount,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: nil
             )))
         }
@@ -2358,8 +2353,7 @@ struct SendConfirmationView: View {
     /// other failure may have sent it, so it stays pending until Spark's journal settles it.
     static func serviceLegFailureRoute(
         _ error: Error,
-        attempt: SparkWithdrawalAttempt,
-        routingCacheResetAttempted: Bool
+        attempt: SparkWithdrawalAttempt
     ) -> SendRoute {
         guard let refusal = error as? SparkWithdrawalNotSent else {
             return .sparkWithdrawalPending(attempt)
@@ -2367,7 +2361,6 @@ struct SendConfirmationView: View {
         return .failure(SendFailureContext(
             error: refusal.underlying,
             retryRoute: .confirm,
-            routingCacheResetAttempted: routingCacheResetAttempted,
             paymentRequest: nil
         ))
     }
@@ -2489,8 +2482,7 @@ struct SendConfirmationView: View {
                 Logger.error("Service route payment failed: \(error)", context: "SendConfirmation")
                 navigationPath.append(Self.serviceLegFailureRoute(
                     error,
-                    attempt: SparkWithdrawalAttempt(address: leg.endpoint.value, amountSats: leg.deliveredSat, requestId: request?.id),
-                    routingCacheResetAttempted: routingCacheResetAttempted
+                    attempt: SparkWithdrawalAttempt(address: leg.endpoint.value, amountSats: leg.deliveredSat, requestId: request?.id)
                 ))
                 return
             }
@@ -2507,7 +2499,6 @@ struct SendConfirmationView: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .confirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: nil
             )))
         }
@@ -3010,7 +3001,6 @@ struct SendConfirmationView: View {
             navigationPath.append(.failure(SendFailureContext(
                 error: error,
                 retryRoute: .confirm,
-                routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: lightningInvoice?.bolt11,
                 contactPaymentContext: contactPaymentContext,
                 note: onchainInvoice != nil && !hwSend.isActive && onchain.current.scanRunning ? t("wallet__onchain_keep_open") : nil
@@ -3938,7 +3928,6 @@ extension View {
             hwSend: HwSendCoordinator(walletId: nil),
             requestPinCheck: { true },
             prepareIncomingPaymentRequest: {},
-            routingCacheResetAttempted: false,
             isAmountReviewRequired: .constant(false)
         )
         .paykitRouteView(

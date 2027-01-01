@@ -399,7 +399,7 @@ final class SendConfirmationViewTests: XCTestCase {
             requestId: PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "payee")
         )
 
-        let unresolved = SendConfirmationView.serviceLegFailureRoute(Lost(), attempt: attempt, routingCacheResetAttempted: false)
+        let unresolved = SendConfirmationView.serviceLegFailureRoute(Lost(), attempt: attempt)
         XCTAssertEqual(
             unresolved,
             .sparkWithdrawalPending(attempt),
@@ -408,8 +408,7 @@ final class SendConfirmationViewTests: XCTestCase {
 
         let refused = SendConfirmationView.serviceLegFailureRoute(
             SparkWithdrawalNotSent(underlying: Refused()),
-            attempt: attempt,
-            routingCacheResetAttempted: false
+            attempt: attempt
         )
         guard case .failure = refused else { return XCTFail("A leg Spark refused before sending can be tried again") }
     }

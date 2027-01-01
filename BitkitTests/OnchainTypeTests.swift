@@ -56,32 +56,4 @@ final class OnchainTypeTests: XCTestCase {
         XCTAssertEqual(encoded["txid"] as? String, txid)
         XCTAssertEqual(encoded["vout"] as? UInt32, .max)
     }
-
-    // MARK: - Errors
-
-    /// Without a node every call fails as `LightningService` fails it: an `AppError` over `CustomServiceError.nodeNotSetup`.
-    func testCallsWithoutANodeFailAsLightningServiceDoes() async throws {
-        try XCTSkipIf(Bitkit.LightningService.shared.hasNode, "The host app built a node")
-        let types = LdkAddressTypes.shared
-        let calls: [(String, () async throws -> Void)] = [
-            ("setPrimaryAddressType", { try await types.setPrimaryAddressType(.taproot) }),
-            ("addMonitoredAddressType", { try await types.addMonitoredAddressType(.taproot) }),
-            ("removeMonitoredAddressType", { try await types.removeMonitoredAddressType(.taproot) }),
-        ]
-        for (name, call) in calls {
-            do {
-                try await call()
-                XCTFail("\(name) succeeded without a node")
-            } catch {
-                let underlying = (error as? Bitkit.AppError)?.underlyingError as? Bitkit.CustomServiceError
-                XCTAssertEqual(underlying, .nodeNotSetup, "\(name) threw \(error)")
-            }
-        }
-    }
-
-    func testMonitoredAddressTypesAreEmptyWithoutANode() async throws {
-        try XCTSkipIf(Bitkit.LightningService.shared.hasNode, "The host app built a node")
-        let types = try await LdkAddressTypes.shared.monitoredAddressTypes()
-        XCTAssertEqual(types, [])
-    }
 }

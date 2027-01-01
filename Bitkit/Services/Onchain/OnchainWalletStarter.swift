@@ -16,7 +16,7 @@ protocol OnchainStarterWallet: Sendable {
     func facts() async throws -> OnchainWalletFacts
     func sync() async throws
     func runOwedScan() async throws -> Bool
-    func importLdkIndexes(reread: Bool) async throws
+    func importLdkIndexes() async throws
     func waitForRunningImport() async -> Bool
     func applyReservations() async throws
     func extendWatchOnlyLookAhead() async throws
@@ -34,8 +34,8 @@ extension OnchainWalletService: OnchainStarterWallet {}
 /// Opens bitkit-core's on-chain wallet and keeps it up to date: the one caller of `OnchainWalletService.open` and
 /// `runOwedScan`, and the one place that decides when to sync.
 ///
-/// - `ensureOpen` runs before every start of ldk-node and never throws into one: Lightning and Spark money stay usable
-///   when the on-chain store cannot be opened. A failed open is tried again.
+/// - `ensureOpen` never throws into the start of the app: Spark's money stays usable when the on-chain store cannot be
+///   opened. A failed open is tried again.
 /// - In front, a sync follows 10 s after the last sync or scan ended, so that a payment shows within that time on every
 ///   screen. bitkit-core has no subscription.
 /// - An owed scan can take minutes. It starts only in front and after a sync that succeeded, and never under a screen
@@ -443,18 +443,6 @@ final class OnchainWalletStarter: ObservableObject {
         }
     }
 
-    /// ldk-node revealed addresses on its own while it started.
-    func afterNodeStarted() async {
-        guard await ensureOpen() else { return }
-        do {
-            try await wallet.importLdkIndexes(reread: true)
-        } catch {
-            Logger.warn("Failed to read ldk-node's address indexes again: \(OnchainWalletService.redacted(error))", context: Self.context)
-        }
-        await refreshFacts()
-        requestSync()
-    }
-
     /// Pull to refresh. It ends at once while a first sync or a scan runs, which can take minutes.
     func refresh() async {
         guard readiness.syncedOnce, scanTask == nil else { return requestSync() }
@@ -474,7 +462,7 @@ final class OnchainWalletStarter: ObservableObject {
         readiness.lastScanFailed = false
         resetScanDelay()
         do {
-            try await wallet.importLdkIndexes(reread: false)
+            try await wallet.importLdkIndexes()
         } catch {
             Logger.warn("Failed to read ldk-node's address indexes: \(OnchainWalletService.redacted(error))", context: Self.context)
         }

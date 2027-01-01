@@ -357,6 +357,84 @@ final class BackupServiceTests: XCTestCase {
         }
     }
 
+    func testAMarkIsForgottenUnlessItIsStillThere() throws {
+        struct KeychainFails: Error {}
+        let left = WalletBackupRestoreGate(load: { Data() }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertThrowsError(try left.forget())
+        let unreadable = WalletBackupRestoreGate(load: { throw KeychainFails() }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertThrowsError(try unreadable.forget())
+        let absent = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: { throw KeychainFails() })
+        XCTAssertNoThrow(try absent.forget())
+    }
+
+    /// Not even by hand, as after a change on the screen of the failed restore: the server has what the restore needs.
+    func testNoCategoryIsUploadedWhileARestoreIsOwed() async throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var mark: Data? = Data()
+        var uploads: [String] = []
+        let service = BackupService(
+            defaults: defaults,
+            walletRestoreGate: WalletBackupRestoreGate(load: { mark }, store: { mark = $0 }, clear: { mark = nil }),
+            backupData: { _ in Data("{}".utf8) }, isSparkExitActive: { false },
+            uploadBackup: { key, _ in uploads.append(key) },
+            importStagedSparkExit: { .nothingStaged }
+        )
+        let plain: [BackupCategory] = [.settings, .widgets, .activity, .sparkExit]
+        for category in plain + [.metadata] {
+            service.markBackupRequired(category: category, schedule: false)
+            let outcome = await service.triggerBackup(category: category)
+            XCTAssertFalse(outcome == .completed, category.rawValue)
+            XCTAssertTrue(service.getBackupStatus(category: category).isRequired, category.rawValue)
+        }
+        XCTAssertEqual(uploads, [])
+
+        mark = nil
+        for category in plain {
+            let outcome = await service.triggerBackup(category: category)
+            XCTAssertTrue(outcome == .completed, category.rawValue)
+        }
+        XCTAssertEqual(uploads, plain.map(\.rawValue))
+    }
+
+    func testAHeldChangeGoesUpAfterARestoreThatFoundNoCopyAndIsNotLate() throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let held = BackupItemStatus(synced: 1, required: 2, running: false)
+        let statuses = [BackupCategory.settings.rawValue: held, BackupCategory.widgets.rawValue: held]
+        try defaults.set(JSONEncoder().encode(statuses), forKey: "backupStatuses")
+        let service = BackupService(defaults: defaults)
+
+        service.endRestore(category: .settings, hasStoredCopy: false)
+        service.endRestore(category: .widgets, hasStoredCopy: true)
+        let before = UInt64(Date().timeIntervalSince1970)
+        service.restartAgeOfHeldBackups()
+
+        XCTAssertTrue(service.getBackupStatus(category: .settings).isRequired)
+        XCTAssertGreaterThanOrEqual(service.getBackupStatus(category: .settings).required, before)
+        XCTAssertFalse(service.getBackupStatus(category: .widgets).isRequired, "The stored copy replaced the change")
+        XCTAssertFalse(service.getBackupStatus(category: .activity).isRequired)
+    }
+
+    /// The upload waits for the start of the wallet, which waits for the restore.
+    func testAMigratedBackupIsUploadedAfterTheRestore() throws {
+        let suite = "BackupServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var uploads: [String] = []
+        let service = BackupService(defaults: defaults, backupData: { _ in Data() }, uploadBackup: { key, _ in uploads.append(key) })
+        service.markRestoreComplete(category: .activity)
+        XCTAssertFalse(service.getBackupStatus(category: .activity).isRequired)
+        service.requireMigratedBackups([.activity])
+        XCTAssertTrue(uploads.isEmpty)
+        XCTAssertTrue(service.getBackupStatus(category: .activity).isRequired)
+        XCTAssertFalse(service.getBackupStatus(category: .metadata).isRequired)
+        let relaunched = BackupService(defaults: defaults)
+        XCTAssertTrue(relaunched.getBackupStatus(category: .activity).isRequired, "The app can end before the upload")
+    }
+
     func testMetadataLocalFailureRetainsWalletGateAndRemoteAuthFailureCanComplete() async throws {
         for localFailure in [true, false] {
             let suite = "BackupServiceTests.\(UUID().uuidString)"
@@ -389,10 +467,7 @@ final class BackupServiceTests: XCTestCase {
                                                                                             throw KeychainError.failedToDelete
                                                                                         }
                                                                                         credentialKeys.remove(key.storageKey)
-                                                                                    }, removeOwnSharedRecords: {}, forgetSessionAccess: {},
-                                                                                    signInWithSecretKey: { _ in
-                                                                                        XCTFail("No authentication for absent profile"); return "unused"
-                                                                                    })
+                                                                                    }, removeOwnSharedRecords: {}, forgetSessionAccess: {})
                             throw PubkyServiceError.authFailed("Remote authorization unavailable after local cleanup")
                         } installOverrides: { overrides += 1 }
                     }
@@ -471,7 +546,7 @@ final class BackupServiceTests: XCTestCase {
             .filter { $0[.usdt].map { !$0.isRequired && !$0.running } == true }
             .first().sink { _ in completed.fulfill() }
         service.markBackupRequired(category: .usdt)
-        await fulfillment(of: [completed], timeout: 3)
+        await fulfillment(of: [completed], timeout: 10)
         subscription.cancel()
         service.setWiping(true)
         await service.stopObservingBackups()

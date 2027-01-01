@@ -59,7 +59,7 @@ struct SpendingWalletScreen: View {
                 .contentMargins(.bottom, ScreenLayout.bottomPaddingWithSafeArea)
                 .accessibilityIdentifier("HomeScrollView")
                 .refreshable {
-                    await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
+                    await WalletPullRefresh.sync(wallet: wallet, activity: activity)
                 }
                 .frame(maxWidth: .infinity, minHeight: 400)
                 .transition(.move(edge: .leading).combined(with: .opacity))

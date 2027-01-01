@@ -18,7 +18,8 @@ enum WipeReason: String, Codable {
 }
 
 /// The value stored under `wipe_pending`. The entry's presence alone is the request: a value that no longer decodes still
-/// means a wipe was asked for, and `lastStep` is only ever logged, never used to skip a step.
+/// means a wipe was asked for, and `lastStep` is only ever logged, never used to skip a step. It can name a step that an
+/// earlier version had.
 struct WipeIntent: Codable, Equatable {
     var v = 1
     let reason: WipeReason
@@ -38,10 +39,11 @@ enum WipeIntentState {
 /// the PIN, and the intent last, so every relaunch before `commit` still finds the gate and the PIN.
 enum WipeStep: String, CaseIterable {
     case quiesce
-    case stopNode
     case removeRemoteEndpoints
     case resetLocalServices
     case wipeKeychain
+    /// Savings, ldk-node's directory and Spark. No wallet is created or restored while it can still fail: the wipe stays
+    /// pending behind its gate.
     case wipeLightningStorage
     case wipeDatabases
     case clearPubkyState
@@ -53,7 +55,7 @@ enum WipeStep: String, CaseIterable {
 
 @MainActor
 protocol WipeStepExecutor {
-    /// Runs `steps` with uploads, node starts and Paykit work shut out.
+    /// Runs `steps` with uploads, wallet starts and Paykit work shut out.
     func withWipeScope(permitsRemoteCleanup: Bool, _ steps: () async throws -> Void) async throws
     func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws
     /// Every step is idempotent: a resumed wipe runs all of them again.

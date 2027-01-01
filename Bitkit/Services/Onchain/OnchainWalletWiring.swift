@@ -73,6 +73,11 @@ final class OnchainWalletWiring {
         }
     }
 
+    /// Tries the local work of an accepted send again, which needs no server.
+    func retryFollowups() {
+        router.requestSettle()
+    }
+
     /// The view models that exist now do what the wallet's events ask for.
     func connect(_ actions: OnchainEffectsRouter.Actions) {
         target.set(actions)

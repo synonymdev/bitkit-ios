@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
 
 @MainActor
@@ -182,6 +183,37 @@ final class UsdtRecoveryBackupTests: XCTestCase {
             await service.stopObservingBackups()
         }
         XCTAssertEqual(downloads, 1)
+    }
+
+    /// "No backup there" would let the restore go on, and the next upload replace what the server holds.
+    func testARestoreReadThatTakesTooLongIsNoMissingBackup() async throws {
+        let isSlow = OSAllocatedUnfairLock(initialState: true)
+        let answer: @Sendable () async -> Void = {
+            if isSlow.withLock({ $0 }) {
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        let store = UsdtRecoveryBackupStore(
+            keys: {
+                await answer()
+                return []
+            },
+            get: { _ in
+                await answer()
+                return nil
+            }
+        ).limited(by: RestoreReadLimit(first: .milliseconds(50)))
+        do {
+            _ = try await store.get("WALLET")
+            XCTFail("Read as missing")
+        } catch is RestoreReadTimeout {}
+        do {
+            _ = try await store.keys()
+            XCTFail("Read as empty")
+        } catch is RestoreReadTimeout {}
+        isSlow.withLock { $0 = false }
+        let found = try await store.get("WALLET")
+        XCTAssertNil(found)
     }
 
     private func store(_ remote: RecoveryRemote) -> UsdtRecoveryBackupStore {

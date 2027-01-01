@@ -100,8 +100,7 @@ final class LnurlPayConfirmTests: XCTestCase {
                     guard pinRequests == 1 else { return false }
                     return await withCheckedContinuation { pinContinuation = $0; started.fulfill() }
                 },
-                prepareIncomingPaymentRequest: { XCTFail("Cancelled authorization must not prepare or dispatch") },
-                routingCacheResetAttempted: false
+                prepareIncomingPaymentRequest: { XCTFail("Cancelled authorization must not prepare or dispatch") }
             )
             .environment(manager)
             .environmentObject(app)
@@ -168,7 +167,6 @@ final class LnurlPayConfirmTests: XCTestCase {
                     return false
                 },
                 prepareIncomingPaymentRequest: { XCTFail("Cancelled authorization must not prepare or dispatch") },
-                routingCacheResetAttempted: false,
                 hasEarlierPayment: { _ in
                     if name == "first" {
                         await wait.wait()
@@ -268,7 +266,6 @@ final class LnurlPayConfirmTests: XCTestCase {
                 prepared.append(app.lnurlPayData?.uri)
                 await openLink()
             },
-            routingCacheResetAttempted: false,
             onRunChange: { hasEnded = !$0 },
             ownsSend: { app.sendStateGeneration == generation }
         )
@@ -381,8 +378,7 @@ final class LnurlPayConfirmTests: XCTestCase {
             prepareIncomingPaymentRequest: {
                 XCTFail("Rendering confirmation must not prepare a payment")
                 throw CancellationError()
-            },
-            routingCacheResetAttempted: false
+            }
         )
         .environment(PaykitPaymentRequestManager())
         .environmentObject(app)

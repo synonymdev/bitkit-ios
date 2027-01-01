@@ -73,6 +73,10 @@ struct WalletSeedWriter: Sendable {
         await OnchainWalletStarter.shared.ensureOpen(walletIndex: $0)
     }
 
+    /// See `WalletBackupRestoreGate.markPending` and `forget`.
+    var markRestore: @Sendable () throws -> Void = { try WalletBackupRestoreGate.keychain.markPending() }
+    var forgetRestore: @Sendable () throws -> Void = { try WalletBackupRestoreGate.keychain.forget() }
+
     var deletePassphrase: @Sendable (_ walletIndex: Int) throws -> Void = { try Keychain.delete(key: .bip39Passphrase(index: $0)) }
     var savePassphrase: @Sendable (_ walletIndex: Int, _ passphrase: String) throws -> Void = {
         try Keychain.saveString(key: .bip39Passphrase(index: $0), str: $1)
@@ -96,6 +100,7 @@ struct WalletSeedWriter: Sendable {
             try await stopOnchainWallet(waitLimit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
+            try forgetRestore()
             prepare()
             do {
                 try markCreated(walletIndex, mnemonic, passphrase)
@@ -115,7 +120,9 @@ struct WalletSeedWriter: Sendable {
     }
 
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
-    /// `isImport`: the seed is the one of the React Native app on this phone. Only the limit of the waits is different.
+    /// The backup is owed before the seed is there: the first uploads of a wallet that starts without it would replace it.
+    /// `isImport`: the seed is the one of the React Native app on this phone. Its waits have no limit, and it owes no backup.
+    /// A mark that is there stays, as the server can have a backup of these words.
     func restore(
         walletIndex: Int, mnemonic: String, passphrase: String?, isImport: Bool, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
@@ -125,6 +132,9 @@ struct WalletSeedWriter: Sendable {
             try await replaceOnchainWallet(walletIndex, limit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
+            if !isImport {
+                try markRestore()
+            }
             prepare()
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()

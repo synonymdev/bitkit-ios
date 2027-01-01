@@ -55,8 +55,6 @@ actor OnchainWalletService: OnchainBackend {
     private let environment: OnchainWalletEnvironment
     private let floorStore: OnchainRevealFloorStore
     private let createdMark: OnchainCreatedMark
-    /// The wallets whose ldk-node was started since the app was, see `OnchainWalletFloors.nodeStarted`.
-    private var startedNodes: Set<Int> = []
     /// The one reader of the wallet's events. Nothing else lists, applies or acknowledges them.
     private let pump: OnchainEventPump
 
@@ -192,7 +190,6 @@ actor OnchainWalletService: OnchainBackend {
             try await wipeLocked(walletIndex: walletIndex, within: limit)
             var floors = OnchainWalletFloors()
             floors.isRestored = true
-            startedNodes.remove(walletIndex)
             try floorStore.update(walletIndex: walletIndex) { _ in floors }
         }
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
@@ -294,7 +291,7 @@ actor OnchainWalletService: OnchainBackend {
         open.work.syncs += 1
         defer { open.work.syncs -= 1 }
         // A wallet with no account left to import starts no import, and so waits for no read
-        if (try? floors(open).importOwed) == true, await (try? accountsToImport(open, reread: false).isEmpty) == false {
+        if (try? floors(open).importOwed) == true, await (try? accountsToImport(open).isEmpty) == false {
             let task = Task { await importDuringSync(open) }
             _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
         }
@@ -950,9 +947,7 @@ actor OnchainWalletService: OnchainBackend {
     /// any time. `sync` calls it. Throws when the indexes could not be read; the import then stays pending, and the
     /// wallet completes with a sync after it, or with its scan. It deletes and writes nothing in VSS.
     ///
-    /// `reread` reads the accounts that were imported before as well. It is for an app that still runs ldk-node
-    /// beside this wallet: the node reveals addresses on its own, and each start has to pick up the ones since the
-    /// last read. An account whose index went up owes a sync, a watch-only one a scan.
+    /// An account whose index is above its floor owes a sync, a watch-only one a scan.
     ///
     /// - An account ldk-node has no index for revealed nothing there.
     /// - Account 0 of every address type is asked for each time.
@@ -963,38 +958,10 @@ actor OnchainWalletService: OnchainBackend {
     ///   them. A watch-only account gets the floor `watchOnlyPreReveal` in that case.
     /// - Only a failure that can pass keeps the import pending: no connection, no answer in time, a rejected login,
     ///   a server error.
-    func importLdkIndexes(reread: Bool = false) async throws {
+    func importLdkIndexes() async throws {
         let open = try requireOpen()
-        guard try reread || floors(open).importOwed else { return }
-        try await open.importTurn.withTurn { try await importPending(open, reread: reread) }
-    }
-
-    /// Before each start of ldk-node, which may write an index of its own: what the import reads after this is no longer the
-    /// index of a restored wallet. An import that is still owed after a restore gets `ldkImportGrace` to end first.
-    func nodeStarts(walletIndex: Int) async {
-        if let floors = try? floorStore.load(walletIndex: walletIndex), floors.isRestored, !floors.nodeStarted,
-           opened?.walletIndex == walletIndex
-        {
-            let task = Task { try await importLdkIndexes() }
-            _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { try await task.value }
-        }
-        // Also when it cannot be written: every later write of the record brings it along
-        startedNodes.insert(walletIndex)
-        do {
-            // Also for a wallet that did not open. In a turn, so not between the steps of an answer that is applied
-            _ = try await storeTurn.withTurn {
-                try floorStore.update(walletIndex: walletIndex) { $0.map { nodeStarted($0, walletIndex) } }
-            }
-        } catch {
-            Logger.error("Failed to record the start of the node: \(Self.redacted(error))", context: Self.context)
-        }
-    }
-
-    private func nodeStarted(_ floors: OnchainWalletFloors, _ walletIndex: Int) -> OnchainWalletFloors {
-        guard startedNodes.contains(walletIndex) else { return floors }
-        var copy = floors
-        copy.nodeStarted = true
-        return copy
+        guard try floors(open).importOwed else { return }
+        try await open.importTurn.withTurn { try await importPending(open) }
     }
 
     /// Waits for an import that is running, and answers whether one was. No scan starts beside it.
@@ -1051,14 +1018,13 @@ actor OnchainWalletService: OnchainBackend {
         }
     }
 
-    private func importPending(_ open: OpenedWallet, reread: Bool = false) async throws {
+    private func importPending(_ open: OpenedWallet) async throws {
         // No scan starts meanwhile: an index that arrives during one makes it count for nothing
         open.work.imports += 1
         defer { open.work.imports -= 1 }
         do {
-            let pending = try await accountsToImport(open, reread: reread)
+            let pending = try await accountsToImport(open)
             guard !pending.isEmpty else { return }
-            let owesImport = try floors(open).importOwed
             let walletIndex = open.walletIndex
             guard let mnemonic = try environment.mnemonic(walletIndex) else { throw OnchainWalletOpenError.mnemonicNotFound }
             let passphrase = try environment.passphrase(walletIndex).flatMap { $0.isEmpty ? nil : $0 }
@@ -1111,10 +1077,8 @@ actor OnchainWalletService: OnchainBackend {
             if opened?.wallet === open.wallet {
                 opened?.importRetryAt = nil
             }
-            if indexes == nil, owesImport {
+            if indexes == nil {
                 Logger.error("No index of ldk-node to import (\(noAnswer)): the recovery scan stands in", context: Self.context)
-            } else if indexes == nil {
-                Logger.info("Read ldk-node's address indexes again and found none (\(noAnswer))", context: Self.context)
             } else {
                 Logger.info("Imported ldk-node's address indexes of \(pending.count) accounts", context: Self.context)
             }
@@ -1128,16 +1092,16 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// Account 0 of every address type, loaded or not, the loaded accounts and the watch-only accounts on record, as
-    /// far as they were not imported, or all of them for `reread`. Empty for a wallet that owes no import.
-    private func accountsToImport(_ open: OpenedWallet, reread: Bool) async throws -> [OnchainAccount] {
+    /// far as they were not imported. Empty for a wallet that owes no import.
+    private func accountsToImport(_ open: OpenedWallet) async throws -> [OnchainAccount] {
         try await storeTurn.withTurn {
             let floors = try floors(open)
-            guard reread || floors.importOwed else { return [] }
+            guard floors.importOwed else { return [] }
             // Also the watch-only accounts that did not load: their floor is there when they do
             let accounts = try await OnchainLdkIndexImport.mainAccounts + Self.loadedAccounts(open.wallet)
                 + watchOnlyAccountsOnRecord(open.walletIndex)
             var pending: [OnchainAccount] = []
-            for account in accounts where (reread || floors.isImportOwed(account)) && !pending.contains(account) {
+            for account in accounts where floors.isImportOwed(account) && !pending.contains(account) {
                 pending.append(account)
             }
             return pending
@@ -1158,8 +1122,6 @@ actor OnchainWalletService: OnchainBackend {
         _ open: OpenedWallet, _ account: OnchainAccount, _ stored: [UInt32]?, isLoaded: Bool, isWatchOnly: Bool, isUnused: Bool
     ) async throws {
         let floors = try floors(open)
-        // No answer says nothing new about an account that was imported
-        guard stored != nil || floors.isImportOwed(account) else { return }
         let inRange = (stored ?? []).filter { $0 <= Self.maxRevealIndex }
         var index = inRange.max()
         var isIndexed = index != nil
@@ -1168,23 +1130,18 @@ actor OnchainWalletService: OnchainBackend {
                 // Not an index a wallet reaches. As a floor it would slow every later open, and it says nothing true
                 // about what was handed out. An index in range beside it still counts.
                 Logger.error("Refused the index ldk-node stored for \(account.floorKey): out of range", context: Self.context)
-            }
-            let isRefusal = stored != nil && !floors.refusedIndex.contains(account.floorKey)
-            if isRefusal {
                 // A scan that runs now does not cover it either
                 opened?.reveals[account, default: 0] += 1
             }
             // What ldk-node handed out is not known, so the widest scan stands in for it
             try updateFloors(open) {
                 let floors = $0.requireGap(OnchainWalletFloors.recoveryGap).unindexed(account)
-                return isRefusal ? floors.refusedIndex(account) : floors
+                return stored == nil ? floors : floors.unscanned(account)
             }
             isIndexed = false
             if isWatchOnly {
                 index = max(index ?? 0, Self.watchOnlyPreReveal)
             }
-        } else if floors.refusedIndex.contains(account.floorKey), index != nil {
-            try updateFloors(open) { $0.acceptedIndex(account) }
         }
         if let restored = floors.plausibleRestoredIndex(account, above: index), restored <= Self.maxRevealIndex {
             index = max(index ?? 0, restored)
@@ -2065,7 +2022,6 @@ actor OnchainWalletService: OnchainBackend {
             var used = OnchainWalletFloors(walletTag: tag)
             used.nodeIndexCurrent = kept.nodeIndexCurrent
             used.isRestored = kept.isRestored
-            used.nodeStarted = kept.nodeStarted
             used.restoredIndexes = kept.restoredIndexes
             return used.requireGap(requestedGap).oweImport()
         }
@@ -2088,7 +2044,7 @@ actor OnchainWalletService: OnchainBackend {
             var floors = $0 ?? .lost
             floors.floors.merge(opened?.floors ?? [:]) { max($0, $1) }
             floors.walletTag = open.walletTag
-            return transform(nodeStarted(floors, open.walletIndex))
+            return transform(floors)
         } ?? .lost
         opened?.floors = updated.floors
         return updated

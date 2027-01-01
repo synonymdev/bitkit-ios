@@ -157,16 +157,16 @@ final class OnchainWalletFactsTests: XCTestCase {
     }
 
     func testAnImportThatRaisesAFloorDuringTheSyncDoesNotCompleteTheWallet() async throws {
-        settings.ldkIndexes = [index("native_segwit", 5)]
+        settings.ldkReadError = URLError(.timedOut)
         let wallet = try await open()
-        try await service.importLdkIndexes()
         let hold = Hold()
         wallet.syncHold = hold
         let service = try XCTUnwrap(service)
         let sync = Task { try? await service.sync() }
         await hold.waitUntilReached()
+        settings.ldkReadError = nil
         settings.ldkIndexes = [index("native_segwit", 8)]
-        try await service.importLdkIndexes(reread: true)
+        try await service.importLdkIndexes()
         hold.release()
         _ = await sync.value
         try await assertFacts(synced: true, complete: false)
@@ -334,7 +334,6 @@ final class OnchainWalletFactsTests: XCTestCase {
         floors.completeOnce = true
         floors = floors.imported(nativeSegwit, isIndexed: true).handedOut(nativeSegwit, count: 3)
         floors.nodeIndexCurrent = true
-        floors.nodeStarted = true
         XCTAssertEqual(floors.indexed, [nativeSegwit.floorKey])
         XCTAssertEqual(floors.handedOutEarly, [nativeSegwit.floorKey: 3])
         XCTAssertEqual(floors.handedOut(nativeSegwit, count: 2).handedOutEarly, [nativeSegwit.floorKey: 5], "counted in every wallet")
@@ -371,17 +370,10 @@ final class OnchainWalletFactsTests: XCTestCase {
         try await service.sync()
         await assertHandsOut(41)
 
-        // What the node revealed since is picked up, and the account goes on after it
-        settings.ldkIndexes = [index("native_segwit", 50), index("taproot", 2)]
-        try await service.importLdkIndexes(reread: true)
-        await assertHandsOutNothing()
-        try await service.sync()
-        await assertHandsOut(51)
-        await assertHandsOut(3, taproot)
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
         restartApp()
         try await open()
-        await assertHandsOut(52)
+        await assertHandsOut(42)
     }
 
     func testAnIndexThatIsConfirmedAtTheFloorCounts() async throws {
@@ -411,8 +403,6 @@ final class OnchainWalletFactsTests: XCTestCase {
             try await service.importLdkIndexes()
             XCTAssertEqual(try record().floors[nativeSegwit.floorKey], 30, name)
             await assertHandsOutNothing()
-            try await service.importLdkIndexes(reread: true)
-            await assertHandsOutNothing()
             try await service.syncAndScan()
             await assertHandsOut(31)
             try await service.wipe(walletIndex: 0)
@@ -432,19 +422,6 @@ final class OnchainWalletFactsTests: XCTestCase {
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 30, account1.floorKey: 999])
         await assertHandsOutNothing()
         await assertHandsOutNothing(account1)
-    }
-
-    func testAnIndexThatTurnsOutOfRangeLaterTakesTheAccountsAddressesBack() async throws {
-        settings.ldkNodeRan = true
-        settings.ldkIndexes = [index("native_segwit", 30)]
-        try await open()
-        try await service.importLdkIndexes()
-        try await service.sync()
-        await assertHandsOut(31)
-        settings.ldkIndexes = [index("native_segwit", 150_000)]
-        try await service.importLdkIndexes(reread: true)
-        try await service.sync()
-        await assertHandsOutNothing()
     }
 
     // MARK: - Property
@@ -536,7 +513,7 @@ final class OnchainWalletFactsTests: XCTestCase {
                 case 3:
                     settings.ldkReadError = settings.ldkReadError == nil ? URLError(.timedOut) : nil
                 case 4:
-                    try? await service.importLdkIndexes(reread: random.next(2) == 0)
+                    try? await service.importLdkIndexes()
                 case 5:
                     settings.now.addTimeInterval(61)
                     if await (try? service.syncAndScan()) != nil {

@@ -132,7 +132,7 @@ extension OnchainReadiness {
         t("wallet__onchain_catching_up") + "\n\n" + t("wallet__onchain_keep_open")
     }
 
-    /// The text of an error that only says that the wallet or the node is not ready, nil for any other.
+    /// The text of an error that only says that the wallet is not ready, nil for any other.
     static func refusalText(of error: Error) -> String? {
         var error = error
         if case let OnchainSendAttemptError.preDispatch(reason) = error {
@@ -141,7 +141,7 @@ extension OnchainReadiness {
         if let underlying = (error as? OnchainError)?.underlying {
             error = underlying
         }
-        return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen || error is AddressTypeNodeStarting
+        return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen
             || error is AddressTypeInUse || error is AddressTypeUnverified
             ? error.localizedDescription : nil
     }

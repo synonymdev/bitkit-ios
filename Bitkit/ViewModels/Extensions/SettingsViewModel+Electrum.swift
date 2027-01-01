@@ -14,7 +14,8 @@ struct ElectrumConnectionResult: Equatable {
 
 /// What the change of the server asks of the on-chain wallet.
 struct OnchainServerChange {
-    /// Moves the wallet to a server and syncs there. Throws when that fails; the wallet then has the server it had.
+    /// Moves the wallet to a server and syncs there, with the server it has too. Throws when that fails; the wallet then
+    /// has the server it had.
     var move: @MainActor (_ url: String) async throws -> Void
     /// The settings and the wallet may differ now: the next sync takes the wallet to the server of the settings.
     var follow: @MainActor () -> Void
@@ -23,25 +24,37 @@ struct OnchainServerChange {
 
     static let live = OnchainServerChange(
         move: { url in
-            // Closed Savings take the server from the settings when they open
-            guard await OnchainWalletService.shared.openWalletIndex != nil else { return }
-            try await OnchainWalletService.shared.setElectrumServer(url)
+            try await move(to: url, wallet: .shared) { await OnchainWalletStarter.shared.openIfClosed() }
         },
         follow: { OnchainWalletStarter.shared.requestSync(afterChange: true) },
         whileChoosing: { change in await OnchainWalletService.shared.whileChoosingServer { await change() } }
     )
+
+    /// Only an open wallet can ask a server whether it answers and serves this network. Savings that cannot open refuse the
+    /// change, so that no server is saved that nobody asked. The open goes on by itself when it takes longer than `openLimit`.
+    static func move(
+        to url: String,
+        wallet: OnchainWalletService,
+        openLimit: Duration = .seconds(30),
+        openIfClosed: @escaping @MainActor () async -> Void
+    ) async throws {
+        _ = await withDeadline(openLimit) { await openIfClosed() }
+        guard try await !wallet.setElectrumServer(url) else { return }
+        do {
+            try await wallet.sync()
+        } catch is OnchainScanRunning {
+            // The scan asks that server
+        }
+    }
 }
 
 extension SettingsViewModel {
-    /// Savings and Lightning both use the server. While Savings cannot be opened the node alone tells.
-    static func isElectrumConnected(isNodeRunning: Bool, savings: OnchainReadiness) -> Bool {
-        isNodeRunning && (savings.unavailableText != nil || !savings.lastSyncFailed)
-    }
-
+    /// The same answer as the row of App Status.
     private var isElectrumConnectedNow: Bool {
-        Self.isElectrumConnected(
-            isNodeRunning: lightningService.status?.isRunning == true, savings: OnchainReadinessSource.shared.current
-        )
+        let savings = OnchainReadinessSource.shared.current
+        return AppStatusHelper.bitcoinNodeStatus(
+            isOnline: !savings.isOffline, hasReachedElectrum: electrumConfigService.hasReachedCurrentServer, savings: savings
+        ) == .ready
     }
 
     func loadElectrumSettings() {
@@ -63,27 +76,13 @@ extension SettingsViewModel {
     }
 
     func connectToElectrumServer() async -> ElectrumConnectionResult? {
-        await connectToElectrumServer(restartNode: { electrumUrl, rgsUrl in
-            try await self.lightningService.restart(electrumServerUrl: electrumUrl, rgsServerUrl: rgsUrl)
-        }, waitForConnection: {
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-        }, isNodeRunning: {
-            self.lightningService.status?.isRunning == true
-        })
+        await connectToElectrumServer(onchain: .live)
     }
 
-    func connectToElectrumServer(
-        restartNode: @escaping (String, String?) async throws -> Void,
-        waitForConnection: @escaping () async throws -> Void,
-        isNodeRunning: @escaping () -> Bool,
-        onchain: OnchainServerChange = .live
-    ) async -> ElectrumConnectionResult? {
+    func connectToElectrumServer(onchain: OnchainServerChange) async -> ElectrumConnectionResult? {
         await withServerConnection { generation in
             let result = await onchain.whileChoosing {
-                await self.performElectrumConnection(
-                    generation: generation, restartNode: restartNode, waitForConnection: waitForConnection,
-                    isNodeRunning: isNodeRunning, moveOnchain: onchain.move
-                )
+                await self.performElectrumConnection(generation: generation, moveOnchain: onchain.move)
             }
             // Saved or not: a change that failed after the wallet moved takes it back
             onchain.follow()
@@ -93,9 +92,6 @@ extension SettingsViewModel {
 
     private func performElectrumConnection(
         generation: UUID,
-        restartNode: (String, String?) async throws -> Void,
-        waitForConnection: () async throws -> Void,
-        isNodeRunning: () -> Bool,
         moveOnchain: (String) async throws -> Void
     ) async -> ElectrumConnectionResult? {
         guard isCurrentServerConnection(generation) else { return nil }
@@ -129,38 +125,13 @@ extension SettingsViewModel {
         let wasInUse = serverConfig.fullUrl == electrumConfigService.getCurrentServer().fullUrl
 
         do {
-            // Savings first: when they cannot use the server the node is not touched
-            if !wasInUse {
-                try await moveOnchain(serverConfig.fullUrl)
-                guard isCurrentServerConnection(generation) else { return nil }
-            }
-
-            // Restart the Lightning node with the new Electrum server
-            let currentRgsUrl = rgsConfigService.getCurrentServerUrl()
-            try await restartNode(serverConfig.fullUrl, currentRgsUrl.isEmpty ? nil : currentRgsUrl)
+            try await moveOnchain(serverConfig.fullUrl)
             guard isCurrentServerConnection(generation) else { return nil }
-
-            // Wait a bit for the connection to establish and verify it's actually working
-            try await waitForConnection()
-            guard isCurrentServerConnection(generation) else { return nil }
-
-            // Verify the node is actually running and connected
-            guard isNodeRunning() else {
-                Logger.error("Electrum connection failed: Node is not running after restart")
-
-                // Reload form and connection status from actual current server (node may have fallen back to previous server)
-                let actualServer = electrumConfigService.getCurrentServer()
-                updateForm(with: actualServer)
-                electrumCurrentServer = actualServer
-                // Check if node is actually running with the previous server
-                electrumIsConnected = isElectrumConnectedNow
-
-                return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: t("settings__es__server_error_description"))
-            }
 
             // Only save the configuration after successful connection validation
             electrumConfigService.saveServerConfig(serverConfig)
-            // The restart above connected to it, which no start of the wallet's own records.
+            forgetRecoveryServer()
+            // The sync above asked it, which can end before the settings name it
             electrumConfigService.markServerReached(serverConfig.fullUrl)
             electrumCurrentServer = serverConfig
             electrumIsConnected = true
@@ -173,14 +144,15 @@ extension SettingsViewModel {
 
             Logger.error(error, context: "Failed to connect to Electrum server")
 
-            // Reload form and connection status from actual current server (node may have fallen back to previous server)
+            // Reload form and connection status from the server that is still in use
             let actualServer = electrumConfigService.getCurrentServer()
             updateForm(with: actualServer)
             electrumCurrentServer = actualServer
-            // Check if node is actually running with the previous server
             electrumIsConnected = isElectrumConnectedNow
 
-            return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: nil)
+            return ElectrumConnectionResult(
+                success: false, host: host, port: port, errorMessage: (error as? OnchainWalletNotOpen)?.localizedDescription
+            )
         }
     }
 

@@ -152,7 +152,7 @@ final class AppReset: WipeStepExecutor {
     ) async throws {
         let connectionWipe = try await recovery.beginWipe(timeout: timeout)
         defer { recovery.endWipe(connectionWipe) }
-        // A server switch restarts the node, so drain it before acquiring the wipe's SDK scope.
+        // Drain a server switch before acquiring the wipe's SDK scope.
         defer { SettingsViewModel.shared.endServerSettingsWipe() }
         try await bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
         try await operation()
@@ -168,8 +168,6 @@ final class AppReset: WipeStepExecutor {
         switch step {
         case .quiesce:
             try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
-        case .stopNode:
-            try await wallet.stopForWipe()
         case .removeRemoteEndpoints:
             guard let scope = ProfileOperationAdmission.current else { throw ProfileRemovalStore.StoreError.changed }
             guard try ProfileOperationAdmission.shared.permitsRemoteCleanup(scope) else { return }
@@ -293,11 +291,6 @@ final class AppReset: WipeStepExecutor {
         // Again, now that the seed is gone: a read since the earlier clear cached the wiped wallet's id, which a wallet
         // restored in this process would otherwise get.
         VssStoreIdProvider.shared.clearCache()
-        // With the seed, not only with the settings: a wipe that fails before the settings step must not leave the
-        // wiped wallet's routing data cleanup marked done for the wallet restored next.
-        UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
-        UserDefaults.standard.removeObject(forKey: WalletViewModel.routingDataCleanupAttemptsKey(walletIndex: 0))
-        WalletViewModel.forgetRoutingDataCleanupFailureOfThisLaunch()
         try TrezorCredentialStorage.deleteAll()
     }
 

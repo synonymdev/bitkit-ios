@@ -67,14 +67,13 @@ struct CreateWalletWithPassphraseView: View {
     private func createWallet() async {
         guard !isCreatingWallet else { return }
         isCreatingWallet = true
-        let state = wallet.nodeLifecycleState
-        wallet.nodeLifecycleState = .initializing
+        wallet.isInitializing = true
         do {
             _ = try await StartupHandler.createNewWallet(bip39Passphrase: bip39Passphrase)
             try wallet.setWalletExistsState()
         } catch {
             isCreatingWallet = false
-            wallet.nodeLifecycleState = state
+            wallet.isInitializing = false
             Haptics.notify(.error)
             app.toast(error)
         }

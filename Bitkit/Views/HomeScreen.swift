@@ -116,7 +116,7 @@ struct HomeScreen: View {
             await currency.refresh()
         }
 
-        await WalletPullRefresh.sync(wallet: wallet, activity: activity, app: app)
+        await WalletPullRefresh.sync(wallet: wallet, activity: activity)
 
         await currencyRefreshFeedback
     }
@@ -294,37 +294,24 @@ private final class HomePullRefreshObserverView: UIView {
     }
 }
 
-/// Pull-to-refresh on the wallet screens. The gesture waits for savings only. The node syncs beside it while it runs: its
-/// sync can hang, and savings do not need it.
+/// Pull-to-refresh on the wallet screens. The gesture waits for savings only, and Spark is read beside it.
 enum WalletPullRefresh {
     @MainActor
-    static func sync(wallet: WalletViewModel, activity: ActivityListViewModel, app: AppViewModel) async {
+    static func sync(wallet: WalletViewModel, activity: ActivityListViewModel) async {
         await refresh(
-            isNodeRunning: wallet.nodeLifecycleState == .running,
             savings: { await OnchainWalletStarter.shared.refresh() },
-            node: { await syncNode(wallet: wallet, activity: activity, app: app) }
+            rest: {
+                wallet.retrySparkIfItFailed()
+                await SparkManager.shared.refreshState()
+                try? await wallet.sync()
+                await activity.refresh()
+            }
         )
     }
 
     @MainActor
-    static func refresh(
-        isNodeRunning: Bool, savings: () async -> Void, node: @escaping @MainActor () async -> Void
-    ) async {
-        if isNodeRunning {
-            Task { await node() }
-        }
+    static func refresh(savings: () async -> Void, rest: @escaping @MainActor () async -> Void) async {
+        Task { await rest() }
         await savings()
-    }
-
-    @MainActor
-    private static func syncNode(wallet: WalletViewModel, activity: ActivityListViewModel, app: AppViewModel) async {
-        do {
-            try await wallet.sync()
-        } catch is CancellationError {
-            return
-        } catch {
-            app.toast(error)
-        }
-        await activity.refresh()
     }
 }

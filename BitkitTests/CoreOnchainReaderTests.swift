@@ -639,9 +639,8 @@ extension WalletViewModel {
         sync: @escaping @MainActor () async -> Void = {}
     ) -> WalletViewModel {
         let wallet = WalletViewModel(
-            onchainReader: reader, transferService: TransferService(), sheetViewModel: SheetViewModel(),
+            onchainReader: reader, transferService: TransferService(),
             feeEstimatesManager: FeeEstimatesManager(), onchainReadiness: readiness ?? OnchainReadinessSource(), openOnchainWallet: {},
-            afterNodeStarted: {},
             syncOnchainWallet: sync
         )
         // No kept deposit of another test or run

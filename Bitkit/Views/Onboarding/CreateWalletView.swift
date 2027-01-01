@@ -33,14 +33,13 @@ struct CreateWalletView: View {
                 CustomButton(title: t("onboarding__new_wallet"), isLoading: isCreatingWallet) {
                     guard !isCreatingWallet else { return }
                     isCreatingWallet = true
-                    let state = wallet.nodeLifecycleState
-                    wallet.nodeLifecycleState = .initializing
+                    wallet.isInitializing = true
                     do {
                         _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil)
                         try wallet.setWalletExistsState()
                     } catch {
                         isCreatingWallet = false
-                        wallet.nodeLifecycleState = state
+                        wallet.isInitializing = false
                         app.toast(error)
                     }
                 }
