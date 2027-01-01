@@ -926,6 +926,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             (starts, publishing) = (0, [])
             try await withEmptyIdentityStorage {
                 UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
                 let steps = OSAllocatedUnfairLock(initialState: [String]())
                 let manager = PubkyProfileManager(
                     profileDeleter: { _ in
@@ -951,7 +952,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
                 XCTAssertEqual(steps.withLock { $0 }, isCancelled ? ["lists back", "lists again"] : ["lists back", "profile", "lists again"])
                 XCTAssertEqual(starts, 1, "The wallet may have been closed meanwhile")
-                XCTAssertEqual(publishing, isCancelled ? [] : [false, true], "The public endpoints come back with the profile")
+                XCTAssertEqual(publishing, isCancelled ? [] : [false], "A failed delete may have already removed the profile")
             }
         }
     }
@@ -1368,6 +1369,106 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAProfileReadFromBeforeAFailedCopyDeletionCannotRestorePublicEndpoints() async throws {
+        try await withEmptyIdentityStorage {
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
+            var profile = makeProfile(publicKey: ringKeyA, name: "Alice")
+            profile.revision = "revision"
+            let stub = RemoteProfileStub(profiles: [ringKeyA: profile], holdsRequests: true)
+            let manager = PubkyProfileManager(
+                remoteProfileResolver: { try await stub.resolve($0) },
+                profileDeleter: { _ in
+                    // The pubky.app profile went, but removing Bitkit's copy failed.
+                    throw URLError(.networkConnectionLost)
+                }
+            )
+            manager.publicKey = ringKeyA
+            manager.authState = .authenticated
+            let load = Task { await manager.loadProfile() }
+            await stub.waitForRequests(1)
+
+            await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+            XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true))
+            await stub.release(request: 0)
+            await load.value
+            XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true))
+            XCTAssertNotNil(manager.currentSession)
+
+            await stub.setHoldsRequests(false)
+            await manager.loadProfile()
+            XCTAssertTrue(PaykitPublicEndpoints.isPublishing(isEnabled: true), "A fresh read confirmed a live profile")
+        }
+    }
+
+    @MainActor
+    func testTagsCannotEditASurvivingCopyWhileDeletionIsOpen() async throws {
+        try await withEmptyIdentityStorage {
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
+            var survivingCopy = makeProfile(publicKey: ringKeyA, name: "Alice")
+            survivingCopy.revision = nil
+            let stub = RemoteProfileStub(profiles: [ringKeyA: survivingCopy])
+            let publishCount = OSAllocatedUnfairLock(initialState: 0)
+            let deleteFails = OSAllocatedUnfairLock(initialState: true)
+            let manager = PubkyProfileManager(
+                remoteProfileResolver: { try await stub.resolve($0) },
+                profilePublisher: { _, _ in publishCount.withLock { $0 += 1 } },
+                profileDeleter: { _ in
+                    if deleteFails.withLock({ $0 }) {
+                        throw URLError(.networkConnectionLost)
+                    }
+                }
+            )
+            manager.publicKey = ringKeyA
+            manager.authState = .authenticated
+
+            await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+            await manager.loadProfile()
+
+            XCTAssertTrue(manager.isProfileDeletionOpen)
+            XCTAssertNil(manager.profile?.revision)
+            XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true))
+            XCTAssertFalse(ProfileView.canEditTags(canEditProfile: true, profile: manager.profile, isDeletionOpen: manager.isProfileDeletionOpen))
+            XCTAssertTrue(ProfileView.canEditTags(canEditProfile: true, profile: manager.profile, isDeletionOpen: false))
+
+            // A tag save from an already-open editor cannot recreate the profile while deletion is open.
+            let tagSaved = try await manager.saveProfileForTesting(
+                name: "Alice",
+                bio: "",
+                links: [],
+                tags: ["friend"],
+                keepsDeletion: true
+            )
+            XCTAssertFalse(tagSaved)
+            XCTAssertEqual(publishCount.withLock { $0 }, 0)
+            XCTAssertTrue(manager.isProfileDeletionOpen)
+            XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true))
+
+            // Explicit Save from Edit Profile recreates the profile, clears the open deletion, and re-enables tags.
+            let recreated = try await manager.saveProfileForTesting(name: "Alice", bio: "", links: [], tags: ["friend"])
+
+            XCTAssertTrue(recreated)
+            XCTAssertEqual(publishCount.withLock { $0 }, 1)
+            XCTAssertFalse(manager.isProfileDeletionOpen)
+            XCTAssertTrue(PaykitPublicEndpoints.isPublishing(isEnabled: true))
+            XCTAssertTrue(ProfileView.canEditTags(canEditProfile: true, profile: manager.profile, isDeletionOpen: manager.isProfileDeletionOpen))
+
+            // Retrying Delete Profile after an interrupted deletion remains accessible and completes when the fault clears.
+            let endSession = PubkyProfileManager.endSignedInSession
+            defer { PubkyProfileManager.endSignedInSession = endSession }
+            await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+            await manager.loadProfile()
+            XCTAssertTrue(manager.isProfileDeletionOpen)
+            deleteFails.withLock { $0 = false }
+            PubkyProfileManager.endSignedInSession = { _ in }
+            try await manager.deleteProfile()
+            XCTAssertNil(manager.publicKey)
+            XCTAssertFalse(manager.isProfileDeletionOpen)
+        }
+    }
+
     /// They are withdrawn from before the profile goes. A pubky linked from Pubky Ring keeps its profile, and shares them until it leaves.
     @MainActor
     func testADeletedProfilesEndpointsStayDownUntilItHasOneAgain() async throws {
@@ -1378,6 +1479,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let message = "Pubky Ring's: \(isRings)"
             try await withEmptyIdentityStorage {
                 UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
                 if isRings {
                     AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ringKeyA)
                 }
@@ -1633,6 +1735,7 @@ final class PubkyProfileManagerTests: XCTestCase {
     private func withEmptyIdentityStorage(_ body: @MainActor () async throws -> Void) async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.removeObject(forKey: "pubky_profile_name")
+        UserDefaults.standard.removeObject(forKey: "pubky_profile_deletion")
         let savedReference = AdoptedPubkyReference.current
         let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let savedValues = try keys.map { try Keychain.load(key: $0) }
@@ -2829,6 +2932,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             await withRestoredProfileDefaults(case: name) {
                 AdoptedPubkyReference.current = nil
                 UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
                 let manager = RecoveryProfileManager()
                 if isSignedIn {
                     manager.publicKey = ringKeyA
@@ -7689,7 +7793,8 @@ final class PubkyProfileManagerTests: XCTestCase {
     private func withRestoredProfileDefaults(_ body: () async throws -> Void) async rethrows {
         let defaults = UserDefaults.standard
         let keys = [
-            "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_identity", "pubky_profile_owner", "pubky_profile_setup_pending",
+            "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_identity", "pubky_profile_owner",
+            "pubky_profile_setup_pending", "pubky_profile_deletion",
         ]
         let previousValues = keys.map { defaults.object(forKey: $0) }
         defer {
@@ -7697,6 +7802,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 defaults.set(value, forKey: key)
             }
         }
+        defaults.removeObject(forKey: "pubky_profile_deletion")
 
         try await body()
     }

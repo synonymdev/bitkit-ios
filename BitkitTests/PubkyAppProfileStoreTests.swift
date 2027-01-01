@@ -6,9 +6,10 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     /// Also cleared: an owner an earlier test recorded would keep a Bitkit-only profile from moving.
     override func setUp() {
         super.setUp()
-        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey, "pubky_profile_deletion")
         UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
         UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        UserDefaults.standard.removeObject(forKey: "pubky_profile_deletion")
     }
 
     func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
@@ -722,6 +723,34 @@ final class PubkyAppProfileStoreTests: XCTestCase {
 
         XCTAssertEqual(fitted.links.map(\.url), ["https://example.com", "https://example.com", "http://example.com/path"])
         XCTAssertTrue(links.filter(\.url.isWebLink).allSatisfy { link in fitted.links.contains { $0.label == link.label } })
+    }
+
+    func testATagSaveWithoutRevisionDoesNotRecreateProfileWhileDeletionIsOpen() async throws {
+        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
+        let io = ProfileIOStub(copy: .success(newProfile()))
+        let store = newProfileStore(io)
+
+        var tagEdit = newProfile()
+        tagEdit.tags = ["friend"]
+        tagEdit.keepsDeletion = true
+
+        do {
+            try await store.save(tagEdit, expectedIdentity: newKey)
+            XCTFail("Expected identityChanged")
+        } catch PubkyServiceError.identityChanged {}
+
+        let publishedAfterTag = await io.published
+        XCTAssertTrue(publishedAfterTag.isEmpty)
+        let copyWritesAfterTag = await io.copyWrites
+        XCTAssertTrue(copyWritesAfterTag.isEmpty)
+
+        // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
+        var explicitSave = newProfile()
+        explicitSave.tags = ["friend"]
+        try await store.save(explicitSave, expectedIdentity: newKey)
+
+        let publishedAfterExplicitSave = await io.published
+        XCTAssertEqual(publishedAfterExplicitSave.count, 1)
     }
 }
 

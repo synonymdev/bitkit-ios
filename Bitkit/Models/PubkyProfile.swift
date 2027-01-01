@@ -17,6 +17,8 @@ struct PubkyProfileData: Codable, Equatable {
     var saveId: UUID?
     /// Whether a new profile gets its photo with a save that follows, which writes the copy; never published.
     var isPhotoToFollow = false
+    /// Whether a save without a base revision refuses to recreate a profile whose deletion is still open; never published.
+    var keepsDeletion = false
 
     private enum CodingKeys: String, CodingKey {
         case name, bio, image, links, tags

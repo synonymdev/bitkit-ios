@@ -241,9 +241,12 @@ actor PubkyAppProfileStore {
             }
         } else {
             // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
-            guard !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
+            let signedIn = await isSignedIn(key)
+            let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted
+            guard canRetryDeletion || !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
             guard let copy else { throw copyReadError ?? PubkyServiceError.profileNotFound }
-            guard await isSignedIn(key), let migrated = await migrate(copy, publicKey: key, generation: generation) else {
+            // An interrupted deletion can leave just the copy. Keep it available for retry without publishing it.
+            guard signedIn, !canRetryDeletion, let migrated = await migrate(copy, publicKey: key, generation: generation) else {
                 shownFromCopy[key] = copy
                 return copy.toProfile(publicKey: key)
             }
@@ -352,7 +355,11 @@ actor PubkyAppProfileStore {
             let snapshot: PubkyProfileSnapshot
             do {
                 snapshot = try await admitted(key, generation: generation) {
-                    try await withPubkyAppScope(key) {
+                    // Checked under the write gate, which a deletion holds until it ends.
+                    if data.keepsDeletion, data.baseRevision == nil, PubkyProfileManager.isDeletionNoted {
+                        throw PubkyServiceError.identityChanged
+                    }
+                    return try await withPubkyAppScope(key) {
                         try await profileIO.publishPubkyProfile(update, data.baseRevision, key)
                     }
                 }
@@ -582,6 +589,7 @@ actor PubkyAppProfileStore {
         }
         try await withPubkyAppScope(key) {
             if !keepPubkyAppProfile, let revision = try await profileIO.fetchPubkyProfile(key)?.revision {
+                Self.pubkyAppProfileOwners.insert(key)
                 try await profileIO.deletePubkyProfile(revision, key)
                 profilesByRevision[key] = nil
                 revisionOrder[key] = nil
