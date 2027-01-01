@@ -460,7 +460,12 @@ final class OnchainEventPumpTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let draining = Task { try await pump.drain(wallet, walletIndex: 0) }
         await hold.waitUntilReached()
-        let waiting = Task { try await pump.forgetFailures(walletIndex: 0) }
+        let begun = expectation(description: "the second one runs")
+        let waiting = Task {
+            begun.fulfill()
+            try await pump.forgetFailures(walletIndex: 0)
+        }
+        await fulfillment(of: [begun], timeout: 5)
         try await Task.sleep(nanoseconds: 50_000_000)
         // The second batch waits at its acknowledgement; the waiter got its turn between the two
         wallet.acknowledgeHold = Hold()
