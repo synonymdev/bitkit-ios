@@ -235,6 +235,68 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
+    func testLockWhileEarlierPaymentsAreReadOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
+        var sendCount = 0
+        let app = appWithInvoice
+        app.noteQuickPayChosen()
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission in
+            try beforeSubmission()
+            sendCount += 1
+            return invoiceHash
+        }, listRows: { [] }, hasEarlierPayment: { _ in
+            app.noteAppLocked()
+            return false
+        })
+        let outcome = await firstOutcome(from: coordinator, app: app)
+        guard case .confirm = outcome else {
+            return XCTFail("Expected the review, got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(sendCount, 0)
+        XCTAssertNil(store.record(matching: invoiceHash))
+    }
+
+    /// Whatever waits before the submission, the check counts from the choice of QuickPay.
+    func testTheSubmissionCheckSeesALockBeforeItWasMade() {
+        let app = appWithInvoice
+        app.noteQuickPayChosen()
+        XCTAssertNoThrow(try app.quickPaySubmissionCheck()())
+        app.noteAppLocked()
+        XCTAssertThrowsError(try app.quickPaySubmissionCheck()())
+        app.noteQuickPayChosen()
+        XCTAssertNoThrow(try app.quickPaySubmissionCheck()(), "Chosen again after the unlock")
+    }
+
+    func testAPaymentReportsToTheScreenThatCameWhileEarlierPaymentsWereRead() async {
+        let app = appWithInvoice
+        app.noteQuickPayChosen()
+        let session = QuickPayPaymentCoordinator.SessionID(
+            presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
+        )
+        let wait = Hold()
+        var isReading = false
+        var shown: [String] = []
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, _ in
+            throw Bitkit.ChannelFreeRailSendRefused(reason: "refused")
+        }, listRows: { [] }, hasEarlierPayment: { _ in
+            isReading = true
+            await wait.wait()
+            return false
+        })
+        func show(_ name: String) {
+            coordinator.pay(
+                app: app, wallet: WalletViewModel(), settings: settings, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+                presentation: presentation(onRoute: { _ in shown.append(name) }, onConfirm: { _ in shown.append(name) }), sessionID: session
+            )
+        }
+        show("first")
+        await eventually("earlier payments are read") { isReading }
+        show("second")
+        wait.release()
+        await eventually("the payment reports") { !shown.isEmpty }
+        XCTAssertEqual(shown, ["second"])
+    }
+
     func testLockWhileTheRailWaitsToSubmitOpensReviewWithoutSending() async {
         let invoiceHash = Self.invoiceHash
         var sendCount = 0

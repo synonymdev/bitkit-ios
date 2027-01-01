@@ -1920,6 +1920,42 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(journal.map(\.stage), [.sent])
     }
 
+    /// Spark's start recovers the open attempts and lets a waiting request be paid at the same time.
+    func testRecoveryLeavesAPaymentAloneThatWentOutWhileItLookedUpAnother() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let otherHash = String(repeating: "3", count: 64)
+        let other = PaykitAllowanceLocalState.JournalEntry(
+            attemptId: "other", isAutomatic: true,
+            requestId: PaykitPaymentRequest.ID(paymentRequestId: "req-other", counterparty: request.counterparty),
+            allowanceId: nil, amountSats: 1, paymentEndpointIdentifier: "", paymentHash: otherHash, onchainAddress: nil,
+            transactionId: nil, stage: .sent, createdAt: Fixtures.now
+        )
+        harness.store.seed(PaykitAllowanceLocalState(journal: [other]), identity: Fixtures.identityKey)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [
+            Fixtures.occurrence(requestId: "req-other", attempts: [Fixtures.attemptRecord(id: "other", status: .unknown)]),
+            Fixtures.occurrence(
+                requestId: request.paymentRequestId,
+                attempts: [Fixtures.attemptRecord(id: AllowanceSdkMock.automaticAttemptId, status: .prepared)]
+            ),
+        ]))
+        await harness.lookup.setStatuses([otherHash: .pending])
+        let gate = await harness.lookup.holdNextLookup()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+
+        let recovery = Task { await harness.executor.recover(identity: Fixtures.identityKey) }
+        await Self.waitUntil { harness.log.entries.contains("lightningStatus") }
+        let result = await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        gate.open()
+        await recovery.value
+
+        XCTAssertEqual(result, .started)
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes, [], "A payment that went out must not be taken for one that was never sent")
+        let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+        XCTAssertEqual(journal.first { $0.attemptId == AllowanceSdkMock.automaticAttemptId }?.stage, .sent)
+    }
+
     // MARK: Cancellation
 
     func testLightningPaymentStillStartsWhenItsCallerIsCancelledDuringTheSend() async throws {
