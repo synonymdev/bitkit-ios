@@ -155,7 +155,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         enum End: CaseIterable { case cancelled, failed, paid, closed }
         for moment in Moment.allCases {
             for end in End.allCases {
-                try await checkSavingsKnownUnderASwipe(name: "\(moment), \(end)", waits: moment == .endOfWait) { flow, app, sheets in
+                try await checkSavingsKnownUnderASwipe(name: "\(moment), \(end)", waits: moment == .endOfWait) { @MainActor flow, app, sheets in
                     func isDecided() -> Bool {
                         app.scannedLightningInvoice == nil
                     }
@@ -190,6 +190,40 @@ final class SendSheetLifecycleTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// The first payment of a subscription stands in for the swipe, which a test can't make. Leaving the PIN screen cancels it.
+    func testACancelledPinEndsEveryHoldOfItsSwipe() async throws {
+        let settings = SettingsViewModel.shared
+        let before = (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100)
+        addTeardownBlock { @MainActor in
+            (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100) = before
+        }
+        (settings.pinEnabled, settings.requirePinForPayments, settings.useBiometrics, settings.warnWhenSendingOver100) = (true, true, false, false)
+        let sync = Hold()
+        let (app, sheets, _, window, wallet) = makeHost(wallet: .reading(from: FakeOnchainReader()) { await sync.wait() })
+        defer {
+            sync.release()
+            sheets.hideSheet(reason: "Test cleanup")
+            app.resetSendState()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        setUnifiedContactTarget(app)
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+        wallet.totalLightningSats = 1_000_000
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        await eventually("the PIN is asked for") { flow.navigationPath.last == .pin && !flow.pinCheckContinuations.isEmpty }
+        XCTAssertEqual(flow.runningConfirmSwipes, 1)
+        XCTAssertTrue(flow.swipeHoldsSource)
+        try await Task.sleep(for: .milliseconds(500))
+
+        flow.navigationPath.removeLast()
+        await eventually("the swipe ends") { flow.runningConfirmSwipes == 0 }
+        XCTAssertTrue(flow.pinCheckContinuations.isEmpty)
+        XCTAssertEqual(flow.confirmSwipeHolds, 0)
+        XCTAssertFalse(flow.swipeHoldsSource, "What waits for the swipe can go on")
     }
 
     private func setUnifiedContactTarget(_ app: AppViewModel) {
