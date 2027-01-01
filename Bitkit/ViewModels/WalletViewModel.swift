@@ -1411,8 +1411,11 @@ class WalletViewModel: ObservableObject {
     /// Async version that refreshes the cache before syncing state
     /// Use this when you need guaranteed fresh data from the LDK node
     func syncStateAsync() async {
-        await lightningService.refreshCache()
-        syncState()
+        try? await WalletSessions.shared.carried {
+            await lightningService.refreshCache()
+            try WalletSession.requireCallerActive()
+            syncState()
+        }
     }
 
     /// The preference that records the routing data cleanup of the wallet at `walletIndex`. A wallet wipe clears it with
@@ -1716,9 +1719,11 @@ class WalletViewModel: ObservableObject {
     /// Refreshes cache and syncs all UI state including balance
     /// Use this for any event that may have changed balances or channel state
     func refreshAndSyncState() async {
-        await updateBalanceState()
-        guard !WalletSession.isCallerEnded else { return }
-        syncState()
+        try? await WalletSessions.shared.carried {
+            await updateBalanceState()
+            try WalletSession.requireCallerActive()
+            syncState()
+        }
     }
 
     /// Marks the node stopped when it stopped itself, which ldk-node does after a panic: nothing else notices until a later
@@ -1795,9 +1800,12 @@ class WalletViewModel: ObservableObject {
         isExiting ? (outsideExitSats ?? 0) : balanceSats
     }
 
-    /// Saves nothing once its wallet is wiped: the wipe already cleared these values for the next one.
+    /// Saves nothing once the wallet it was asked for is wiped: the wipe already cleared these values for the next one.
     func updateBalanceState() async {
-        guard !WalletSession.isCallerEnded else { return }
+        try? await WalletSessions.shared.carried { await refreshBalanceState() }
+    }
+
+    private func refreshBalanceState() async {
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
             // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile

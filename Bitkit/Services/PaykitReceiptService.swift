@@ -463,6 +463,7 @@ final class PaykitReceiptService {
                 if !needsIssuing(issued[candidate.receiptId]?.status) || attemptedReceiptIds.contains(candidate.receiptId) {
                     continue
                 }
+                try WalletSession.requireCallerActive()
                 await issue(candidate, identity: current)
                 try WalletSession.requireCallerActive()
                 attemptedReceiptIds.insert(candidate.receiptId)

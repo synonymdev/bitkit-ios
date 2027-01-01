@@ -180,6 +180,23 @@ final class WalletSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testABalanceRefreshOfAWipedWalletSavesNothing() async {
+        let key = "maxSendChannelSats"
+        let saved = UserDefaults.standard.object(forKey: key)
+        let wallet = Bitkit.WalletViewModel()
+        UserDefaults.standard.removeObject(forKey: key)
+        Bitkit.WalletSessions.shared.end()
+        defer {
+            Bitkit.WalletSessions.shared.open()
+            UserDefaults.standard.set(saved, forKey: key)
+        }
+
+        await wallet.updateBalanceState()
+
+        XCTAssertNil(UserDefaults.standard.object(forKey: key), "The next wallet must not get the wiped one's limit")
+    }
+
+    @MainActor
     func testALateSparkOptimizationOfAWipedWalletLeavesNothing() async throws {
         let key = "sparkOptimizationActivityAt"
         let previous = UserDefaults.standard.object(forKey: key)
