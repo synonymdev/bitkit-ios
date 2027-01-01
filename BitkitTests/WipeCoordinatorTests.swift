@@ -99,7 +99,7 @@ final class WipeCoordinatorTests: XCTestCase {
 
     /// A version with ldk-node wrote it as the last step of a wipe that this one resumes.
     func testAWipeThatEndedAtTheStopOfTheNodeResumes() async {
-        store.intent = Data(#"{"reason":"userReset","startedAt":1,"lastStep":"stopNode"}"#.utf8)
+        store.intent = Data(#"{"v":1,"reason":"userReset","startedAt":1,"lastStep":"stopNode"}"#.utf8)
         let executor = RecordingWipeExecutor(device: device)
         let coordinator = makeCoordinator(executor)
         coordinator.applyPersistedIntent()
