@@ -33,6 +33,7 @@ struct SendConfirmationView: View {
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
+    var sheetHasSwipe: () -> Bool = { false }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
     /// Shows the review of where the payment goes now, once the payee's details changed since this one.
@@ -58,9 +59,7 @@ struct SendConfirmationView: View {
     @State private var biometricErrorMessage = ""
     @State private var transactionFee: Int = 0
     @State private var feeCalculationId = 0
-    @State private var currentWarning: WarningType?
-    @State private var pendingWarnings: [WarningType] = []
-    @State private var warningContinuation: CheckedContinuation<Bool, Error>?
+    @State private var currentWarning: PendingWarning?
     @State private var swipeProgress: CGFloat = 0
     @State private var walletSwitchContext: ConfirmationContext?
     @State private var walletSwitchRun: WalletSwitchRun?
@@ -369,6 +368,12 @@ struct SendConfirmationView: View {
         }
     }
 
+    private struct PendingWarning {
+        let id = UUID()
+        let warning: WarningType
+        let answer: CheckedContinuation<Bool, Never>
+    }
+
     /// Warning system
     enum WarningType: String, CaseIterable {
         case amount
@@ -574,7 +579,7 @@ struct SendConfirmationView: View {
                 resetCount: swipeLock.idleReturns,
                 confirms: swipeConfirms,
                 onSwipe: beginSwipe,
-                onComplete: paySwiped
+                onComplete: { [route = app.paykitRoute] in try await paySwiped(reviewing: route) }
             )
         }
         // The payment's inputs stay as swiped while the swipe runs
@@ -612,8 +617,8 @@ struct SendConfirmationView: View {
                 // The PIN screen cancels this view's own tasks.
                 Task {
                     await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview) {
-                        beginSwipe()
-                        try await paySwiped()
+                        guard beginSwipe() else { throw CancellationError() }
+                        try await paySwiped(reviewing: app.paykitRoute)
                     }
                 }
             }
@@ -637,6 +642,12 @@ struct SendConfirmationView: View {
             .onChange(of: swipeLock.isRunning) { _, isRunning in
                 if !isRunning, reselectsStoredCoins {
                     refreshAfterSavingsSync()
+                }
+            }
+            .onChange(of: app.paykitRoute?.totalFeeSat) { previous, current in
+                // A fee change during the drag resets the button before the swipe runs.
+                if previous != nil, current != nil {
+                    showDetails = true
                 }
             }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
@@ -746,6 +757,9 @@ struct SendConfirmationView: View {
             .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
             .onDisappear {
                 screenVisit.leave()
+                if let currentWarning {
+                    resolveWarning(currentWarning, proceed: false)
+                }
                 startWalletSwitch(context: nil)
                 if !isEditingSendDetails || sendContext != walletSwitchContext {
                     walletSwitchContext = nil
@@ -776,23 +790,14 @@ struct SendConfirmationView: View {
                 Text(biometricErrorMessage)
             }
             .alert(
-                currentWarning?.title ?? "",
-                isPresented: .constant(currentWarning != nil)
-            ) {
-                Button(t("common__dialog_cancel"), role: .cancel) {
-                    warningContinuation?.resume(returning: false)
-                    warningContinuation = nil
-                    currentWarning = nil
-                }
-                Button(t("wallet__send_yes")) {
-                    warningContinuation?.resume(returning: true)
-                    warningContinuation = nil
-                    currentWarning = nil
-                }
-            } message: {
-                if let warning = currentWarning {
-                    Text(warning.message)
-                }
+                currentWarning?.warning.title ?? "",
+                isPresented: .constant(currentWarning != nil),
+                presenting: currentWarning
+            ) { pending in
+                Button(t("common__dialog_cancel"), role: .cancel) { resolveWarning(pending, proceed: false) }
+                Button(t("wallet__send_yes")) { resolveWarning(pending, proceed: true) }
+            } message: { pending in
+                Text(pending.warning.message)
             }
     }
 
@@ -1231,6 +1236,7 @@ struct SendConfirmationView: View {
             hwSend.walletId,
             // The fee on screen, as a hardware wallet's is only copied over.
             app.selectedWalletToPayFrom == .onchain ? displayedTransactionFee : nil,
+            app.paykitRoute?.deliveredSat,
             app.paykitRoute?.totalFeeSat,
             app.paykitSwapRoute?.reviewedFeeSats,
             tagManager.selectedTagsArray,
@@ -1239,18 +1245,41 @@ struct SendConfirmationView: View {
     }
 
     /// As the finger lifts, so that nothing changes what the swipe pays before `paySwiped` starts.
-    private func beginSwipe() {
-        swipeLock.begin()
+    private func beginSwipe() -> Bool {
+        guard !app.isLocked, !screenVisit.isLeft, !isSubmittingPayment,
+              swipeLock.beginReview(anotherRunning: sheetHasSwipe(), stillUnlocked: app.lockCheck()) else { return false }
         app.stopLeavingLightning()
+        return true
     }
 
-    private func paySwiped() async throws {
-        defer { swipeLock.end() }
-        try await submitPayment()
+    private func paySwiped(reviewing route: PaykitRouteUi?) async throws {
+        defer {
+            swipeLock.setSubmittingPayment(isSubmittingPayment)
+            swipeLock.end()
+        }
+        try await submitPayment(reviewing: route)
     }
 
-    private func submitPayment() async throws {
-        guard !isSubmittingPayment else { return }
+    /// A new service quote can pay the same endpoint on different terms.
+    static func checkServiceTerms(reviewed: PaykitRouteUi?, current: PaykitRouteUi?) throws {
+        guard reviewed?.deliveredSat == current?.deliveredSat, reviewed?.totalFeeSat == current?.totalFeeSat else {
+            throw CancellationError()
+        }
+    }
+
+    private func checkQuote(_ route: PaykitRouteUi?) throws {
+        do {
+            try Self.checkServiceTerms(reviewed: route, current: app.paykitRoute)
+        } catch {
+            showDetails = true
+            throw error
+        }
+    }
+
+    private func submitPayment(reviewing route: PaykitRouteUi?) async throws {
+        let visit = screenVisit
+        try swipeLock.checkReview(visit)
+        try checkQuote(route)
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
@@ -1265,8 +1294,10 @@ struct SendConfirmationView: View {
         ) {
             try await openManualCoinSelection()
         }
+        try swipeLock.checkReview(visit)
         if isFeeRateMissing {
             try await wallet.setFeeRate(speed: wallet.selectedSpeed)
+            try swipeLock.checkReview(visit)
         }
 
         // A link opened meanwhile has its own review, so no step of this swipe shows or approves anything for it.
@@ -1275,25 +1306,33 @@ struct SendConfirmationView: View {
             return
         }
 
+        try swipeLock.checkReview(visit)
         // The fee the warnings and this approval are for; an estimate finishing later must not stand in for it.
         let reviewedFeeSats = UInt64(max(0, transactionFee))
 
         // Validate payment and show warnings if needed
         let warnings = await validatePayment()
+        try swipeLock.checkReview(visit)
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
-        if !warnings.isEmpty {
-            let shouldProceed = try await showWarnings(warnings, paying: reviewedDestination, of: reviewedGeneration)
-            if !shouldProceed {
-                throw CancellationError()
+        for warning in warnings {
+            guard !visit.isLeft, currentWarning == nil else { throw CancellationError() }
+            let proceed: Bool = await withCheckedContinuation { answer in
+                currentWarning = PendingWarning(warning: warning, answer: answer)
             }
+            guard proceed else { throw CancellationError() }
+            try swipeLock.checkReview(visit)
+            // A link opened during a warning must get its own review.
+            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         }
 
-        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
+        try checkQuote(route)
 
         // Check if authentication is required for payments
+        var approvedByPin = false
         if settings.requirePinForPayments && settings.pinEnabled {
             if settings.useBiometrics && biometrics.isAvailable() {
                 let result = await biometrics.authenticate()
+                try swipeLock.checkReview(visit)
                 try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
                 switch result {
                 case .success:
@@ -1306,12 +1345,13 @@ struct SendConfirmationView: View {
                     throw CancellationError()
                 }
             } else {
-                let shouldProceed = await requestPinCheck()
-                guard shouldProceed else {
-                    throw CancellationError()
-                }
+                approvedByPin = await requestPinCheck()
+                guard approvedByPin else { throw CancellationError() }
             }
         }
+        try swipeLock.checkReview(visit, approvedByPin: approvedByPin)
+        guard !isSubmittingPayment else { throw CancellationError() }
+        try checkQuote(route)
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         if hwSend.isActive {
@@ -1324,6 +1364,8 @@ struct SendConfirmationView: View {
             } else {
                 nil
             }
+            try swipeLock.checkReview(visit, approvedByPin: approvedByPin)
+            guard !isSubmittingPayment else { throw CancellationError() }
             // The next screen signs what the app holds now, not what a link makes of it before that screen is there.
             try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
             if Self.mustReviewCurrentFeeBeforeSigning(
@@ -1340,8 +1382,13 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             }
             navigationPath.append(.hardwareSign(send))
-        } else if let context = app.contactPaymentContext {
+            return
+        }
+
+        if let context = app.contactPaymentContext {
             do {
+                isSubmittingPayment = true
+                defer { isSubmittingPayment = false }
                 try await payContact(context, reviewedFeeSats: reviewedFeeSats)
             } catch is PaykitDestinationChanged {
                 if app.ownsContactPaymentContext(context), !screenVisit.isLeft {
@@ -1351,14 +1398,14 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             }
         } else {
+            isSubmittingPayment = true
+            defer { isSubmittingPayment = false }
             try await performPayment(reviewedFeeSats: reviewedFeeSats)
         }
     }
 
     /// Pays the contact or its request the way this screen shows it, from the source and at the endpoint it names.
     private func payContact(_ context: ContactPaymentContext, reviewedFeeSats: UInt64) async throws {
-        isSubmittingPayment = true
-        defer { isSubmittingPayment = false }
         let send = PaykitSend(context: context, host: paykit)
         let generation = app.sendStateGeneration
         do {
@@ -1681,7 +1728,7 @@ struct SendConfirmationView: View {
     }
 
     private var isSwipeDisabled: Bool {
-        Self.isSwipeDisabled(
+        sheetHasSwipe() || Self.isSwipeDisabled(
             walletType: app.selectedWalletToPayFrom,
             isHardwarePayment: hwSend.isActive,
             isHardwareConfirmationUnavailable: isHardwareConfirmationUnavailable,
@@ -2004,8 +2051,6 @@ struct SendConfirmationView: View {
     }
 
     private func performPayment(reviewedFeeSats: UInt64) async throws {
-        isSubmittingPayment = true
-        defer { isSubmittingPayment = false }
         // Read before the first wait, as a link opened meanwhile replaces it.
         let generation = app.sendStateGeneration
         let lightningInvoice = app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice : nil
@@ -2343,27 +2388,10 @@ struct SendConfirmationView: View {
         return warnings
     }
 
-    private func showWarnings(
-        _ warnings: [WarningType], paying reviewedDestination: PaykitDestination?, of reviewedGeneration: UUID
-    ) async throws -> Bool {
-        pendingWarnings = warnings
-
-        while !pendingWarnings.isEmpty {
-            let warning = pendingWarnings.removeFirst()
-
-            let shouldProceed = try await withCheckedThrowingContinuation { continuation in
-                warningContinuation = continuation
-                currentWarning = warning
-            }
-
-            if !shouldProceed {
-                return false
-            }
-            // A link opened while the warning was up has its own review, so no further one of this payment follows.
-            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
-        }
-
-        return true
+    private func resolveWarning(_ pending: PendingWarning, proceed: Bool) {
+        guard currentWarning?.id == pending.id else { return }
+        currentWarning = nil
+        pending.answer.resume(returning: proceed)
     }
 
     private func shouldUseMaxOnchainSend(
@@ -2943,6 +2971,21 @@ final class ConfirmSwipeLock {
         runs > 0 || isSubmittingPayment
     }
 
+    @ObservationIgnored private var stillUnlocked: () -> Bool = { false }
+
+    /// Another confirmation can appear on the same sheet while this one waits.
+    func beginReview(anotherRunning: Bool, stillUnlocked: @escaping () -> Bool) -> Bool {
+        guard !anotherRunning, !isRunning else { return false }
+        self.stillUnlocked = stillUnlocked
+        begin()
+        return true
+    }
+
+    /// The payment PIN replaces Confirm on purpose. An app lock always cancels approval.
+    func checkReview(_ visit: ConfirmScreenVisit, approvedByPin: Bool = false) throws {
+        guard runs > 0, stillUnlocked(), approvedByPin || !visit.isLeft else { throw CancellationError() }
+    }
+
     func begin() {
         runs += 1
         report()
@@ -2967,9 +3010,11 @@ final class ConfirmSwipeLock {
     }
 
     private func report() {
-        if isRunning != isReportingRun {
-            isReportingRun = isRunning
-            onRunChange(isRunning)
+        // A rebuilt Confirm observes the payment but didn't start a swipe it can finish.
+        let ownsSwipe = runs > 0
+        if ownsSwipe != isReportingRun {
+            isReportingRun = ownsSwipe
+            onRunChange(ownsSwipe)
         }
         guard isLocked != isHolding else { return }
         isHolding = isLocked

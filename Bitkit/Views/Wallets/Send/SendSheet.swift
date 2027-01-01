@@ -137,7 +137,7 @@ final class SendPresentationState {
     var runningConfirmSwipes = 0
     /// A source change now would reach a swipe that is still deciding or paying.
     var swipeHoldsSource: Bool {
-        confirmSwipeHolds > 0 || runningConfirmSwipes > 0
+        isSubmittingPayment || confirmSwipeHolds > 0 || runningConfirmSwipes > 0
     }
 
     /// A swipe goes before the look for an earlier send of the invoice, so its screens don't wait behind that and the answer
@@ -2357,6 +2357,7 @@ struct SendSheet: View {
                 firstPayment: config.preparation?.firstPayment,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.confirmSwipeRuns($0) },
+                sheetHasSwipe: { flow.runningConfirmSwipes > 0 },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
                 onDestinationChanged: { await reviewChangedDestination($0) },
                 ownsSend: { ownsSendState }

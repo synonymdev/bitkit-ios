@@ -15,8 +15,8 @@ struct SwipeButton: View {
     var resetCount = 0
     /// What the swipe approves, as shown. A swipe counts only if it is the same as the finger lifts as when it touched the knob.
     var confirms: AnyHashable?
-    /// Runs as the finger lifts from a swipe that counts, before anything else can come ahead of `onComplete`.
-    var onSwipe: () -> Void = {}
+    /// Return false as the finger lifts to reset the swipe without starting `onComplete`.
+    var onSwipe: () -> Bool = { true }
     let onComplete: () async throws -> Void
 
     @State private var offset: CGFloat = 0
@@ -142,11 +142,10 @@ struct SwipeButton: View {
                                 guard let began, Self.completes(
                                     way: value.translation.width, width: geometry.size.width, wasBusy: began.wasBusy,
                                     isBusy: isBusy, began: began.confirms, now: confirms
-                                ) else {
+                                ), onSwipe() else {
                                     goBack()
                                     return
                                 }
-                                onSwipe()
                                 withAnimation(.spring()) {
                                     Haptics.play(.medium)
                                     offset = geometry.size.width - buttonHeight
