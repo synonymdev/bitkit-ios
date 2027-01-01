@@ -162,7 +162,7 @@ class PubkyProfileManager: ObservableObject {
     /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
     /// to end, since the open refuses while one runs.
     private static var isWalletStartOwedAfterDeletion = false
-    /// Counts the profiles deleted here, so a save knows whether what it wrote went with one.
+    /// Counts deletions that may have removed what an earlier save wrote.
     private var deletedProfiles = 0
     /// The last teardown (sign-out, reset or abandoned-session discard) to start: each waits for the one before it, so no
     /// two ever overlap.
@@ -1516,7 +1516,8 @@ class PubkyProfileManager: ObservableObject {
         tags: [String] = [],
         avatarImage: UIImage? = nil,
         baseRevision: String? = nil,
-        baseTagsUnread: Bool = false
+        baseTagsUnread: Bool = false,
+        keepsDeletion: Bool = false
     ) async throws -> Bool {
         guard let session = currentSession else { return false }
         _ = try activeSessionSecret()
@@ -1528,6 +1529,7 @@ class PubkyProfileManager: ObservableObject {
             avatarImage: avatarImage,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
+            keepsDeletion: keepsDeletion,
             session: session
         )
     }
@@ -1547,8 +1549,12 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        if keepsDeletion, baseRevision == nil, isProfileDeletionOpen {
+            return false
+        }
         if profileReadAwaitingSaves?.session != session {
             profileReadAwaitingSaves = applicableProfileRead.map { (read: $0, session: session) }
         }
@@ -1563,6 +1569,7 @@ class PubkyProfileManager: ObservableObject {
                 avatarImage: avatarImage,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
+                keepsDeletion: keepsDeletion,
                 session: session
             )
             profileSavesInFlight -= 1
@@ -1582,6 +1589,7 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
         var (name, bio, links) = (name, bio, links)
@@ -1597,6 +1605,7 @@ class PubkyProfileManager: ObservableObject {
                     newImageUrl: nil,
                     baseRevision: nil,
                     baseTagsUnread: baseTagsUnread,
+                    keepsDeletion: keepsDeletion,
                     session: session
                 ) else { return false }
             } catch PubkyAppProfileError.tagsNotSaved {
@@ -1631,6 +1640,7 @@ class PubkyProfileManager: ObservableObject {
             newImageUrl: newImageUrl,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
+            keepsDeletion: keepsDeletion,
             session: session
         )
     }
@@ -1646,8 +1656,12 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl: String?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        if keepsDeletion, baseRevision == nil, isProfileDeletionOpen {
+            return false
+        }
         let resolvedImageUrl = Self.resolvedImageUrl(newImageUrl: newImageUrl, existingImageUrl: profile?.imageUrl)
 
         let savedProfile: PubkyProfile?
@@ -1662,7 +1676,8 @@ class PubkyProfileManager: ObservableObject {
                 tags: tags,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
-                expectedIdentity: session.publicKey
+                expectedIdentity: session.publicKey,
+                keepsDeletion: keepsDeletion
             )
         } catch PubkyServiceError.identityChanged {
             Logger.info("Dropped a profile save for an identity that is no longer signed in", context: "PubkyProfileManager")
@@ -1750,8 +1765,6 @@ class PubkyProfileManager: ObservableObject {
     ) async throws {
         try requireCurrentSession(session)
         try await requireDeletable(endsSubscriptions)
-        // Pubky Ring's profile stays, and one that an earlier try deleted stays gone.
-        let stopsEndpoints = !isRingAdoptedIdentity && !Self.isDeletionNoted
         // From here the lists wait for this deletion, so every way out of it gives them again.
         do {
             try Self.requireNotTakenOver()
@@ -1760,10 +1773,18 @@ class PubkyProfileManager: ObservableObject {
             // The send can take long enough for another phone to take over meanwhile.
             try Self.requireNotTakenOver()
             try requireCurrentSession(session)
-            if stopsEndpoints {
+            if !isRingAdoptedIdentity, !Self.isDeletionNoted {
                 // Noted first, as the app can be closed before the sign-out. They go meanwhile, so the deletion waits for nothing.
                 Self.isDeletionNoted = true
                 Self.publishPublicEndpoints()
+            }
+            // A lost reply or a failure deleting Bitkit's copy can leave the pubky.app profile gone.
+            // Only a fresh profile read or save can bring its public endpoints back.
+            defer {
+                if isCurrent(session), !isRingAdoptedIdentity {
+                    invalidateProfileLoads()
+                    deletedProfiles += 1
+                }
             }
             let delete = profileDeleter
             try await Task.detached {
@@ -1775,19 +1796,10 @@ class PubkyProfileManager: ObservableObject {
             // Also when the deletion was cancelled.
             if isCurrent(session) {
                 Self.isWalletStartOwedAfterDeletion = true
-                if stopsEndpoints, Self.isDeletionNoted {
-                    Self.isDeletionNoted = false
-                    Self.publishPublicEndpoints()
-                }
             }
             throw error
         }
 
-        // What was read or saved until now went with the profile.
-        if isCurrent(session), !isRingAdoptedIdentity {
-            invalidateProfileLoads()
-            deletedProfiles += 1
-        }
         try requireCurrentSession(session)
         await afterProfileDeleted()
         try requireCurrentSession(session)
@@ -1804,7 +1816,8 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         expectedIdentity: String? = nil,
-        isPhotoToFollow: Bool = false
+        isPhotoToFollow: Bool = false,
+        keepsDeletion: Bool = false
     ) async throws -> (profile: PubkyProfile?, tagsNotSavedAt: String?) {
         var profileData = PubkyProfileData(
             name: name,
@@ -1816,6 +1829,7 @@ class PubkyProfileManager: ObservableObject {
         profileData.baseRevision = baseRevision
         profileData.baseTagsUnread = baseTagsUnread
         profileData.isPhotoToFollow = isPhotoToFollow
+        profileData.keepsDeletion = keepsDeletion
         let saveId = UUID()
         profileData.saveId = saveId
 
@@ -1922,7 +1936,8 @@ class PubkyProfileManager: ObservableObject {
             bio: String,
             links: [PubkyProfileLink],
             tags: [String],
-            avatarImage: UIImage? = nil
+            avatarImage: UIImage? = nil,
+            keepsDeletion: Bool = false
         ) async throws -> Bool {
             guard let session = currentSession else { return false }
             return try await saveProfileEdit(
@@ -1933,6 +1948,7 @@ class PubkyProfileManager: ObservableObject {
                 avatarImage: avatarImage,
                 baseRevision: profile?.revision,
                 baseTagsUnread: profile?.tagsUnread ?? false,
+                keepsDeletion: keepsDeletion,
                 session: session
             )
         }
@@ -2434,9 +2450,9 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.bool(forKey: profileSetupPendingKey)
     }
 
-    /// Set from right before the profile is deleted until the pubky has one again or leaves, unless the deletion fails. Apart from the
+    /// Set from right before deletion until the pubky is known to have a profile again or leaves. Apart from the
     /// setup, which opens Create Profile, as the app can be closed while the profile is still there.
-    private nonisolated static var isDeletionNoted: Bool {
+    private(set) nonisolated static var isDeletionNoted: Bool {
         get { UserDefaults.standard.bool(forKey: "pubky_profile_deletion") }
         set { UserDefaults.standard.set(newValue, forKey: "pubky_profile_deletion") }
     }
@@ -2444,6 +2460,11 @@ class PubkyProfileManager: ObservableObject {
     /// Whether the public endpoints wait for a profile: the pubky has none yet or deleted it, or its sign-in is still looking for one.
     nonisolated static var isAwaitingProfile: Bool {
         isStoredProfileSetupPending || isDeletionNoted || isLookingForRingProfile.withLock { $0 }
+    }
+
+    /// Whether a deletion of the signed-in profile began and no live profile was read or saved since.
+    var isProfileDeletionOpen: Bool {
+        publicKey != nil && !isRingAdoptedIdentity && Self.isDeletionNoted
     }
 
     private static func setLookingForRingProfile(_ isLooking: Bool) {

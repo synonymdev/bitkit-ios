@@ -64,6 +64,19 @@ struct ProfileView: View {
         pubkyProfile.currentSession != nil && pubkyProfile.profile != nil
     }
 
+    /// A tag change alone never recreates a profile whose deletion is still open.
+    static func canEditTags(canEditProfile: Bool, profile: PubkyProfile?, isDeletionOpen: Bool) -> Bool {
+        canEditProfile && !(isDeletionOpen && profile?.revision == nil)
+    }
+
+    private var canEditTags: Bool {
+        Self.canEditTags(
+            canEditProfile: canEditProfile,
+            profile: pubkyProfile.profile,
+            isDeletionOpen: pubkyProfile.isProfileDeletionOpen
+        )
+    }
+
     var body: some View {
         // A restore swaps the content under an open Disconnect alert, so the alert hangs on a container that stays.
         ZStack {
@@ -304,7 +317,7 @@ struct ProfileView: View {
             if !profile.tags.isEmpty {
                 WrappingHStack(spacing: 8) {
                     ForEach(profile.tags, id: \.self) { tag in
-                        Tag(tag, icon: .close, onDelete: !canEditProfile ? nil : {
+                        Tag(tag, icon: .close, onDelete: !canEditTags ? nil : {
                             updateTags(profile.tags.filter { $0 != tag }, profile: profile)
                         })
                     }
@@ -319,7 +332,7 @@ struct ProfileView: View {
                 showAddTagSheet = true
             }
         }
-        .disabled(isUpdatingTags || !canEditProfile || isSigningOut)
+        .disabled(isUpdatingTags || !canEditTags || isSigningOut)
     }
 
     private func addTag(_ tag: String, to profile: PubkyProfile) {
@@ -328,7 +341,7 @@ struct ProfileView: View {
     }
 
     private func updateTags(_ tags: [String], profile: PubkyProfile) {
-        guard canEditProfile, !isUpdatingTags else { return }
+        guard canEditTags, !isUpdatingTags else { return }
         isUpdatingTags = true
 
         Task {
@@ -341,7 +354,8 @@ struct ProfileView: View {
                     links: profile.links,
                     tags: tags,
                     baseRevision: profile.revision,
-                    baseTagsUnread: profile.tagsUnread
+                    baseTagsUnread: profile.tagsUnread,
+                    keepsDeletion: true
                 )
             } catch {
                 Logger.error("Failed to update profile tags: \(error)", context: "ProfileView")

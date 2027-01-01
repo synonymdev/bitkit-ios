@@ -912,6 +912,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        snapshotAppDefaults("pubky_profile_deletion")
+        UserDefaults.standard.removeObject(forKey: "pubky_profile_deletion")
         try isolatePaykitStorage()
         plans = PaykitPaymentPlans()
         orders = PaykitMemorySentRequests()
@@ -12574,6 +12576,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// Runs `body` while the profile is being deleted, which fails after it. The user left the profile's screen by then.
     @MainActor
     private func whileTheProfileIsDeleted(_ body: @escaping @Sendable () async -> Void) async {
+        let defaults = UserDefaults.standard
+        let previousDeletion = defaults.object(forKey: "pubky_profile_deletion")
+        defer { defaults.set(previousDeletion, forKey: "pubky_profile_deletion") }
         let manager = PubkyProfileManager(profileDeleter: { _ in throw CancellationError() }, requireDeletable: { _ in await body() })
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
         manager.authState = .authenticated

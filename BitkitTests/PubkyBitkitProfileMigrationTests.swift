@@ -16,7 +16,8 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey, "pubky_profile_deletion")
+        UserDefaults.standard.removeObject(forKey: "pubky_profile_deletion")
         UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
         UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
     }
@@ -279,17 +280,50 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
     }
 
     func testProfileDeletedOnPubkyAppIsNotMovedBack() async throws {
-        UserDefaults.standard.set([publicKey], forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
-        let io = ProfileIOStub(copy: .success(copy))
+        let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
         let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
-
+        // This device first saw the profile during deletion. A surviving copy must not recreate it.
+        await io.failNextCopyRead(URLError(.networkConnectionLost))
         do {
-            _ = try await store.load(publicKey: publicKey)
+            try await store.deleteProfile(expectedIdentity: publicKey, keepPubkyAppProfile: false)
+            XCTFail("Expected Bitkit's copy to remain")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
+        let restarted = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+        let profile = try await restarted.load(publicKey: publicKey)
+        XCTAssertNil(profile.revision, "The owner can still open Edit to retry deletion")
+
+        let signedOut = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+        do {
+            _ = try await signedOut.load(publicKey: publicKey)
+            XCTFail("The copy must stay hidden while signed out")
+        } catch PubkyServiceError.profileNotFound {}
+
+        UserDefaults.standard.set(false, forKey: "pubky_profile_deletion")
+        do {
+            _ = try await restarted.load(publicKey: publicKey)
             XCTFail("A profile deleted on pubky.app must not be restored from Bitkit's copy")
         } catch PubkyServiceError.profileNotFound {}
 
         let published = await io.published
         XCTAssertTrue(published.isEmpty)
+    }
+
+    func testInterruptedDeletionLeavesACopyOnlyProfileAvailableWithoutMovingIt() async throws {
+        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
+        let io = ProfileIOStub(copy: .success(copy))
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+
+        let profile = try await store.load(publicKey: publicKey)
+        XCTAssertNil(profile.revision)
+        let published = await io.published
+        XCTAssertTrue(published.isEmpty)
+
+        try await store.deleteProfile(expectedIdentity: publicKey, keepPubkyAppProfile: false)
+        let deleted = await io.deleted
+        XCTAssertEqual(deleted, ["copy"])
     }
 
     func testProfileDeletedOnPubkyAppIsNotFoundEvenWithUnreadableCopy() async throws {
@@ -541,6 +575,10 @@ actor ProfileIOStub {
 
     private func delete(_ document: String) throws {
         guard !isSessionEnded else { throw PubkyError.Identity(reason: "Pubky session rejected") }
+        if document == "copy" {
+            guard try readCopy() != nil else { return }
+            copy = .success(nil)
+        }
         deleted.append(document)
         if document == "profile" {
             pubkyProfile = nil
