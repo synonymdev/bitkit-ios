@@ -541,6 +541,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                                             isInitialSubscriptionPayment: true, endpoints: [endpoint])
         XCTAssertEqual(context.initialUsdtSubscriptionPayment() != nil, automatic)
         let manager = manager ?? UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
+        let app = AppViewModel()
+        app.contactPaymentContext = context
         func view() -> some View {
             UsdtSendView(session: session, onDetails: { _ in }, initialRecipient: endpoint.value, initialAmount: "1", embedded: true,
                          paymentContext: context, quotePayment: quotePayment, authenticatePayment: authenticatePayment, sendPayment: sendPayment)
@@ -576,7 +578,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
         .environment(manager)
         .environment(PaykitPaymentRequestManager())
-        .environmentObject(AppViewModel())
+        .environmentObject(app)
         .environmentObject(ContactsManager())
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
         .environmentObject(settings)
@@ -4549,6 +4551,36 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     root: .confirm, path: [result], isSubmittingPayment: false, isAvailable: isAvailable
                 ))
             }
+        }
+    }
+
+    func testARequestHasEndedOnlyInAnEndStateOfPaykitWhileNothingPaysIt() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-15T08:00:00Z"))
+        let states: [(PaymentRequestLifecycleState, hasEnded: Bool)] = [
+            (.proofSubmitted, true), (.proposalExpired, true), (.rejected, true), (.canceled, true),
+            (.proposed, false), (.accepted, false), (.recoveryRequired, false),
+        ]
+        for (state, hasEnded) in states {
+            let record = try paymentRequestRecord(state: state)
+            let id = PaykitPaymentRequest.ID(paymentRequestId: record.paymentRequestId, counterparty: record.counterparty)
+            let clock = PaymentRequestTestClock(now)
+            let idle = paymentRequestManager(sdk: PaymentRequestSdkMock(records: [record]), clock: clock)
+            XCTAssertEqual(idle.endedRequestIds, [])
+            await idle.refresh()
+            XCTAssertEqual(idle.endedRequestIds, hasEnded ? [id] : [], "\(state)")
+
+            let paying = paymentRequestManager(
+                sdk: PaymentRequestSdkMock(records: [record]), clock: clock, inFlightPaymentRequestIds: [id]
+            )
+            await paying.refresh()
+            XCTAssertEqual(paying.endedRequestIds, [], "\(state)")
+
+            // Shown as paid, but its proof is not delivered yet
+            let paidHere = paymentRequestManager(
+                sdk: PaymentRequestSdkMock(records: [record]), clock: clock, completedPaymentProofKinds: [id: .lightning]
+            )
+            await paidHere.refresh()
+            XCTAssertEqual(paidHere.endedRequestIds, [], "\(state)")
         }
     }
 
@@ -11517,6 +11549,40 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 )
             }
         )
+    }
+
+    func testTheRequestOfAPaymentIsFoundInAWaitingAndInADeliveredProof() async throws {
+        let id = PaykitPaymentRequest.ID(paymentRequestId: "550e8400-e29b-41d4-a716-446655440000", counterparty: sendAgainPayee)
+        func request(
+            stored: [PendingPaykitPaymentProof] = [], delivered: [String] = [], hasProfile: Bool = true, failsStore: Bool = false
+        ) async throws -> PaykitPaymentRequest.ID? {
+            let store = PaymentProofMemoryStore()
+            await store.seed(stored)
+            if failsStore {
+                await store.failNextLoad()
+            }
+            let proofs = try PaykitPaymentProofService(
+                sdk: PaymentProofSdkMock(identity: hasProfile ? sendAgainPayer : "", records: [sendAgainRecord(delivered: delivered)]),
+                store: store, attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+            )
+            guard let found = try await proofs.requestOfOnchainPayment(sendAgainTxids) else { return nil }
+            XCTAssertTrue(PubkyPublicKeyFormat.matches(found.payer, sendAgainPayer))
+            return found.id
+        }
+        let other = String(repeating: "c3", count: 32)
+
+        var found = try await request(stored: [sendAgainProof(other), sendAgainProof(sendAgainTxids[0].uppercased())])
+        XCTAssertEqual(found, id)
+        found = try await request(delivered: [other, sendAgainTxids[1]])
+        XCTAssertEqual(found, id)
+        found = try await request(stored: [sendAgainProof(other)], delivered: [other])
+        XCTAssertNil(found)
+        found = try await request(delivered: [sendAgainTxids[1]], hasProfile: false)
+        XCTAssertNil(found, "the records belong to a profile")
+        do {
+            _ = try await request(failsStore: true)
+            XCTFail("a store that cannot be read says nothing about the payment")
+        } catch {}
     }
 
     func testAnOrderAndAnExitThatNoLongerAsksRefuseToSendAPaymentAgain() async throws {

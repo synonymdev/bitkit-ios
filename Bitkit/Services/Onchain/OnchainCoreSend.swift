@@ -107,7 +107,7 @@ struct OnchainCoreSend: Sendable {
                 )
             } catch {
                 switch OnchainError.of(error)?.kind {
-                case let .replacementFeeTooLow(_, named) where named > rate:
+                case let .replacementFeeTooLow(_, named) where named > rate, let .feeRateTooLow(_, named) where named > rate:
                     floor = max(floor, named)
                     rate = named
                 case .coinsNotWorthFee where rate > floor:
@@ -244,7 +244,7 @@ struct OnchainCoreSend: Sendable {
     /// `PreparedOnchainSendNotSubmitted` means that this call handed nothing over, and says nothing about the earlier
     /// times: bitkit-core marks the entry `Unknown` before it hands the transaction over, so an entry that a read still
     /// finds `Dropped` after an error is as it was. A refusal is no such case: another node may have the transaction.
-    private func broadcastAgain(_ txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
+    func broadcastAgain(_ txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
         do {
             guard await isOpen() else { throw OnchainWalletNotOpen() }
             // A sync may have found it again while the retry was approved

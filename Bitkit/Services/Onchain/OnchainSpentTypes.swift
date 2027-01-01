@@ -85,6 +85,12 @@ struct OnchainSpentTypes: Equatable {
         return spent
     }
 
+    /// The type of the address the coin was paid to, nil when the stored transaction does not tell it.
+    static func type(of coin: OnchainOutpoint, details: (_ txid: String) async -> BitkitCore.TransactionDetails?) async -> AddressType? {
+        guard let address = await details(coin.txid)?.outputs.first(where: { $0.n == coin.vout })?.scriptpubkeyAddress else { return nil }
+        return AddressType.allAddressTypes.first { $0.matchesAddressFormat(address, network: Env.network) }
+    }
+
     private mutating func add(
         _ coins: [OnchainOutpoint], isReturned: Bool, details: (_ txid: String) async -> BitkitCore.TransactionDetails?
     ) async {
@@ -92,9 +98,7 @@ struct OnchainSpentTypes: Equatable {
             isComplete = false
         }
         for coin in coins {
-            let address = await details(coin.txid)?.outputs.first { $0.n == coin.vout }?.scriptpubkeyAddress
-            guard let address, let type = AddressType.allAddressTypes.first(where: { $0.matchesAddressFormat(address, network: Env.network) })
-            else {
+            guard let type = await Self.type(of: coin, details: details) else {
                 isComplete = false
                 continue
             }

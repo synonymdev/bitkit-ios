@@ -9,6 +9,7 @@ struct SpendingHwSign: View {
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(SparkTransferFlow.self) private var flow
@@ -19,6 +20,7 @@ struct SpendingHwSign: View {
     @State private var newSignatureQuote: SparkTransferQuote?
     /// A reopened transfer whose retained bytes go out again on Retry, priced at their original fee.
     @State private var isRetainedRetry = false
+    @StateObject private var earlierTransfer = EarlierTransferFlow()
 
     private var hwSend: HwSendCoordinator {
         flow.hwSend
@@ -193,6 +195,7 @@ struct SpendingHwSign: View {
         } message: {
             Text(t("lightning__transfer_hw__broadcast_uncertain_description"))
         }
+        .earlierPaymentAlert(earlierTransfer.alert)
         .onDisappear {
             let stillInFlow = navigation.path.contains {
                 if case .spendingHwSign = $0 {
@@ -243,7 +246,7 @@ struct SpendingHwSign: View {
         guard signingTask == nil else { return }
         signingTask = Task { @MainActor in
             defer { signingTask = nil }
-            guard let quote = await quoteToSign() else { return }
+            guard await confirmsAfterEarlierTransfer(), let quote = await quoteToSign() else { return }
             let status = await hwSend.retainedSendStatus(address: quote.address, sats: quote.depositSats, hasIncomingRequest: false)
             let isRetryOnThisScreen = hasSignedOnThisScreen && hwSend.hasPendingBroadcast
             switch Self.signingStep(retainedStatus: status, isRetryOnThisScreen: isRetryOnThisScreen) {
@@ -252,6 +255,26 @@ struct SpendingHwSign: View {
             case .confirmNewSignature:
                 newSignatureQuote = quote
             }
+        }
+    }
+
+    /// Asks before another transfer while an earlier one from Savings can still go through. A retry of the transaction that
+    /// is signed already is no other transfer.
+    private func confirmsAfterEarlierTransfer() async -> Bool {
+        guard !hwSend.hasPendingBroadcast else { return true }
+        do {
+            try await earlierTransfer.check(
+                isFromSavings: false,
+                amountText: { currency.bitcoinAmountText(sats: $0) },
+                showPending: { txid in
+                    let route = await SendConfirmationView.onchainPendingRoute(txid: txid, requestId: nil)
+                    sheets.showSheet(.send, data: SendConfig(view: route))
+                },
+                showActivity: { navigation.navigate(.activityDetail(.onchain($0))) }
+            )
+            return !Task.isCancelled
+        } catch {
+            return false
         }
     }
 

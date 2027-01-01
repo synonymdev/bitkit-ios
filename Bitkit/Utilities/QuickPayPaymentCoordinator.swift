@@ -50,6 +50,8 @@ final class QuickPayPaymentCoordinator {
     /// Submits a BOLT11 payment, running the check it is given right before the payment leaves.
     private let submit: (String, @escaping () throws -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
+    /// Whether an earlier payment from Savings can still reach the person, so that the user has to be asked.
+    private let hasEarlierPayment: (OnchainNewPayment) async -> Bool
 
     private var operations: [String: InFlightOp] = [:]
     private var generation = UUID()
@@ -67,9 +69,11 @@ final class QuickPayPaymentCoordinator {
         store: QuickPaySpendStore = .shared,
         sendBolt11: ((String) async throws -> String)? = nil,
         submit: ((String, @escaping () throws -> Void) async throws -> String)? = nil,
-        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil
+        listRows: (() async throws -> [QuickPayReconcileRow]?)? = nil,
+        hasEarlierPayment: @escaping (OnchainNewPayment) async -> Bool = { await EarlierPaymentFlow().hasQuestion(before: $0) }
     ) {
         self.store = store
+        self.hasEarlierPayment = hasEarlierPayment
         if let submit {
             self.submit = submit
         } else if let sendBolt11 {
@@ -343,10 +347,20 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        guard generation == self.generation else { return }
+        // Right before paying: the invoice of an LNURL is fetched above, and a payment can be dropped meanwhile
+        let needsQuestion = await hasEarlierPayment(app.newOnchainPayment)
+        // The screen can be another one since
+        guard generation == self.generation, app.sendStateGeneration == sendStateGeneration,
+              let current = activePresentation else { return }
+        if needsQuestion || app.didLockSinceQuickPayWasChosen {
+            Logger.info("Opening the review: an earlier payment can still go through, or the app locked", context: "QuickPay")
+            app.resetQuickPay()
+            current.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
+            return
+        }
 
         let amountSats = wallet.sendAmountSats ?? 0
-        let op = InFlightOp(invoiceHash: invoiceHash, bolt11: bolt11, presentation: presentation)
+        let op = InFlightOp(invoiceHash: invoiceHash, bolt11: bolt11, presentation: current)
         op.ownerSendStateGeneration = sendStateGeneration
         op.runActive = true
         register(op)
@@ -367,12 +381,12 @@ final class QuickPayPaymentCoordinator {
                     return
                 }
                 removeOp(op)
-                presentation.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
+                current.replaceQuickPay(PaymentNavigationHelper.confirmRouteAfterQuickPayCap(app: app))
                 return
             }
         } catch {
             removeOp(op)
-            fail(presentation, error: error, bolt11: bolt11)
+            fail(current, error: error, bolt11: bolt11)
             return
         }
 
@@ -410,7 +424,7 @@ final class QuickPayPaymentCoordinator {
             emitFailure(
                 op,
                 error: AppError(message: t("wallet__payment_failed_description"), debugMessage: "QuickPay payment failed"),
-                routingCacheResetAttempted: (op.presentation ?? presentation).routingCacheResetAttempted
+                routingCacheResetAttempted: (op.presentation ?? current).routingCacheResetAttempted
             )
             return
         }
@@ -421,7 +435,7 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        let attached = op.presentation ?? presentation
+        let attached = op.presentation ?? current
         do {
             let settled = try await wallet.waitForLightningPayment(hash: invoiceHash) { _ in
                 self.emitPending(op)

@@ -76,10 +76,24 @@ struct SendFeeCustom: View {
         }
     }
 
+    /// The number pad takes three digits.
+    static let highestTypedRate: UInt64 = 999
+
+    /// The highest rate that can be chosen: the usual `limit`, or the rate the wallet `named` as the lowest that works.
+    static func highestRate(limit: UInt32, named: UInt64?) -> UInt32 {
+        guard let named, named <= highestTypedRate else { return limit }
+        return max(limit, UInt32(named))
+    }
+
+    /// The rate the screen opens with: the `chosen` one, or the one the wallet `named` when that is higher.
+    static func firstRate(_ chosen: UInt32, named: UInt64?) -> UInt32 {
+        highestRate(limit: chosen, named: named)
+    }
+
     private func loadFeeLimits() async {
         let limits = await wallet.getFeeLimits()
         minFee = limits.minFee
-        maxFee = limits.maxFee
+        maxFee = Self.highestRate(limit: limits.maxFee, named: wallet.namedFeeRate)
     }
 
     private func initializeFee() async {
@@ -92,6 +106,7 @@ struct SendFeeCustom: View {
         } else {
             feeRate = 1
         }
+        feeRate = Self.firstRate(feeRate, named: wallet.namedFeeRate)
         isPresetSelected = feeRate > 0
 
         // Calculate the initial fee
@@ -121,7 +136,7 @@ struct SendFeeCustom: View {
                     address: address,
                     amountSats: amountSats,
                     satsPerVByte: feeRate,
-                    utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm)
+                    utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment)
                 )
             }
 

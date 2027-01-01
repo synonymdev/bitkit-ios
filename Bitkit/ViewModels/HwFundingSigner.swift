@@ -369,6 +369,9 @@ final class HwSendCoordinator {
     private(set) var isPassphraseRequired = false
     private(set) var isVerifyingPassphrase = false
 
+    /// Notes right before the broadcast that the payment is made beside an earlier one, and takes that back when it is not.
+    var paidAnywayNote: (add: () async -> Void, takeBack: () -> Void)?
+
     private var pendingPayment: PendingPayment?
     /// Memory only, so a restart loses it and a new warning is required.
     private var retainedSendConsent: RetainedSendConsent?
@@ -751,11 +754,14 @@ final class HwSendCoordinator {
             let hadPriorBroadcastAttempt = pendingPayment?.hasBroadcastAttempted == true
             let priorBroadcastWasUnresolved = isBroadcastUnresolved
             var broadcastWasAttempted = hadPriorBroadcastAttempt
+            var isNoted = false
             isAuthorizingPayment = true
             defer { isAuthorizingPayment = false }
             do {
                 do {
                     try await beforeBroadcastAttempt()
+                    await paidAnywayNote?.add()
+                    isNoted = true
                     try Task.checkCancellation()
                     guard signingAttempt == attempt else { throw CancellationError() }
                     try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
@@ -861,6 +867,9 @@ final class HwSendCoordinator {
                     throw failure
                 }
             } catch {
+                if isNoted, !broadcastWasAttempted {
+                    paidAnywayNote?.takeBack()
+                }
                 guard signingAttempt == attempt else { throw error }
                 if !broadcastWasAttempted {
                     pendingPayment = nil

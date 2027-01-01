@@ -45,11 +45,13 @@ enum PaykitAllowanceError: LocalizedError {
     case unavailable
     case paymentListPending
     case ledgerBehind
+    /// A payment of the request runs or is done.
+    case paymentAlreadyRecorded
 
     var errorDescription: String? {
         switch self {
         case .contactNotLinked: t("subscriptions__allowance_error_not_linked")
-        case .unavailable, .paymentListPending, .ledgerBehind: t("subscriptions__allowance_error_unavailable")
+        case .unavailable, .paymentListPending, .ledgerBehind, .paymentAlreadyRecorded: t("subscriptions__allowance_error_unavailable")
         }
     }
 }

@@ -90,18 +90,29 @@ class WalletViewModel: ObservableObject {
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
+    /// The lowest rate in sat/vB the wallet named for this send, which the custom fee starts from.
+    var namedFeeRate: UInt64?
     private var feeRateChoice: UUID?
     @Published var selectedUtxos: [OnchainUtxo]? {
         didSet {
             selectionPredatesSync = false
             isEveryCoinSelected = false
             automaticCoinsRate = nil
+            automaticCoinsDropped = []
         }
     }
 
     /// The fee rate the app picked the coins of a typed amount for. Nil for coins the user picked, and for a send of
     /// everything, which has the same coins at every rate.
     private(set) var automaticCoinsRate: UInt32?
+
+    /// The dropped payments, by their newest transaction, that were known when the app picked the coins.
+    private var automaticCoinsDropped: Set<String> = []
+
+    /// A payment was dropped, or is no longer, since the app picked the coins. Coins the user picked stay.
+    var hasOutdatedCoins: Bool {
+        automaticCoinsRate != nil && automaticCoinsDropped != openPayments.droppedTxids
+    }
 
     /// The coins are all there are, for a send of everything, and not picked by the user.
     private(set) var isEveryCoinSelected = false
@@ -169,6 +180,7 @@ class WalletViewModel: ObservableObject {
     private let onchainBackend: any OnchainBackend
     private let onchainReader: any OnchainReader
     private let onchainAttemptService: OnchainSendAttemptService
+    private let openPayments: OnchainOpenPayments
     private let wipeOnchainWallet: @Sendable (Int) async throws -> Void
     private let onchainReadiness: OnchainReadinessSource
     /// Opens the on-chain wallet, and answers when it is open or failed to.
@@ -275,6 +287,7 @@ class WalletViewModel: ObservableObject {
         sheetViewModel: SheetViewModel,
         feeEstimatesManager: FeeEstimatesManager,
         onchainAttemptService: OnchainSendAttemptService = .shared,
+        openPayments: OnchainOpenPayments = .shared,
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
@@ -302,6 +315,7 @@ class WalletViewModel: ObservableObject {
         self.lightningService = lightningService
         self.onchainBackend = onchainBackend
         self.onchainAttemptService = onchainAttemptService
+        self.openPayments = openPayments
         let onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
         self.onchainReader = onchainReader
         self.receiveAddressReservations = receiveAddressReservations
@@ -894,7 +908,8 @@ class WalletViewModel: ObservableObject {
         reapprovedCandidateTxid: String? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
-        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
+        onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed },
+        approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in }
     ) async throws -> OnchainSendOutcome {
         guard let selectedFeeRateSatsPerVByte else {
             throw AppError(message: "Fee rate not set", debugMessage: "Please set a fee rate before selecting UTXOs.")
@@ -920,7 +935,8 @@ class WalletViewModel: ObservableObject {
             reapprovedCandidateTxid: reapprovedCandidateTxid,
             paymentDeadline: paymentDeadline,
             beforeBroadcastAttempt: beforeBroadcastAttempt,
-            onPreDispatchFailure: onPreDispatchFailure
+            onPreDispatchFailure: onPreDispatchFailure,
+            approvePrepared: approvePrepared
         )
 
         if case .accepted = result {
@@ -1028,8 +1044,10 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Sets the UTXO selection for the send flow using the specified coin selection algorithm.based on chosen fee and target amount
+    /// - Parameter payment: Whom the send pays, which decides about the coins of dropped payments.
     func setUtxoSelection(
         coinSelectionAlgorythm: OnchainCoinSelection,
+        payment: OnchainNewPayment = OnchainNewPayment(),
         isCurrentSend: () -> Bool = { true },
         listSpendable: (() async throws -> [OnchainUtxo])? = nil,
         selectForAmount: ((UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo])? = nil
@@ -1048,46 +1066,72 @@ class WalletViewModel: ObservableObject {
 
         // Read before suspending: a sync that lands while the coins are picked did not see them
         let predatesSync = !hasSyncedOnchainSinceStart
-        let select = selectForAmount ?? { amount, rate, algorithm in
-            try await self.onchainBackend.selectUtxos(targetSats: amount, satsPerVByte: UInt64(rate), algorithm: algorithm, from: nil)
-        }
+        let dropped = openPayments.droppedTxids
         let sendsAll = isMaxAmountSend
         let utxos: [OnchainUtxo] = if sendsAll {
             // A drain amount already accounts for its exact fee. The fixed-payment selector
             // adds conservative recipient overhead and can reject an otherwise valid drain.
             try await (listSpendable ?? { try await self.onchainBackend.spendableOutputs() })()
+        } else if let selectForAmount {
+            try await selectForAmount(sendAmountSats, selectedFeeRateSatsPerVByte, coinSelectionAlgorythm)
         } else {
-            try await select(sendAmountSats, selectedFeeRateSatsPerVByte, coinSelectionAlgorythm)
+            try await automaticCoins(
+                for: payment, amountSats: sendAmountSats, satsPerVByte: selectedFeeRateSatsPerVByte, algorithm: coinSelectionAlgorythm
+            )
         }
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
         selectionPredatesSync = predatesSync
         isEveryCoinSelected = sendsAll
         automaticCoinsRate = sendsAll ? nil : selectedFeeRateSatsPerVByte
+        automaticCoinsDropped = dropped
 
         Logger.info("Selected UTXOs: \(selectedUtxos?.count ?? 0)")
     }
 
-    /// Another fee rate can need other coins, so those the app picked are picked again for it. The user's stay.
+    /// The one place that picks coins for an amount, for the review and for the prices of other rates.
+    private func automaticCoins(
+        for payment: OnchainNewPayment, amountSats: UInt64, satsPerVByte: UInt32, algorithm: OnchainCoinSelection
+    ) async throws -> [OnchainUtxo] {
+        try await OnchainCoinPicker(wallet: onchainBackend, openPayments: openPayments).pick(for: payment) { coins in
+            try await onchainBackend.totalFee(
+                address: payment.address ?? "", amountSats: amountSats, satsPerVByte: UInt64(satsPerVByte), utxos: coins
+            )
+        } select: { coins in
+            try await onchainBackend.selectUtxos(
+                targetSats: amountSats, satsPerVByte: UInt64(satsPerVByte), algorithm: algorithm, from: coins
+            )
+        }
+    }
+
+    /// Another fee rate can need other coins, so those the app picked are picked again for it, and when a payment was
+    /// dropped meanwhile. The user's stay.
     /// The selector reserves a little more than some payments need. When it finds no coins, the ones picked before stay,
     /// and the price tells whether they can pay.
-    func pickAutomaticCoinsForNewRate(algorithm: OnchainCoinSelection, isCurrentSend: () -> Bool = { true }) async throws {
-        guard let automaticCoinsRate, let selectedFeeRateSatsPerVByte, automaticCoinsRate != selectedFeeRateSatsPerVByte else { return }
+    func pickAutomaticCoinsForNewRate(
+        algorithm: OnchainCoinSelection, payment: OnchainNewPayment = OnchainNewPayment(), isCurrentSend: () -> Bool = { true }
+    ) async throws {
+        guard let automaticCoinsRate, let selectedFeeRateSatsPerVByte,
+              automaticCoinsRate != selectedFeeRateSatsPerVByte || hasOutdatedCoins
+        else { return }
         do {
-            try await setUtxoSelection(coinSelectionAlgorythm: algorithm, isCurrentSend: isCurrentSend)
+            try await setUtxoSelection(coinSelectionAlgorythm: algorithm, payment: payment, isCurrentSend: isCurrentSend)
         } catch {
             guard !Task.isCancelled, isCurrentSend(), !(error is CancellationError) else { throw CancellationError() }
-            Logger.warn("No new coins for \(selectedFeeRateSatsPerVByte) sat/vB, keeping those picked before: \(error)")
+            Logger.warn(
+                "No new coins for \(selectedFeeRateSatsPerVByte) sat/vB, keeping those picked before: \(OnchainWalletService.redacted(error))"
+            )
+            Logger.debug("No new coins: \(error)")
         }
     }
 
     /// The coins the send would use at `satsPerVByte`, to price a rate that is not chosen yet.
-    func coins(atRate satsPerVByte: UInt32, algorithm: OnchainCoinSelection) async throws -> [OnchainUtxo]? {
-        guard let automaticCoinsRate, automaticCoinsRate != satsPerVByte, let sendAmountSats else { return selectedUtxos }
+    func coins(
+        atRate satsPerVByte: UInt32, algorithm: OnchainCoinSelection, payment: OnchainNewPayment = OnchainNewPayment()
+    ) async throws -> [OnchainUtxo]? {
+        guard let automaticCoinsRate, let sendAmountSats, automaticCoinsRate != satsPerVByte || hasOutdatedCoins else { return selectedUtxos }
         do {
-            return try await onchainBackend.selectUtxos(
-                targetSats: sendAmountSats, satsPerVByte: UInt64(satsPerVByte), algorithm: algorithm, from: nil
-            )
+            return try await automaticCoins(for: payment, amountSats: sendAmountSats, satsPerVByte: satsPerVByte, algorithm: algorithm)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
             return selectedUtxos
@@ -1146,6 +1190,21 @@ class WalletViewModel: ObservableObject {
             default:
                 throw error
             }
+        }
+    }
+
+    /// What savings can send now when that is less than the maximum under review, nil when it is not less, cannot be read,
+    /// or is nothing at all: the send itself then says why.
+    func shrunkMaximum(address: String) async throws -> UInt64? {
+        guard isMaxAmountSend, let sendAmountSats, let selectedFeeRateSatsPerVByte else { return nil }
+        do {
+            let maximum = try await quoteSendAll(address: address, satsPerVByte: selectedFeeRateSatsPerVByte, coins: coinsForSendingAll)
+                .recipientAmountSats
+            return maximum > 0 && maximum < sendAmountSats ? maximum : nil
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
+            Logger.warn("Failed to read the maximum again: \(OnchainWalletService.redacted(error))", context: "WalletViewModel")
+            return nil
         }
     }
 
@@ -2949,6 +3008,7 @@ class WalletViewModel: ObservableObject {
         sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
+        namedFeeRate = nil
         selectedUtxos = nil
         availableUtxos = []
         selectedSpeed = speed

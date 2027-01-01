@@ -652,7 +652,9 @@ struct SendAmountView: View {
 
                 navigationPath.append(.utxoSelection) // User needs to select utxos
             } else {
-                try await wallet.setUtxoSelection(coinSelectionAlgorythm: settings.coinSelectionAlgorithm)
+                try await wallet.setUtxoSelection(
+                    coinSelectionAlgorythm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment
+                )
                 guard ownsVisit() else { return }
 
                 let totalSelectedSats = wallet.selectedUtxos?.reduce(0) { $0 + $1.valueSats } ?? 0

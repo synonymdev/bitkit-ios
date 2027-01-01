@@ -202,8 +202,15 @@ class AppViewModel: ObservableObject {
     // LNURL
     @Published var lnurlPayData: LnurlPayData?
     @Published var lnurlWithdrawData: LnurlWithdrawData?
-    @Published private(set) var sendStateGeneration = UUID()
-    // Only a scan started inside this presentation may transfer cleanup ownership to it.
+    @Published private(set) var sendStateGeneration = UUID() {
+        didSet { swipeOwner = SendSwipeOwner() }
+    }
+
+    /// Of the send of `sendStateGeneration`.
+    private(set) var swipeOwner = SendSwipeOwner()
+    /// The send for which an earlier payment could not be replaced, see `OnchainNewPayment.mayReplace`.
+    var cannotReplaceGeneration: UUID?
+    /// Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
 
     @Published private(set) var pendingDeepLinkURL: URL?
@@ -240,10 +247,12 @@ class AppViewModel: ObservableObject {
     }
 
     /// A check for the moment a QuickPay payment is submitted, which can come after waits that outlast a lock and runs
-    /// off the main actor: it throws once the app has locked since this call.
+    /// off the main actor: it throws once the app has locked since QuickPay was chosen, as `didLockSinceQuickPayWasChosen`,
+    /// or since this call when it was not.
     func quickPaySubmissionCheck() -> @Sendable () throws -> Void {
         let appLocks = appLocks
-        let seen = Self.count(appLocks)
+        // `noteAppLocked` raises both counters together
+        let seen = quickPayChosenAtLockGeneration ?? Self.count(appLocks)
         return {
             if Self.count(appLocks) != seen {
                 throw SendStoppedBeforeSubmission()
@@ -911,6 +920,14 @@ extension AppViewModel {
 }
 
 extension AppViewModel {
+    /// Whom the payment under review pays, to compare it with the payments that can still go through.
+    var newOnchainPayment: OnchainNewPayment {
+        OnchainNewPayment(
+            address: scannedOnchainInvoice?.address, contact: contactPaymentContext?.publicKey,
+            requestId: contactPaymentContext?.incomingPaymentRequest?.id, mayReplace: cannotReplaceGeneration != sendStateGeneration
+        )
+    }
+
     var paykitPaymentMethod: PublicPaykitService.MethodId {
         if paykitUsesUsdt {
             return .usdtArbitrum

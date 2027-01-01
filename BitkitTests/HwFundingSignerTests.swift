@@ -512,6 +512,83 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    /// The note says that a payment was made beside an earlier one, so signing alone does not write it.
+    func testAPaymentBesideAnEarlierOneIsNotedRightBeforeItsBroadcast() async {
+        let ends: [(prepare: (MockHwFunding) -> Void, isAllowed: Bool, steps: [String])] = [
+            ({ $0.signError = MockHwFunding.TestError() }, true, []),
+            ({ _ in }, false, ["signed", "authorize"]),
+            ({ $0.broadcastNow = { .distantFuture } }, true, ["signed", "authorize", "note", "take back"]),
+            ({ $0.broadcastError = HwTransferError.broadcastUncertain }, true, ["signed", "authorize", "note"]),
+            ({ _ in }, true, ["signed", "authorize", "note"]),
+        ]
+        for (index, end) in ends.enumerated() {
+            let funding = MockHwFunding()
+            end.prepare(funding)
+            let coordinator = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+            var steps: [String] = []
+            coordinator.paidAnywayNote = (add: { steps.append("note") }, takeBack: { steps.append("take back") })
+            _ = try? await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                paymentDeadline: PaykitPreciseInstant(date: Date().addingTimeInterval(3600)),
+                beforeFirstBroadcast: { _ in steps.append("signed") },
+                beforeBroadcastAttempt: {
+                    steps.append("authorize")
+                    if !end.isAllowed {
+                        throw MockHwFunding.TestError()
+                    }
+                }
+            )
+            XCTAssertEqual(steps, end.steps, "\(index)")
+        }
+    }
+
+    /// The first tap may have paid, so its note stays whatever becomes of the next one.
+    func testALaterTapDoesNotTakeBackTheNoteOfAnEarlierOne() async {
+        let source = OpenPaymentsSource()
+        let alice = String(repeating: "y", count: 52)
+        source.drop(String(repeating: "a1", count: 32), coins: [], to: "bcrt1qearlier", contact: alice)
+        let openPayments = OnchainOpenPayments(environment: source.environment, defaults: MemoryDefaults())
+        let earlierPayments = OnchainEarlierPayments(openPayments: openPayments)
+        let payment = OnchainNewPayment(address: "bc1qtest", contact: alice, isFromSavings: false)
+
+        // A tap in a review of its own, or in the one before
+        func tap(_ coordinator: HwSendCoordinator, _ flow: EarlierPaymentFlow) async {
+            coordinator.paidAnywayNote = (
+                add: { await flow.notePaidAnyway(payment, request: nil) }, takeBack: { flow.takeBackNote() }
+            )
+            _ = try? await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                paymentDeadline: PaykitPreciseInstant(date: Date().addingTimeInterval(3600))
+            )
+        }
+        func answeredFlow() async -> EarlierPaymentFlow {
+            let flow = EarlierPaymentFlow(earlierPayments: earlierPayments)
+            let asked = flow.alert.$prompt.compactMap { $0 }.sink { _ in Task { @MainActor in flow.alert.answer(.payAnyway) } }
+            defer { asked.cancel() }
+            _ = try? await flow.check(payment, request: nil, review: EarlierPaymentFlow.Review(
+                authorize: { _, _ in nil }, toast: { _, _ in }, contactName: { _ in nil }, amountText: { "\($0)" }, isPaid: { _ in false },
+                authenticate: {}, ensureIsCurrent: {}, showPending: { _, _ in }, showActivity: { _ in }, close: {}
+            ))
+            return flow
+        }
+
+        let funding = MockHwFunding()
+        funding.broadcastError = HwTransferError.broadcastUncertain
+        let first = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+        let flow = await answeredFlow()
+        await tap(first, flow)
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true])
+
+        funding.broadcastNow = { .distantFuture }
+        await tap(first, flow)
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true], "the same review")
+
+        let second = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
+        await tap(second, answeredFlow())
+        XCTAssertEqual(openPayments.list.map(\.isAnotherMade), [true], "a review of its own")
+        XCTAssertEqual(funding.broadcastCalls, 1)
+    }
+
     func testConfirmedBroadcastCompletesProofBeforeReturningToCancelledCaller() async throws {
         let funding = MockHwFunding()
         let manager = HwWalletManager()

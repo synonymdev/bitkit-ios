@@ -680,6 +680,31 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(followup.unstaged, [wallet.txid], "and removed for a transaction that was not sent")
     }
 
+    func testAPreparedSendIsShownBeforeItsRequestStartsAndCanBeRefused() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
+        let wallet = PreparedAttemptNodeMock()
+        var shown: [String] = []
+        do {
+            _ = try await service.send(
+                using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+                beforeBroadcastAttempt: { XCTFail("the request must not start") },
+                approvePrepared: {
+                    XCTAssertEqual(store.snapshot().first?.txid, $0.txid, "the journal has it before anything is noted about it")
+                    shown.append($0.txid)
+                    throw EarlierPaymentNotReplaced()
+                }
+            )
+            XCTFail("sent")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            XCTAssertTrue(error is EarlierPaymentNotReplaced, "\(error)")
+        }
+        XCTAssertEqual(shown, [wallet.txid])
+        XCTAssertEqual(wallet.releases, [wallet.txid])
+        XCTAssertEqual(wallet.broadcasts, 0)
+        XCTAssertTrue(store.snapshot().isEmpty)
+    }
+
     func testASendWhoseAmountDoesNotMatchReleasesItsTransaction() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
@@ -922,6 +947,34 @@ final class OnchainSendSettleTests: XCTestCase {
             XCTAssertEqual(minSatsPerVByte, 13)
         }
         XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [original])
+    }
+
+    func testARetryTheWalletDoesNotBuildSaysWhy() async throws {
+        let cases: [(OnchainWalletError, String)] = [
+            (.FeeRateTooLow(minSatPerKwu: 3001), "wallet__send_fee_too_low"),
+            (.UnsettledBroadcastPaysAddress(txid: third), "wallet__send_retry_address_unsettled"),
+            (.DroppedBroadcastPaysAddress(txid: third), "wallet__send_retry_address_dropped"),
+            (.ParentTransactionDropped(parentTxid: third), "wallet__send_error_parent_dropped"),
+            (.TooManyUnconfirmedAncestors, "wallet__send_error_unconfirmed_chain"),
+            (.TransactionMayFundChannel, "wallet__send_retry_fee_fixed"),
+            (.UneconomicalOutputs, "wallet__send_error_coins_not_worth_fee"),
+        ]
+        for (reason, key) in cases {
+            let before = attempt()
+            let (service, store) = try journal([before])
+            let wallet = PreparedAttemptNodeMock()
+            wallet.onPrepare = { throw reason }
+            do {
+                _ = try await service.retrySamePayment(
+                    using: wallet, context: .init(attemptId: before.id, walletId: walletId, txid: original), satsPerVbyte: 3,
+                    authorize: { _, _ in }
+                )
+                XCTFail("\(reason): retried")
+            } catch let error as OnchainSendAttemptError {
+                XCTAssertEqual(error.retryRefusal?.key, key, "\(reason)")
+            }
+            XCTAssertEqual(store.snapshot(), [before])
+        }
     }
 
     func testARetryWhoseCoinsChangedSettlesFirst() async throws {

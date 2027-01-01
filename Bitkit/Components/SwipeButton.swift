@@ -15,6 +15,11 @@ struct SwipeButton: View {
     var resetCount = 0
     let onComplete: () async throws -> Void
 
+    #if DEBUG
+        /// Gets what a full swipe runs each time a button appears: a unit test cannot drag the knob.
+        @MainActor static var onAppearForTests: ((@escaping () async throws -> Void) -> Void)?
+    #endif
+
     @State private var offset: CGFloat = 0
     @State private var isSubmitting = false
 
@@ -132,6 +137,9 @@ struct SwipeButton: View {
                 reset()
             }
         }
+        #if DEBUG
+        .onAppear { Self.onAppearForTests?(onComplete) }
+        #endif
     }
 
     private func reset() {

@@ -1806,17 +1806,23 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         removedTypes.append(type)
     }
 
+    var outputs: [OnchainUtxo] = []
+
     func spendableOutputs() async throws -> [OnchainUtxo] {
-        []
+        outputs
     }
+
+    /// The coins each choice was made among, nil for all of them.
+    var pickedFrom: [[OnchainOutpoint]?] = []
 
     /// The coins a payment needs at a rate.
     var coinsAtRate: (UInt64) throws -> [OnchainUtxo] = { _ in [] }
 
     func selectUtxos(
-        targetSats _: UInt64, satsPerVByte: UInt64, algorithm _: OnchainCoinSelection, from _: [OnchainOutpoint]?
+        targetSats _: UInt64, satsPerVByte: UInt64, algorithm _: OnchainCoinSelection, from: [OnchainOutpoint]?
     ) async throws -> [OnchainUtxo] {
-        try coinsAtRate(satsPerVByte)
+        pickedFrom.append(from)
+        return try coinsAtRate(satsPerVByte)
     }
 
     /// The price of a payment by its amount. Without it no payment can be priced.
@@ -1872,8 +1878,12 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return entries
     }
 
-    func rebroadcast(txid _: String) async throws -> OnchainRebroadcastOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// What sending a dropped payment again answers. Without it that cannot be done.
+    var onSendAgain: ((String, PaykitPreciseInstant?) throws -> OnchainSendOutcome)?
+
+    func sendAgain(txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
+        guard let onSendAgain else { throw OnchainSendAttemptError.retryUnavailable }
+        return try onSendAgain(txid, deadline)
     }
 
     var onSync: (@MainActor () async -> Void)?

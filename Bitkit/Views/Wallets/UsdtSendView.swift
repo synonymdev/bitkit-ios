@@ -18,7 +18,11 @@ struct UsdtSendView: View {
     var onReviewChange: ((Bool) -> Void)?
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
+    /// Opens Payment Pending for an open send from Savings.
+    var showOnchainPending: ((_ txid: String, _ requestId: PaykitPaymentRequest.ID?) async -> Void)?
     @Environment(UsdtWalletManager.self) private var usdt
+    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests: PaykitPaymentRequestManager?
+    @Environment(PaykitAllowanceManager.self) private var allowances: PaykitAllowanceManager?
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
@@ -64,6 +68,7 @@ struct UsdtSendView: View {
     @State private var spendingMaximumQuote: SparkCrossChainQuote?
     @State private var requotedOnExpiry = false
     @State private var swipeLock = ConfirmSwipeLock()
+    @StateObject private var earlierPayments = EarlierPaymentFlow()
     @FocusState private var recipientFocused: Bool
 
     init(
@@ -79,7 +84,8 @@ struct UsdtSendView: View {
         sendPayment: ((UsdtQuote) async throws -> Void)? = nil,
         onReviewChange: ((Bool) -> Void)? = nil,
         onBack: (() -> Void)? = nil,
-        onClose: (() -> Void)? = nil
+        onClose: (() -> Void)? = nil,
+        showOnchainPending: ((_ txid: String, _ requestId: PaykitPaymentRequest.ID?) async -> Void)? = nil
     ) {
         self.session = session
         self.onDetails = onDetails
@@ -94,6 +100,7 @@ struct UsdtSendView: View {
         self.onReviewChange = onReviewChange
         self.onBack = onBack
         self.onClose = onClose
+        self.showOnchainPending = showOnchainPending
         // The app lock rebuilds the view, so a payment swiped before it goes on here with what the user entered. One that
         // failed meanwhile is tried again only from the same start.
         if let payment = session.payment, let entry = payment.entry,
@@ -395,6 +402,10 @@ struct UsdtSendView: View {
             do { quote = try await prepareQuote() }
             catch { self.error = UsdtWalletManager.message(for: error) }
             busy = false
+            if automaticPayment, await earlierPayments.hasQuestion(before: app.newOnchainPayment) {
+                Logger.info("Opening manual confirmation for first subscription payment: an earlier payment can still go through")
+                automaticPayment = false
+            }
             if automaticPayment, !Task.isCancelled, quote != nil {
                 // PIN navigation can cancel the view task while authorization is awaiting its result.
                 Task { @MainActor in try? await confirmPayment() }
@@ -450,6 +461,7 @@ struct UsdtSendView: View {
         } message: { warning in
             Text(t(warning))
         }
+        .earlierPaymentAlert(earlierPayments.alert, of: app.sendStateGeneration)
     }
 
     private var networkSelector: some View {
@@ -1147,6 +1159,7 @@ struct UsdtSendView: View {
 
     private func confirmPayment() async throws {
         guard hasReview, !busy, !submitted else { return }
+        try await askAboutEarlierPayment()
         let warnings = if let spendingQuote {
             spendingWarnings(spendingQuote)
         } else if let quote {
@@ -1164,6 +1177,34 @@ struct UsdtSendView: View {
             confirmedWarnings.insert(next)
         }
         try await authenticateAndSend()
+    }
+
+    /// Asks before a contact is paid whom an earlier payment from Savings may still reach.
+    private func askAboutEarlierPayment() async throws {
+        guard let paymentContext, let paymentRequests else { return }
+        var payment = app.newOnchainPayment
+        payment.recipientName = contact?.displayName
+        try await earlierPayments.check(payment, request: paymentContext.incomingPaymentRequest, review: EarlierPaymentFlow.Review(
+            authorize: { try await $0.authorize(isApproved: $1, requests: paymentRequests, proofs: .shared) },
+            toast: {
+                app.toast(type: $0, title: t("wallet__send_again_title"), description: $1, accessibilityIdentifier: "SendAgainToast")
+            },
+            contactName: { contactsManager.name(ofAny: $0) },
+            amountText: { currency.bitcoinAmountText(sats: $0) },
+            isPaid: { allowances?.hasSentPayment($0) == true && allowances?.isPayingAutomatically($0) != true },
+            authenticate: {
+                guard try await authenticate() else { throw CancellationError() }
+            },
+            ensureIsCurrent: {
+                guard app.ownsContactPaymentContext(paymentContext) else { throw CancellationError() }
+            },
+            showPending: { await showOnchainPending?($0, $1) },
+            showActivity: { activity in
+                navigation.navigate(.activityDetail(.onchain(activity)))
+                onClose?()
+            },
+            close: { onClose?() }
+        ))
     }
 
     private func usdtWarnings(_ quote: UsdtQuote) -> [String] {
@@ -1235,36 +1276,36 @@ struct UsdtSendView: View {
     }
 
     private func authenticateAndSend() async throws {
-        guard !busy else { return }
+        guard !busy, try await authenticate() else { return }
+        await send()
+    }
+
+    /// Asks for the PIN or biometrics when payments need them. A PIN that was not given throws, which resets the swipe.
+    private func authenticate() async throws -> Bool {
         if let authenticatePayment {
             busy = true
             let authorized = await authenticatePayment()
             busy = false
-            if authorized, !Task.isCancelled {
-                await send()
-            }
-            return
+            return authorized && !Task.isCancelled
         }
-        if settings.requirePinForPayments && settings.pinEnabled {
-            guard settings.useBiometrics && BiometricAuth.isAvailable else {
-                let verified = await withCheckedContinuation { continuation in
-                    pinContinuation = continuation
-                    pin = true
-                }
-                guard verified else { throw CancellationError() }
-                await send()
-                return
+        guard settings.requirePinForPayments && settings.pinEnabled else { return true }
+        guard settings.useBiometrics && BiometricAuth.isAvailable else {
+            let verified = await withCheckedContinuation { continuation in
+                pinContinuation = continuation
+                pin = true
             }
-            busy = true
-            let result = await BiometricAuth.authenticate()
-            busy = false
-            switch result {
-            case .success: await send()
-            case .cancelled: break
-            case let .failed(message): error = message
-            }
-        } else {
-            await send()
+            guard verified else { throw CancellationError() }
+            return true
+        }
+        busy = true
+        let result = await BiometricAuth.authenticate()
+        busy = false
+        switch result {
+        case .success: return true
+        case .cancelled: return false
+        case let .failed(message):
+            error = message
+            return false
         }
     }
 
@@ -1354,6 +1395,7 @@ struct UsdtSendView: View {
             self.quote = nil
             return
         }
+        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: paymentContext?.incomingPaymentRequest)
         do {
             if let sendPayment {
                 try await sendPayment(quote)
@@ -1362,13 +1404,18 @@ struct UsdtSendView: View {
             }
             submitted = true
             Task { await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt) }
-        } catch is CancellationError {} catch {
+        } catch is CancellationError {
+            if !usdt.transfers.contains(where: { $0.id == quote.id }) {
+                earlierPayments.takeBackNote()
+            }
+        } catch {
             if let transfer = usdt.transfers.first(where: { $0.id == quote.id }) {
                 submitted = true
                 // A durable pending row prevents another send, but does not prove broadcast succeeded.
                 submissionError = Self.submissionFailure(for: error, transferStatus: transfer.status)
                 busy = false
             } else {
+                earlierPayments.takeBackNote()
                 self.error = Self.submissionFailure(for: error).message
                 self.quote = nil
             }
@@ -1551,6 +1598,13 @@ struct UsdtSendView: View {
         } catch {
             self.error = UsdtWalletManager.message(for: error)
             return
+        }
+        await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: paymentContext?.incomingPaymentRequest)
+        // A send that may have gone out stays in the journal
+        defer {
+            if !submitted, SparkManager.pendingCrossChainSend == nil {
+                earlierPayments.takeBackNote()
+            }
         }
         do {
             spendingPayment = try await SparkManager.shared.sendCrossChain(spendingQuote, sendID: session.id)

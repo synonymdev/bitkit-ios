@@ -2016,6 +2016,38 @@ actor PaykitPaymentProofService {
         return Set(proofs.map(\.requestId))
     }
 
+    /// The request that the wallet's payment `txids` was made for, and the profile that paid it. Nil when it was for none.
+    ///
+    /// A proof that waits for its delivery is stored here, a delivered one is only in the request's record. Without a
+    /// profile the records cannot be asked, and a payment whose proof was delivered counts as one for no request.
+    func requestOfOnchainPayment(_ txids: [String]) async throws -> (id: PaykitPaymentRequest.ID, payer: String)? {
+        let txids = Set(txids.map { $0.lowercased() })
+        func isNamed(_ txid: String?) -> Bool {
+            txid.map { txids.contains($0.lowercased()) } == true
+        }
+        let stored = try await loadProofs().first {
+            $0.kind == .onchain && !$0.hasUnsupportedOnchainWallet && (isNamed($0.paymentIdentifier) || isNamed($0.proofData))
+        }
+        if let stored {
+            return (stored.requestId, stored.identity)
+        }
+        guard let payer = try await sdk.identityStatus()?.publicKey.flatMap(PubkyPublicKeyFormat.normalized) else { return nil }
+        for record in try await sdk.paymentRequests() where record.localRole == .payer {
+            for proof in record.paymentProofs {
+                guard let values = Self.proofValues(proof.proof.exportText()), values["type"] == PaykitPaymentProofKind.onchain.rawValue,
+                      isNamed(values["data"])
+                else { continue }
+                let period = proof.billingPeriod.flatMap { PaykitBillingPeriod(sdkPeriod: $0) }
+                guard proof.billingPeriod == nil || period != nil else { throw PaykitPaymentRequestError.requestUnavailable }
+                let id = PaykitPaymentRequest.ID(
+                    paymentRequestId: record.paymentRequestId, counterparty: record.counterparty, billingPeriodStartsAt: period?.startsAt
+                )
+                return (id, payer)
+            }
+        }
+        return nil
+    }
+
     func protectedRequestIdsForSubscriptionCancellation(
         identity: String,
         subscriptionId: PaykitSubscription.ID
