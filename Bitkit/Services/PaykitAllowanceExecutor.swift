@@ -508,6 +508,8 @@ actor PaykitAllowanceExecutor {
     private let now: @Sendable () -> Date
     /// Whether an earlier send of an invoice may have paid it, told without the node, which a wipe stops.
     private let mayHaveSent: @Sendable (String) -> Bool
+    /// When this wallet was restored, in seconds since 1970; nil for one created here.
+    private let restoredAt: @Sendable () -> Int?
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
@@ -521,8 +523,10 @@ actor PaykitAllowanceExecutor {
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
         now: @escaping @Sendable () -> Date = { Date() },
-        mayHaveSent: @escaping @Sendable (String) -> Bool = { LightningService.shared.mayHaveSent(paymentHash: $0) }
+        mayHaveSent: @escaping @Sendable (String) -> Bool = { LightningService.shared.mayHaveSent(paymentHash: $0) },
+        restoredAt: @escaping @Sendable () -> Int? = { LightningService.shared.sparkRestoredAt }
     ) {
+        self.restoredAt = restoredAt
         self.mayHaveSent = mayHaveSent
         self.sdk = sdk
         self.store = store
@@ -852,14 +856,18 @@ actor PaykitAllowanceExecutor {
         case .prepared, .submitted:
             // The live journal is written before the node call, but a restored snapshot may predate the send,
             // so a node that knows the payment decides.
-            guard let paymentHash = entry.paymentHash else { return .failed }
+            // Spark's list can lack a send made before the restore, so a payment it doesn't show may still be paid.
+            let isFromBackup = restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false
+            guard let paymentHash = entry.paymentHash else { return isFromBackup ? nil : .failed }
             switch await lightningLookup.status(paymentHash: paymentHash) {
             case .succeeded:
                 return .succeeded
             case .pending:
                 return nil
-            case .failed, .unknown:
+            case .failed:
                 return .failed
+            case .unknown:
+                return isFromBackup ? nil : .failed
             case .unavailable:
                 throw NodeHistoryUnavailable()
             }

@@ -114,14 +114,14 @@ struct AddressTypePreferenceView: View {
                                     guard !settingsViewModel.isChangingAddressType,
                                           settingsViewModel.selectedAddressType != addressType else { return }
 
-                                    app.toast(
-                                        type: .info,
-                                        title: t("settings__adv__addr_type_applying"),
-                                        autoHide: false,
-                                        accessibilityIdentifier: "AddressTypeApplyingToast"
-                                    )
-
                                     WalletSessions.shared.carrying {
+                                        app.toast(
+                                            type: .info,
+                                            title: t("settings__adv__addr_type_applying"),
+                                            autoHide: false,
+                                            accessibilityIdentifier: "AddressTypeApplyingToast"
+                                        )
+
                                         Task {
                                             let success = await settingsViewModel.updateAddressType(addressType, wallet: wallet)
                                             guard !WalletSession.isCallerEnded else { return }
@@ -182,9 +182,9 @@ struct AddressTypePreferenceView: View {
                                     ) { enabled in
                                         guard !settingsViewModel.isChangingAddressType else { return }
 
-                                        app.toast(type: .info, title: t("settings__adv__addr_type_applying"), autoHide: false)
-
                                         WalletSessions.shared.carrying {
+                                            app.toast(type: .info, title: t("settings__adv__addr_type_applying"), autoHide: false)
+
                                             Task {
                                                 let success = await settingsViewModel.setMonitoring(addressType, enabled: enabled, wallet: wallet)
                                                 guard !WalletSession.isCallerEnded else { return }

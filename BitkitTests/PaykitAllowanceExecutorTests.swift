@@ -2020,6 +2020,26 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(journal.map(\.stage), [.succeeded])
     }
 
+    func testRecoveryFailsAnUnlistedAttemptOnlyWhenItStartedAfterTheRestore() async throws {
+        let hash = String(repeating: "1", count: 64)
+        let startedAt = Int(Fixtures.now.timeIntervalSince1970)
+        for (restoredAt, outcome) in [(startedAt + 60, Paykit.PaymentOutcome.unknown), (startedAt - 60, .failed)] {
+            let harness = AllowanceHarness(restoredAt: restoredAt)
+            try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 4, occurrences: [
+                Fixtures.occurrence(requestId: "req-restored", attempts: [Fixtures.attemptRecord(id: "restored", status: .submitted)]),
+            ]))
+            try harness.store.seed(PaykitAllowanceLocalState(journal: [
+                Self.journalEntry(attemptId: "restored", request: Fixtures.paymentRequest(), stage: .submitted, paymentHash: hash),
+            ]), identity: Fixtures.identityKey)
+            await harness.lookup.setStatuses([hash: .unknown])
+
+            await harness.executor.recover(identity: Fixtures.identityKey)
+
+            let outcomes = await harness.sdk.recordedOutcomes
+            XCTAssertEqual(outcomes.map(\.outcome), [outcome], "Restored at \(restoredAt), started at \(startedAt)")
+        }
+    }
+
     func testPaymentListIsNotConsumedWhenItsVersionCannotBeJournaled() async {
         let harness = AllowanceHarness()
         await harness.payer.failSavesOnListRead(harness.store)
@@ -3305,14 +3325,14 @@ private struct AllowanceHarness {
     let lookup: AllowanceLightningLookupMock
     let executor: PaykitAllowanceExecutor
 
-    init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment(), sentEarlier: Set<String> = []) {
+    init(payment: PrivatePaykitAllowancePayment = Self.lightningPayment(), sentEarlier: Set<String> = [], restoredAt: Int? = nil) {
         sdk = AllowanceSdkMock(log: log)
         payer = AllowancePayerMock(log: log, payment: payment)
         lookup = AllowanceLightningLookupMock(log: log)
         let clock = clock
         executor = PaykitAllowanceExecutor(
             sdk: sdk, store: store, payer: payer, lightningLookup: lookup, now: { clock.now() },
-            mayHaveSent: { sentEarlier.contains($0) }
+            mayHaveSent: { sentEarlier.contains($0) }, restoredAt: { restoredAt }
         )
     }
 

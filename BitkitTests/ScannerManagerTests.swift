@@ -1929,6 +1929,25 @@ extension ScannerManagerTests {
         XCTAssertEqual(connections, ["first.example:50001", "second.example:50001"])
     }
 
+    func testAnElectrumScanOfAWipedWalletShowsNothingAndKeepsTheScreen() async {
+        defer { Bitkit.WalletSessions.shared.open() }
+        let scanner = ScannerManager {}
+        scanner.electrumScan = { _, _ in
+            Bitkit.WalletSessions.shared.end()
+            return nil
+        }
+        let navigation = NavigationViewModel()
+        scanner.configure(
+            app: configure(scanner), currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            settings: SettingsViewModel.shared, navigation: navigation
+        )
+        navigation.path = [.electrumSettings, .scanner]
+
+        await scanner.handleScan("first.example:50001", context: .electrum)
+
+        XCTAssertEqual(navigation.path, [.electrumSettings, .scanner], "The wiped wallet's scan must not navigate the next one")
+    }
+
     func testStaleScanCompletionNeitherBlocksNorReleasesANewerScan() async throws {
         let decoded = try await decode(invoice: paymentURI)
         let firstURI = "bitcoin:bcrt1qheldfirst"

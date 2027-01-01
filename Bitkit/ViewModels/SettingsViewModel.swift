@@ -602,6 +602,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         wallet?.syncState()
         if !enabled, let wallet {
             await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
+            guard !WalletSession.isCallerEnded else { return false }
             await wallet.refreshPublicPaykitAddressIfNeeded()
         }
         return true

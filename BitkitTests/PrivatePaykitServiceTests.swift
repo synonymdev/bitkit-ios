@@ -2699,6 +2699,26 @@ final class PrivatePaykitServiceTests: XCTestCase {
         }
     }
 
+    func testAPaymentStoppedByAWipeKeepsItsPaymentListConsumed() async throws {
+        defer { Bitkit.WalletSessions.shared.open() }
+        try await withIsolatedPrivatePaykitState { service in
+            let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+            let context = PrivatePaykitPaymentContext(paymentAppsByEndpoint: [:], paymentListVersion: 7)
+            let attemptId = UUID()
+            try await service.consumePrivatePaymentList(publicKey: publicKey, context: context, attemptId: attemptId)
+
+            try await Bitkit.WalletSessions.shared.carried {
+                Bitkit.WalletSessions.shared.end()
+                try await service.resolvePrivatePaymentListConsumption(
+                    publicKey: publicKey, context: context, attemptId: attemptId, outcome: .definitePreBroadcastFailure
+                )
+            }
+
+            let contactState = await service.testContactState(publicKey: publicKey)
+            XCTAssertEqual(contactState?.consumedPrivatePaymentListVersion, 7)
+        }
+    }
+
     func testPaymentListConsumptionResolutionReleasesOnlyDefinitePreBroadcastFailures() async throws {
         let outcomes: [(PrivatePaymentListSendOutcome, UInt64)] = [
             (.succeeded, 7),

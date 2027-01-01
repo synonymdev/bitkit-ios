@@ -272,8 +272,8 @@ class LightningService: NodeLifecycleService {
     private var attemptRecords = 0
     /// Per store key, the `attemptRecords` count at each hash's latest record.
     private var attemptRecordedAt: [String: [String: Int]] = [:]
-    /// The wiped wallet whose kept attempts are gone.
-    private var attemptsForgottenOf: WalletSession?
+    /// The latest wiped wallet whose kept attempts are gone, as are those of every wallet before it.
+    private var attemptsForgottenThrough = 0
     /// Node sends under way, counted per hash, so a listing that shows only an earlier failed attempt doesn't drop their
     /// hash, and one send ending leaves a repeat send of the invoice in flight.
     private var ldkSendsInFlight: [String: Int] = [:]
@@ -2044,11 +2044,13 @@ class LightningService: NodeLifecycleService {
     }
 
     /// Whether either rail may have been sent this invoice, from the kept attempts alone. True once the wipe of the
-    /// caller's wallet forgot them, as none kept then says nothing.
+    /// caller's wallet forgot them, and for a restored wallet, as none kept then says nothing.
     func mayHaveSent(paymentHash: String) -> Bool {
         let session = WalletSession.ofCaller ?? WalletSessions.shared.current
         return eventCallbackLock.withLock {
-            if attemptsForgottenOf === session || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
+            if session.id <= attemptsForgottenThrough || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey)
+                || railAttemptsStore.object(forKey: Self.sparkRestoredAtKey) != nil
+            {
                 return true
             }
             return [Self.ldkAttemptsKey, Self.railAttemptsKey].contains {
@@ -2071,7 +2073,7 @@ class LightningService: NodeLifecycleService {
     private func noteForgottenAttempts() {
         let session = WalletSessions.shared.current
         if session.isEnded {
-            attemptsForgottenOf = session
+            attemptsForgottenThrough = session.id
         }
     }
 
