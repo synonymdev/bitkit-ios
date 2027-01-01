@@ -140,9 +140,9 @@ Repeat while an older endpoint batch is held: the refresh must remain queued for
 These checks require controlled operation blocking.
 
 With public sharing enabled, compare a retained-profile startup and Home/resume. Initial public
-publication waits for the signed-in session and running node, with one automatic publication per
+publication waits for the signed-in session and started wallet, with one automatic publication per
 activation when public endpoints and session inputs are unchanged. Changing ordinary Receive must
-not change the reserved public Bitcoin address. Forced channel invoice refresh still publishes its
+not change the reserved public Bitcoin address. The invoice refresh forced by Spark becoming ready still publishes its
 latest value. Disable public sharing or end the session
 while app registration is held; the admitted write may
 finish, but the next endpoint publication must not start for the ended session or disabled sharing.

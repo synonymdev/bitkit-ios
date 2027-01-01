@@ -453,7 +453,7 @@ struct LnurlPayConfirm: View {
 
             // Perform the Lightning payment (10s timeout → navigate to pending for hold invoices)
             // LNURL server returns invoices with the amount baked in, so pass sats: nil
-            // to let LDK use the invoice's native millisatoshi precision.
+            // to use the invoice's native millisatoshi precision.
             _ = try await Self.sendLightningPayment(
                 request: incomingPaymentRequest,
                 authorize: { try await paykitPaymentRequestManager.ensurePaymentAllowed($0) },

@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import os
 import XCTest
 
@@ -353,28 +352,6 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             XCTAssertEqual(store.snapshot().first?.amountSats, original.amountSats)
             XCTAssertEqual(store.snapshot().first?.recoveryContext?.inputs, original.recoveryContext?.inputs)
             XCTAssertEqual(store.snapshot().first?.blocksNewSend, true)
-        }
-    }
-
-    func testPublishedPreparedSendNativeEntryPointsRequireRunningNode() async throws {
-        try await ServiceQueue.background(.ldk, wrapErrors: false) {
-            let storage = FileManager.default.temporaryDirectory.appendingPathComponent("bi717-rc69-native-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: storage) }
-            let builder = Builder()
-            builder.setStorageDirPath(storageDirPath: storage.path)
-            let node = try builder.build()
-            let payment = node.onchainPayment()
-            let address = try payment.newAddress()
-            XCTAssertThrowsError(try payment.prepareSendToAddress(address: address, amountSats: 1, feeRate: nil, utxosToSpend: nil)) {
-                guard case .NotRunning = $0 as? NodeError else {
-                    return XCTFail("Expected native NotRunning, got \($0)")
-                }
-            }
-            XCTAssertThrowsError(try payment.prepareSendAllToAddress(address: address, retainReserves: true, feeRate: nil)) {
-                guard case .NotRunning = $0 as? NodeError else {
-                    return XCTFail("Expected native NotRunning, got \($0)")
-                }
-            }
         }
     }
 
@@ -1596,9 +1573,9 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             let original = try XCTUnwrap(store.snapshot().first)
             sender.onPrepare = {
                 if construction {
-                    throw NodeError.InsufficientFunds(message: "raw native fee detail")
+                    throw OnchainWalletError.InsufficientFunds
                 }
-                throw NodeError.ConnectionFailed(message: "raw native transport detail")
+                throw OnchainWalletError.Connection(reason: "raw native transport detail")
             }
             do {
                 _ = try await service.retrySamePayment(
@@ -2052,7 +2029,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testCallbackFailuresReleaseGuardWithoutDispatch() async throws {
-        for error in [NodeError.NotRunning(message: "callback failure") as Error, CancellationError(), PaykitPaymentRequestError.requestUnavailable] {
+        for error in [OnchainWalletError.WalletStopped as Error, CancellationError(), PaykitPaymentRequestError.requestUnavailable] {
             let store = MemoryAttemptStore()
             let service = OnchainSendAttemptService(store: store)
             let node = AttemptNodeMock(result: .accepted(txid: txid))
@@ -2100,7 +2077,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             let store = MemoryAttemptStore()
             let service = OnchainSendAttemptService(store: store)
             let node = AttemptNodeMock(result: .accepted(txid: txid))
-            node.preparationError = NodeError.NotRunning(message: "not running")
+            node.preparationError = OnchainWalletError.WalletStopped
             node.onPrepare = { store.failSave = failRelease }
             do { _ = try await send(service, node: node); XCTFail("Node error succeeded") } catch let error as OnchainSendAttemptError {
                 if failRelease {

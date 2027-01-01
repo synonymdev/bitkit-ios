@@ -2237,7 +2237,7 @@ struct SendConfirmationView: View {
         let claim = Task { try await PubkySwapsRouteService.awaitClaim(swapId: payment.swapId) }
         // A failed hold payment ends the wait at once instead of polling the swap until the claim timeout.
         wallet.addOnEvent(id: eventId) { event in
-            guard case let .payment(.failed(_, failedHash, _)) = event, failedHash == paymentHash else { return }
+            guard case let .failed(_, failedHash, _) = event, failedHash == paymentHash else { return }
             claim.cancel()
         }
         Task { @MainActor in
@@ -2613,7 +2613,7 @@ struct SendConfirmationView: View {
                 await createPreActivityMetadata(paymentId: paymentHash, paymentHash: paymentHash)
 
                 // Perform the Lightning payment (10s timeout → navigate to pending for hold invoices)
-                // For invoices with a built-in amount, pass sats: nil so LDK uses the invoice's
+                // For invoices with a built-in amount, pass sats: nil to use the invoice's
                 // native millisatoshi precision instead of our truncated satoshi value.
                 let paymentSats: UInt64? = invoice.amountSatoshis == 0 ? amount : nil
                 try await Self.sendLightningPayment(
@@ -3764,7 +3764,7 @@ struct SendConfirmationView: View {
         }
 
         if canSwitchWallet || app.selectedWalletToPayFrom == .lightning {
-            // For invoices with a built-in amount, pass nil so LDK uses native msat precision
+            // For invoices with a built-in amount, pass nil to use its native msat precision
             let amountSats: UInt64? = app.scannedLightningInvoice?.amountSatoshis == 0 ? wallet.sendAmountSats : nil
             await wallet.refreshRoutingFeeEstimate(bolt11: bolt11, amountSats: amountSats)
         } else {

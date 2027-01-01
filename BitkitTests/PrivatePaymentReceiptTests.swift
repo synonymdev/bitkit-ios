@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class PrivatePaymentReceiptTests: XCTestCase {
@@ -86,11 +85,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         })
         let timestamp = UInt64(Date().timeIntervalSince1970)
         let payments = hashes.map { hash in
-            LDKNode.PaymentDetails(
-                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
-                amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
-                latestUpdateTimestamp: timestamp
-            )
+            Bitkit.LightningPayment(id: hash, direction: .inbound, status: .succeeded, amountSats: 5000, timestamp: timestamp)
         }
         try await activity.recordChannelFreeRailPayment(payments[1])
         var rows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
@@ -135,7 +130,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             "restoredReservedReceiveIndexCeilingsByAddressType": ["taproot": 12],
         ]
         try defaults.set(JSONSerialization.data(withJSONObject: original), forKey: PrivatePaykitAddressReservationStore.defaultsKey)
-        let addresses = try nativeAddresses(directory: database.appendingPathComponent("node"))
+        let addresses = addresses
         var addressOperations = PrivatePaykitAddressReservationStore.AddressOperations.live
         addressOperations.resolve = { type, index in
             XCTAssertEqual(type, .nativeSegwit)
@@ -326,8 +321,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
     }
 
     private func addressReceiptCrossingCleanup(ambiguous: Bool, wipe: Bool) async throws {
-        let directory = database.appendingPathComponent(UUID().uuidString)
-        let addresses = try nativeAddresses(directory: directory.appendingPathComponent("original"))
+        let addresses = addresses
         let suite = "ReceiptSnapshot.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -393,8 +387,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             try admission.complete(cleanup)
             admission.release(cleanup)
             try await admission.withReceiptAttribution { canAttribute in XCTAssertTrue(canAttribute()) }
-            let replacement = try nativeAddresses(directory: directory.appendingPathComponent("replacement"))
-            XCTAssertEqual(replacement, addresses, "Same-seed replacement must not restore the ended wallet's association")
+            // A replacement of the same seed has the same addresses, and must not restore the ended wallet's association
             try await receive(txid, at: received, with: activity)
             let replaced = try await activity.get(filter: .onchain, walletId: WalletScope.default)
             guard case let .onchain(replacementRow) = try XCTUnwrap(replaced.first) else { return XCTFail("Missing replacement receipt") }
@@ -417,16 +410,8 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         await activity.attributeOnchainReceiptContact(txid: txid, address: addresses[0], outputAddresses: addresses)
     }
 
-    private func nativeAddresses(directory: URL) throws -> [UInt32: String] {
-        let builder = Builder()
-        builder.setNetwork(network: Env.network.ldk)
-        builder.setChainSourceEsplora(serverUrl: "http://127.0.0.1:1", config: nil)
-        builder.setStorageDirPath(storageDirPath: directory.path)
-        try builder.setEntropySeedBytes(seedBytes: [UInt8](repeating: 42, count: 64))
-        let node = try builder.build()
-        let generated = try (0 ... 7).map { _ in try node.onchainPayment().newAddressInfo() }
-        return Dictionary(uniqueKeysWithValues: generated.map { ($0.index, $0.address) })
-    }
+    /// Receive addresses by their index. A wallet restored from the same seed has the same ones.
+    private let addresses = Dictionary(uniqueKeysWithValues: (0 ... 7).map { (UInt32($0), "bcrt1qreceive\($0)") })
 
     private func invoiceService(hash: String, contact: String, admission: ProfileOperationAdmission) throws -> PrivatePaykitService {
         var state = PrivatePaykitService.ContactState()
@@ -436,10 +421,10 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         return PrivatePaykitService(profileAdmission: admission)
     }
 
-    private func invoicePayment(hash: String) -> LDKNode.PaymentDetails {
-        LDKNode.PaymentDetails(id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
-                               amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
-                               latestUpdateTimestamp: UInt64(Date().timeIntervalSince1970))
+    private func invoicePayment(hash: String) -> Bitkit.LightningPayment {
+        Bitkit.LightningPayment(
+            id: hash, direction: .inbound, status: .succeeded, amountSats: 5000, timestamp: UInt64(Date().timeIntervalSince1970)
+        )
     }
 }
 

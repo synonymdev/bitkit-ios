@@ -1,5 +1,4 @@
 @testable import Bitkit
-import LDKNode
 import XCTest
 
 final class PublicPaykitAddressReservationTests: XCTestCase {
@@ -961,16 +960,6 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             await beforeReady?()
             return true
         }
-    }
-
-    private func onchainReceivedEvent(address: String) -> LDKNode.Event {
-        .onchainTransactionReceived(
-            txid: "received",
-            details: .init(
-                amountSats: 1000, inputs: [],
-                outputs: [.init(scriptpubkey: "wallet", scriptpubkeyType: nil, scriptpubkeyAddress: address, value: 1000, n: 0)]
-            )
-        )
     }
 
     private actor AddressWallet {

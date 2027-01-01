@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 /// A send over Spark that was still in flight when the app was killed, recorded on the next launch.
@@ -60,10 +59,8 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts.remember(contact, forPaymentHash: hash)
 
         // The relaunch records the send from Spark's history; the send flow that would set its contact is gone.
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
-            id: hash,
-            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: "lnbcrt1"),
-            amountMsat: 300_000, feePaidMsat: 1000, direction: .outbound, status: .succeeded, latestUpdateTimestamp: 100
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(LightningPayment(
+            id: hash, direction: .outbound, status: .succeeded, amountSats: 300, feeSats: 1, invoice: "lnbcrt1", timestamp: 100
         ))
 
         let activity = try await CoreService.shared.activity.getActivity(id: hash)
@@ -80,11 +77,9 @@ final class SparkRelaunchActivityTests: XCTestCase {
         ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
         defer { ActivityService.sentPaymentContacts = previous }
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "d5", count: 16)
-        func send(_ status: LDKNode.PaymentStatus, at timestamp: UInt64) -> PaymentDetails {
-            PaymentDetails(
-                id: hash,
-                kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: "lnbcrt1"),
-                amountMsat: 300_000, feePaidMsat: 1000, direction: .outbound, status: status, latestUpdateTimestamp: timestamp
+        func send(_ status: LightningPaymentStatus, at timestamp: UInt64) -> LightningPayment {
+            LightningPayment(
+                id: hash, direction: .outbound, status: status, amountSats: 300, feeSats: 1, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
         // Spark recorded the send as pending before the app was killed, with no contact yet.
@@ -100,16 +95,14 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testAnOlderSparkAttemptsFailureKeepsTheLaterFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "e7", count: 16)
-        func failed(at timestamp: UInt64, amountMsat: UInt64, feeMsat: UInt64) -> PaymentDetails {
-            PaymentDetails(
-                id: hash,
-                kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: "lnbcrt1"),
-                amountMsat: amountMsat, feePaidMsat: feeMsat, direction: .outbound, status: .failed, latestUpdateTimestamp: timestamp
+        func failed(at timestamp: UInt64, amountSats: UInt64, feeSats: UInt64) -> LightningPayment {
+            LightningPayment(
+                id: hash, direction: .outbound, status: .failed, amountSats: amountSats, feeSats: feeSats, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 200, amountMsat: 300_000, feeMsat: 3000))
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 200, amountSats: 300, feeSats: 3))
 
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 100, amountMsat: 250_000, feeMsat: 1000))
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 100, amountSats: 250, feeSats: 1))
 
         let activity = try await CoreService.shared.activity.getActivity(id: hash)
         guard case let .lightning(lightning)? = activity else { return XCTFail("The send wasn't recorded") }
@@ -120,16 +113,14 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
     func testALaterSparkAttemptsFailureReplacesAnEarlierFailedAttemptsRow() async throws {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "f8", count: 16)
-        func failed(at timestamp: UInt64, amountMsat: UInt64) -> PaymentDetails {
-            PaymentDetails(
-                id: hash,
-                kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: "lnbcrt1"),
-                amountMsat: amountMsat, feePaidMsat: 1000, direction: .outbound, status: .failed, latestUpdateTimestamp: timestamp
+        func failed(at timestamp: UInt64, amountSats: UInt64) -> LightningPayment {
+            LightningPayment(
+                id: hash, direction: .outbound, status: .failed, amountSats: amountSats, feeSats: 1, invoice: "lnbcrt1", timestamp: timestamp
             )
         }
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 100, amountMsat: 250_000))
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 100, amountSats: 250))
 
-        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 200, amountMsat: 300_000))
+        try await CoreService.shared.activity.recordChannelFreeRailPayment(failed(at: 200, amountSats: 300))
 
         let activity = try await CoreService.shared.activity.getActivity(id: hash)
         guard case let .lightning(lightning)? = activity else { return XCTFail("The send wasn't recorded") }

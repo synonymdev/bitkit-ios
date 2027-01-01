@@ -103,7 +103,7 @@ final class BackgroundTimeTests: XCTestCase {
 
         try await withHooks(tasks) {
             _ = try await ServiceQueue.background(.core) { 1 }
-            _ = try await ServiceQueue.background(.ldk) { 1 }
+            _ = try await ServiceQueue.background(.forex) { 1 }
         }
 
         XCTAssertEqual(tasks.began.count, 1)
@@ -113,8 +113,6 @@ final class BackgroundTimeTests: XCTestCase {
     func testOnlyDatabaseQueuesAskForBackgroundTime() {
         XCTAssertTrue(ServiceQueue.ServiceTypes.core.usesDatabases)
         XCTAssertTrue(ServiceQueue.ServiceTypes.migration.usesDatabases)
-        XCTAssertFalse(ServiceQueue.ServiceTypes.ldk.usesDatabases)
-        XCTAssertFalse(ServiceQueue.ServiceTypes.ldkSync.usesDatabases)
         XCTAssertFalse(ServiceQueue.ServiceTypes.forex.usesDatabases)
         XCTAssertFalse(ServiceQueue.ServiceTypes.backup.usesDatabases)
     }

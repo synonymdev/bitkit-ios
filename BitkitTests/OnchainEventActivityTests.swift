@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 /// `OnchainEventPump` on bitkit-core's own activity database, with the app's live calls. The activities "of a
@@ -118,24 +117,20 @@ final class OnchainEventActivityTests: XCTestCase {
     /// The payment ldk-node reports for the same transaction: `Wallet::update_payment_store` of ldk-node v0.7.0-rc.94.
     private static func ldkPayment(
         _ txid: String, sent: UInt64 = 0, received: UInt64 = 50000, fee: UInt64? = nil, confirmedAt: UInt64? = nil, updatedAt: UInt64
-    ) -> LDKNode.PaymentDetails {
+    ) -> ReleasedActivityWriter.Payment {
         let knownFee = fee ?? 0
         let outbound = sent > received
         let amount = outbound ? sent.saturatingSub(knownFee).saturatingSub(received) : received.saturatingSub(sent.saturatingSub(knownFee))
-        let status: ConfirmationStatus = confirmedAt.map {
-            .confirmed(blockHash: String(repeating: "00", count: 32), height: 7, timestamp: $0)
-        } ?? .unconfirmed
-        return LDKNode.PaymentDetails(
-            id: ldkPaymentId(txid), kind: .onchain(txid: txid, status: status), amountMsat: amount * 1000, feePaidMsat: knownFee * 1000,
-            direction: outbound ? .outbound : .inbound, status: .pending, latestUpdateTimestamp: updatedAt
+        return ReleasedActivityWriter.Payment(
+            id: ldkPaymentId(txid), txid: txid, isOutbound: outbound, amountSats: amount, feeSats: knownFee, confirmedAt: confirmedAt,
+            updatedAt: updatedAt
         )
     }
 
     /// Stores the activity as the released versions do when the node reports the payment.
-    private func storeAsReleased(_ payment: LDKNode.PaymentDetails, received: UInt64 = 50000) async throws {
-        guard case let .onchain(txid, _) = payment.kind else { return }
+    private func storeAsReleased(_ payment: ReleasedActivityWriter.Payment, received: UInt64 = 50000) async throws {
         let details = BitkitCore.TransactionDetails(
-            walletId: WalletScope.default, txId: txid, amountSats: Int64(received), inputs: [],
+            walletId: WalletScope.default, txId: payment.txid, amountSats: Int64(received), inputs: [],
             outputs: [BitkitCore.TxOutput(
                 scriptpubkey: "0014ab",
                 scriptpubkeyType: "p2wpkh",

@@ -1,7 +1,6 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
-import LDKNode
 import XCTest
 
 /// Helpers that keep a test suite off the host app's own state.

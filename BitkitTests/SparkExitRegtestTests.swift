@@ -155,7 +155,6 @@ final class SparkExitRegtestTests: XCTestCase {
         print("SPARK_EXIT_BG footprint: baseline=\(baseline)MB peak=\(peak.value)MB end=\(SparkExitManager.footprintMegabytes())MB")
         XCTAssertTrue(cold.isConnected)
         XCTAssertNotNil(cold.seconds[.broadcast])
-        XCTAssertFalse(LightningService.shared.hasNode)
     }
 }
 

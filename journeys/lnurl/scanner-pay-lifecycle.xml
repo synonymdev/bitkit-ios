@@ -4,7 +4,7 @@
     keep the current payment data. Closing a payment must not clear the data for a later payment.
     This is an iOS presentation lifecycle regression, not a change to Android payment behavior.
 
-    Use an onboarded regtest E2E build, a running Lightning node, and a usable channel with more
+    Use an onboarded regtest E2E build, and a connected Spark wallet with more
     than 1000 sats of spending balance. Resolve introductory sheets before starting. Use a local
     LNURL server reachable by the simulator. The regular bitkit-docker lnurl-server on port 23000
     accepts GET /generate/pay?minSendable=149500&amp;maxSendable=200999&amp;commentAllowed=12 for the

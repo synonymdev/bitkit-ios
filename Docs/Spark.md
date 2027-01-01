@@ -1,7 +1,6 @@
 # Spark
 
-Bitkit's Spending balance runs on Spark through the Breez SDK (`BreezSdkSpark`), next to any Lightning channels the
-wallet still has from LDK. Blocktank no longer sells channels, so a new wallet's Spending balance is Spark only. This
+Bitkit's Spending balance runs on Spark through the Breez SDK (`BreezSdkSpark`). The app has no Lightning node. This
 document covers how the app sets up the SDK and when it uses Spark; the emergency exit has its own document,
 [SparkExit.md](SparkExit.md). For running a dev build on Spark's regtest, see `.agents/skills/spark-regtest/SKILL.md`.
 
@@ -10,7 +9,7 @@ document covers how the app sets up the SDK and when it uses Spark; the emergenc
 - `SparkManager`: the Spark wallet. Owns the SDK's lifecycle, the balances, invoices, sends, deposits and their claims,
   withdrawals, and the exit data backup and import.
 - `ChannelFreeLightningRail` (in `LightningService`): the protocol `SparkManager` implements, through which
-  `LightningService` routes Lightning payments, invoices and fee estimates that channels cannot handle.
+  `LightningService` makes Lightning payments, invoices and fee estimates.
 - `SparkSendKey` and `SparkSendAttempts`: each send's idempotency key, derived from the seed, so a retried send is never
   paid twice. Android derives the same keys.
 - `SparkSpends`: counts in-flight Spark spends; an emergency exit waits for them to end.
@@ -23,7 +22,7 @@ document covers how the app sets up the SDK and when it uses Spark; the emergenc
 
 `SparkManager.connect` builds the SDK from the wallet's mnemonic and passphrase, with its default storage under
 `<network>/wallet<N>/spark` in the `group.bitkit` App Group. The Spark wallet derives its keys on its own path
-(`m/8797555'`), so its funds never mix with the LDK node's.
+(`m/8797555'`), so its funds never mix with those of ldk-node, which earlier versions ran.
 
 `SparkManager.sdkConfig` applies Bitkit's settings over the SDK defaults, on every network:
 
@@ -40,7 +39,7 @@ Networks:
   from Bitkit's Esplora, `https://api.bitkit.to/electrs`.
 - Regtest uses Lightspark's hosted regtest, with `SPARK_CHAIN_SERVICE_URL` when set, or bitkit-docker's local Spark
   stack when a debug build sets `SPARK_LOCAL_CONFIG_B64` and `SPARK_LOCAL_CHAIN_URL` with the local E2E backend.
-- Other networks have no Spark: Spending there is channels only.
+- Other networks have no Spark, so they have no Spending balance and no Lightning payments.
 
 `SparkManager.readsSavingsChain` says whether Spark reads the same chain as Savings: on mainnet always, on regtest when
 Spark reads Bitkit's chain (`SPARK_CHAIN_SERVICE_URL` set), or with the local stack whose Spark and Electrum hosts
@@ -50,43 +49,35 @@ the two.
 
 ## Lifecycle
 
-- `WalletViewModel` starts Spark alongside the node. Spark keeps running while the node stops in background.
+- `WalletViewModel.start` starts Spark next to the on-chain wallet; neither waits for the other. A start of Spark that
+  failed is tried again when the app returns to the foreground or the network comes back. Going to the background does
+  not disconnect Spark.
 - After connecting, `SparkManager` imports any restored exit data, refreshes, and on first run syncs the wallet and its
   activity.
 - The SDK's events go to `SparkManager.onSdkEvent`: syncs and deposits refresh the state, payment events record
-  activity and reach the node event handlers through `LightningService.emitChannelFreeRailEvent`, and a changed exit
-  state marks the `SPARK_EXIT` backup.
+  activity and reach the app's payment event handlers through `LightningService.emitChannelFreeRailEvent`, and a changed
+  exit state marks the `SPARK_EXIT` backup.
 - Wiping the wallet closes Spark to new spends, drains exit work, disconnects the SDK and deletes its data and the exit
   files.
 
 ## Paying
 
-`LightningService.shouldPayWithRail` decides for each Lightning payment: Spark pays when it is ready, the amount is
-known, no usable channel can send it, and Spark's sendable balance covers it. The node pays otherwise. A refused Spark
-payment does not fall back to the channels. An amountless invoice with no amount entered stays on the node.
+`LightningService.send` pays every Lightning payment over Spark. When Spark is not ready, the payment is refused before
+anything is sent.
 
 Normal on-chain sends always come from Savings. The only on-chain send from Spark is a Paykit contact payment's
 withdrawal route (see Paykit below).
 
 Fees:
 
-- Spark adds a service fee of 0.25% (`ChannelFreeRailFees.serviceFeePpm`), rounded up. The sendable balance is the
-  largest amount whose amount plus service fee fits the balance.
 - The fee shown before paying comes from the SDK's quote.
 - A payment refuses to go out if its fee is above the caller's limit, or by default 1% plus 50 sats, checked on the
   estimate and again on the prepared quote.
-- The Lightning send maximum is the larger of the channels' maximum and Spark's sendable balance; one payment never
-  splits across the two.
+- The Lightning send maximum is Spark's sendable balance.
 
 ## Receiving
 
-`LightningService` decides where an invoice is created (`receivesOnRail`), when Spark is ready:
-
-- No ready channel: Spark.
-- A fixed amount above the ready channels' inbound capacity: Spark.
-- No amount: Spark only when inbound capacity is `0`; a Paykit contact invoice goes to Spark below 1,000,000 sats of
-  inbound capacity.
-- Otherwise the node.
+Spark creates every invoice, and without a ready Spark there is none.
 
 Spark invoices are BOLT11 for whole sats only. Receive's behaviour is in [receive-liquidity.md](receive-liquidity.md).
 
@@ -109,13 +100,11 @@ rose since the quote. A sent deposit is kept for 14 days so its claim resumes af
 
 ## Transfer to Savings
 
-Transfer to Savings closes every open channel and withdraws the Spark balance in one flow. A wallet with only Spark
-skips the availability screen.
+Transfer to Savings withdraws the Spark balance.
 
 - The Spark withdrawal sends the whole balance to a Savings address with the fee taken from it, at the medium rate. A
-  balance too small for the fee is refused, and a fee rise since the confirm screen needs another swipe. It runs before
-  the channel closes, a Spark failure does not stop them, and on regtest it needs `readsSavingsChain`.
-- Channels close cooperatively; a close that keeps failing offers the Force Transfer sheet.
+  balance too small for the fee is refused, and a fee rise since the confirm screen needs another swipe. On
+  regtest it needs `readsSavingsChain`.
 
 ## Paykit
 
@@ -124,8 +113,7 @@ Contact payments go through bitkit-core's Paykit router (`PaykitRouteService`), 
 - From Savings, the router sees only the contact's on-chain endpoints and pays one directly or not at all; it never
   uses Spark.
 - From Spending, the router sees the Lightning balance only, so it pays a Lightning endpoint directly and no on-chain
-  endpoint. Spark's balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the
-  rule above.
+  endpoint. Spark's balance counts as Lightning balance, so a Lightning endpoint is paid from Spark.
 - When Spending pays nothing directly and the contact published an on-chain endpoint, the app quotes a Spark
   withdrawal route (`SparkManager.withdrawalRouteLeg`: the amount plus Spark's fee plus the on-chain broadcast fee) and
   asks the router again, even when Savings could have paid that endpoint directly. Paying it withdraws from Spark to

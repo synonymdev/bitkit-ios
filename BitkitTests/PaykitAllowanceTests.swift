@@ -1,6 +1,5 @@
 @testable import Bitkit
 import Foundation
-import LDKNode
 import Paykit
 import XCTest
 
@@ -540,8 +539,8 @@ final class PaykitAllowanceTests: XCTestCase {
     }
 
     func testAutomaticLightningRoutingFeeIsCappedAtOnePercent() {
-        XCTAssertEqual(PaykitAllowanceLivePayer.routeParameters(amountSats: 1000).maxTotalRoutingFeeMsat, 10000)
-        XCTAssertEqual(PaykitAllowanceLivePayer.routeParameters(amountSats: 1).maxTotalRoutingFeeMsat, 10)
+        XCTAssertEqual(PaykitAllowanceLivePayer.maxRoutingFeeMsat(amountSats: 1000), 10000)
+        XCTAssertEqual(PaykitAllowanceLivePayer.maxRoutingFeeMsat(amountSats: 1), 10)
     }
 
     func testCapacityWithoutBothCeilingsNeverFits() {

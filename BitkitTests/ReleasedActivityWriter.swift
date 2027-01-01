@@ -1,7 +1,6 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
-import LDKNode
 
 /// The activities of on-chain payments as release 3.2.x stored them, when ldk-node was the on-chain wallet.
 ///
@@ -13,8 +12,19 @@ import LDKNode
 /// a receive request before it took the shown address, and it hid a replaced payment also when the replacement had no
 /// activity yet.
 struct ReleasedActivityWriter {
-    func store(_ payment: LDKNode.PaymentDetails) async throws {
-        guard case let .onchain(txid, status) = payment.kind else { return }
+    /// What the app read from the payment that ldk-node had for a transaction.
+    struct Payment {
+        let id: String
+        let txid: String
+        let isOutbound: Bool
+        let amountSats: UInt64
+        let feeSats: UInt64
+        let confirmedAt: UInt64?
+        let updatedAt: UInt64
+    }
+
+    func store(_ payment: Payment) async throws {
+        let txid = payment.txid
         try await Bitkit.ServiceQueue.background(.core) {
             var existing: OnchainActivity?
             if case let .onchain(found) = try getActivityById(walletId: Bitkit.WalletScope.default, activityId: payment.id) {
@@ -22,19 +32,16 @@ struct ReleasedActivityWriter {
             }
             existing = try existing ?? BitkitCore.getActivityByTxId(walletId: Bitkit.WalletScope.default, txId: txid)
 
-            var blockTime: UInt64?
-            if case let .confirmed(_, _, timestamp) = status {
-                blockTime = timestamp
-            }
-            let updatedAt = payment.latestUpdateTimestamp
+            let blockTime = payment.confirmedAt
+            let updatedAt = payment.updatedAt
             if let existing, (existing.updatedAt ?? 0) > updatedAt, existing.confirmed == (blockTime != nil),
-               !(existing.contact == nil && payment.direction == .inbound)
+               !(existing.contact == nil && !payment.isOutbound)
             {
                 return
             }
 
             var receivingAddress: String?
-            if payment.direction == .inbound, let shown = UserDefaults.standard.string(forKey: "onchainAddress"),
+            if !payment.isOutbound, let shown = UserDefaults.standard.string(forKey: "onchainAddress"),
                let details = try BitkitCore.getTransactionDetails(walletId: Bitkit.WalletScope.default, txId: txid),
                details.outputs.contains(where: { $0.scriptpubkeyAddress == shown })
             {
@@ -44,10 +51,10 @@ struct ReleasedActivityWriter {
             try BitkitCore.upsertOnchainActivityPreservingFeeRate(activity: OnchainActivity(
                 walletId: Bitkit.WalletScope.default,
                 id: existing?.id ?? payment.id,
-                txType: payment.direction == .outbound ? .sent : .received,
+                txType: payment.isOutbound ? .sent : .received,
                 txId: txid,
-                value: max(existing?.value ?? 0, ((payment.amountMsat ?? 0) + 999) / 1000),
-                fee: (payment.feePaidMsat ?? 0) / 1000,
+                value: max(existing?.value ?? 0, payment.amountSats),
+                fee: payment.feeSats,
                 feeRate: existing?.feeRate ?? 1,
                 address: receivingAddress ?? existing?.address ?? "Loading...",
                 confirmed: blockTime != nil,

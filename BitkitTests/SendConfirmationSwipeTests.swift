@@ -1,5 +1,4 @@
 @testable import Bitkit
-import LDKNode
 import SwiftUI
 import XCTest
 

@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import LDKNode
 import LocalAuthentication
 
 enum Env {
@@ -143,10 +142,10 @@ enum Env {
         }
     }
 
-    /// The current execution context of the app
-    static var currentExecutionContext: ExecutionContext {
+    /// Starts the names of the log files: the app and the notification extension write their own.
+    static var logFilePrefix: String {
         let isNotificationExtension = Bundle.main.bundleIdentifier?.lowercased().contains("notification") == true
-        return isNotificationExtension ? .pushNotificationExtension : .foregroundApp
+        return isNotificationExtension ? "background" : "foreground"
     }
 
     /// {Team ID}.{Keychain Group}
@@ -174,10 +173,6 @@ enum Env {
         }
         return .bitcoin
     }()
-
-    static let ldkLogLevel = LDKNode.LogLevel.trace
-
-    static let walletSyncIntervalSecs: UInt64 = 10 // TODO: play around with this
 
     /// Converts `network` to BitkitCore.Network for use with bitkitcore functions
     static var bitkitCoreNetwork: BitkitCore.Network {
@@ -367,24 +362,6 @@ enum Env {
         appStorageUrl
             .appendingPathComponent(networkName)
             .appendingPathComponent("wallet\(walletIndex)/core")
-    }
-
-    static var ldkRgsServerUrl: String? {
-        switch network {
-        case .bitcoin: "https://rgs.blocktank.to/snapshot"
-        case .signet: "https://rapidsync.lightningdevkit.org/signet/snapshot"
-        case .testnet: "https://rapidsync.lightningdevkit.org/testnet/snapshot"
-        case .regtest: "https://bitkit.stag0.blocktank.to/rgs/snapshot"
-        }
-    }
-
-    static var ldkScorerUrl: String? {
-        switch network {
-        case .bitcoin: "https://api.blocktank.to/scorer-prod"
-        case .signet: nil
-        case .testnet: nil
-        case .regtest: "https://api.stag0.blocktank.to/scorer"
-        }
     }
 
     /// Fee rates base; bitkit-core appends `/info`.

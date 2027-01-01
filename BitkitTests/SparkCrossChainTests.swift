@@ -2,7 +2,6 @@ import BigNumber
 @testable import Bitkit
 import BitkitCore
 import BreezSdkSpark
-import LDKNode
 import XCTest
 
 final class SparkCrossChainTests: XCTestCase {
@@ -530,12 +529,11 @@ final class SparkCrossChainTests: XCTestCase {
         let saved = SparkManager.crossChainActivityPayment(deposit, attempt: attempt)
 
         XCTAssertEqual(saved.id, deposit.id)
-        XCTAssertEqual(saved.amountMsat, 10_000_000)
-        XCTAssertEqual(saved.feePaidMsat, 3000)
+        XCTAssertEqual(saved.amountSats, 10000)
+        XCTAssertEqual(saved.feeSats, 3)
         XCTAssertEqual(saved.status, .pending, "Its delivery is unknown without Orchestra's order")
         XCTAssertTrue(SparkCrossChain.isRecordedFinal(deposit))
-        guard case let .bolt11(_, _, _, _, bolt11) = saved.kind else { return XCTFail("Saved as a Lightning payment") }
-        XCTAssertEqual(bolt11, "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=\(Self.recipient)")
+        XCTAssertEqual(saved.invoice, "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=\(Self.recipient)")
     }
 
     func testAFailedUntaggedDepositIsSavedAsFailed() {
@@ -701,14 +699,12 @@ final class SparkCrossChainTests: XCTestCase {
         XCTAssertEqual(saved.id, "spark-payment")
         XCTAssertEqual(saved.direction, .outbound)
         XCTAssertEqual(saved.status, .succeeded)
-        XCTAssertEqual(saved.amountMsat, 10000 * 1000)
-        XCTAssertEqual(saved.feePaidMsat, 3 * 1000)
-        XCTAssertEqual(saved.latestUpdateTimestamp, 1_700_000_000)
-        guard case let .bolt11(hash, preimage, _, description, bolt11) = saved.kind else { return XCTFail("Expected a bolt11 kind") }
-        XCTAssertEqual(hash, "spark-payment")
-        XCTAssertNil(preimage)
-        XCTAssertEqual(description, "")
-        XCTAssertEqual(bolt11, "ethereum:\(Self.usdt0)@42161/transfer?address=\(Self.recipient)")
+        XCTAssertEqual(saved.amountSats, 10000)
+        XCTAssertEqual(saved.feeSats, 3)
+        XCTAssertEqual(saved.timestamp, 1_700_000_000)
+        XCTAssertNil(saved.preimage)
+        XCTAssertNil(saved.description)
+        XCTAssertEqual(saved.invoice, "ethereum:\(Self.usdt0)@42161/transfer?address=\(Self.recipient)")
     }
 
     func testWritesTheActivityLinkAsAnErc681TokenTransfer() {
@@ -720,7 +716,7 @@ final class SparkCrossChainTests: XCTestCase {
     }
 
     func testShowsACrossChainSendAsSentOnlyOnceDeliveredAndAsFailedWhenItsOrderFailsOrIsRefunded() throws {
-        let status = { (payment: BreezSdkSpark.Payment) throws -> LDKNode.PaymentStatus in
+        let status = { (payment: BreezSdkSpark.Payment) throws -> Bitkit.LightningPaymentStatus in
             let record = try XCTUnwrap(SparkCrossChain.record(of: payment, sourcePubkey: nil))
             return SparkManager.crossChainActivityPayment(payment, record: record).status
         }

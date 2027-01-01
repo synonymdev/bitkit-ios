@@ -653,7 +653,7 @@ actor PrivatePaykitAddressReservationStore {
         ledger.contactAssignmentHistory[assignmentKey] = history
     }
 
-    // MARK: - LDK Address Index APIs
+    // MARK: - Address index APIs
 
     private func reconcileAddressTypeWithLdk(
         _ addressType: AddressType, highestReserved: UInt32, isCurrent: @escaping @Sendable () -> Bool = { true }

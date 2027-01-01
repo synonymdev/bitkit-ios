@@ -29,8 +29,8 @@ node and cannot settle a payment.
 
 ## What is not covered
 
-Everything after the capacity check needs a Lightning spending balance: a channel to the LSP, which
-the journey environment does not provide on an isolated stack. The failing and recovering invoice
+Everything after the capacity check needs a spending balance, which the journey
+environment does not provide on an isolated stack. The failing and recovering invoice
 callback (the send failure screen with a retry that succeeds once the callback is healthy) therefore
 has no journey here yet. `payment-requests/definite-pre-broadcast-retry.xml` covers it for a
 Payment Request on a wallet that has that balance.
@@ -38,8 +38,8 @@ Payment Request on a wallet that has that balance.
 ## Scanner presentation lifecycle
 
 `scanner-pay-lifecycle.xml` covers variable and fixed LNURL payment screens opened from the home
-scanner, including repeated close/reopen and fractional-satoshi amounts. It needs a usable funded
-regtest channel and the regular `lnurl-server` generator on port 23000; it stops before authorizing
+scanner, including repeated close/reopen and fractional-satoshi amounts. It needs a spending
+balance and the regular `lnurl-server` generator on port 23000; it stops before authorizing
 any payment. Its setup is separate from the unfunded capacity-warning journey above.
 
 Before scanning, record whether Quick Pay is enabled, disable it and verify it is off. Fixed LNURLs

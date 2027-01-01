@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class SendConfirmationViewTests: XCTestCase {
@@ -312,7 +311,6 @@ final class SendConfirmationViewTests: XCTestCase {
 
         // Only the typed pre-dispatch result proves that a started payment was not broadcast
         let expired = Bitkit.AppError(error: PaykitPaymentRequestError.requestExpired)
-        XCTAssertTrue(PaykitPaymentProofService.isDefiniteOnchainPreBroadcastFailure(expired))
         XCTAssertEqual(
             SendConfirmationView.privatePaymentListOutcomeAfterFailure(
                 currentOutcome: .uncertain, walletType: .onchain, onchainPaymentStarted: true, error: expired
@@ -334,7 +332,7 @@ final class SendConfirmationViewTests: XCTestCase {
                 currentOutcome: .uncertain,
                 walletType: .onchain,
                 onchainPaymentStarted: true,
-                error: OnchainSendAttemptError.preDispatch(NodeError.InsufficientFunds(message: "insufficient funds"))
+                error: OnchainSendAttemptError.preDispatch(OnchainWalletError.NoSpendableOutputs)
             ),
             .definitePreBroadcastFailure
         )

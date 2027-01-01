@@ -6,8 +6,8 @@
     the LNURL server first, because the minimum it compares the balance against comes from that
     response, so this journey also proves the simulator reaches the server.
 
-    Precondition: an onboarded E2E build on regtest with the node running and no channels, so the
-    Spending balance is zero. The LNURL-pay link is the `lnurl` field of the `GET /generate/pay`
+    Precondition: an onboarded E2E build on regtest with Spark connected and a Spending
+    balance of zero. The LNURL-pay link is the `lnurl` field of the `GET /generate/pay`
     response of the `bitkit-docker` `lnurl-server` fixture, read from the server address the app
     reaches (see README.md). Copy it to the simulator clipboard (`xcrun simctl pbcopy &lt;udid&gt;`).
     The fixture mode does not matter here, the invoice callback is never called. Start on the

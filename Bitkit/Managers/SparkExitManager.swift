@@ -1215,7 +1215,7 @@ final class SparkExitManager {
     private func reattachSpark(isCancel: Bool = false) async {
         let spark = SparkManager.shared
         await spark.reconnectForExit(isCancel: isCancel)
-        // A Spark the reconnect left disconnected stays off the rail, so Lightning keeps paying through LDK.
+        // A Spark the reconnect left disconnected stays off the rail.
         if LightningService.shared.channelFreeRail == nil, spark.isReady, spark.isConnected {
             LightningService.shared.channelFreeRail = spark
         }

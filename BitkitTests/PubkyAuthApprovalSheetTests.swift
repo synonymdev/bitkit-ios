@@ -1,5 +1,4 @@
 @testable import Bitkit
-import LDKNode
 import Paykit
 import XCTest
 

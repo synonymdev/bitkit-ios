@@ -1911,7 +1911,7 @@ extension AppViewModel {
     }
 }
 
-// MARK: LDK Node Events
+// MARK: Payment events
 
 extension AppViewModel {
     /// A notice of the bitkit-core wallet. The event pump decided that the payment is news and stored that it was told,
@@ -1959,9 +1959,9 @@ extension AppViewModel {
         sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
     }
 
-    func handleNodeEvent(_ event: NodeEvent) {
+    func handlePaymentEvent(_ event: PaymentEvent) {
         switch event {
-        case let .payment(.received(paymentId, paymentHash, amountMsat)):
+        case let .received(paymentId, paymentHash, amountMsat):
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
@@ -1978,14 +1978,7 @@ extension AppViewModel {
                     await PaykitReceiptService.shared.reconcile()
                 }
             }
-        case .ldk(.channelPending(channelId: _, userChannelId: _, formerTemporaryChannelId: _, counterpartyNodeId: _, fundingTxo: _)):
-            // Only relevant for channels to external nodes
-            break
-        case .ldk(.channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _)):
-            break
-        case .ldk(.channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _)):
-            break
-        case let .payment(.successful(paymentId, paymentHash, paymentPreimage, feePaidMsat)):
+        case let .successful(paymentId, paymentHash, paymentPreimage, feePaidMsat):
             Task {
                 await PaykitPaymentProofService.shared.completeLightningPayment(
                     paymentHash: paymentHash,
@@ -2018,7 +2011,7 @@ extension AppViewModel {
                     accessibilityIdentifier: "PaymentSuccessToast"
                 )
             }
-        case let .payment(.failed(paymentId, paymentHash, reason)):
+        case let .failed(paymentId, paymentHash, reason):
             let outcome = QuickPayPaymentCoordinator.shared.complete(
                 paymentId: paymentId,
                 paymentHash: paymentHash,
@@ -2045,41 +2038,6 @@ extension AppViewModel {
                     accessibilityIdentifier: "PaymentFailedToast"
                 )
             }
-        case .ldk(.paymentReceived), .ldk(.paymentSuccessful), .ldk(.paymentFailed):
-            // Delivered as `.payment`.
-            break
-        case .ldk(.paymentClaimable):
-            break
-        case .ldk(.paymentForwarded):
-            break
-        case .ldk(.probeSuccessful(paymentId: _, paymentHash: _, routeFeeMsat: _)):
-            break
-        case .ldk(.probeFailed(paymentId: _, paymentHash: _, shortChannelId: _, routeFeeMsat: _)):
-            break
-
-        // MARK: New Onchain Transaction Events
-
-        case .ldk(.onchainTransactionReceived), .ldk(.onchainTransactionConfirmed), .ldk(.onchainTransactionReplaced),
-             .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
-            // Savings are bitkit-core's, which announces its own transactions
-            break
-
-        // MARK: Splice Events
-
-        case .ldk(.splicePending), .ldk(.spliceFailed):
-            break
-
-        // MARK: Sync Events
-
-        case let .ldk(.syncProgress(syncType, progressPercent, _, _)):
-            Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
-        case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
-            Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-
-        // MARK: Balance Events
-
-        case let .ldk(.balanceChanged(oldSpendableOnchain, newSpendableOnchain, _, _, oldLightning, newLightning)):
-            Logger.debug("Balance changed: onchain \(oldSpendableOnchain)->\(newSpendableOnchain) lightning \(oldLightning)->\(newLightning)")
         }
     }
 }

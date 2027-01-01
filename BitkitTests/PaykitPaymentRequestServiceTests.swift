@@ -1,7 +1,6 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
-import LDKNode
 import Observation
 import Paykit
 import SwiftUI
@@ -2681,7 +2680,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             let authorize: (PaykitPaymentRequest) async throws -> Void = { try await manager.ensurePaymentAllowed($0) }
             let onFailure: (Error) async -> Void = { _ in authorizationFailureCalls += 1 }
             // Refused at the recheck, but an earlier attempt of the invoice is in doubt, so the send reports it pending.
-            let pending = NodeError.DuplicatePayment(message: "An earlier attempt is still pending")
+            let pending = Bitkit.DuplicateLightningPayment(paymentHash: nil)
             let send: (@escaping () async throws -> Void) async throws -> Void = { recheckBeforeSubmission in
                 await sdk.configureRecipients(
                     peers: [self.linkedPeer(counterparty: record.counterparty, state: .blocked)],
@@ -2706,7 +2705,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 }
                 XCTFail("Expected the \(route) send to come back pending")
             } catch {
-                guard case .DuplicatePayment = error as? NodeError else {
+                guard error is Bitkit.DuplicateLightningPayment else {
                     return XCTFail("Expected the pending error for \(route), got \(error)")
                 }
             }

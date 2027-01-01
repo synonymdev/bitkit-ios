@@ -20,15 +20,6 @@
       }
     },
     {
-      "identity" : "ldk-node",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/synonymdev/ldk-node",
-      "state" : {
-        "revision" : "54d4435b0a66c130464e17487597b55747659377",
-        "version" : "0.7.0-rc.94"
-      }
-    },
-    {
       "identity" : "lottie-ios",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/airbnb/lottie-ios",

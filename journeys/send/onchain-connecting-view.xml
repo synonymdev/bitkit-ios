@@ -1,15 +1,14 @@
-<journey name="on-chain send opens while the node is down">
+<journey name="on-chain send opens while the server is away">
   <description>
-    Verifies that a payment from Savings does not wait for the Lightning node: with the node held down
-    the Amount screen opens with the Savings balance, and "Connecting to network" does not show.
+    Verifies that a payment from Savings does not wait for a connection: with the Electrum server
+    away the Amount screen opens with the Savings balance, and "Connecting to network" does not show.
 
-    Precondition: onboarded regtest wallet with confirmed Savings and no channels, whose Savings synced
-    on an earlier run. Copy another regtest wallet's on-chain address without an amount. Launch with
-    `-E2E_LOCAL_HOST=127.0.0.2` so the node cannot start. Savings use the same server and cannot sync
-    either, so the journey ends before the payment is sent.
+    Precondition: onboarded regtest wallet with confirmed Savings that synced on an earlier run.
+    Copy another regtest wallet's on-chain address without an amount. Launch with
+    `-E2E_LOCAL_HOST=127.0.0.2` so the app reaches no Electrum server. Savings cannot sync,
+    so the journey ends before the payment is sent.
   </description>
   <actions>
-    <action>Verify the app log has no "Node started" line for this launch</action>
     <action>Open Send (identifier "Send") and verify Recipient shows Scan, Paste and Enter Manually</action>
     <action>Tap Paste to open Amount for the copied on-chain address</action>
     <action>Verify the Amount screen (id "SendAmount") opens at once with the Savings balance (id "AvailableAmount") and "Connecting to network" does not show</action>

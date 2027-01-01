@@ -84,7 +84,7 @@ endpoint for its offline check. Confirm fixture ownership before running; the te
 
 In a build with USDT configured, resolve the introductory USDT sheet by enabling or declining it before starting an unrelated journey. The choice persists; a fresh undecided wallet can show the sheet after Home appears. USDT journeys state whether they require opt-in.
 
-Most journeys need regtest and a reachable LSP. Start the stack from a sibling `bitkit-docker`
+Most journeys need regtest. Start the stack from a sibling `bitkit-docker`
 checkout on `main` (same stack `Docs/AI_DEVICE_TESTS.md` uses):
 
 ```bash
@@ -136,7 +136,7 @@ quote below 547 sats, Android disables confirmation while iOS returns to Amount 
 disabled. Unavailable or expired terms require review again. On Android, opening Amount manually
 after a valid switch and then tapping Back closes the sheet. Verify the selected method and exact
 payable amount on both platforms, and close without signing. The optional Savings/Spending
-confirmation check requires existing Bitcoin regtest funds, a usable Lightning channel and
+confirmation check requires existing Bitcoin regtest funds in Savings and Spending and
 controlled fixed rates for the 546/547-sat boundary.
 
 ### USDT full-balance errors
@@ -171,9 +171,9 @@ Their descriptions record extra iOS manual checks and necessary platform mechani
 
 | Journey | iOS adaptation |
 | --- | --- |
-| Original payment retry | Max retains its original rate; custom fees use `getFeeLimits()`. Additional channel funding, payer/wallet race and backup checks are in the description. |
+| Original payment retry | Max retains its original rate; custom fees use `getFeeLimits()`. Checks of a channel funding that an older version left open, payer/wallet race and backup checks are in the description. |
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
-| `send/onchain-connecting-view.xml` | Returning from the background leaves the node running on iOS; hold the node down with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. A payment from Savings does not wait for the node, so the connecting view must not show. |
+| `send/onchain-connecting-view.xml` | iOS keeps the Electrum server away with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. A payment from Savings that synced on an earlier run does not wait for a connection, so the connecting view must not show. |
 | Accepted result | `xcrun simctl openurl`; confirm change before the Max leg, use Manual coin selection and restore Autopilot afterward. The existing Autopilot Max limitation is not claimed fixed. |
 | Hardware Shop proof | The sign screen uses `HardwareSendSign` and `HardwareSendSignAmount`; verify the original issuer destination under "To address (confirm on device)". iOS Bridge setup and extra durable returning-payer and later tag-edit replay checks are in the description. |
 
@@ -219,8 +219,6 @@ journey PR, which is what made this file conflict on every merge.
 | On-chain funds and blocks on regtest | `../bitkit-android/lsp` deposit and mine, borrowed from the sibling Android checkout until #694 lands an iOS copy — [Backend preconditions](#backend-preconditions) |
 | Spark connected (App Status Spark row, spending through Spark, Spark Lightning payments) | a Debug build, which connects Spark to its regtest with no key. Transfers from regtest Savings also need the build launched with `SPARK_CHAIN_SERVICE_URL` set to the regtest's Esplora URL, as Spark's default regtest is its own chain; without it they show the Transfer Unavailable sheet. Spark's claim of a deposit (Instant or after 3 confirmations) depends on the provider's quote, so the setting-up states are covered by previews and unit tests — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
 | Spark emergency exit up to the swipe | a Debug build with Spark connected on its regtest and a Spark balance from Lightspark's regtest faucet; the states after the swipe take days of blocks, so they are covered by unit tests — [transfer](transfer/spark-emergency-exit.xml) |
-| The Lightning node held down while Spark connects | an onboarded Debug build on a simulator that has opened Receive once with the node running, so an address is cached; then terminate the app and write `electrumServer` as the JSON `{"host":"127.0.0.1","port":1,"protocolType":"tcp"}` with `xcrun simctl spawn <udid> defaults write <app data container>/Library/Preferences/to.bitkit electrumServer -data <hex>` (written straight into the plist file, it is not seen), so the next launch's node start fails while Spark connects. Delete the key afterwards — [receive](receive/receive-spark-invoice-without-node.xml) |
-| Lightning channels | Bitkit opens none, so a new wallet has no channel. Open one with an older build that still has Manual Setup (v3.2.1 or earlier), to the node of the LSP the `E2E_BUILD` app targets or to bitkit-docker's LND, then install the build under test over it — [Backend preconditions](#backend-preconditions) |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker`, reached through Trezor Bridge on the host; the simulator has no Bluetooth LE and iOS cannot do WebUSB, so BLE pairing and USB are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
@@ -233,10 +231,10 @@ Device-clock fault injection requires a separate manual run: [Paykit clock chang
 
 ## Not ported
 
-**`onchain-receive/confirmed-only-background-notification.xml`.** It covers the notification Android's
-`LightningNodeService` foreground service posts for a background onchain receive. iOS has no
-foreground node service, and its notification extension only acknowledges wake pushes and delivers the
-gateway's alert; it never starts the node.
+**`onchain-receive/confirmed-only-background-notification.xml`.** It covers the notification that the
+`LightningNodeService` foreground service of Android up to its node removal posts for a background
+onchain receive. iOS has no such service, and its notification extension only acknowledges wake
+pushes and delivers the gateway's alert; it never opens the wallet.
 
 **`deeplinks/screen-deeplink.xml` and `sheet-deeplink.xml`.** These Android journeys exercise `bitkit://screen/...` routing with a
 dev-mode gate and a cold-start replay. iOS registers the `bitkit` URL scheme (`Bitkit/Info.plist`)

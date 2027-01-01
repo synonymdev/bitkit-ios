@@ -1121,7 +1121,7 @@ struct AppScene: View {
         }
 
         wallet.addOnEvent(id: "toasts-and-sheets") { [weak app] event in
-            app?.handleNodeEvent(event)
+            app?.handlePaymentEvent(event)
         }
 
         let shouldRestoreWalletBackup = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()

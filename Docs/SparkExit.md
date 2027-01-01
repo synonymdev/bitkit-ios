@@ -26,7 +26,7 @@ Under `Bitkit/Services/SparkExit/` unless noted:
 
 The quote prices every leaf of the balance at the SDK's fastest fee rate (at least 1 sat/vB), to a Savings address.
 Exit transactions pay their fees through CPFP children funded from a dedicated address on its own key (BIP84 account
-7797, which no other Bitkit wallet uses, so LDK never spends it). The user pays that address from Savings, which needs
+7797, which no other Bitkit wallet uses, so no other wallet spends it). The user pays that address from Savings, which needs
 `SparkManager.readsSavingsChain`, or from any other wallet; funding counts after 1 confirmation. Starting an exit
 creates a `SPARK_EXIT` transfer, settled when the exit ends or is cancelled.
 
@@ -89,8 +89,8 @@ Reminders warn when funding is still missing and before a timelock's deadline.
 
 ## What the UI blocks
 
-`SparkManager.detachForExit` takes Spark off Lightning, so payments and invoices go to the channels only. During an
-exit:
+`SparkManager.detachForExit` takes Spark off Lightning, so the app makes no Lightning payments and no invoices. During
+an exit:
 
 - Spark sends and withdrawals are refused (`SparkSpends`), and the send sheet never offers Spark.
 - The exiting leaves leave Spending (only Spark funds outside the exit stay), and Transfer to Savings sees no Spark

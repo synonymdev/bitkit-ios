@@ -2,7 +2,6 @@ import BitkitCore
 import Combine
 import CryptoKit
 import Foundation
-import LDKNode
 import Paykit
 
 enum PaykitPaymentProofKind: String, Codable {
@@ -1606,11 +1605,11 @@ actor PaykitPaymentProofService {
         return true
     }
 
-    /// Whether the submission error proves nothing reached the node.
+    /// Whether the submission error proves nothing was sent.
     static func submissionSentNothing(_ submissionError: Error) -> Bool {
         let underlyingError = (submissionError as? AppError)?.underlyingError ?? submissionError
         if underlyingError as? PaykitPaymentRequestError == .requestExpired {
-            // The local deadline gate runs before submitting to the node.
+            // The local deadline gate runs before the send.
         } else if underlyingError as? PaykitPaymentRequestError == .requestUnavailable {
             // The authorization recheck before submission refused it, for instance for a contact blocked meanwhile.
         } else if underlyingError is ChannelFreeRailSendRefused {
@@ -1619,13 +1618,6 @@ actor PaykitPaymentProofService {
             // The invoice could not be read, which comes before any send.
         } else if let serviceError = underlyingError as? CustomServiceError {
             guard serviceError == .nodeNotSetup || serviceError == .nodeNotStarted else { return false }
-        } else if let nodeError = underlyingError as? NodeError {
-            switch nodeError {
-            case .NotRunning, .InvalidInvoice, .InvalidAmount, .PaymentSendingFailed:
-                break
-            default:
-                return false
-            }
         } else {
             return false
         }
@@ -2303,31 +2295,6 @@ actor PaykitPaymentProofService {
             return true
         } catch {
             logWarning("Failed to clear a pending Paykit payment proof: \(error)")
-            return false
-        }
-    }
-
-    static func isDefiniteOnchainPreBroadcastFailure(_ error: Error) -> Bool {
-        let underlyingError = (error as? AppError)?.underlyingError ?? error
-        if underlyingError as? PaykitPaymentRequestError == .requestExpired {
-            return true
-        }
-        if let serviceError = underlyingError as? CustomServiceError {
-            switch serviceError {
-            case .nodeNotSetup, .nodeNotStarted:
-                return true
-            default:
-                return false
-            }
-        }
-        guard let nodeError = underlyingError as? NodeError else { return false }
-
-        switch nodeError {
-        case .NotRunning, .OnchainTxCreationFailed, .OnchainWalletAccountNotRegistered,
-             .OnchainTxSigningFailed, .WalletOperationFailed, .PersistenceFailed, .InvalidAddress, .InvalidAmount, .InvalidNetwork,
-             .InvalidFeeRate, .InsufficientFunds, .CoinSelectionFailed, .NoSpendableOutputs:
-            return true
-        default:
             return false
         }
     }

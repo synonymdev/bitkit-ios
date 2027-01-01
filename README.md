@@ -172,7 +172,7 @@ just clean [build|derived-data|modules|spm|all]...
 
 ### After bumping a Rust/UniFFI dependency
 
-`bitkit-core`, `ldk-node`, `paykit` and `vss-rust-client-ffi` ship UniFFI-generated headers whose size changes on almost every version. Xcode keys its explicit precompiled modules (`.pcm`) on the header's size and mtime, and in explicit-modules mode a stale `.pcm` is a hard error — nothing is allowed to rebuild it mid-compile. The build fails with:
+`bitkit-core`, `paykit` and `vss-rust-client-ffi` ship UniFFI-generated headers whose size changes on almost every version. Xcode keys its explicit precompiled modules (`.pcm`) on the header's size and mtime, and in explicit-modules mode a stale `.pcm` is a hard error — nothing is allowed to rebuild it mid-compile. The build fails with:
 
 ```
 error: file '.../include/bitkitcoreFFI.h' has been modified since the module file '.../bitkitcoreFFI-<hash>.pcm' was built

@@ -45,7 +45,7 @@ preparation. Do not submit a payment.
    on the Spark flow yet.
 
 ## Gotchas
-- **The cap can be lower than the visible "Available".** Fee and channel reserves mean the stated
+- **The cap can be lower than the visible "Available".** Fees mean the stated
   maximum can sit below Available. Assert "does not exceed the **stated maximum**", not "Available".
 - **Do not assert Continue is disabled when over the max.** The input is *capped* rather than left in
   an over-max state, so the capped value is valid and Continue stays **enabled**.

@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 /// Covers the hardware-wallet additions to `AddressType` (`AddressScriptType`):
