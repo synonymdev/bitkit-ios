@@ -281,9 +281,14 @@ struct LnurlPayConfirm: View {
     }
 
     private func authorizeAndPerformPayment() async throws {
+        guard let swipe = app.swipeOwner.begin() else { throw CancellationError() }
+        defer { swipe.end() }
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         try await earlierPayments.check(
-            app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
+            app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(
+                of: reviewedGeneration,
+                swipe: swipe
+            )
         )
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
@@ -308,16 +313,23 @@ struct LnurlPayConfirm: View {
         // A link opened meanwhile is authorized on its own review.
         try app.ensurePaysReviewed(of: reviewedGeneration)
 
-        try await authenticatePayment(of: reviewedGeneration)
-        try app.ensurePaysReviewed(of: reviewedGeneration)
+        try await authenticatePayment(of: reviewedGeneration, swipe: swipe)
         try await earlierPayments.notePaidAnyway(app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest) {
             try app.ensurePaysReviewed(of: reviewedGeneration)
         }
         try await performPayment()
     }
 
+    /// The last step before the payment starts, as on Confirm.
+    private func authenticatePayment(of reviewedGeneration: UUID, swipe: SendSwipe) async throws {
+        try swipe.ensureIsLatest()
+        try await askForAuthentication(of: reviewedGeneration)
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        try swipe.claim()
+    }
+
     /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
-    private func authenticatePayment(of reviewedGeneration: UUID) async throws {
+    private func askForAuthentication(of reviewedGeneration: UUID) async throws {
         guard settings.requirePinForPayments && settings.pinEnabled else { return }
         guard settings.useBiometrics && BiometricAuth.isAvailable else {
             guard await requestPinCheck() else { throw CancellationError() }
@@ -337,7 +349,7 @@ struct LnurlPayConfirm: View {
         }
     }
 
-    private func earlierPaymentReview(of reviewedGeneration: UUID) -> EarlierPaymentFlow.Review {
+    private func earlierPaymentReview(of reviewedGeneration: UUID, swipe: SendSwipe) -> EarlierPaymentFlow.Review {
         EarlierPaymentFlow.Review(
             authorize: { try await $0.authorize(isApproved: $1, requests: paykitPaymentRequestManager, proofs: .shared) },
             toast: {
@@ -346,8 +358,11 @@ struct LnurlPayConfirm: View {
             contactName: { contactsManager.name(ofAny: $0) },
             amountText: { currency.bitcoinAmountText(sats: $0) },
             isPaid: { allowances?.hasSentPayment($0) == true && allowances?.isPayingAutomatically($0) != true },
-            authenticate: { try await authenticatePayment(of: reviewedGeneration) },
-            ensureIsCurrent: { try app.ensurePaysReviewed(of: reviewedGeneration) },
+            authenticate: { try await authenticatePayment(of: reviewedGeneration, swipe: swipe) },
+            ensureIsCurrent: {
+                try app.ensurePaysReviewed(of: reviewedGeneration)
+                try swipe.ensureIsLatest()
+            },
             showPending: { txid, requestId in
                 await navigationPath.append(SendConfirmationView.onchainPendingRoute(txid: txid, requestId: requestId))
             },

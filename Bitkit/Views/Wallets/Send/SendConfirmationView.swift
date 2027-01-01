@@ -701,6 +701,8 @@ struct SendConfirmationView: View {
             .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
             .onDisappear {
                 screenVisit.leave()
+                warningContinuation?.resume(returning: false)
+                warningContinuation = nil
                 startWalletSwitch(context: nil)
                 if !isEditingSendDetails || sendContext != walletSwitchContext {
                     walletSwitchContext = nil
@@ -1188,6 +1190,25 @@ struct SendConfirmationView: View {
 
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
+        guard let swipe = app.swipeOwner.begin() else {
+            // An earlier swipe of this send pays already
+            if isAutomatic {
+                return
+            }
+            throw CancellationError()
+        }
+        defer { swipe.end() }
+        do {
+            try await submitPayment(of: swipe, isAutomatic: isAutomatic)
+        } catch {
+            // One that was taken over has nothing to show
+            guard !isAutomatic || swipe.isLatest else { return }
+            throw error
+        }
+    }
+
+    private func submitPayment(of swipe: SendSwipe, isAutomatic: Bool) async throws {
+        let visit = screenVisit
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         if spendsSavings, let refusal = onchain.current.sendRefusal {
             app.toast(type: .warning, title: t("wallet__savings__title"), description: refusal, accessibilityIdentifier: "SavingsNotReadyToast")
@@ -1238,7 +1259,7 @@ struct SendConfirmationView: View {
             try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
         }
 
-        let hasNewCoins = try await replaceOutdatedCoins(of: reviewedGeneration)
+        let hasNewCoins = try await replaceOutdatedCoins(of: reviewedGeneration, swipe: swipe)
         if isAutomatic {
             await settleTransactionFee()
         } else if hasNewCoins {
@@ -1254,7 +1275,7 @@ struct SendConfirmationView: View {
             return
         }
 
-        if try await showShrunkMaximum(of: reviewedGeneration) {
+        if try await showShrunkMaximum(of: reviewedGeneration, swipe: swipe) {
             if isAutomatic {
                 showManualConfirmation(reason: "the maximum changed")
                 return
@@ -1275,7 +1296,7 @@ struct SendConfirmationView: View {
             return
         }
         // Before the fee, as sending the earlier payment again needs no higher one
-        let wasAsked = try await checkEarlierPayment(of: reviewedGeneration)
+        let wasAsked = try await checkEarlierPayment(of: reviewedGeneration, swipe: swipe)
         if let refusal = feeRefusal ?? refusalAtSwipe, newOnchainPayment.isFromSavings {
             if !raiseFee(refusal) || !wasAsked {
                 // The rate cannot be chosen, or was not, so the next swipe offers the other ways again
@@ -1288,6 +1309,9 @@ struct SendConfirmationView: View {
         let warnings = await validatePayment()
         try app.ensurePaysReviewed(of: reviewedGeneration)
         if !warnings.isEmpty {
+            try swipe.ensureIsLatest()
+            // Nobody can answer on a Confirm that was replaced
+            guard !visit.isLeft else { throw CancellationError() }
             let shouldProceed = try await showWarnings(warnings)
             if !shouldProceed {
                 throw CancellationError()
@@ -1313,8 +1337,7 @@ struct SendConfirmationView: View {
             }
         }
 
-        try await authenticatePayment(of: reviewedGeneration)
-        try app.ensurePaysReviewed(of: reviewedGeneration)
+        try await authenticatePayment(of: reviewedGeneration, swipe: swipe)
 
         if requiresManualConfirmation(isAutomatic: isAutomatic) {
             showManualConfirmation(reason: "hardware wallet")
@@ -1369,12 +1392,12 @@ struct SendConfirmationView: View {
                 }
                 try await earlierPayments.show(
                     refused.refusal, of: payment, request: request,
-                    review: earlierPaymentReview(of: reviewedGeneration)
+                    review: earlierPaymentReview(of: reviewedGeneration, swipe: swipe)
                 )
                 throw CancellationError()
             } catch is EarlierPaymentNotReplaced {
                 try app.ensurePaysReviewed(of: reviewedGeneration)
-                try await askAgainToReplace(of: reviewedGeneration)
+                try await askAgainToReplace(of: reviewedGeneration, swipe: swipe)
                 // Other coins have another fee, so that gets its own swipe
                 throw CancellationError()
             }
@@ -1383,11 +1406,13 @@ struct SendConfirmationView: View {
 
     /// Savings can send less now than the maximum under review, so nothing is sent and the new amount gets its own swipe.
     /// Returns whether that is so. A request is for its amount and nothing less, so it goes back to its amount.
-    private func showShrunkMaximum(of reviewedGeneration: UUID) async throws -> Bool {
+    private func showShrunkMaximum(of reviewedGeneration: UUID, swipe: SendSwipe) async throws -> Bool {
         // A prepared transaction under review pays what it says
         guard newOnchainPayment.isFromSavings, feeReapproval == nil, let address = app.scannedOnchainInvoice?.address,
               let maximum = try await wallet.shrunkMaximum(address: address) else { return false }
         try app.ensurePaysReviewed(of: reviewedGeneration)
+        // The later swipe approved what is shown now, and reads the maximum itself
+        try swipe.ensureIsLatest()
         Logger.info("Asking to approve the changed amount of a send of everything", context: "SendConfirmation")
         if app.contactPaymentContext?.incomingPaymentRequest != nil {
             returnToAmountReview()
@@ -1412,16 +1437,16 @@ struct SendConfirmationView: View {
     }
 
     @discardableResult
-    private func checkEarlierPayment(of reviewedGeneration: UUID) async throws -> Bool {
+    private func checkEarlierPayment(of reviewedGeneration: UUID, swipe: SendSwipe) async throws -> Bool {
         try await earlierPayments.check(
             newOnchainPayment, spending: wallet.selectedUtxos?.map(\.outpoint) ?? [],
-            request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration)
+            request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(of: reviewedGeneration, swipe: swipe)
         )
     }
 
     /// Nothing was sent, as the prepared payment did not replace the earlier one. Asks again with what it can do: with
     /// coins that are picked again, and after a second time for the same earlier payment without replacing it.
-    private func askAgainToReplace(of reviewedGeneration: UUID) async throws {
+    private func askAgainToReplace(of reviewedGeneration: UUID, swipe: SendSwipe) async throws {
         Logger.info("Asking again, the payment does not replace the earlier one", context: "SendConfirmation")
         if !earlierPayments.triesToReplaceAgain(isMaxAmount: wallet.isMaxAmountSend) {
             app.cannotReplaceGeneration = reviewedGeneration
@@ -1429,16 +1454,16 @@ struct SendConfirmationView: View {
         if wallet.automaticCoinsRate != nil {
             try await pickCoinsAgain(of: reviewedGeneration)
         }
-        try await checkEarlierPayment(of: reviewedGeneration)
+        try await checkEarlierPayment(of: reviewedGeneration, swipe: swipe)
     }
 
     /// Picks the coins again when a payment was dropped, or settled, since they were picked. Returns whether they are others.
-    private func replaceOutdatedCoins(of reviewedGeneration: UUID) async throws -> Bool {
+    private func replaceOutdatedCoins(of reviewedGeneration: UUID, swipe: SendSwipe) async throws -> Bool {
         guard newOnchainPayment.isFromSavings, wallet.hasOutdatedCoins else { return false }
         let before = wallet.selectedUtxos
         try await wallet.pickAutomaticCoinsForNewRate(
             algorithm: settings.coinSelectionAlgorithm, payment: app.newOnchainPayment,
-            isCurrentSend: { app.sendStateGeneration == reviewedGeneration }
+            isCurrentSend: { app.sendStateGeneration == reviewedGeneration && swipe.isLatest }
         )
         return wallet.selectedUtxos != before
     }
@@ -1468,8 +1493,17 @@ struct SendConfirmationView: View {
         return true
     }
 
+    /// The last step before anything is reserved or sent. Throws when the PIN or biometrics were not given, or when another
+    /// payment or a later swipe took the send over meanwhile.
+    private func authenticatePayment(of reviewedGeneration: UUID, swipe: SendSwipe) async throws {
+        try swipe.ensureIsLatest()
+        try await askForAuthentication(of: reviewedGeneration)
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        try swipe.claim()
+    }
+
     /// Asks for the PIN or biometrics when payments need them. Throws when they were not given.
-    private func authenticatePayment(of reviewedGeneration: UUID) async throws {
+    private func askForAuthentication(of reviewedGeneration: UUID) async throws {
         guard settings.requirePinForPayments && settings.pinEnabled else { return }
         guard settings.useBiometrics && BiometricAuth.isAvailable else {
             guard await requestPinCheck() else { throw CancellationError() }
@@ -1500,7 +1534,7 @@ struct SendConfirmationView: View {
         return payment
     }
 
-    private func earlierPaymentReview(of reviewedGeneration: UUID) -> EarlierPaymentFlow.Review {
+    private func earlierPaymentReview(of reviewedGeneration: UUID, swipe: SendSwipe) -> EarlierPaymentFlow.Review {
         EarlierPaymentFlow.Review(
             authorize: { try await $0.authorize(isApproved: $1, requests: paykitPaymentRequestManager, proofs: .shared) },
             toast: {
@@ -1509,8 +1543,11 @@ struct SendConfirmationView: View {
             contactName: { contactsManager.name(ofAny: $0) },
             amountText: { currency.bitcoinAmountText(sats: $0) },
             isPaid: { allowances?.hasSentPayment($0) == true && allowances?.isPayingAutomatically($0) != true },
-            authenticate: { try await authenticatePayment(of: reviewedGeneration) },
-            ensureIsCurrent: { try app.ensurePaysReviewed(of: reviewedGeneration) },
+            authenticate: { try await authenticatePayment(of: reviewedGeneration, swipe: swipe) },
+            ensureIsCurrent: {
+                try app.ensurePaysReviewed(of: reviewedGeneration)
+                try swipe.ensureIsLatest()
+            },
             showPending: { txid, requestId in
                 await navigationPath.append(Self.onchainPendingRoute(txid: txid, requestId: requestId))
             },

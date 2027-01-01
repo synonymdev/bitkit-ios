@@ -202,10 +202,15 @@ class AppViewModel: ObservableObject {
     // LNURL
     @Published var lnurlPayData: LnurlPayData?
     @Published var lnurlWithdrawData: LnurlWithdrawData?
-    @Published private(set) var sendStateGeneration = UUID()
+    @Published private(set) var sendStateGeneration = UUID() {
+        didSet { swipeOwner = SendSwipeOwner() }
+    }
+
+    /// Of the send of `sendStateGeneration`.
+    private(set) var swipeOwner = SendSwipeOwner()
     /// The send for which an earlier payment could not be replaced, see `OnchainNewPayment.mayReplace`.
     var cannotReplaceGeneration: UUID?
-    // Only a scan started inside this presentation may transfer cleanup ownership to it.
+    /// Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
 
     @Published private(set) var pendingDeepLinkURL: URL?
