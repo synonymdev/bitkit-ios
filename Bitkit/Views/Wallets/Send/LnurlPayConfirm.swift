@@ -22,6 +22,8 @@ struct LnurlPayConfirm: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// False once a link took Send over from this review.
     var ownsSend: () -> Bool = { true }
+    /// Whether an earlier payment has to be asked about before one that starts by itself.
+    var hasEarlierPayment: ((OnchainNewPayment) async -> Bool)?
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -235,7 +237,12 @@ struct LnurlPayConfirm: View {
               !hasStartedAutomaticPayment
         else { return }
         hasStartedAutomaticPayment = true
-        if await earlierPayments.hasQuestion(before: app.newOnchainPayment) {
+        // It holds the send from here on: a review that replaces this one during the wait below pays instead of it
+        guard !isSubmittingPayment, let swipe = app.swipeOwner.begin() else { return }
+        defer { swipe.end() }
+        let hasQuestion = await (hasEarlierPayment ?? earlierPayments.hasQuestion)(app.newOnchainPayment)
+        guard swipe.isLatest else { return }
+        if hasQuestion {
             Logger.info("Opening manual confirmation for first subscription payment: an earlier payment can still go through")
             hasStartedAutomaticPayment = false
             requiresPaymentConfirmation = true
@@ -244,10 +251,10 @@ struct LnurlPayConfirm: View {
         do {
             swipeLock.begin()
             defer { swipeLock.end() }
-            try await submitPayment()
+            try await submitPayment(as: swipe)
         } catch is CancellationError {
-            // The review of the link that took Send over opens instead.
-            guard ownsSend() else { return }
+            // The review of the link that took Send over opens instead, or a later swipe goes on.
+            guard ownsSend(), swipe.isLatest else { return }
             navigationPath.append(.failure(SendFailureContext(
                 error: CancellationError(),
                 retryRoute: .lnurlPayConfirm,
@@ -274,15 +281,20 @@ struct LnurlPayConfirm: View {
         try await operation()
     }
 
-    private func submitPayment() async throws {
+    private func submitPayment(as automatic: SendSwipe? = nil) async throws {
         try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
-            try await authorizeAndPerformPayment()
+            if let automatic {
+                // Its start ends it
+                try await authorizeAndPerformPayment(as: automatic)
+                return
+            }
+            guard let swipe = app.swipeOwner.begin() else { throw CancellationError() }
+            defer { swipe.end() }
+            try await authorizeAndPerformPayment(as: swipe)
         }
     }
 
-    private func authorizeAndPerformPayment() async throws {
-        guard let swipe = app.swipeOwner.begin() else { throw CancellationError() }
-        defer { swipe.end() }
+    private func authorizeAndPerformPayment(as swipe: SendSwipe) async throws {
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         try await earlierPayments.check(
             app.newOnchainPayment, request: app.contactPaymentContext?.incomingPaymentRequest, review: earlierPaymentReview(
