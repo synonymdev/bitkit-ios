@@ -55,21 +55,14 @@ final class OnchainBoostTests: XCTestCase {
     func testABoostThatWentOutIsNoFailureWhenTheRefreshAfterItFails() async throws {
         let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
         let service = activity, id = originalTxid
-        let wallet = WalletViewModel(
-            transferService: TransferService(), feeEstimatesManager: FeeEstimatesManager()
-        )
-        var refreshError: Error?
+        var refreshes = 0
         let result = try await BoostSheet.boost {
             try await ActivityListViewModel.boost(activityId: id, prepared: Self.prepared { outcome }, activities: service, handOn: Self.notFollowed)
         } refresh: {
-            do {
-                try await wallet.sync()
-            } catch {
-                refreshError = error
-                throw error
-            }
+            refreshes += 1
+            throw URLError(.notConnectedToInternet)
         }
-        XCTAssertNotNil(refreshError)
+        XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(result, outcome)
 
         do {

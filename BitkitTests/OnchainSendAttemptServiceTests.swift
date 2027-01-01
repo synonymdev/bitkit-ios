@@ -901,6 +901,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         let followup = CapturingWinningFeeFollowup()
         let service = OnchainSendAttemptService(store: store, localFollowup: followup, winningFee: { _ in nil })
         let sender = PreparedAttemptNodeMock()
+        sender.result = .accepted(txid: sender.txid)
         _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
                                    satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false,
                                    followupContext: .init(feeSats: 143, feeRate: 1, tags: [], contact: nil, createdAt: 123))
