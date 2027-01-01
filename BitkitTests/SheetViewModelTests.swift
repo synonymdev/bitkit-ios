@@ -144,15 +144,15 @@ final class SheetViewModelTests: XCTestCase {
             await showing?.value
             sheets.isProfileDeletionOpen = false
 
-            let shown = isReady && !isAsking ? gone : nil
-            XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, shown, "\(name): only one that shows already stays")
+            let shown: UInt64? = isReady && !isAsking ? 1000 : nil
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "\(name): only one that shows already stays")
             sheets.hideSheet()
             sheets.isProfileDeletionOpen = isAsking
-            let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 1000)
+            let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 2000)
             app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: gone))
             await showingOther?.value
             sheets.isProfileDeletionOpen = false
-            XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, other, name)
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 2000, name)
         }
     }
 

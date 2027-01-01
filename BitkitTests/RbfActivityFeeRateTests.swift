@@ -201,10 +201,10 @@ final class RbfActivityFeeRateTests: XCTestCase {
                 let (first, second) = (UUID().uuidString, UUID().uuidString)
                 let sheets = SheetViewModel()
                 let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
-                var shown: [String?] = []
+                var shown: [UInt64] = []
                 let watch = sheets.$activeSheetConfiguration.sink {
                     guard let details = $0?.data as? ReceivedTxSheetDetails else { return }
-                    shown.append(details.receiptPayment)
+                    shown.append(details.sats)
                 }
                 defer { watch.cancel() }
                 if wait == .anotherSheet {
@@ -242,12 +242,11 @@ final class RbfActivityFeeRateTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(20))
                 }
 
-                let expected: [String?] = switch (replacementValue, wait) {
+                let expected: [UInt64] = switch (replacementValue, wait) {
                 case (nil, _): []
-                case (10000, _): [first]
-                case (_, .activity): [first, second]
-                case (_, .anotherSheet): [first, second]
-                case (_, .deleteProfile): [second]
+                case (10000, _): [10000]
+                case (_, .activity), (_, .anotherSheet): [10000, 12000]
+                case (_, .deleteProfile): [12000]
                 }
                 let message = "waits for \(wait), replaced by \(replacementValue ?? 0)"
                 // A sheet that waits for the closing one and a replacement's own have no order between them.
@@ -274,7 +273,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
 
         await app.presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: 10000)?.value
 
-        XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, txid)
+        XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 10000)
     }
 
     private func makeService(
