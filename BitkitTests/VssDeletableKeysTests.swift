@@ -12,19 +12,19 @@ final class VssDeletableKeysTests: XCTestCase {
             return false
         }
 
-        XCTAssertEqual(
-            deleted, ["ACTIVITY", "WALLET", "USDT_RECOVERY", "SETTINGS", "WIDGETS", "METADATA", "SPARK_EXIT", "BLOCKTANK"]
-        )
+        XCTAssertEqual(deleted, ["ACTIVITY", "WALLET", "SETTINGS", "WIDGETS", "METADATA", "BLOCKTANK"])
     }
 
-    func testEveryBackupOfTheAppCanBeDeleted() {
-        let backups = BackupCategory.allCases.filter { $0 != .lightningConnections }.map(\.rawValue)
+    func testEveryBackupOfTheAppCanBeDeletedExceptWhatGetsMoneyBack() {
+        let kept: Set<BackupCategory> = [.lightningConnections, .usdt, .sparkExit]
+        let backups: [String] = BackupCategory.allCases.filter { !kept.contains($0) }.map(\.rawValue)
         XCTAssertEqual(Set(Bitkit.VssBackupClient.deletableAppKeys), Set(backups + [BackupService.blocktankBackupKey]))
     }
 
     func testAnyOtherKeyIsRefusedBeforeTheClientIsAsked() async {
         let others = [
             "manager", "monitors", "network_graph", "scorer", "vss_schema_version", "LIGHTNING_CONNECTIONS", "wallet", "",
+            BackupCategory.sparkExit.rawValue, BackupCategory.usdt.rawValue,
             UsdtRecoveryBackupStore.prefix + "V1_0", BackupService.sparkExitRejectedKey, BackupService.sparkExitRejectedKey + "_0",
         ]
         for key in others {
