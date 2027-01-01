@@ -1114,12 +1114,7 @@
 "sweep__prompt_headline" = "VARRER FUNDOS\n<accent>ANTIGOS DO BITKIT</accent>";
 "sweep__prompt_description" = "O Bitkit encontrou fundos em tipos de endereço Bitcoin não suportados. Varra para mover os fundos para o saldo da sua nova carteira.";
 "sweep__prompt_sweep" = "Varrer";
-"migration__title" = "Migração da Carteira";
-"migration__headline" = "MIGRANDO\n<accent>CARTEIRA</accent>";
-"migration__description" = "Por favor, aguarde enquanto os dados da sua carteira antiga são migrados para esta nova versão do Bitkit...";
 "migration__passphrase_unreadable" = "Seus bitcoins estão seguros, mas o Bitkit não conseguiu ler a frase de acesso da sua carteira antiga. Recupere sua carteira com sua frase de recuperação e sua frase de acesso.";
-"migration__network_required_title" = "Problemas de Rede Detectados";
-"migration__network_required_msg" = "Verifique se você tem uma conexão estável com a internet. Os dados podem ser exibidos incorretamente enquanto tentamos conectar.";
 "settings__adv__suggestions_reset" = "Resetar Sugestões";
 "settings__adv__reset_title" = "Resetar Sugestões?";
 "settings__adv__reset_desc" = "Tem certeza de que deseja resetar as sugestões? Eles reaparecerão na tela inicial caso você tenha removido.";

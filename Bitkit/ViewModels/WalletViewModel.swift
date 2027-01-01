@@ -467,17 +467,6 @@ class WalletViewModel: ObservableObject {
             Logger.error("Failed to disconnect idle peers: \(error)")
         }
 
-        // Migration only: fetch peers from remote backup (once) and persist in ldk-node
-        let peerUris = await MigrationsService.shared.tryFetchMigrationPeersFromBackup(walletIndex: walletIndex)
-        for uri in peerUris {
-            guard let peer = try? LnPeer(connection: uri) else { continue }
-            do {
-                try await lightningService.connectPeer(peer: peer, persist: true)
-            } catch {
-                Logger.error("Failed to connect migration peer \(peer.nodeId): \(error)")
-            }
-        }
-
         // Fee rates are read from Blocktank's info, often from the copy saved on the device
         Task { _ = try? await coreService.blocktank.info(refresh: true) }
 
@@ -536,23 +525,13 @@ class WalletViewModel: ObservableObject {
         do {
             let rgsServerUrl = rgsConfigService.getCurrentServerUrl()
 
-            try await MigrationsService.shared.withPendingChannelMigration { migration in
-                let channelMigration = migration.map {
-                    ChannelDataMigration(
-                        channelManager: [UInt8]($0.channelManager),
-                        channelMonitors: $0.channelMonitors.map { [UInt8]($0) }
-                    )
-                }
-
-                await nodeLifecycle.discardStoppedNode()
-                await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
-                try await nodeLifecycle.setup(
-                    walletIndex: walletIndex,
-                    electrumServerUrl: electrumServerUrl,
-                    rgsServerUrl: rgsServerUrl.isEmpty ? nil : rgsServerUrl,
-                    channelMigration: channelMigration
-                )
-            }
+            await nodeLifecycle.discardStoppedNode()
+            await runRoutingDataCleanupIfNeeded(walletIndex: walletIndex)
+            try await nodeLifecycle.setup(
+                walletIndex: walletIndex,
+                electrumServerUrl: electrumServerUrl,
+                rgsServerUrl: rgsServerUrl.isEmpty ? nil : rgsServerUrl
+            )
             try await nodeLifecycle.start(onEvent: { event in
                 self.notifyEventHandlers(event)
 
@@ -629,43 +608,6 @@ class WalletViewModel: ObservableObject {
 
         syncState()
         return true
-    }
-
-    /// Fetches orphaned channel monitors from RN remote backup before LDK setup.
-    /// Returns (migration data if found, whether all monitors were successfully retrieved).
-    private func fetchOrphanedChannelMonitorsIfNeeded(walletIndex: Int) async -> (PendingChannelMigration?, Bool) {
-        let migrations = MigrationsService.shared
-        guard !migrations.isChannelRecoveryChecked else { return (nil, true) }
-
-        Logger.info("Running pre-startup channel monitor recovery check", context: "WalletViewModel")
-
-        do {
-            guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: walletIndex)) else {
-                Logger.debug("Channel recovery: no mnemonic, skipping", context: "WalletViewModel")
-                migrations.isChannelRecoveryChecked = true
-                return (nil, true)
-            }
-            let passphrase = try? Keychain.loadString(key: .bip39Passphrase(index: walletIndex))
-
-            RNBackupClient.shared.reset()
-            try await RNBackupClient.shared.setup(mnemonic: mnemonic, passphrase: passphrase)
-
-            let allRetrieved = await migrations.fetchRNRemoteLdkData()
-
-            if let migration = migrations.pendingChannelMigration {
-                Logger.info(
-                    "Found \(migration.channelMonitors.count) monitors on RN backup for pre-startup recovery",
-                    context: "WalletViewModel"
-                )
-                return (migration, allRetrieved)
-            } else {
-                Logger.info("No channel monitors found on RN backup", context: "WalletViewModel")
-                return (nil, allRetrieved)
-            }
-        } catch {
-            Logger.error("Pre-startup channel monitor fetch failed: \(error)", context: "WalletViewModel")
-            return (nil, false)
-        }
     }
 
     func stopLightningNode(clearEventCallback: Bool = false) async throws {
@@ -866,10 +808,6 @@ class WalletViewModel: ObservableObject {
             while isSyncingWallet {
                 try await Task.sleep(nanoseconds: 500_000_000)
             }
-            return
-        }
-
-        if MigrationsService.shared.isShowingMigrationLoading {
             return
         }
 

@@ -59,7 +59,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         lock.withLock { _events.append(event) }
     }
 
-    func setup(walletIndex _: Int, electrumServerUrl _: String?, rgsServerUrl _: String?, channelMigration _: ChannelDataMigration?) async throws {
+    func setup(walletIndex _: Int, electrumServerUrl _: String?, rgsServerUrl _: String?) async throws {
         record("setup")
         await duringSetup?()
         hasNode = true
@@ -368,7 +368,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         )
         let writer = WalletSeedWriter(
             stopOnchainWallet: { try await service.stop(within: $0) },
-            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, isRestore: $1, within: $2) },
+            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, within: $1) },
             markCreated: { try settings.createdMark.write(walletIndex: $0, mnemonic: $1, passphrase: $2) },
             openOnchainWallet: { _ = try? await service.open(walletIndex: $0) }
         )
@@ -404,6 +404,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             _ = try await service.open(walletIndex: 0)
             let restored = try await service.facts()
             XCTAssertTrue(restored.scanOwed)
+            XCTAssertTrue(restored.isRestored, "import: \(isImport)")
             try Keychain.delete(key: seed)
         }
     }

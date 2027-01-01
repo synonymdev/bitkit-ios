@@ -40,8 +40,8 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set when this record began beside ldk-node's files, without a store and without a created mark: the app was
     /// updated in place, and only ldk-node handed out addresses of the seed until then.
     var nodeIndexCurrent = false
-    /// Set by a restore from a recovery phrase, until the store or the record is lost. Not set by the import from React
-    /// Native, whose addresses ldk-node knows nothing of, nor for a wallet that is found without a record.
+    /// Set when the seed was used before it came here, by a restore from a recovery phrase or by the import from React
+    /// Native, until the store or the record is lost. Not set for a wallet that is found without a record.
     var isRestored = false
     /// ldk-node started on this phone. The index in VSS can be one it wrote here, and not the last one of the phones
     /// before a restore.

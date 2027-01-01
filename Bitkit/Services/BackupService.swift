@@ -1080,6 +1080,8 @@ class BackupService {
         await SettingsViewModel.shared.restoreAppCacheData(cache)
     }
 
+    /// Finishes what an earlier version began after it restored the backup of the React Native app: the gate of the USDT
+    /// recovery is set, and nothing else is left to restore.
     func restoreUsdtRecoveryAfterLegacyMigration() async throws {
         try await connectionRecoveryService.perform {
             try await self.profileAdmission.withWalletRestore {
@@ -1618,8 +1620,8 @@ class BackupService {
         $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
     }
 
-    /// The remote keys read for the latest backup time. The legacy Blocktank key stays in, so a wallet whose newest backup
-    /// holds its old orders still restores from VSS and gets them back.
+    /// The remote keys read for the latest backup time. The legacy Blocktank key stays in: the newest backup of a
+    /// wallet can be the one of its old orders.
     static let latestBackupTimeKeys = latestBackupTimeCategories.map(\.rawValue) + [blocktankBackupKey]
 
     func getLatestBackupTime() async -> UInt64? {

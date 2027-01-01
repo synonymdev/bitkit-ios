@@ -10,10 +10,10 @@ final class RestoreSyncGateTests: XCTestCase {
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
     }
 
-    func testPruneWaitsUntilTheHistoryIsComplete() async throws {
+    func testPruneWaitsUntilTheHistoryIsComplete() async {
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
         let source = OnchainReadinessSource()
-        let app = try makeApp(source)
+        let app = makeApp(source)
 
         for change in [{ $0.isOpen = false }, { $0.syncedOnce = false }, { $0.scanOwed = true }] as [(inout OnchainReadiness) -> Void] {
             var readiness = OnchainReadiness.ready
@@ -38,9 +38,9 @@ final class RestoreSyncGateTests: XCTestCase {
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
     }
 
-    func testTheRequestToPruneIsKeptUntilThePruneLookedAtEveryType() async throws {
+    func testTheRequestToPruneIsKeptUntilThePruneLookedAtEveryType() async {
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
-        let app = try makeApp()
+        let app = makeApp()
         let prune = FakePrune(results: [false, true])
 
         app.startRestorePrune(delay: .zero, prune: prune.run)
@@ -59,7 +59,7 @@ final class RestoreSyncGateTests: XCTestCase {
 
     func testSyncsThatFollowDoNotStartASecondPrune() async throws {
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
-        let app = try makeApp()
+        let app = makeApp()
         let prune = FakePrune(results: [false, false, false])
         let first = Task { @MainActor in
             for _ in 0 ..< 3 {
@@ -72,12 +72,12 @@ final class RestoreSyncGateTests: XCTestCase {
         XCTAssertEqual(prune.wasRequested.count, 1)
     }
 
-    func testAWipeEndsThePruneThatWaits() async throws {
+    func testAWipeEndsThePruneThatWaits() async {
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
-        let app = try makeApp()
+        let app = makeApp()
         let prune = FakePrune(results: [true, true])
         app.startRestorePrune(delay: .seconds(60), prune: prune.run)
-        await app.cancelMigrationSyncForWipe()
+        await app.stopRestorePruneForWipe()
         XCTAssertNil(app.restorePruneTask)
         app.startRestorePrune(delay: .zero, prune: prune.run)
         XCTAssertNil(app.restorePruneTask, "a wipe is under way")
@@ -85,15 +85,9 @@ final class RestoreSyncGateTests: XCTestCase {
         XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
     }
 
-    /// An app with its own migration state, so the host's never runs a post-migration sync here.
-    private func makeApp(_ readiness: OnchainReadinessSource? = nil) throws -> AppViewModel {
-        let suite = "RestoreSyncGate.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        return AppViewModel(
+    private func makeApp(_ readiness: OnchainReadinessSource? = nil) -> AppViewModel {
+        AppViewModel(
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
-            migrations: Bitkit.MigrationsService(userDefaults: defaults),
-            postMigrationSyncOperations: PostMigrationSyncOperations(syncPayments: {}, markActivitiesSeen: {}, reapplyMetadata: { _ in }),
             onchainReadiness: readiness ?? OnchainReadinessSource()
         )
     }

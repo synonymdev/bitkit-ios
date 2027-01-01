@@ -719,7 +719,8 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private static let pendingRestoreAddressTypePruneKey = "pendingRestoreAddressTypePrune"
 
-    /// Tracks whether to prune empty address types after restore (set when user taps Get Started; cleared when the prune ended).
+    /// Tracks whether to prune empty address types after restore. Set when the user taps Get Started, or by the import
+    /// from React Native; cleared when the prune ended.
     var pendingRestoreAddressTypePrune: Bool {
         get { UserDefaults.standard.bool(forKey: Self.pendingRestoreAddressTypePruneKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.pendingRestoreAddressTypePruneKey) }

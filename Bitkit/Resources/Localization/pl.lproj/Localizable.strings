@@ -1113,12 +1113,7 @@
 "sweep__prompt_headline" = "PRZENIEŚ STARE\n<accent>ŚRODKI BITKIT</accent>";
 "sweep__prompt_description" = "Bitkit znalazł środki na nieobsługiwanych typach adresów Bitcoin. Przenieś środki do salda nowego portfela.";
 "sweep__prompt_sweep" = "Przenieś";
-"migration__title" = "Migracja portfela";
-"migration__headline" = "MIGRACJA\n<accent>PORTFELA</accent>";
-"migration__description" = "Proszę czekać, trwa migracja danych starego portfela do nowej wersji Bitkit...";
 "migration__passphrase_unreadable" = "Twoje bitcoiny są bezpieczne, ale Bitkit nie mógł odczytać hasła (passphrase) starego portfela. Odzyskaj portfel za pomocą frazy odzyskiwania i hasła.";
-"migration__network_required_title" = "Wykryto problemy z siecią";
-"migration__network_required_msg" = "Upewnij się, że masz stabilne połączenie z internetem. Podczas łączenia dane mogą być wyświetlane nieprawidłowo.";
 "settings__adv__suggestions_reset" = "Resetuj sugestie";
 "settings__adv__reset_title" = "Resetuj sugestie?";
 "settings__adv__reset_desc" = "Zresetować sugestie? Usunięte elementy pojawią się ponownie w widoku portfela Bitkit.";

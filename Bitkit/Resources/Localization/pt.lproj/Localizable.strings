@@ -996,12 +996,7 @@
 "settings__adv__cs_single_random_draw" = "Single Random Draw";
 "settings__adv__cs_single_random_draw_description" = "Seleção aleatória para privacidade";
 "settings__adv__address_viewer" = "Visualizador de Endereços";
-"migration__title" = "Migração da Carteira";
-"migration__headline" = "MIGRANDO\n<accent>CARTEIRA</accent>";
-"migration__description" = "Aguarde enquanto os dados da sua carteira antiga são migrados para esta nova versão da Bitkit...";
 "migration__passphrase_unreadable" = "Os seus bitcoins estão seguros, mas a Bitkit não conseguiu ler a frase de acesso da sua carteira antiga. Recupere a sua carteira com a frase de recuperação e a frase de acesso.";
-"migration__network_required_title" = "Problemas de rede detetados";
-"migration__network_required_msg" = "Confirme que tem uma ligação à internet estável. Os dados podem ser apresentados incorretamente enquanto tenta ligar.";
 "settings__adv__reset_title" = "Resetar Sugestões?";
 "settings__adv__reset_desc" = "Tem a certeza de que pretende repor as sugestões? Voltarão a aparecer caso as tenha removido da vista geral da sua carteira Bitkit.";
 "settings__adv__reset_confirm" = "Sim, Resetar";

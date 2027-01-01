@@ -1114,12 +1114,7 @@
 "sweep__prompt_title" = "Fonds de balayage";
 "sweep__prompt_headline" = "TRANSFÉRER LES ANCIENS\n<accent>FONDS BITKIT</accent>";
 "sweep__prompt_sweep" = "Transférer";
-"migration__title" = "Migration du portefeuille";
-"migration__headline" = "MIGRATION\n<accent>PORTEFEUILLE</accent>";
-"migration__description" = "Veuillez patienter pendant que les données de votre ancien portefeuille migrent vers cette nouvelle version de Bitkit...";
 "migration__passphrase_unreadable" = "Vos bitcoins sont en sécurité, mais Bitkit n'a pas pu lire la phrase secrète de votre ancien portefeuille. Restaurez votre portefeuille avec votre phrase de récupération et votre phrase secrète.";
-"migration__network_required_title" = "Problèmes de réseau détectés";
-"migration__network_required_msg" = "Veuillez vous assurer que vous disposez d'une connexion internet stable. Les données peuvent s'afficher incorrectement pendant la tentative de connexion.";
 "settings__adv__suggestions_reset" = "Suggestions de réinitialisation";
 "settings__adv__reset_title" = "Suggestions de réinitialisation ?";
 "settings__adv__reset_desc" = "Êtes-vous sûr de vouloir réinitialiser les suggestions ? Elles réapparaîtront si vous les avez supprimées de l\'aperçu de votre portefeuille Bitkit.";

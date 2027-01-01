@@ -185,13 +185,13 @@ actor OnchainWalletService: OnchainBackend {
 
     /// Before a seed is saved that was used before: a wipe, and an empty record. The wallet then owes the scan and the
     /// import, and ldk-node's files, which say nothing about this seed, never make it pass for one updated in place.
-    /// `isRestore`: the user restores it from its recovery phrase, see `OnchainWalletFloors.isRestored`.
+    /// Also for the import from React Native, see `OnchainWalletFloors.isRestored`.
     /// `limit`: as for `wipe`.
-    func wipeForUsedSeed(walletIndex: Int, isRestore: Bool, within limit: Duration? = nil) async throws {
+    func wipeForUsedSeed(walletIndex: Int, within limit: Duration? = nil) async throws {
         try await storeTurn.withTurn(within: limit) {
             try await wipeLocked(walletIndex: walletIndex, within: limit)
             var floors = OnchainWalletFloors()
-            floors.isRestored = isRestore
+            floors.isRestored = true
             startedNodes.remove(walletIndex)
             try floorStore.update(walletIndex: walletIndex) { _ in floors }
         }

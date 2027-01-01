@@ -218,52 +218,6 @@ class ActivityService {
         }
     }
 
-    /// Marks every unseen activity across all wallets as seen, each under its own wallet id.
-    ///
-    /// Returns `false` when the pass did not complete, so callers can keep any suppression they hold.
-    @discardableResult
-    func markAllUnseenActivitiesAsSeen() async -> Bool {
-        let timestamp = UInt64(Date().timeIntervalSince1970)
-
-        do {
-            let activities = try await get(walletId: nil)
-            var didMarkAny = false
-
-            for activity in activities {
-                let id: String
-                let walletId: String
-                let isSeen: Bool
-
-                switch activity {
-                case let .onchain(onchain):
-                    id = onchain.id
-                    walletId = onchain.walletId
-                    isSeen = onchain.seenAt != nil
-                case let .lightning(lightning):
-                    id = lightning.id
-                    walletId = lightning.walletId
-                    isSeen = lightning.seenAt != nil
-                }
-
-                if !isSeen {
-                    try await ServiceQueue.background(.core) {
-                        try BitkitCore.markActivityAsSeen(walletId: walletId, activityId: id, seenAt: timestamp)
-                    }
-                    didMarkAny = true
-                }
-            }
-
-            if didMarkAny {
-                activitiesChangedSubject.send()
-            }
-
-            return true
-        } catch {
-            Logger.error("Failed to mark all activities as seen: \(error)", context: "ActivityService")
-            return false
-        }
-    }
-
     // MARK: - Transaction Status Checks
 
     /// Get doesExist status for boostTxIds to determine RBF vs CPFP. RBF transactions have doesExist = false (replaced), CPFP transactions have

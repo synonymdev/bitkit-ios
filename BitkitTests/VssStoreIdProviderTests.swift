@@ -246,13 +246,14 @@ final class VssStoreIdProviderTests: XCTestCase {
 
     /// The import as `AppScene` runs it. Uses the real React Native entries, so it skips where there are any.
     func testImportingAReactNativeWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
-        let migrations = try Bitkit.MigrationsService(userDefaults: makeIsolatedDefaults())
+        let defaults = try makeIsolatedDefaults()
+        let documents = try makeOldAppFiles()
+        let migrations = Bitkit.MigrationsService(userDefaults: defaults, documentsUrl: documents)
         let mnemonicKey = Bitkit.RNKeychainKey.mnemonic(walletName: "wallet0")
         let passphraseKey = Bitkit.RNKeychainKey.passphrase(walletName: "wallet0")
         for key in [mnemonicKey, passphraseKey, .pin] {
             try XCTSkipIf(migrations.loadFromRNKeychain(key: key) != nil, "This simulator holds a React Native wallet")
         }
-        try XCTSkipIf(migrations.hasRNLdkData() || migrations.hasRNMmkvData(), "This simulator holds React Native files")
 
         let provider = Bitkit.VssStoreIdProvider.shared
         addTeardownBlock {
@@ -281,8 +282,11 @@ final class VssStoreIdProviderTests: XCTestCase {
         }
         let clientResetsBefore = await Bitkit.VssBackupClient.shared.setupGeneration
 
-        try await migrations.migrateFromReactNative { mnemonic, passphrase in
-            try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
+        try await migrations.migrateFromReactNative { mnemonic, passphrase, beforeSave in
+            try await StartupHandler.restoreWallet(
+                mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true, beforeSave: beforeSave
+            )
+            XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"), "an app that dies here has no PIN yet")
         }
         let importedId = try await provider.getVssStoreId(walletIndex: 0)
         let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration
@@ -291,5 +295,14 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .bip39Passphrase(index: 0)), "passphrase")
         XCTAssertNotEqual(importedId, staleId)
         XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up before the import must not serve the wallet")
+        XCTAssertTrue(migrations.isMigrationChecked)
+        XCTAssertNil(defaults.object(forKey: "rnPinImportOwed"))
+        for key in [mnemonicKey, passphraseKey] {
+            XCTAssertNil(try migrations.loadFromRNKeychain(key: key), "A copy left behind would outlive a wipe")
+        }
+        // The launches after it
+        XCTAssertEqual(try migrations.checkNativeWallet(), .found)
+        migrations.removeImportedRNKeychain()
+        XCTAssertEqual(try oldAppFiles(in: documents), Self.oldAppFiles, "only a wipe deletes files")
     }
 }

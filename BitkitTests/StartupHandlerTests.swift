@@ -31,7 +31,7 @@ final class StartupHandlerTests: XCTestCase {
             await SparkManager.shared.forgetDeposits()
         }
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
         )
         for isRestore in [false, true] {
             try Keychain.delete(key: seed)
@@ -93,11 +93,12 @@ final class StartupHandlerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
-            hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in },
+            hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
-                    $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats"].map { UserDefaults.standard.string(forKey: $0) ?? "" }
+                    $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats", "pendingRestoreAddressTypePrune"]
+                        .map { UserDefaults.standard.string(forKey: $0) ?? "" }
                 }
                 throw DiedHere()
             }
@@ -106,17 +107,22 @@ final class StartupHandlerTests: XCTestCase {
             defaults.set("taproot", forKey: "addressTypesToMonitor")
             defaults.set("bc1qold", forKey: "onchainAddress")
             defaults.set(5000, forKey: "totalOnchainSats")
+            defaults.set(false, forKey: "pendingRestoreAddressTypePrune")
+        }
+
+        for isImport in [false, true] {
+            leaveAnEarlierWallet()
+            try? await StartupHandler.restoreWallet(
+                mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, walletIndex: 97, writer: writer
+            )
+            XCTAssertEqual(
+                atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0", isImport ? "1" : "0"], "import: \(isImport)"
+            )
         }
 
         leaveAnEarlierWallet()
-        try? await StartupHandler.restoreWallet(
-            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: false, walletIndex: 97, writer: writer
-        )
-        XCTAssertEqual(atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"])
-
-        leaveAnEarlierWallet()
         _ = try? await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: 97, writer: writer)
-        XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0"])
+        XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0", "0"])
     }
 
     /// A restore monitors every address type, and one that gave up must not leave that to the wallet created next.
@@ -129,7 +135,7 @@ final class StartupHandlerTests: XCTestCase {
         addTeardownBlock { try? Keychain.delete(key: seed) }
         UserDefaults.standard.removeObject(forKey: "addressTypesToMonitor")
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in }
         )
         let wallet = WalletViewModel()
@@ -156,7 +162,7 @@ final class StartupHandlerTests: XCTestCase {
 
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {
         let writer = WalletSeedWriter(
-            replaceOnchainWallet: { _, _, _ in XCTFail("Replaced the on-chain wallet") },
+            replaceOnchainWallet: { _, _ in XCTFail("Replaced the on-chain wallet") },
             deletePassphrase: { _ in XCTFail("Deleted the passphrase") }
         )
         do {
@@ -168,6 +174,33 @@ final class StartupHandlerTests: XCTestCase {
     }
 
     // MARK: - Import from React Native
+
+    func testAKeychainThatCannotBeReadLeavesTheImportToTheNextLaunch() throws {
+        let suite = "StartupHandler.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "rnPinImportOwed")
+
+        let locked = MigrationsService(userDefaults: defaults, hasSeed: { throw KeychainError.failedToLoad })
+        XCTAssertThrowsError(try locked.checkNativeWallet())
+        XCTAssertThrowsError(try locked.endFailedImport())
+        XCTAssertFalse(locked.isMigrationChecked)
+        XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"))
+
+        let empty = MigrationsService(userDefaults: defaults, hasSeed: { false })
+        XCTAssertEqual(try empty.checkNativeWallet(), .none)
+        XCTAssertFalse(empty.isMigrationChecked, "the import can run")
+        XCTAssertTrue(defaults.bool(forKey: "rnPinImportOwed"))
+        XCTAssertFalse(try empty.endFailedImport())
+        XCTAssertTrue(empty.isMigrationChecked)
+        XCTAssertNil(defaults.object(forKey: "rnPinImportOwed"))
+
+        defaults.removeObject(forKey: "rnMigrationChecked")
+        let saved = MigrationsService(userDefaults: defaults, hasSeed: { true })
+        XCTAssertEqual(try saved.checkNativeWallet(), .found)
+        XCTAssertTrue(saved.isMigrationChecked)
+        XCTAssertTrue(try saved.endFailedImport())
+    }
 
     func testAReactNativePassphraseThatCannotBeReadIsNoEmptyOne() throws {
         struct Locked: Error {}

@@ -41,7 +41,7 @@ final class OnchainRestoredAddressTests: XCTestCase {
     }
 
     private func restore() async throws -> FakeOnchainWallet {
-        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        try await service.wipeForUsedSeed(walletIndex: 0)
         return try await open()
     }
 
@@ -388,19 +388,18 @@ final class OnchainRestoredAddressTests: XCTestCase {
     // MARK: - Who waits for the scan
 
     func testWithoutAnIndexNoAddressGoesOutBeforeTheScan() async throws {
-        let cases: [(String, Bool, () -> Void)] = [
-            ("empty", true, { self.settings.ldkIndexes = [] }),
-            ("not reachable", true, { self.settings.ldkReadError = URLError(.timedOut) }),
-            ("out of range", true, { self.settings.ldkIndexes = [self.index("native_segwit", 150_000)] }),
-            ("another account only", true, { self.settings.ldkIndexes = [self.index("taproot", 3)] }),
-            ("from React Native", false, {}),
+        let cases: [(String, () -> Void)] = [
+            ("empty", { self.settings.ldkIndexes = [] }),
+            ("not reachable", { self.settings.ldkReadError = URLError(.timedOut) }),
+            ("out of range", { self.settings.ldkIndexes = [self.index("native_segwit", 150_000)] }),
+            ("another account only", { self.settings.ldkIndexes = [self.index("taproot", 3)] }),
         ]
-        for (name, isRestore, prepare) in cases {
+        for (name, prepare) in cases {
             settings.ldkIndexes = [index("native_segwit", 30)]
             settings.ldkReadError = nil
             prepare()
             restartApp()
-            try await service.wipeForUsedSeed(walletIndex: 0, isRestore: isRestore)
+            try await service.wipeForUsedSeed(walletIndex: 0)
             let wallet = try await open()
             try await service.sync()
             try await service.sync()
@@ -541,7 +540,7 @@ final class OnchainRestoredAddressTests: XCTestCase {
     }
 
     func testAWalletThatDidNotOpenBeforeTheNodeStartedWaitsForTheScan() async throws {
-        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        try await service.wipeForUsedSeed(walletIndex: 0)
         await service.nodeStarts(walletIndex: 0)
         _ = try await open()
         try await service.sync()
@@ -664,7 +663,7 @@ final class OnchainRestoredAddressTests: XCTestCase {
     }
 
     func testARestoreThatDiedBeforeItsFirstOpenEndedIsStillOne() async throws {
-        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        try await service.wipeForUsedSeed(walletIndex: 0)
         core.willFail(.Internal(reason: "disk"))
         do {
             _ = try await service.open(walletIndex: 0)

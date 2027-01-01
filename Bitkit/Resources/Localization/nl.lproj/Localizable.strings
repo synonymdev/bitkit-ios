@@ -1109,12 +1109,7 @@
 "sweep__prompt_title" = "Geld Vegen";
 "sweep__prompt_headline" = "VEEG OUDE\n<accent>BITKIT GELDEN</accent>";
 "sweep__prompt_sweep" = "Vegen";
-"migration__title" = "Wallet Migratie";
-"migration__headline" = "WALLET\n<accent>MIGREREN</accent>";
-"migration__description" = "Even geduld terwijl uw oude wallet data wordt gemigreerd naar deze nieuwe Bitkit versie...";
 "migration__passphrase_unreadable" = "Uw bitcoin is veilig, maar Bitkit kon het paswoord (de passphrase) van uw oude wallet niet lezen. Herstel uw wallet met uw herstelzin en uw paswoord.";
-"migration__network_required_title" = "Netwerkproblemen gedetecteerd";
-"migration__network_required_msg" = "Zorg voor een stabiele internetverbinding. Gegevens kunnen onjuist worden weergegeven terwijl er verbinding wordt gemaakt.";
 "settings__adv__suggestions_reset" = "Herstel Suggesties";
 "settings__adv__reset_title" = "De Suggesties Resetten?";
 "settings__adv__reset_desc" = "Weet u zeker dat u de suggesties wilt resetten? Ze zullen opnieuw verschijnen als u ze heeft verwijderd van het overzichtsscherm van uw Bitkit wallet.";
