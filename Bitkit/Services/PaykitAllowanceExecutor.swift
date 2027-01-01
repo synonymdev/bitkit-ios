@@ -736,7 +736,9 @@ actor PaykitAllowanceExecutor {
                             try await settleWhenKnown(attempt, identity: identity)
                             continue
                         }
-                        guard !(journalStages[attempt.attemptId].map(Self.sentStages.contains) ?? false) else { continue }
+                        // Read now: a payment of it can have run and gone out while this pass waited for the lookup of another one
+                        let stage = localState(identity: identity).journal.first { $0.attemptId == attempt.attemptId }?.stage
+                        guard !inFlightRequestIds.contains(requestId), !(stage.map(Self.sentStages.contains) ?? false) else { continue }
                         try await record(attemptId: attempt.attemptId, outcome: .failed, identity: identity)
                     case .submitted, .unknown:
                         if try await settleWhenKnown(attempt, identity: identity) == .stillOpen, attempt.status == .submitted {
