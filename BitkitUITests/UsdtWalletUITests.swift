@@ -221,6 +221,33 @@ final class UsdtWalletUITests: XCTestCase {
         add(attachment)
     }
 
+    /// XCTest waits up to 60 s before and after each tap while an animation runs, then goes on without a failure. In one
+    /// run on GitHub every tap after the recipient did so, until the limit of the whole test ended it, which runs no
+    /// teardown. So the first slow tap already says what the status icon in Home's header showed: it animates while
+    /// something is pending or failed, also behind this sheet.
+    @MainActor
+    private func attachingHeaderStatusIfSlow(_ app: XCUIApplication, _ step: String, _ tap: () -> Void) {
+        let start = ProcessInfo.processInfo.systemUptime
+        tap()
+        let seconds = ProcessInfo.processInfo.systemUptime - start
+        if seconds > 20 {
+            attachHeaderStatus(app, "\(step) took \(Int(seconds)) s")
+        }
+    }
+
+    /// The label is the name of the icon. It is in the activity's name too, as that is kept when an attachment is lost.
+    @MainActor
+    private func attachHeaderStatus(_ app: XCUIApplication, _ reason: String) {
+        let icon = app.buttons["HeaderAppStatus"]
+        let status = icon.exists ? "'\(icon.label)'" : "not there"
+        XCTContext.runActivity(named: "HeaderAppStatus \(status), \(reason)") { activity in
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "HeaderAppStatus, \(reason)"
+            attachment.lifetime = .keepAlways
+            activity.add(attachment)
+        }
+    }
+
     private func forkCall(_ method: String, _ params: [Any]) async throws -> Any {
         var request = try URLRequest(url: XCTUnwrap(URL(string: bundlerURL)))
         request.timeoutInterval = 5
@@ -321,9 +348,14 @@ final class UsdtWalletUITests: XCTestCase {
         app.buttons["UsdtManual"].tap()
         let recipient = app.textViews["UsdtRecipient"]
         XCTAssertTrue(recipient.waitForExistence(timeout: 5))
+        addTeardownBlock { @MainActor [self] in
+            if let testRun, !testRun.hasSucceeded {
+                attachHeaderStatus(app, "after a failure")
+            }
+        }
         recipient.tap()
         recipient.typeText("bc1qnotanethereumaddress")
-        app.buttons["UsdtRecipientContinue"].tap()
+        attachingHeaderStatusIfSlow(app, "first Continue") { app.buttons["UsdtRecipientContinue"].tap() }
         XCTAssertTrue(app.staticTexts["UsdtError"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["N1"].exists)
         recipient.tap()
@@ -332,7 +364,7 @@ final class UsdtWalletUITests: XCTestCase {
             .typeText(
                 "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
             )
-        app.buttons["UsdtRecipientContinue"].tap()
+        attachingHeaderStatusIfSlow(app, "Continue to the review") { app.buttons["UsdtRecipientContinue"].tap() }
         // A fixed URI opens review. Back is disabled while the quote is being prepared.
         let retryQuote = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR (identifier == %@ AND label == %@)",
@@ -356,12 +388,12 @@ final class UsdtWalletUITests: XCTestCase {
         XCTAssertEqual(headerButtons.count, 1, app.debugDescription)
         let back = try XCTUnwrap(headerButtons.first)
         XCTAssertTrue(back.isEnabled, app.debugDescription)
-        back.tap()
+        attachingHeaderStatusIfSlow(app, "Back from the review") { back.tap() }
         XCTAssertTrue(recipient.waitForExistence(timeout: 5))
-        recipient.tap()
+        attachingHeaderStatusIfSlow(app, "tap on the recipient") { recipient.tap() }
         recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
         recipient.typeText("0x0000000000000000000000000000000000000002")
-        app.buttons["UsdtRecipientContinue"].tap()
+        attachingHeaderStatusIfSlow(app, "Continue to the amount") { app.buttons["UsdtRecipientContinue"].tap() }
         XCTAssertTrue(app.buttons["N1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["$ 1.23"].exists)
         for digit in 4 ... 8 {
