@@ -279,6 +279,52 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
+    func testAPaykitPaymentSparkReturnedEndsInItsJournalWhileItsInvoiceIsValid() async throws {
+        let service = Bitkit.LightningService.shared
+        defer { service.clearEventCallback() }
+        let now = try payableDate
+        service.now = { now }
+        service.railSendExpired = { _ in .failed }
+        listNodePayment(nil)
+        spark.syncedAt = UInt64(now.timeIntervalSince1970)
+        spark.hasKeyedSends = true
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        let method = method()
+        _ = try? await plans.during(plan) { try await method.pay(payment: payment) }
+
+        let open = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(open, .pending)
+
+        await service.endExpiredRailSendUncertainties()
+        let unreturned = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(unreturned, .pending)
+
+        spark.hasReturnedSends = true
+        let held = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(held, .pending, "Its send is still held")
+
+        await service.endExpiredRailSendUncertainties()
+        let ended = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(ended, .failed)
+        XCTAssertEqual(spark.sends, 0, "Ending a payment never sends it again")
+    }
+
+    func testAnAttemptSparkReturnedBeforeAPaymentBeganNeverEndsIt() async throws {
+        listNodePayment(nil)
+        spark.syncedAt = try UInt64(payableDate.timeIntervalSince1970)
+        spark.hasReturnedSends = true
+        let states: [(numberBefore: Int?, expected: MethodOutcome)] = [(nil, .pending), (0, .pending), (-1, .failed)]
+        for (numberBefore, expected) in states {
+            var attempt = admitted(on: .spark)
+            attempt.sparkNumberBefore = numberBefore
+            store = PaykitMemoryJournalStore([attempt])
+
+            let outcome = try await method().payment(attemptId: "attempt-1")
+
+            XCTAssertEqual(outcome, expected, "number before \(String(describing: numberBefore))")
+        }
+    }
+
     func testAPaymentPendingOnASendScreenOutlastsAPaykitAttemptOfItsInvoice() async throws {
         let now = try payableDate
         Bitkit.LightningService.shared.now = { now }
@@ -1100,6 +1146,9 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sends = 0
     /// Whether each send went out under a derived key.
     var hasKeyedSends = false
+    /// Whether Spark lists its latest send as returned to the wallet.
+    /// Whether Spark lists the invoice's only attempt, numbered 0, as returned.
+    var hasReturnedSends = false
     /// What the operators show of a send of any invoice.
     var sendStatus: LDKNode.PaymentStatus?
     /// Runs as the operators are asked for it.
@@ -1171,7 +1220,15 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
         return false
     }
 
+    func latestSendNumber(paymentHash _: String) -> Int {
+        -1
+    }
+
     func hasKeyedSend(paymentHash _: String) -> Bool {
         hasKeyedSends
+    }
+
+    func hasReturnedSend(paymentHash _: String, after previousNumber: Int) async -> Bool {
+        hasReturnedSends && previousNumber < 0
     }
 }

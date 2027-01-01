@@ -79,6 +79,9 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
     /// a Spark failure is this send's only once Spark lists more.
     var sparkAttemptsBefore: Int?
+    /// The number of the invoice's latest Spark attempt kept just before this attempt's send, -1 when none was, nil in one
+    /// an older version began: an attempt Spark returned is this send's only when numbered after it.
+    var sparkNumberBefore: Int?
     /// When the node last changed its record of the invoice before this attempt's send over it, 0 without a record and once
     /// the send returned, nil when the node couldn't be read: a node failure is this send's only once the record changed.
     var nodeRecordMsBefore: UInt64?
@@ -225,7 +228,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
         _ attemptId: String,
         bolt11: String,
         paymentHash: String,
-        sparkAttemptsBefore: Int?
+        sparkAttemptsBefore: Int?,
+        sparkNumberBefore: Int?
     ) throws -> PaykitMethodAttempt? {
         try lock.withLock {
             var attempts = try store.load()
@@ -244,6 +248,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
             attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].sparkNumberBefore = sparkNumberBefore
             attempts[index].nodeRecordMsBefore = nil
             attempts[index].awaitsLightningAdmission = true
             attempts[index].lightningSentOn = nil

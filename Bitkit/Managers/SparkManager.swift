@@ -153,6 +153,8 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var sendKeySecret: Data?
     /// Whether a wallet sync ended since this run connected, so the SDK's sync error describes this run.
     @ObservationIgnored private var syncedThisRun = false
+    /// When this run connected, in seconds since 1970.
+    @ObservationIgnored private var connectedAt: UInt64?
     /// The last withdrawal quote and the `sdk` that gave it, which the withdrawal reuses while it holds.
     @ObservationIgnored private var preparedWithdrawal: (quote: SparkWithdrawalQuote, response: PrepareSendPaymentResponse, sdk: BreezSdk)?
     /// Withdrawals this app sent, known before Spark lists them.
@@ -567,6 +569,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await builder.withRestChainService(url: chainServiceUrl, apiType: chainAPI, credentials: nil)
         }
         syncedThisRun = false
+        connectedAt = Self.nowSecs()
         hasReadableList = false
         let connected = try await builder.build()
         guard generation == connectGeneration, !isWiping else {
@@ -741,6 +744,36 @@ final class SparkManager: ChannelFreeLightningRail {
         SparkSendAttempts.latest(paymentHash: paymentHash) != nil
     }
 
+    nonisolated func latestSendNumber(paymentHash: String) -> Int {
+        SparkSendAttempts.latestNumber(paymentHash: paymentHash)
+    }
+
+    nonisolated func hasReturnedSend(paymentHash: String, after previousNumber: Int) async -> Bool {
+        // Until a wallet sync of this run reached Spark its list can lack a later send, and a partial sync is told as
+        // synced too.
+        guard let attempt = SparkSendAttempts.latest(paymentHash: paymentHash), Int(attempt) > previousNumber,
+              let secret = await sendKeySecret,
+              let connectedAt = await connectedAt, await hasSynced(after: connectedAt - 1),
+              let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments
+        else { return false }
+        let key = { SparkSendKey.key(secret: secret, paymentHash: paymentHash, attempt: $0) }
+        return Self.isReturnedSend(payments, id: key(attempt), nextId: key(attempt + 1), paymentHash: paymentHash)
+    }
+
+    /// Whether `payments` show the send of `paymentHash` Spark made as `id` as returned. Spark lists a transfer that came
+    /// back before its invoice was paid as failed, under the send's key but without the invoice, and never resumes it. One
+    /// listed as `nextId`, the key after it, is a later send that the app stopped before it kept.
+    nonisolated static func isReturnedSend(_ payments: [Payment], id: String, nextId: String, paymentHash: String) -> Bool {
+        guard !payments.contains(where: { $0.id == nextId }) else { return false }
+        let own = payments.filter { $0.id == id }
+        guard own.count == 1, let send = own.first, send.paymentType == .send, send.method == .lightning,
+              send.status == .failed, send.details == nil
+        else { return false }
+        return !payments.compactMap(railPayment).contains {
+            $0.direction == .outbound && $0.status != .failed && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
+        }
+    }
+
     nonisolated func receive(amountSats: UInt64?, description: String, expirySecs: UInt32) async throws -> String {
         let method = ReceivePaymentMethod.bolt11Invoice(
             description: description,
@@ -828,9 +861,10 @@ final class SparkManager: ChannelFreeLightningRail {
                 // A deadline that passed while the quote was prepared stops the payment here, before anything leaves.
                 try beforeSubmission()
                 // Kept once the send is admitted, so a send refused before it leaves keeps the earlier attempt.
-                SparkSendAttempts.set(
+                let isSaved = SparkSendAttempts.set(
                     paymentHash: paymentHash, attempt: attempt, amountSats: amountSats, expiresAt: expiresAt, now: Self.nowSecs()
                 )
+                try Self.checkAttemptIsSaved(isSaved, isReusedKey: isReusedKey)
                 do {
                     // A retry waits first, so it checks the request's authorization again, then the deadline after that
                     // await; a refused retry ends with the leaf failure, as the first try may have committed a transfer.
@@ -865,6 +899,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// when it would reuse that attempt's key at another amount, as Spark would return the earlier payment for it.
     nonisolated static func waitsForHold(isReusedKey: Bool, isInDoubt: Bool, changesAmount: Bool) -> Bool {
         isReusedKey ? changesAmount : isInDoubt
+    }
+
+    /// A send under a new key that couldn't be saved is refused, as after a restart its outcome would be read from the key
+    /// before it. A reused key was saved by its first send.
+    nonisolated static func checkAttemptIsSaved(_ isSaved: Bool, isReusedKey: Bool) throws {
+        guard !isSaved, !isReusedKey else { return }
+        throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
     }
 
     /// A failed payment, as Spark returns under a key it already failed when its failed list couldn't be read to move
@@ -2598,9 +2639,9 @@ final class SparkManager: ChannelFreeLightningRail {
         return result
     }
 
-    /// Writes the Activity row of a send Spark never settled once its invoice expired: Spark's own attempt of it, not one
-    /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
-    /// nil when it wasn't.
+    /// Writes the Activity row of a send Spark returned or never settled until its invoice expired: Spark's own attempt of
+    /// it, not one listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the
+    /// status saved, nil when it wasn't.
     private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
         let generation = connectGeneration
         guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments,

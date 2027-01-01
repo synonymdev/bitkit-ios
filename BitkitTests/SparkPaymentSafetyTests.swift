@@ -276,6 +276,48 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertEqual(SparkManager.failedSendHashes(payments), ["failed"])
     }
 
+    func testOnlyASendsOwnFailedTransferWithoutAnInvoiceReadsAsReturned() {
+        let returned = returnedPayment()
+        let isReturned = { SparkManager.isReturnedSend($0, id: "key-0", nextId: "key-1", paymentHash: "hash") }
+
+        XCTAssertTrue(isReturned([returned]))
+        XCTAssertTrue(isReturned([
+            returned,
+            lightningPayment(type: .send, status: .failed, id: "earlier"),
+            lightningPayment(type: .send, status: .completed, hash: "other", id: "other"),
+        ]))
+
+        let conflicts: [(String, [Payment])] = [
+            ("nothing listed", []),
+            ("another key", [returnedPayment(id: "key-1")]),
+            ("pending", [returnedPayment(status: .pending)]),
+            ("completed", [returnedPayment(status: .completed)]),
+            ("received", [returnedPayment(type: .receive)]),
+            ("another method", [returnedPayment(method: .spark)]),
+            ("listed twice", [returned, returned]),
+            ("listed with an invoice", [lightningPayment(type: .send, status: .failed, id: "key-0")]),
+            ("another attempt pending", [returned, lightningPayment(type: .send, status: .pending, hash: "HASH", id: "another")]),
+            ("another attempt paid", [returned, lightningPayment(type: .send, status: .completed, id: "another")]),
+            ("the next key pending without its invoice", [returned, returnedPayment(id: "key-1", status: .pending)]),
+            ("the next key paid without its invoice", [returned, returnedPayment(id: "key-1", status: .completed)]),
+        ]
+        for (name, payments) in conflicts {
+            XCTAssertFalse(isReturned(payments), name)
+        }
+    }
+
+    private func returnedPayment(
+        id: String = "key-0",
+        type: PaymentType = .send,
+        status: BreezSdkSpark.PaymentStatus = .failed,
+        method: BreezSdkSpark.PaymentMethod = .lightning
+    ) -> Payment {
+        Payment(
+            id: id, paymentType: type, status: status, amount: 1000, fees: 2, timestamp: 1,
+            method: method, details: nil, conversionDetails: nil
+        )
+    }
+
     func testASparkRetryThatReturnsWhileTheSyncReadsSparksListKeepsItsHold() async throws {
         let service = Bitkit.LightningService.shared
         let store = service.railAttemptsStore
@@ -379,6 +421,12 @@ extension SparkPaymentSafetyTests {
             SparkManager.hasSynced(after: nil, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: nil),
             "a list no wallet sync filled was read as complete"
         )
+    }
+
+    func testAnEarlierRunsSyncDoesntCountAfterAPartialOneOfThisRun() {
+        // This run connected at 2000 and was told of a partial sync, so the sync time can still be the earlier run's.
+        XCTAssertFalse(SparkManager.hasSynced(after: 2000 - 1, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: 1999))
+        XCTAssertTrue(SparkManager.hasSynced(after: 2000 - 1, syncedThisRun: true, lastSyncFailed: false, lastSyncedAt: 2000))
     }
 }
 

@@ -799,7 +799,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let begun: PaykitMethodAttempt?
         do {
             begun = try journal.beginLightningSend(
-                attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore
+                attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore,
+                sparkNumberBefore: SparkSendAttempts.latestNumber(paymentHash: paymentHash)
             )
         } catch let PaykitRailError.notSent(reason) {
             return try markFailed(attempt, reason: reason)
