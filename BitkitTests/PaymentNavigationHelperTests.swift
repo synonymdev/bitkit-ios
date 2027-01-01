@@ -857,7 +857,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
                                           totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
-                canSendLightning: { _ in false }, decodeInvoice: { _ in self.contactPayInvoice }
+                canSendLightning: { _ in false }, decodeInvoice: { _ in self.contactPayInvoice }, canRouteThroughSpark: { false }
             )
         )
         XCTAssertTrue(app.claimContactPaymentContext(context))
@@ -885,6 +885,9 @@ final class PaymentNavigationHelperTests: XCTestCase {
             ))
             XCTAssertEqual(app.didRejectScannedPayment, outbound == 0)
             XCTAssertEqual(app.lnurlPayData != nil, outbound > 0)
+            // A Savings sync before reconnection must not turn the channel wait into a refusal.
+            XCTAssertEqual(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: false), outbound > 0)
+            XCTAssertFalse(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: true))
         }
     }
 

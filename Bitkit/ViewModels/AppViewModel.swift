@@ -1929,6 +1929,12 @@ extension AppViewModel {
         return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
+    /// Savings can finish syncing while the channel for an LNURL request is still connecting.
+    func requestAwaitsChannel(amountSats: UInt64, ignoreChannelWait: Bool, state: ScanPaymentState? = nil) -> Bool {
+        guard !ignoreChannelWait, let request = contactPaymentContext?.incomingPaymentRequest, request.period == nil else { return false }
+        return Self.awaitsChannel(state ?? scanPaymentOperations.state(), amountSats: amountSats)
+    }
+
     private func askWhetherSent(_ invoice: LightningInvoice) async -> Bool? {
         let paymentHash = invoice.paymentHash.hex
         if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
@@ -2129,9 +2135,8 @@ extension AppViewModel {
 
         let lightningBalance = paymentState.totalLightningBalanceSats
         // Send waits for a reconnecting channel just as it does for a BOLT11 request.
-        let isOneTimeRequest = contactPaymentContext?.incomingPaymentRequest.map { $0.period == nil } ?? false
         if let requestedAmount, !scanPaymentOperations.canSendLightning(requestedAmount),
-           !(isOneTimeRequest && Self.awaitsChannel(paymentState, amountSats: requestedAmount))
+           !requestAwaitsChannel(amountSats: requestedAmount, ignoreChannelWait: false, state: paymentState)
         {
             showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: lightningBalance)
             return

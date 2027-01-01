@@ -1971,6 +1971,9 @@ struct SendSheet: View {
                 return .failed
             }
             guard LightningService.shared.canSend(amountSats: requestedAmount) else {
+                if app.requestAwaitsChannel(amountSats: requestedAmount, ignoreChannelWait: ignoreChannelWait) {
+                    return .waiting
+                }
                 let spendingBalance = (LightningService.shared.balances?.totalLightningBalanceSats ?? 0)
                     + (LightningService.shared.channelFreeRail?.balanceSats ?? 0)
                 showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: spendingBalance)
