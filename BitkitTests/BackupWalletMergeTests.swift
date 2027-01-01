@@ -421,7 +421,9 @@ final class BackupWalletMergeTests: XCTestCase {
         let base = try wallet(transfer: "a", spend: "spend-a", sdkState: "sdk")
         let build: @Sendable () async throws -> Data = {
             var reserved = await reservations.backupSnapshot() ?? [:]
-            reserved["nativeSegwit"] = [reserved["nativeSegwit"], paid].compactMap { $0 }.max()
+            if let paid {
+                reserved["nativeSegwit"] = max(reserved["nativeSegwit"] ?? 0, paid)
+            }
             var json = try XCTUnwrap(JSONSerialization.jsonObject(with: base) as? [String: Any])
             json["privatePaykitHighestReservedReceiveIndexByAddressType"] = reserved.isEmpty ? nil : reserved
             return try JSONSerialization.data(withJSONObject: json)

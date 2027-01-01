@@ -1285,7 +1285,8 @@ actor OnchainWalletService: OnchainBackend {
             let accounts = try await Self.loadedAccounts(open.wallet).filter { $0.accountIndex == 0 }
             let txids = try await open.wallet.listTransactions().map(\.txid)
             let look = Self.digest(ofLookAt: accounts, txids)
-            guard !txids.isEmpty, try await storeTurn.withTurn({ try floors(open).paidLook }) != look else { return }
+            let lastLook: String? = try await storeTurn.withTurn { () throws -> String? in try self.floors(open).paidLook }
+            guard !txids.isEmpty, lastLook != look else { return }
             let start = ContinuousClock.now
             let paid = try await paidAddresses(open)
             let isWhole = opened?.readForLookAhead.isSuperset(of: txids) ?? false
@@ -1294,8 +1295,11 @@ actor OnchainWalletService: OnchainBackend {
                 indexes[account] = try await highestPaidReceiveIndex(open, account, paid: paid)
             }
             try await storeTurn.withTurn {
-                _ = try updateFloors(open) {
-                    var floors = indexes.reduce($0) { $0.paid($1.key, at: $1.value) }
+                _ = try updateFloors(open) { stored in
+                    var floors = stored
+                    for (account, index) in indexes {
+                        floors = floors.paid(account, at: index)
+                    }
                     floors.paidLook = isWhole ? look : nil
                     return floors
                 }
@@ -1318,21 +1322,27 @@ actor OnchainWalletService: OnchainBackend {
     /// Looks as far past the floor and the highest paid address as the recovery scan does. Each address is derived once while
     /// the wallet is open.
     private func highestPaidReceiveIndex(_ open: OpenedWallet, _ account: OnchainAccount, paid: Set<String>) async throws -> UInt32? {
-        let floors = try await storeTurn.withTurn { try floors(open) }
-        var highest = floors.paidIndexes[account.floorKey]
-        var look = opened?.paidLooks[account] ?? (next: highest.map { $0 + 1 } ?? 0, indexes: [:])
+        let record: OnchainWalletFloors = try await storeTurn.withTurn { () throws -> OnchainWalletFloors in try self.floors(open) }
+        let floor: UInt32 = record.floorOf(account) ?? 0
+        var highest: UInt32? = record.paidIndexes[account.floorKey]
+        var look = opened?.paidLooks[account] ?? PaidLook(next: highest.map { $0 + 1 } ?? 0)
         while true {
-            highest = ([highest] + look.indexes.filter { paid.contains($0.key) }.map(\.value)).compactMap { $0 }.max()
-            let end = min(max(floors.floorOf(account) ?? 0, highest ?? 0), Self.maxRevealIndex) + OnchainWalletFloors.recoveryGap
+            for (address, index) in look.indexes where paid.contains(address) {
+                highest = max(highest ?? 0, index)
+            }
+            let known: UInt32 = max(floor, highest ?? 0)
+            let end: UInt32 = min(known, Self.maxRevealIndex) + OnchainWalletFloors.recoveryGap
             guard look.next <= end else { break }
-            let infos = try await open.wallet.addressInfosForAccount(
+            let infos: [OnchainAddressInfo] = try await open.wallet.addressInfosForAccount(
                 addressType: account.addressType.core, accountIndex: 0, keychain: .external, startIndex: look.next,
                 count: min(end - look.next + 1, Self.paidLookStep)
             )
             guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
-            guard let last = infos.map(\.index).max() else { break }
-            look.indexes.merge(infos.map { ($0.address, $0.index) }) { max($0, $1) }
-            look.next = last + 1
+            guard !infos.isEmpty else { break }
+            for info in infos {
+                look.indexes[info.address] = info.index
+                look.next = max(look.next, info.index + 1)
+            }
         }
         opened?.paidLooks[account] = look
         return highest
@@ -2380,11 +2390,17 @@ private struct OpenedWallet {
     var paidAddresses: Set<String> = []
     /// The addresses of each watch-only account in which a payment would call for a raise, and the floor they go with.
     var lookAheadAddresses: [OnchainAccount: (floor: UInt32?, indexes: [String: UInt32])] = [:]
-    /// The receive addresses of each main account from the highest paid one on, and the index that was not derived yet.
-    var paidLooks: [OnchainAccount: (next: UInt32, indexes: [String: UInt32])] = [:]
+    /// What was derived of each main account to look for paid addresses.
+    var paidLooks: [OnchainAccount: PaidLook] = [:]
     /// Shared by every copy of this value. A wallet opened later has its own, so its syncs do not wait for the scan of
     /// a stopped one, which ends only at its next request.
     let work = NetworkWork()
+}
+
+/// The receive addresses of an account from the highest paid one on, and the first index that was not derived yet.
+private struct PaidLook {
+    var next: UInt32
+    var indexes: [String: UInt32] = [:]
 }
 
 /// What runs on the network for one opened wallet. Only the service reads and changes it.
