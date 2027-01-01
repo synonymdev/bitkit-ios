@@ -669,7 +669,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             changed = true
         }
 
-        guard changed else { return }
+        guard changed, !WalletSession.isCallerEnded else { return }
 
         let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
         addressTypesToMonitor = newMonitored

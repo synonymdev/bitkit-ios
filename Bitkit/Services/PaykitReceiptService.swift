@@ -399,20 +399,28 @@ final class PaykitReceiptService {
         statuses = [:]
     }
 
+    /// Runs `work` for the wallet it was asked for. Once that wallet is wiped, queued work is skipped and running work stops
+    /// at its next step, so it does not hold the next wallet.
     private func serialized(_ work: @escaping @MainActor () async -> Void) async {
-        let previous = running
-        let task = Task { @MainActor in
-            await previous?.value
-            await work()
+        try? await WalletSessions.shared.carried {
+            let previous = running
+            let task = Task { @MainActor in
+                await previous?.value
+                guard !WalletSession.isCallerEnded else { return }
+                await work()
+            }
+            running = task
+            await task.value
         }
-        running = task
-        await task.value
     }
 
     private func reconcileNow() async {
         let generation = wipeGeneration
         do {
-            guard let status = try await sdk.identityStatus(priority: .background),
+            let identityStatus = try await sdk.identityStatus(priority: .background)
+            // Before this pass keeps anything of it, which the wipe already reset for the next wallet.
+            try WalletSession.requireCallerActive()
+            guard let status = identityStatus,
                   status.capability == .privateLinkCapable, let current = status.publicKey
             else {
                 reset()
@@ -437,6 +445,7 @@ final class PaykitReceiptService {
             } else {
                 found = []
             }
+            try WalletSession.requireCallerActive()
             candidates = Dictionary(grouping: found, by: \.receive.statusKey)
             guard !found.isEmpty else {
                 statuses = [:]
@@ -459,6 +468,7 @@ final class PaykitReceiptService {
 
     private func issue(_ candidate: PaykitReceiptCandidate, identity: String) async {
         do {
+            try WalletSession.requireCallerActive()
             let view = try await sdk.issueReceipt(
                 counterparty: candidate.counterparty, draft: candidate.draft(), expectedIdentity: identity, priority: .background
             )
@@ -530,6 +540,7 @@ final class PaykitReceiptService {
         var unreachable: [String] = []
         for counterparty in counterparties {
             do {
+                try WalletSession.requireCallerActive()
                 _ = try await sdk.processOutboundPrivateMessages(
                     counterparty: counterparty, priority: .background, expectedIdentity: identity
                 )

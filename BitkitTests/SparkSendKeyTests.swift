@@ -205,6 +205,16 @@ final class SparkSendKeyTests: XCTestCase {
         }
     }
 
+    func testAWipeUnderAReusedKeyKeepsTheSendInDoubt() {
+        let wiped = Bitkit.WalletSessionEnded()
+
+        XCTAssertTrue(
+            Bitkit.SparkManager.isLeafSelectionFailure(Bitkit.SparkManager.bolt11SendFailure(wiped, isReusedKey: true)),
+            "The earlier try under the key may have paid"
+        )
+        XCTAssertTrue(Bitkit.SparkManager.bolt11SendFailure(wiped, isReusedKey: false) is Bitkit.WalletSessionEnded)
+    }
+
     func testASendRetriesWhileSparkCantSelectItsLeaves() async throws {
         var sends = 0
 

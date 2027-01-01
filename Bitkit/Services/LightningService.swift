@@ -2418,6 +2418,7 @@ class LightningService: NodeLifecycleService {
 
     /// Callers hold `eventCallbackLock`.
     private func noteRailFailure(paymentHash: String, createdAt: UInt64) {
+        guard mayWriteAttempts else { return }
         let hash = paymentHash.lowercased()
         railFailureCreatedAt[hash] = max(railFailureCreatedAt[hash] ?? 0, createdAt)
     }
@@ -3170,7 +3171,7 @@ extension LightningService {
             return
         }
         let callback = eventCallbackLock.withLock {
-            if storedEventCallback == nil {
+            if storedEventCallback == nil, mayWriteAttempts {
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback
@@ -3184,7 +3185,7 @@ extension LightningService {
     private func deliverChannelFreeRailEvent(_ event: Event) {
         guard !WalletSession.isCallerEnded else { return }
         let callback = eventCallbackLock.withLock {
-            if storedEventCallback == nil {
+            if storedEventCallback == nil, mayWriteAttempts {
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback

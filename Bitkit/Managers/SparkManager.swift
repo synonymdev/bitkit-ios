@@ -838,6 +838,10 @@ final class SparkManager: ChannelFreeLightningRail {
         if isReusedKey, isShortBalance(error) || expiredInvoiceRefusal(error) != nil {
             return error
         }
+        // A wipe stopped this try, while the earlier one under the key may have paid, so it must not read as never sent.
+        if isReusedKey, error is WalletSessionEnded {
+            return leafSelectionFailure
+        }
         if isLeafSelectionFailure(error) {
             return error
         }
@@ -862,7 +866,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 // A failed try can have committed a transfer before Spark selected leaves again, so an expiry, a short
                 // balance or a wipe on a retry, which would read as nothing sent, ends with the leaf failure instead.
                 if retries > 0, expiredInvoiceRefusal(error) != nil || Self.isShortBalance(error) || error is WalletSessionEnded {
-                    throw SdkError.SparkError("Failed to select leaves after all retries")
+                    throw leafSelectionFailure
                 }
                 guard isLeafSelectionFailure(error), retries < leafSelectionRetries else { throw error }
                 retries += 1
@@ -874,6 +878,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     nonisolated static let leafSelectionRetries = 3
+    private nonisolated static let leafSelectionFailure = SdkError.SparkError("Failed to select leaves after all retries")
 
     /// Whether a send may retry: the request's authorization first, then cancellation and the deadline after that await.
     nonisolated static func canRetrySend(

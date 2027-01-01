@@ -273,6 +273,19 @@ final class PaykitReceiptServiceTests: XCTestCase {
 
     // MARK: - Service
 
+    func testAReconcileOfAWipedWalletIssuesNothing() async throws {
+        let sdk = try FakeReceiptSdk(requests: [lightningPaidRequest()])
+        let service = makeService(sdk)
+        let sessions = Bitkit.WalletSessions()
+
+        try await sessions.bound {
+            sessions.end()
+            await service.reconcile()
+        }
+
+        XCTAssertEqual(sdk.issuedCount, 0)
+    }
+
     func testPaymentRecordedWhileClosedGetsItsReceiptAndAccessOnTheNextOpen() async throws {
         let sdk = try FakeReceiptSdk(requests: [lightningPaidRequest()])
         let service = makeService(sdk)
