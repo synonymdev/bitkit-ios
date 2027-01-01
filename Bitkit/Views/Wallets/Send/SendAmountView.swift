@@ -72,6 +72,7 @@ struct SendAmountView: View {
 
     @State private var amountViewModel: AmountInputViewModel
     @State private var maxSendableAmount: UInt64?
+    @State private var maximumIncludesFirstSync = false
     /// The amount Available filled in, so a recovered fee rate can tell a tap of Available from the same number typed
     @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
@@ -226,16 +227,39 @@ struct SendAmountView: View {
         return max(availableAmount, sparkWithdrawalBalanceSats)
     }
 
+    /// A synced balance below the request is enough even when no fee rate or send-all estimate is available.
+    static func canShowSavingsShortfall(
+        amountSats: UInt64, spendableSats: Int, hasSynced: Bool, maximumIncludesFirstSync: Bool
+    ) -> Bool {
+        hasSynced && (UInt64(max(0, spendableSats)) < amountSats || maximumIncludesFirstSync)
+    }
+
     private var canShowRequestShortfall: Bool {
         guard !hwSend.isActive, !hwSend.isFundingSourceLoading else { return false }
         if selectedFundingSource == .savings {
-            return wallet.hasSyncedOnchainSinceStart
+            return Self.canShowSavingsShortfall(
+                amountSats: amountSats, spendableSats: wallet.spendableOnchainBalanceSats,
+                hasSynced: wallet.hasSyncedOnchainSinceStart, maximumIncludesFirstSync: maximumIncludesFirstSync
+            )
         }
-        if wallet.hasUsableChannels {
+        let spark = SparkManager.shared
+        return Self.canShowSpendingShortfall(
+            amountSats: amountSats, isSparkStarting: spark.isSupported && !spark.isReady && !spark.hasStartFailed,
+            hasUsableChannels: wallet.hasUsableChannels,
+            channelCount: wallet.channelCount, outboundSats: wallet.channels.map(LightningService.outboundSats)
+        )
+    }
+
+    /// Let a channel that could pay reconnect before showing a shortfall, unless one is already usable.
+    static func canShowSpendingShortfall(
+        amountSats: UInt64, isSparkStarting: Bool, hasUsableChannels: Bool, channelCount: Int, outboundSats: UInt64?
+    ) -> Bool {
+        guard !isSparkStarting else { return false }
+        if hasUsableChannels {
             return true
         }
-        guard let channels = wallet.channels else { return wallet.channelCount == 0 }
-        return LightningService.outboundSats(channels) <= amountSats
+        guard let outboundSats else { return channelCount == 0 }
+        return outboundSats <= amountSats
     }
 
     /// Determines if the current amount is a max amount send
@@ -354,7 +378,8 @@ struct SendAmountView: View {
                             contactName: contactsManager.shownContact(request.payee)?.displayName ?? PubkyPublicKeyFormat
                                 .displayTruncated(request.payee),
                             note: note.isEmpty ? nil : note,
-                            accentColor: selectedSourceColor
+                            accentColor: selectedSourceColor,
+                            showsFullNote: true
                         )
                         if canShowRequestShortfall {
                             BodySSBText(t(selectedFundingSource == .spending ? "other__pay_insufficient_spending" :
@@ -485,6 +510,7 @@ struct SendAmountView: View {
                     await calculateRoutingFee()
                 }
                 maxSendableAmount = nil
+                maximumIncludesFirstSync = false
             }
         }
         .onChange(of: hwSend.walletId) {
@@ -1039,21 +1065,25 @@ struct SendAmountView: View {
 
         guard let address = app.scannedOnchainInvoice?.address, let feeRate = wallet.selectedFeeRateSatsPerVByte else { return }
 
+        // The sync observer starts a new estimate. Do not let an earlier one replace its answer.
+        let synced = wallet.hasSyncedOnchainSinceStart
+        func isCurrent() -> Bool {
+            !hwSend.isActive && app.selectedWalletToPayFrom == .onchain && wallet.hasSyncedOnchainSinceStart == synced &&
+                app.scannedOnchainInvoice?.address == address && wallet.selectedFeeRateSatsPerVByte == feeRate
+        }
         do {
             let maxAmount = try await wallet.calculateMaxSendableAmount(
-                address: address,
-                satsPerVByte: feeRate
+                address: address, satsPerVByte: feeRate, isCurrentSend: isCurrent
             )
-
-            await MainActor.run {
-                maxSendableAmount = maxAmount
-            }
+            guard isCurrent() else { return }
+            maxSendableAmount = maxAmount
+            maximumIncludesFirstSync = synced
         } catch {
+            guard isCurrent() else { return }
             Logger.error("Failed to calculate max sendable amount: \(error)")
-            await MainActor.run {
-                // Keep as nil on error - availableAmount will fall back to total balance
-                maxSendableAmount = nil
-            }
+            // Keep as nil on error - availableAmount will fall back to total balance
+            maxSendableAmount = nil
+            maximumIncludesFirstSync = false
         }
     }
 

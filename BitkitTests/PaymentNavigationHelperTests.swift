@@ -839,7 +839,24 @@ final class PaymentNavigationHelperTests: XCTestCase {
             let refused = try XCTUnwrap(app.unfundedSource)
             XCTAssertEqual(refused, source)
             XCTAssertFalse(preparation.showUnfundedRequest(refused, identity: "other", app: app, sheets: sheets))
+            func isCurrent(_ phase: ScenePhase, unlocked: Bool, identity: String = "payer") -> Bool {
+                preparation.isCurrent(isSceneActive: phase == .active, isUnlocked: unlocked, identity: identity, app: app, sheets: sheets)
+            }
+            XCTAssertFalse(isCurrent(.inactive, unlocked: true))
+            if source == .onchain {
+                // The fee check can find the shortfall after Send already has a route.
+                XCTAssertTrue(preparation.complete(route: .confirm, identity: "payer", app: app, sheets: sheets))
+            }
             XCTAssertTrue(preparation.showUnfundedRequest(refused, identity: "payer", app: app, sheets: sheets))
+            XCTAssertTrue(isCurrent(.inactive, unlocked: true))
+            preparation.suspendForAppLock(sheets: sheets)
+            XCTAssertTrue(isCurrent(.background, unlocked: false))
+            XCTAssertTrue(preparation.retainReviewOnAppLock(
+                root: .confirm, path: [], isSubmittingPayment: false, isHardwarePayment: false, identity: "payer", app: app, sheets: sheets
+            ))
+            preparation.isSuspendedForAppLock = false
+            XCTAssertTrue(isCurrent(.active, unlocked: true))
+            XCTAssertFalse(isCurrent(.active, unlocked: true, identity: "other"))
             XCTAssertEqual(preparation.unfundedSource, source)
             XCTAssertEqual(preparation.request?.id, request.id)
             XCTAssertFalse(preparation.complete(route: .confirm, identity: "payer", app: app, sheets: sheets))
@@ -866,14 +883,79 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertNotNil(app.scannedOnchainInvoice)
     }
 
+    func testOnchainRequestCanMoveToSparkBeforeSavingsSyncs() throws {
+        let context = requestContext([destination(onchainEndpoint, contactPayAddress)])
+        let pending = SendSheet.contactRoutePending(
+            hasContactPayment: true, settled: nil, generation: UUID(), source: .onchain
+        )
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(
+            route: .confirm, paysFromSavings: true, hasSavingsHistory: false, isContactPayment: pending
+        ))
+        // Confirm can ask again once Spark starts, even though Savings still has no coins.
+        for ready in [false, true] {
+            let route = try XCTUnwrap(PaykitRouteService.routeUi(for: context, canRouteThroughSpark: ready))
+            XCTAssertEqual(SendConfirmationView.requestStartsOnSpending(
+                savingsSendableSats: 0, amountSats: 1000, offersSparkLeg: route.offersSparkLeg
+            ), ready)
+        }
+    }
+
+    func testSpendingShortfallWaitsForSparkOnAmount() {
+        for starting in [true, false] {
+            XCTAssertEqual(SendAmountView.canShowSpendingShortfall(
+                amountSats: 1000, isSparkStarting: starting, hasUsableChannels: false, channelCount: 0, outboundSats: nil
+            ), !starting)
+        }
+    }
+
+    func testSpendingShortfallWaitsForAChannelThatCouldPayOnlyWhileNoneIsUsable() {
+        XCTAssertFalse(SendAmountView.canShowSpendingShortfall(
+            amountSats: 21000, isSparkStarting: false, hasUsableChannels: false, channelCount: 1, outboundSats: 30000
+        ))
+        // A smaller channel is already usable, even though most outbound capacity is offline.
+        XCTAssertTrue(SendAmountView.canShowSpendingShortfall(
+            amountSats: 21000, isSparkStarting: false, hasUsableChannels: true, channelCount: 2, outboundSats: 31000
+        ))
+    }
+
+    func testSavingsShortfallWithoutAnEstimateNeedsASyncedBalanceBelowTheRequest() {
+        func shows(balance: Int, synced: Bool, currentMaximum: Bool = false) -> Bool {
+            SendAmountView.canShowSavingsShortfall(
+                amountSats: 21000, spendableSats: balance, hasSynced: synced, maximumIncludesFirstSync: currentMaximum
+            )
+        }
+        XCTAssertFalse(shows(balance: 0, synced: false))
+        XCTAssertTrue(shows(balance: 0, synced: true))
+        XCTAssertTrue(shows(balance: 100, synced: true))
+        XCTAssertFalse(shows(balance: 50000, synced: true))
+        XCTAssertTrue(shows(balance: 21000, synced: true, currentMaximum: true))
+    }
+
+    func testSavingsEstimateRepeatsOnlyWhenTheFirstSyncOvertakesIt() async throws {
+        for syncDuringEstimate in [false, true] {
+            var synced = false
+            var reads = 0
+            let result = try await SendSheet.requestSavingsEstimate(hasSynced: { synced }) {
+                reads += 1
+                let balance: UInt64 = synced ? 50000 : 5000
+                synced = syncDuringEstimate
+                return balance
+            }
+            XCTAssertEqual(reads, syncDuringEstimate ? 2 : 1)
+            XCTAssertEqual(result.available, syncDuringEstimate ? 50000 : 5000)
+            XCTAssertEqual(result.synced, syncDuringEstimate)
+            XCTAssertFalse(result.available < 21000 && SendSheet.rejectsUnfundedOnchainRequest(route: nil, hasSyncedSavings: result.synced))
+        }
+    }
+
     func testALnurlRequestWaitsOnlyForAChannelThatCouldPay() {
         defer { ToastWindowManager.shared.hideToast() }
-        for outbound in [0, 10000] {
+        for (outbound, hasUsable) in [(0, false), (10000, false), (10000, true)] {
             let app = AppViewModel(
                 sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
                 scanPaymentOperations: ScanPaymentOperations(
                     state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
-                                              totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: false,
+                                              totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: hasUsable,
                                               channelOutboundSats: UInt64(outbound)) },
                     canSendLightning: { _ in false }
                 )
@@ -883,10 +965,12 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 uri: "lnurl1xyz", callback: "", minSendable: 1000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
                 allowsNostr: false, nostrPubkey: nil
             ))
-            XCTAssertEqual(app.didRejectScannedPayment, outbound == 0)
-            XCTAssertEqual(app.lnurlPayData != nil, outbound > 0)
+            // A usable channel keeps the existing immediate decision even if a larger peer stays offline.
+            let waits = outbound > 0 && !hasUsable
+            XCTAssertEqual(app.didRejectScannedPayment, !waits)
+            XCTAssertEqual(app.lnurlPayData != nil, waits)
             // A Savings sync before reconnection must not turn the channel wait into a refusal.
-            XCTAssertEqual(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: false), outbound > 0)
+            XCTAssertEqual(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: false), waits)
             XCTAssertFalse(app.requestAwaitsChannel(amountSats: 1000, ignoreChannelWait: true))
         }
     }
