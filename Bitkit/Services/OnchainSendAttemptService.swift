@@ -493,8 +493,9 @@ actor OnchainSendAttemptService {
     /// Starts to apply the wallet's events. It has no part in the outcome.
     private let applyEvents: @Sendable () -> Void
     /// Keeps a paid Spark funding, by its transaction and amount, for Spark and the transfer banner of a later launch. The
-    /// last number is `walletGeneration` from before the activity was saved.
-    private let keepSparkFunding: @Sendable (String, UInt64, Int) async -> Void
+    /// number after them is `walletGeneration` from before the activity was saved, and the last are all transactions of the
+    /// payment, as another one can still confirm.
+    private let keepSparkFunding: @Sendable (String, UInt64, Int, [String]) async -> Void
     private let walletGeneration: @Sendable () async -> Int
     private let publishResolution: @Sendable (OnchainSendLocalResolution) -> Void
     private let store: any OnchainSendAttemptStoring
@@ -516,8 +517,8 @@ actor OnchainSendAttemptService {
         winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.walletFee,
         isWalletComplete: @escaping @Sendable () async -> Bool = { await OnchainWallets.isComplete },
         applyEvents: @escaping @Sendable () -> Void = { Task { await OnchainWalletService.shared.drainEventsLogged() } },
-        keepSparkFunding: @escaping @Sendable (String, UInt64, Int) async -> Void = {
-            await SparkFundingRecovery.keep(txid: $0, amountSats: $1, generation: $2)
+        keepSparkFunding: @escaping @Sendable (String, UInt64, Int, [String]) async -> Void = {
+            await SparkFundingRecovery.keep(txid: $0, amountSats: $1, generation: $2, versions: $3)
         },
         walletGeneration: @escaping @Sendable () async -> Int = { @MainActor in SparkManager.shared.walletGeneration },
         publishResolution: @escaping @Sendable (OnchainSendLocalResolution) -> Void = { OnchainSendAttemptService.localResolutionSubject.send($0) }
@@ -899,9 +900,11 @@ actor OnchainSendAttemptService {
 
     /// - Parameter mayPayLess: Whether a payment of everything may pay the recipient less to afford a higher fee. The
     ///   user has to see the amount in `approvePrepared` then.
+    /// - Parameter handOn: Saves the ID of a new transaction with what follows the payment, last before the broadcast.
+    ///   The app always gives one. It ends by a time limit of its own: the send holds the attempt meanwhile.
     func retrySamePayment(
         using sender: any OnchainSendWallet, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil, mayPayLess: Bool = false,
+        paymentDeadline: PaykitPreciseInstant? = nil, mayPayLess: Bool = false, handOn: OnchainHandOn? = nil,
         approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendOutcome {
@@ -1012,6 +1015,7 @@ actor OnchainSendAttemptService {
         // One authorization, after preparation and immediately before native dispatch.
         // It validates the original payer/request/order and the chosen fee policy without
         // repeating initial proof-start/consume side effects.
+        var handedOn = OnchainHandedOn()
         do {
             try Task.checkCancellation()
             try await approvePrepared(prepared)
@@ -1026,6 +1030,19 @@ actor OnchainSendAttemptService {
                 await prepared.release()
                 try discardUnsubmittedRetryCandidate(prepared.txid, original: original, wasAdded: addedCandidate)
                 return winner
+            }
+            // The same transaction sent again is followed already
+            if addedCandidate, let handOn {
+                handedOn = try await handOn(OnchainReplacement(
+                    txid: prepared.txid.lowercased(), earlierTxids: recovery.candidateTxids, address: original.address,
+                    walletIndex: index, mayFundSpending: original.isSparkFunding
+                ))
+                do {
+                    try checkWallet(sender, index: index, sendingWallet: node)
+                } catch {
+                    await handedOn.onNotSent()
+                    throw error
+                }
             }
         } catch {
             // The native dispatch closure has not been entered. Remove only the new
@@ -1042,6 +1059,7 @@ actor OnchainSendAttemptService {
         do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             await prepared.release()
+            await handedOn.tell(failure)
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, original: original, wasAdded: addedCandidate)
             } catch {
@@ -1056,6 +1074,9 @@ actor OnchainSendAttemptService {
             if case OnchainSendAttemptError.retryRefused = error {
                 refusal = error
             }
+        }
+        if case .rejected = result {
+            await handedOn.onRefused()
         }
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }
@@ -1304,7 +1325,7 @@ actor OnchainSendAttemptService {
         let activity = try await localFollowup.save(attempt)
         if attempt.isSparkFunding {
             // Before the attempt is complete: nothing looks at it again after that, and the app may die before Spark is told
-            await keepSparkFunding(txid, activity.value, generation)
+            await keepSparkFunding(txid, activity.value, generation, attempt.recoveryContext?.candidateTxids ?? [])
         }
         try acknowledgeLocalFollowup(txid: txid)
         let resolution = OnchainSendLocalResolution(

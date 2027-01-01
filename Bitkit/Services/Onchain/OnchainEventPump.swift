@@ -209,7 +209,7 @@ struct OnchainEventPumpEnvironment: Sendable {
             return await OnchainEventPumpEnvironment.channelFundings(closed: CoreService.shared.activity.closedChannelFundings(), known: known)
         },
         sparkWithdrawalTxids: { await MainActor.run { SparkManager.shared.withdrawalTxids } },
-        sparkDepositTxids: { Set(SparkSentDeposits().load().keys) },
+        sparkDepositTxids: { Set(SparkSentDeposits().load().flatMap { $0.value.versions(followed: $0.key) }) },
         markTransfer: { txid, channelId in
             if let channelId {
                 await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: txid, channelId: channelId)

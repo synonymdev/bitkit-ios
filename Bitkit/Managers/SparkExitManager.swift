@@ -173,8 +173,9 @@ final class SparkExitManager {
     }
 
     nonisolated static func shownEarlierAddresses(_ entries: [SparkExitEarlierAddress], record: SparkExitRecord?) -> [SparkExitEarlierAddress] {
-        guard let record, record.showsResult, let current = record.funding.first?.address else { return entries }
-        return entries.filter { $0.address != current }
+        let shown = entries.filter(\.isShown)
+        guard let record, record.showsResult, let current = record.funding.first?.address else { return shown }
+        return shown.filter { $0.address != current }
     }
 
     private var earlierAddressStore: SparkExitEarlierAddressStore {
@@ -209,10 +210,10 @@ final class SparkExitManager {
         utxos: (String) async throws -> [EsploraUtxo]
     ) async -> [SparkExitEarlierAddress]? {
         let stored = (try? store.load()) ?? fallback
-        guard stored.contains(where: { $0.isWatched(now: now) }) else { return nil }
-        let balances = await SparkExitEarlierAddress.balances(stored, now: now, utxos: utxos)
+        guard stored.contains(where: \.isWatched) else { return nil }
+        let balances = await SparkExitEarlierAddress.balances(stored, utxos: utxos)
         let current = (try? store.load()) ?? stored
-        let refreshed = SparkExitEarlierAddress.updating(current, balances: balances)
+        let refreshed = SparkExitEarlierAddress.updating(current, balances: balances, now: now)
         guard refreshed != current else { return nil }
         do {
             try store.save(refreshed)
@@ -462,7 +463,11 @@ final class SparkExitManager {
         let paidAgain: (txid: String, isAccepted: Bool)?
         do {
             paidAgain = try await Self.payRefusedAgain(refused, record: current, fundingSeenSats: fundingSeenSats) { context in
-                try await attempts.retrySamePayment(using: OnchainWallets.sending, context: context) { attempt, _ in
+                try await attempts.retrySamePayment(
+                    using: OnchainWallets.sending, context: context,
+                    // The ticks' lock is held here: a save that waits for it would wait for good
+                    handOn: { try await self.handOnUnderHeldLock($0) }
+                ) { attempt, _ in
                     guard attempt.id == refused.id, attempt.address == refused.address, attempt.status == .rejected
                     else { throw OnchainSendAttemptError.unresolved }
                     // Funding from another wallet may have reached the address while the payment was prepared.
@@ -487,7 +492,7 @@ final class SparkExitManager {
         }
         await refreshSends()
         guard var paid = record, paid.createdAt == current.createdAt, paid.isActive else { return }
-        paid.fundingPaymentTxid = txid
+        paid.setFundingPayment(txid)
         paid.savingsRefusal = nil
         paid.savingsSendStarted = nil
         // Kept as paid even when the save fails, so progress never offers to pay it again.
@@ -501,6 +506,103 @@ final class SparkExitManager {
         refusedSavingsPayment = nil
         Logger.info("Paid the Spark exit funding from savings again", context: "SparkExitManager")
         Task { await tick() }
+    }
+
+    /// How long a payment waits for a tick to end before its replacement is saved. After that it is not sent.
+    nonisolated static let handOnLimit: Duration = .seconds(20)
+
+    /// Saves the replacement of a payment from savings to the exit beside its earlier transactions, before it goes out.
+    /// Nil when the payment is not the exit's funding, which is read without the ticks' lock first, so no other payment
+    /// waits for a tick. Throws when the exit cannot be read, the tick does not end in `limit` or the save fails: the
+    /// payment holds the send journal meanwhile, and a tick can wait for that.
+    func handOnFunding(_ replacement: OnchainReplacement, limit: Duration = SparkExitManager.handOnLimit) async throws -> OnchainHandedOn? {
+        let stored: SparkExitRecord?
+        do {
+            stored = try SparkExitStore(walletIndex: replacement.walletIndex).load()
+        } catch {
+            throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit could not be read")
+        }
+        guard stored?.isFunded(by: replacement) == true else { return nil }
+        try await waitForTick(limit: limit)
+        // Reads the record at once and waits for nothing
+        if !hasLoadedRecord || walletIndex != replacement.walletIndex {
+            load(walletIndex: replacement.walletIndex)
+            guard record != nil else {
+                throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit could not be read")
+            }
+        }
+        guard let previous = try saveReplacement(replacement) else { return nil }
+        return OnchainHandedOn(
+            onNotSent: { [weak self] in await self?.takeBack(replacement, previous: previous, keepsVersion: false, limit: limit) },
+            onRefused: { [weak self] in await self?.takeBack(replacement, previous: previous, keepsVersion: true, limit: limit) }
+        )
+    }
+
+    /// The save of the exit's own retry, which already holds the ticks' lock. Nothing else may use it.
+    private func handOnUnderHeldLock(_ replacement: OnchainReplacement) throws -> OnchainHandedOn {
+        guard let previous = try saveReplacement(replacement) else {
+            throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit is not paid by this payment")
+        }
+        return OnchainHandedOn(
+            onNotSent: { [weak self] in await self?.undoReplacement(replacement, previous: previous, keepsVersion: false) },
+            onRefused: { [weak self] in await self?.undoReplacement(replacement, previous: previous, keepsVersion: true) }
+        )
+    }
+
+    /// Waits until no tick runs, for `limit` at most. The caller goes on without giving up the main actor in between.
+    private func waitForTick(limit: Duration) async throws {
+        let deadline = ContinuousClock.now + limit
+        while isTicking {
+            guard ContinuousClock.now < deadline else {
+                throw AppError(message: t("wallet__send_error_tx_failed"), debugMessage: "The Spark exit is busy")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Under the ticks' lock, in one write. The record from before, or nil when this is not the exit's payment.
+    private func saveReplacement(_ replacement: OnchainReplacement) throws -> SparkExitRecord? {
+        guard let previous = record, previous.isFunded(by: replacement) else { return nil }
+        var replaced = previous
+        replaced.replaceFundingPayment(replacement.earlierTxids, with: replacement.txid)
+        try saveRecord(replaced)
+        record = replaced
+        return previous
+    }
+
+    /// Its own task, so that a caller that was cancelled still tells the exit. Left in place the ID is one more
+    /// transaction to look for, and the next ticks show a known one.
+    private func takeBack(
+        _ replacement: OnchainReplacement, previous: SparkExitRecord, keepsVersion: Bool, limit: Duration
+    ) async {
+        await Task {
+            do {
+                try await waitForTick(limit: limit)
+                undoReplacement(replacement, previous: previous, keepsVersion: keepsVersion)
+            } catch {
+                Logger.warn("Failed to take back a Spark exit payment: \(error)", context: "SparkExitManager")
+            }
+        }.value
+    }
+
+    /// Under the ticks' lock. The exit shows the payment as before; with `keepsVersion` it still looks for the
+    /// replacement too.
+    private func undoReplacement(_ replacement: OnchainReplacement, previous: SparkExitRecord, keepsVersion: Bool) {
+        guard var undone = record, undone.createdAt == previous.createdAt else { return }
+        if undone.fundingPaymentTxid == replacement.txid {
+            undone.fundingPaymentTxid = previous.fundingPaymentTxid
+        }
+        if !keepsVersion {
+            let versions = (undone.fundingPaymentTxids ?? []).filter { $0 != replacement.txid }
+            undone.fundingPaymentTxids = versions.count > 1 ? versions : nil
+        }
+        // Kept in memory even when the save fails; a later tick saves it.
+        do {
+            try saveRecord(undone)
+        } catch {
+            Logger.warn("Failed to save a Spark exit payment taken back: \(error)", context: "SparkExitManager")
+        }
+        record = undone
     }
 
     /// A savings send to the exit's funding address went out and is unresolved or refused by a node, which its own
@@ -635,7 +737,7 @@ final class SparkExitManager {
             throw error
         }
         var paid = record ?? marked
-        paid.fundingPaymentTxid = txid
+        paid.setFundingPayment(txid)
         paid.savingsRefusal = nil
         paid.savingsSendStarted = nil
         // Kept as paid even when the save fails, so progress never offers to pay it again.
@@ -780,6 +882,8 @@ final class SparkExitManager {
         if let own, let txid = own.txid, own.status == .accepted || (started != nil && isNoAnswer) {
             var paid = record
             paid.fundingPaymentTxid = txid
+            // Any of its transactions can be the one that lands
+            paid.fundingPaymentTxids = own.recoveryContext.flatMap { $0.candidateTxids.count > 1 ? $0.candidateTxids : nil }
             paid.savingsRefusal = nil
             paid.savingsSendStarted = nil
             return paid
@@ -906,6 +1010,7 @@ final class SparkExitManager {
             record.isCancelled = true
             record.isResultSeen = true
             record.leftover = leftover
+            record = record.withAddressWatch(from: Date())
             do {
                 try saveRecord(record)
             } catch {
@@ -951,10 +1056,52 @@ final class SparkExitManager {
     /// Ticks every minute while the app is active and an exit runs. Each step of an exit needs Bitkit to publish it.
     func runWhileActive() async {
         await refreshEarlierAddresses()
+        await lookAtEndedAddress(now: Date())
         while !Task.isCancelled, needsDriving {
             await tick()
             try? await Task.sleep(nanoseconds: Self.foregroundTickSeconds * 1_000_000_000)
         }
+    }
+
+    /// Reads the funding address of an ended exit for coins that arrived since, whatever transaction paid them: they join
+    /// its leftover, which the loop then sweeps to savings. It reads for about four weeks and ends with the first read
+    /// that works at or after them, but not while a sweep is out or the leftover waits. The look alone neither shows the
+    /// exit as running nor asks for background runs.
+    func lookAtEndedAddress(now: Date) async {
+        guard !isTicking, let ended = record, !ended.isActive, ended.isAddressWatchOver != true else { return }
+        let watched = ended.withAddressWatch(from: now)
+        let utxos: [EsploraUtxo]? = if let address = ended.funding.first?.address {
+            try? await chain?.utxos(address: address)
+        } else {
+            nil
+        }
+        // Read without the ticks' lock: what a tick or a cancel changed meanwhile counts, and the next look comes
+        guard !isTicking, record == ended else { return }
+        let looked = utxos.map { watched.withAddressLooked($0, at: now) } ?? watched
+        guard looked != ended else { return }
+        do {
+            try saveRecord(looked)
+        } catch {
+            Logger.warn("Failed to save the look at an ended Spark exit's address: \(error)", context: "SparkExitManager")
+            return
+        }
+        record = looked
+        if looked.needsDriving, !ended.needsDriving {
+            Logger.info("Adding coins that reached an ended Spark exit to its leftover", context: "SparkExitManager")
+        }
+    }
+
+    /// `updated` with the end of its address reads set once the exit ended.
+    private func watchingAddress(_ updated: SparkExitRecord) -> SparkExitRecord {
+        let watched = updated.withAddressWatch(from: Date())
+        guard watched != updated else { return updated }
+        do {
+            try saveRecord(watched)
+        } catch {
+            // The first look sets it then
+            Logger.warn("Failed to save how long an ended Spark exit's address is read: \(error)", context: "SparkExitManager")
+        }
+        return watched
     }
 
     func tick() async {
@@ -988,7 +1135,7 @@ final class SparkExitManager {
             await refreshRefusedSavingsPayment()
             await refreshNetworkFees(chain: chain)
             let seen = await refreshFundingSeen(chain: chain, record: current)
-            var updated = try await driver.tick(current)
+            var updated = try await watchingAddress(driver.tick(current))
             // A tick that adopted the funding and came up short would otherwise keep showing that payment as seen, and
             // one that forgot the exit's own payment would keep hiding the ask.
             // So does one that stopped waiting for an unsaved savings payment.
@@ -1210,7 +1357,7 @@ final class SparkExitManager {
     nonisolated static func followingLatePayment(_ record: SparkExitRecord, txid: String?) -> SparkExitRecord? {
         guard !record.isActive, let txid, !record.isEndedPaymentPending else { return nil }
         var record = record
-        record.fundingPaymentTxid = txid
+        record.setFundingPayment(txid)
         record.fundingPaymentSeenAtHeight = nil
         record.fundingPaymentMissingSince = nil
         return record
@@ -1357,8 +1504,8 @@ final class SparkExitManager {
 
     // MARK: Start
 
-    /// Keeps the address of the ended exit this start replaces listed while a savings send to it is unresolved, so Send
-    /// Pending releases that send instead of retrying it to an address nothing reads. A record or journal that can't be
+    /// Keeps the address of the ended exit this start replaces listed and read while a late payment can reach it, so that
+    /// Send Pending releases an unresolved savings send to it instead of retrying it. A record or journal that can't be
     /// read, or a failed write, refuses the start.
     func keepEndedExitAddress() async throws {
         guard let stored = try store.load(), !stored.isActive else { return }
@@ -1370,8 +1517,12 @@ final class SparkExitManager {
     }
 
     nonisolated static func endedExitAddress(stored: SparkExitRecord?, unresolvedSendAddress: String?, at date: Date) -> SparkExitEarlierAddress? {
-        guard let stored, !stored.isActive, let unresolvedSendAddress, stored.funding.first?.address == unresolvedSendAddress else { return nil }
-        return SparkExitEarlierAddress.cancelledFunding(stored, network: Env.bitkitCoreNetwork, at: date)
+        guard let stored, !stored.isActive else { return nil }
+        let isSendOpen = unresolvedSendAddress != nil && stored.funding.first?.address == unresolvedSendAddress
+        guard isSendOpen || stored.isAddressWatchOver != true else { return nil }
+        var ended = SparkExitEarlierAddress.cancelledFunding(stored, network: Env.bitkitCoreNetwork, at: date)
+        ended?.isHiddenWhileEmpty = isSendOpen ? nil : true
+        return ended
     }
 
     /// Starts the exit for the current quote: writes its record, moves the Spark balance into transfer to savings
@@ -1495,7 +1646,7 @@ final class SparkExitManager {
             }
             // Saved before the lock is released, so a cancel after the payment finds it and refuses.
             started = self.record ?? started
-            started.fundingPaymentTxid = txid
+            started.setFundingPayment(txid)
             started.savingsSendStarted = nil
             do {
                 try store.save(started)
@@ -1883,7 +2034,7 @@ final class SparkExitManager {
                 + "\(seconds.joined(separator: " ")) footprint=\(Self.footprintMegabytes())MB",
             context: "SparkExitManager"
         )
-        if let updated = outcome.record {
+        if let updated = outcome.record.map(watchingAddress) {
             record = updated
             // As after a tick: a run that forgot the exit's own payment (it confirmed short) or changed the phase reads
             // the address, so Progress asks only for the rest.

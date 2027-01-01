@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import LDKNode
+import os
 import XCTest
 
 final class OnchainSendAttemptServiceTests: XCTestCase {
@@ -1023,6 +1024,67 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         }
         XCTAssertEqual(outcomes.compactMap(\.self), [.unknown(txid: retryTxid)])
         XCTAssertEqual(sender.broadcasts, broadcasts + 1)
+    }
+
+    /// What follows a payment by its ID gets the new one last before the broadcast, and how it ended when it did not go out.
+    func testARetryHandsItsNewTransactionOnBeforeItIsSent() async throws {
+        let refusal = OnchainError(.refused(reason: "conflict"))
+        for (error, ends) in [(nil, ["sent"]), (refusal as Error, ["sent", "refused"]), (URLError(.timedOut), ["sent", "not sent"])] as [(
+            Error?,
+            [String]
+        )] {
+            let store = MemoryAttemptStore()
+            let service = OnchainSendAttemptService(store: store)
+            let sender = PreparedAttemptNodeMock()
+            _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                       satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false, isSparkFunding: true,
+                                       approvedMiningFeeSats: sender.miningFee)
+            let original = try XCTUnwrap(store.snapshot().first)
+            let originalTxid = try XCTUnwrap(original.txid)
+            sender.txid = String(repeating: "cd", count: 32)
+            let told = OSAllocatedUnfairLock<[String]>(initialState: [])
+            sender.onBroadcast = {
+                told.withLock { $0.append("sent") }
+                if let error {
+                    throw PreparedOnchainSendNotSubmitted(underlying: error)
+                }
+            }
+            _ = try? await service.retrySamePayment(
+                using: sender, context: .init(attemptId: original.id, walletId: original.walletId, txid: originalTxid), satsPerVbyte: 2,
+                handOn: { replacement in
+                    XCTAssertEqual(replacement.earlierTxids, [originalTxid])
+                    XCTAssertEqual(replacement.address, "original")
+                    XCTAssertTrue(replacement.mayFundSpending)
+                    told.withLock { $0.append(replacement.txid) }
+                    return OnchainHandedOn(
+                        onNotSent: { told.withLock { $0.append("not sent") } }, onRefused: { told.withLock { $0.append("refused") } }
+                    )
+                }, authorize: { _, _ in }
+            )
+            XCTAssertEqual(told.withLock { $0 }, [sender.txid] + ends)
+        }
+    }
+
+    /// Nothing goes out when the new ID could not be saved, and the attempt is as before.
+    func testARetryWhoseTransactionCouldNotBeHandedOnIsNotSent() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        _ = try await service.send(using: sender, address: "original", amountSats: sender.amount,
+                                   satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false)
+        let original = try XCTUnwrap(store.snapshot().first)
+        let originalTxid = try XCTUnwrap(original.txid)
+        let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: originalTxid)
+        let broadcasts = sender.broadcasts
+        sender.txid = String(repeating: "cd", count: 32)
+        do {
+            _ = try await service.retrySamePayment(using: sender, context: context, satsPerVbyte: 2,
+                                                   handOn: { _ in throw CocoaError(.fileWriteUnknown) }, authorize: { _, _ in })
+            XCTFail("A payment its follower does not know was sent")
+        } catch {}
+        XCTAssertEqual(sender.broadcasts, broadcasts)
+        XCTAssertEqual(sender.releases, [sender.txid])
+        XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [originalTxid])
     }
 
     func testOriginalWinnerRetainsItsRateAfterHigherFeeSuccessorIsPrepared() async throws {

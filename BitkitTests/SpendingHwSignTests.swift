@@ -204,6 +204,7 @@ final class SpendingHwSignTests: XCTestCase {
             },
             isUnclaimed: { _ in true },
             refresh: {},
+            isClaimed: { _ in true },
             sleep: { _ in }
         )
         let flow = try await hwFlow(retaining: retainedTransfer(sats: 42000), operations: operations)

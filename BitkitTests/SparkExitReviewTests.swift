@@ -1019,15 +1019,17 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertEqual(record.isFundingPaymentShort, true)
     }
 
-    /// A cancelled exit's funding address stays listed, and for four weeks the foreground reads it: a late payment
-    /// shows there with its balance. Kept change is read every time, so change the user spent by hand shows as spent.
+    /// A cancelled exit's funding address stays listed, and the foreground reads it for four weeks and until one read after
+    /// them works: a late payment shows there with its balance. Kept change is read every time, so change the user spent by hand shows as spent.
     func testACancelledExitsAddressShowsALatePaymentForFourWeeks() async throws {
         let record = SparkExitFixtures.record()
         let cancelled = try XCTUnwrap(SparkExitEarlierAddress.cancelledFunding(record, network: .regtest, at: clock.addingTimeInterval(-86400)))
         XCTAssertEqual(cancelled.address, record.funding[0].address)
         XCTAssertEqual(cancelled.kind, .cancelledFunding)
         let old = SparkExitEarlierAddress(address: "bcrt1qold", path: "m/84'/1'/7797'/0/1", kind: .cancelledFunding, sats: nil,
-                                          date: clock.addingTimeInterval(-29 * 86400))
+                                          date: clock.addingTimeInterval(-60 * 86400), isReadAfterPeriod: true)
+        var overdue = old
+        overdue.isReadAfterPeriod = nil
         let kept = SparkExitEarlierAddress(address: "bcrt1qkept", path: "m/84'/1'/7797'/0/2", kind: .keptChange, sats: 600,
                                            date: clock.addingTimeInterval(-86400))
 
@@ -1037,6 +1039,12 @@ final class SparkExitReviewTests: XCTestCase {
         }
 
         XCTAssertEqual(refreshed.map(\.sats), [5000, nil, 9], "a late payment, or kept change spent by hand, showed nowhere")
+        XCTAssertEqual(refreshed.map(\.isWatched), [true, false, true])
+
+        let unread = await SparkExitEarlierAddress.refreshed([overdue], now: clock) { _ in throw URLError(.timedOut) }
+        XCTAssertEqual(unread, [overdue], "a phone off for the four weeks never read the address after them")
+        let read = await SparkExitEarlierAddress.refreshed([overdue], now: clock) { _ in [] }
+        XCTAssertEqual(read, [old])
     }
 
     /// Kept change whose result was seen stays listed with its address and path: the ended record still holding that
@@ -1093,7 +1101,7 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertEqual(listed.kind, .keptChange, "the kept change stays a cancel's entry")
         XCTAssertEqual(listed.date, keptAt)
         XCTAssertEqual(listed.sats, 600)
-        XCTAssertTrue(listed.isWatched(now: cancelledAt.addingTimeInterval(60 * 24 * 3600)), "the kept change is no longer read")
+        XCTAssertTrue(listed.isWatched, "the kept change is no longer read")
     }
 
     /// The foreground tick keeps the driver's reset of a seen result: change kept after the result was opened shows
