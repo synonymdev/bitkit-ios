@@ -102,6 +102,14 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: "electrumServer"))
     }
 
+    func testAChosenServerKeepsTheRecordThatARestoreStillNeeds() async throws {
+        try await service.save(editor: service.editor(), electrum: server)
+        let owed = data
+        service.serverWasChosen(hasPendingRestore: true)
+        XCTAssertNotNil(data)
+        XCTAssertEqual(data, owed)
+    }
+
     /// A corrupt record, one of a later version with and without a server, and one of another wallet.
     func testOnlyAChosenServerDeletesARecordThatCannotBeRead() async throws {
         let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
@@ -116,7 +124,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             record["electrum"] = electrum
             let unreadable = try version == 0 ? Data("nonsense".utf8) : JSONSerialization.data(withJSONObject: record)
             data = unreadable
-            service.serverWasChosen()
+            service.serverWasChosen(hasPendingRestore: false)
             XCTAssertNil(data, "chosen on the Electrum screen, version \(version)")
 
             data = unreadable
@@ -140,7 +148,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     func testAServerChosenOnTheElectrumScreenDropsTheRecordThatWasLeft() async throws {
         try await service.save(editor: service.editor(), electrum: server)
         ElectrumConfigService(defaults: defaults).saveServerConfig(otherServer)
-        service.serverWasChosen()
+        service.serverWasChosen(hasPendingRestore: false)
         XCTAssertNil(data)
         try await service.perform { XCTAssertNil(try self.service.replay()) }
         XCTAssertEqual(ElectrumConfigService(defaults: defaults).getCurrentServer(), otherServer)
