@@ -62,7 +62,7 @@ struct AppStatus: View {
         AppStatusHelper.headerStatus(
             AppStatusHelper.combinedAppStatus(network: network),
             internet: AppStatusHelper.internetStatus(network: network),
-            hasStarted: wallet.hasSyncedOnchainSinceStart
+            hasSynced: wallet.hasSyncedOnchainSinceStart
         )
     }
 

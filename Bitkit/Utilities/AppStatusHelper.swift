@@ -118,11 +118,10 @@ struct AppStatusHelper {
         return combinedStatus(of: [internetState, bitcoinNodeState, sparkState])
     }
 
-    /// The icon in the header and the drawer. Until the app has started, which takes a first sync of savings, it holds an
-    /// error back, as a first try can fail and the next one succeed. The rows of App Status show it at once, and being
-    /// offline always shows.
-    nonisolated static func headerStatus(_ combined: HealthStatus, internet: HealthStatus, hasStarted: Bool) -> HealthStatus {
-        combined == .error && internet != .error && !hasStarted ? .ready : combined
+    /// The icon in the header and the drawer. Until savings synced once, it holds an error back, as a first try
+    /// can fail and the next one succeed. The rows of App Status show it at once, and being offline always shows.
+    nonisolated static func headerStatus(_ combined: HealthStatus, internet: HealthStatus, hasSynced: Bool) -> HealthStatus {
+        combined == .error && internet != .error && !hasSynced ? .ready : combined
     }
 
     /// Red when any component errs, yellow when any is pending, green otherwise; a nil component (Spark where it is
