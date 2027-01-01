@@ -60,11 +60,19 @@ struct AppStatus: View {
     // MARK: - Computed Properties
 
     private var appStatus: HealthStatus {
-        AppStatusHelper.headerStatus(
-            AppStatusHelper.combinedAppStatus(from: wallet, network: network),
-            internet: AppStatusHelper.internetStatus(network: network),
-            hasStarted: app.appStatusInit && wallet.hasSyncedOnchainSinceStart
-        )
+        let realStatus = AppStatusHelper.combinedAppStatus(from: wallet, network: network)
+
+        // During init, hide error state but show pending (sync animation).
+        // Always show error when offline so the header reflects no network.
+        if !app.appStatusInit && realStatus == .error {
+            let internet = AppStatusHelper.internetStatus(network: network)
+            if internet == .error {
+                return .error
+            }
+            return .ready
+        }
+
+        return realStatus
     }
 
     private var statusColor: Color {
