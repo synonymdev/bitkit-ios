@@ -28,7 +28,7 @@ struct LnurlPayConfirm: View {
     var ownsSend: () -> Bool = { true }
 
     @State private var showWarningAlert = false
-    @State private var alertContinuation: CheckedContinuation<Bool, Error>?
+    @State private var alertContinuation: CheckedContinuation<Bool, Never>?
     @State private var showingBiometricError = false
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
@@ -49,17 +49,12 @@ struct LnurlPayConfirm: View {
             Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && app.lnurlPayData != nil, paySwiped) }
         }
         .alert(t("common__are_you_sure"), isPresented: $showWarningAlert) {
-            Button(t("common__dialog_cancel"), role: .cancel) {
-                alertContinuation?.resume(returning: false)
-                alertContinuation = nil
-            }
-            Button(t("wallet__send_yes")) {
-                alertContinuation?.resume(returning: true)
-                alertContinuation = nil
-            }
+            Button(t("common__dialog_cancel"), role: .cancel) { resolveWarning(proceed: false) }
+            Button(t("wallet__send_yes")) { resolveWarning(proceed: true) }
         } message: {
             Text(t("wallet__send_dialog1"))
         }
+        .onDisappear { resolveWarning(proceed: false) }
         .alert(
             t("security__bio_error_title"),
             isPresented: $showingBiometricError
@@ -191,7 +186,11 @@ struct LnurlPayConfirm: View {
 
     private func paySwiped() async throws {
         swipeLock.begin()
-        defer { swipeLock.end() }
+        defer {
+            // A review replaced by the app lock no longer sees the binding change.
+            swipeLock.setSubmittingPayment(isSubmittingPayment)
+            swipeLock.end()
+        }
         try await submitPayment()
     }
 
@@ -242,16 +241,12 @@ struct LnurlPayConfirm: View {
     private func authorizeAndPerformPayment() async throws {
         let reviewedDestination = app.paykitDestination
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
-        // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
-            showWarningAlert = true
-            // Wait for the alert to be dismissed
-            let shouldProceed = try await waitForAlertDismissal()
-            if !shouldProceed {
-                // User cancelled, throw error to reset SwipeButton
-                throw CancellationError()
+            let shouldProceed = await withCheckedContinuation { continuation in
+                alertContinuation = continuation
+                showWarningAlert = true
             }
-            // User confirmed, continue with authentication if needed
+            guard shouldProceed else { throw CancellationError() }
         }
         // A link opened meanwhile is authorized on its own review.
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
@@ -295,10 +290,11 @@ struct LnurlPayConfirm: View {
         return currency.convert(sats: sats, to: "USD").map { $0.value > 100.0 } == true
     }
 
-    private func waitForAlertDismissal() async throws -> Bool {
-        return try await withCheckedThrowingContinuation { continuation in
-            alertContinuation = continuation
-        }
+    private func resolveWarning(proceed: Bool) {
+        guard let continuation = alertContinuation else { return }
+        alertContinuation = nil
+        showWarningAlert = false
+        continuation.resume(returning: proceed)
     }
 
     private func performPayment() async throws {

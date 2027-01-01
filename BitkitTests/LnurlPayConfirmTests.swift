@@ -69,6 +69,76 @@ final class LnurlPayConfirmTests: XCTestCase {
         }
     }
 
+    func testLockingDuringTheAmountWarningLeavesThePaymentForANewSwipe() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let rate = FxRate(
+            symbol: "BTCUSD", lastPrice: "100000", base: "BTC", baseName: "Bitcoin", quote: "USD", quoteName: "US Dollar",
+            currencySymbol: "$", currencyFlag: "", lastUpdatedAt: 0
+        )
+        try UserDefaults.standard.set(JSONEncoder().encode([rate]), forKey: "cached_fx_rates")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        settings.warnWhenSendingOver100 = true
+        let app = AppViewModel()
+        let lnurl = "https://example.com/pay"
+        app.lnurlPayData = LnurlPayData(
+            uri: lnurl, callback: "https://example.com/callback", minSendable: 110_000_000, maxSendable: 110_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 110_000)
+        let payment = try firstPayment(sats: 110_000)
+        let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+        let paykit = AnsweringHost()
+        let lock = AppLock()
+        var visits = 0
+        let view = AppLockContent(lock: lock) {
+            LnurlPayConfirm(
+                navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+                isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+                requestPinCheck: { XCTFail("An unanswered warning must not authorize payment"); return false },
+                routingCacheResetAttempted: false,
+                firstPayment: payment,
+                paykit: paykit,
+                onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
+                onRunChange: { flow.confirmSwipeRuns($0) }
+            )
+            .onAppear { visits += 1 }
+        }
+        .environmentObject(app)
+        .environmentObject(WalletViewModel())
+        .environmentObject(SheetViewModel())
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(settings)
+        .environmentObject(TagManager())
+        .environmentObject(ContactsManager())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        await eventually("the amount warning is visible") {
+            let alert = window.rootViewController?.presentedViewController as? UIAlertController
+            return alert?.message == t("wallet__send_dialog1") && alert?.isBeingPresented == false
+        }
+        XCTAssertTrue(flow.isSubmittingPayment)
+        XCTAssertTrue(flow.swipeHoldsSource)
+        lock.isLocked = true
+        await eventually("the interrupted swipe ends") { !payment.isAutomatic && !flow.isSubmittingPayment && !flow.swipeHoldsSource }
+        lock.isLocked = false
+        await eventually("the review returns without the warning") { visits == 2 && window.rootViewController?.presentedViewController == nil }
+        XCTAssertFalse(flow.holdsDrag)
+        XCTAssertTrue(paykit.paid.isEmpty)
+    }
+
     func testAFirstPaymentAsksForThePinOnceThoughItsReviewIsBuiltAgain() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
