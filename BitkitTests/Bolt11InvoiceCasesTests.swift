@@ -2,8 +2,8 @@
 import BitkitCore
 import XCTest
 
-/// Reads invoices signed with throwaway keys, and text that is no invoice. What is expected is what ldk-node, which read
-/// invoices before `Bolt11` did, gave for the same text. No test here connects Spark, and no text that would make
+/// Reads invoices signed with throwaway keys, and text that is no invoice. What is expected was compared with what ldk-node,
+/// which read invoices before `Bolt11` did, gave for the same text. No test here connects Spark, and no text that would make
 /// bitkit-core ask the network reaches it.
 final class Bolt11InvoiceCasesTests: XCTestCase {
     func testEveryInvoiceIsReadAsItWasMade() async throws {
@@ -22,8 +22,8 @@ final class Bolt11InvoiceCasesTests: XCTestCase {
     }
 
     /// Text that is no invoice, or an unusual one. Of the refused ones, ldk-node read "simnet", a network Bitkit has not,
-    /// and "zero amount".
-    func testOnlyTheUnusualInvoicesThatLdkNodeReadAreRead() async throws {
+    /// and "zero amount". Of the others, it refused "leading zeros, payee named", which is correctly signed.
+    func testOnlyTheseUnusualInvoicesAreRead() async throws {
         var read: [String: UInt64] = [:]
         for text in try Self.fixture().other {
             guard let reading = try? await Self.read(text.text) else { continue }

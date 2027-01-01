@@ -2231,6 +2231,61 @@
    "routeHintChannelIds": [
     "18446744073709551615"
    ]
+  },
+  {
+   "name": "expiry with a zero digit in front",
+   "invoice": "lnbc25u1pj48ugqpp552l5fnyc0s2l0p2469e4q7w0k0m45x08efv2ha4khjphg0hvm47ssp595vzq5kl3mlysmd72f462ge8kd0mzznf0j92t2uxefvm68h7se2qdq8w3jhxaqxqyq8pqcqzys9qrsgqejeg3rajnrxqpdsxvswxqzkvspvkpcwkrweflnhj6f60q94p88uxwhagwgaxvarnf0r82jmchwcdv9jxku8cv3velqcv2ryz0cyd82qqqgxeqe",
+   "paymentHash": "a2bf44cc987c15f78555d1735079cfb3f75a19e7ca58abf6b6bc83743eecdd7d",
+   "amountMsat": 2500000,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 7200,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
+  },
+  {
+   "name": "final CLTV delta with a zero digit in front",
+   "invoice": "lnbc25u1pj48ugqpp53tpv9m977faagvlts0ppm2vpfswvxlskphr56zl72k88u23vmenqsp5wf8a3dtuh5kcpf24r5wyd75sxmrqg20l9makm2tg9gks6ahh92dsdq8w3jhxaqcqrqys9qrsgqnelu3fvn9y70ccqj3mdvf4zphm00m2xtrd372lpwztu7z8plu675hdpc0yqcjx2svgsn9qv7gpqa9ltf7t8dlgdj6hg8tasuuahxlkcp9xaszd",
+   "paymentHash": "8ac2c2ecbef27bd433eb83c21da9814c1cc37e160dc74d0bfe558e7e2a2cde66",
+   "amountMsat": 2500000,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
+  },
+  {
+   "name": "zero expiry, payee named",
+   "invoice": "lnbc25u1pj48ugqpp5cekjtks8r26jehrc4v0flzjfr76qfdapw8mlz4zfljy8ewqskpjssp58kdm6ujlzkf9jekp0sxf4xdge56gra2zwzx6hxyj0jvztmez08tqdq8w3jhxaqxqpqnp4qfhdzr6ygcxvpgvywe5q9nqyzenew8fje0mh6w0pyfprl56u07j36cqzys9qrsgqupy2x23h6feuaptl4u0gl8wf0g83sd5pys0kmh5skztgc3ypqyfnc4h02fe6ak06twman0zhajnj3s0cpw8yzhwcl5x5pjuztdpxwesp7h7xec",
+   "paymentHash": "c66d25da071ab52cdc78ab1e9f8a491fb404b7a171f7f15449fc887cb810b065",
+   "amountMsat": 2500000,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 0,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
+  },
+  {
+   "name": "expiry with a zero digit in front, payee named",
+   "invoice": "lnbc25u1pj48ugqpp5taqzykw23qgn5cx2ehuh6asu5h94kqaajj6hud53hws7gzpyxr0qsp562ahpf27e3lf9368k8cuxxnxtnzsqysaqw0su83k58g67r2sls2sdq8w3jhxaqxqyq8pqnp4qfhdzr6ygcxvpgvywe5q9nqyzenew8fje0mh6w0pyfprl56u07j36cqzys9qrsgqkh0ttjzedwakz8ga4yhcxuq9nszhcnnmxsxs4z8tfkv768nfmkwscmk0nte7v7cm3q0mt9pcn4knns87g6hf73sx3z250ewxat8vc9gppnf68y",
+   "paymentHash": "5f402259ca88113a60cacdf97d761ca5cb5b03bd94b57e3691bba1e4082430de",
+   "amountMsat": 2500000,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 7200,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
+  },
+  {
+   "name": "final CLTV delta with a zero digit in front, payee named",
+   "invoice": "lnbc25u1pj48ugqpp5r8wnrfdxm3z6a8xhaz6u5e0lt9cryeevjw90aykthpkg7cj3drxssp500qpgxewxnpm5duvplpm4cll4t3wqf76h4ru3wyxlx8dtznnggjsdq8w3jhxaqnp4qfhdzr6ygcxvpgvywe5q9nqyzenew8fje0mh6w0pyfprl56u07j36cqrqys9qrsgqf293fgw7yl3z0uvlqlhaja5qv4lpqcarkqxnpf2vczxfnh3m5j2jwzv6unducqpxty4sa22w2sg4m0vf6wtm303f9xg0u54jry5gmxgqae2h5x",
+   "paymentHash": "19dd31a5a6dc45ae9cd7e8b5ca65ff597032672c938afe92cbb86c8f625168cd",
+   "amountMsat": 2500000,
+   "network": "bitcoin",
+   "timestamp": 1700000000,
+   "expiry": 3600,
+   "payee": "026ed10f44460cc0a184766802cc041667971d32cbf77d39e122423fd35c7fa51d",
+   "routeHintChannelIds": []
   }
  ],
  "other": [
@@ -2253,6 +2308,10 @@
   {
    "name": "leading zeros",
    "text": "lnbc0025u1pj48ugqpp55ej049k2jkujfq6ehuntc53erxh8vpw3a4p3h5kmfad6v6dlsq0ssp5k7xtt5azpu0klgqgx6nrvyx96y9c3hy0s9xznjlmcftgvy86v5psdq8w3jhxaqcqzys9qrsgqyffths6m5kvqyysy76r87jyguhxsztljraj828v25wed6fahe9r5tp42kfzjydeaqzaf49vxsxgqxkk7ls9lyp2ntj5vg3jgvlgae2gqaptlr8"
+  },
+  {
+   "name": "leading zeros, payee named",
+   "text": "lnbc0025u1pj48ugqpp5ua7ywvpns8vllp633vsz6jkte5r3szr06r3rv4r07elvn7twlp5ssp5cwznzar6aekn4mppx4gt9zm8yc7wcz56sqr9afk5p3h004jvmy2qdq8w3jhxaqnp4qfhdzr6ygcxvpgvywe5q9nqyzenew8fje0mh6w0pyfprl56u07j36cqzys9qrsgqwejnv55sw0ls0zp9fhr706quvttf5ys0rqle6z352egal7r3y2aq20awj2fqjyavvkruzenvvy9nyt7awljf70p6kwtr56f2dawrs0spnt37hw"
   },
   {
    "name": "multiplier without a number",
