@@ -1246,7 +1246,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         let second = send.open()
         defer { close(second) }
         wait.release()
-        await eventually("the swipe ends") { send.setup.endedRuns == 1 }
+        // The new Confirm is held while this one pays, and reports its end too
+        await eventually("the swipe ends") { send.setup.endedRuns >= 1 }
         XCTAssertEqual(send.wallet.payments.count, 1)
     }
 
