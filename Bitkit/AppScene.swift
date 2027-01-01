@@ -288,6 +288,12 @@ struct AppScene: View {
             }
             .task(id: PaykitSubscriptionReminders.Tap.shared.due) { await openDueSubscriptionPayment() }
             .task(id: PaykitPushTap.Pending.shared.tap) { await openNotifiedRequest() }
+            .onChange(of: sheets.uncoveredSentRequest(isCovered: sentRequestIsCovered)) { _, presentation in
+                // A tap may have arrived while delivery or hardware pairing was still in progress.
+                if presentation != nil, PaykitPushTap.Pending.shared.tap != nil {
+                    presentIfReady()
+                }
+            }
             .task(id: wakeRegistrationInputs) { await updateRequestNotifications() }
             .onReceive(contactsManager.$contacts) { _ in
                 if Env.paykitPushRelayOrigin != nil {
@@ -443,7 +449,10 @@ struct AppScene: View {
             }
             // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
             // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
-            .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
+            .task(id: PaymentRequestSheetState(
+                presentationID: sheets.activeSheetConfiguration?.presentationID,
+                isReplacing: sheets.isReplacingSheet
+            )) {
                 guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
                     isSheetSlidingOut = false
                     return
@@ -1647,6 +1656,11 @@ struct AppScene: View {
         PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && isMainViewShown
     }
 
+    /// Overlays can cover Sent without removing it from the Receive stack.
+    private var sentRequestIsCovered: Bool {
+        !network.isConnected || trezorManager.showPairingCode || HwQrSigner.shared.request != nil
+    }
+
     /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
     private var canPresentPaymentRequest: Bool {
         isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
@@ -1709,7 +1723,18 @@ struct AppScene: View {
             pending.tap = nil
             return
         }
-        guard let tap = pending.tap, canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession else { return }
+        guard let tap = pending.tap, isReadyForPaymentRequest, !isSheetSlidingOut, !app.showDrawer,
+              let session = pubkyProfile.automaticPaykitSession else { return }
+        if !sheets.canPresentPaymentRequest {
+            guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity),
+                  PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity),
+                  let id = sheets.sentRequestToClose(for: tap, isCovered: sentRequestIsCovered, context: PaykitPushContext.load())
+            else { return }
+            // Keep the tap. After the dismissal the usual path checks the session and reads the request again.
+            isSheetSlidingOut = true
+            sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
+            return
+        }
         guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
         else {
             pending.tap = nil
@@ -2156,6 +2181,6 @@ enum DeferredWalletStart: Equatable {
 
 /// What the sheet-close trigger follows: a change of either restarts its wait.
 private struct PaymentRequestSheetState: Equatable {
-    let id: SheetID?
+    let presentationID: UUID?
     let isReplacing: Bool
 }

@@ -171,7 +171,7 @@ struct ReceiveSheet: View {
                 }
             )
         case let .paymentRequestSent(request):
-            PaymentRequestSentView(sentRequest: request)
+            PaymentRequestSentView(sentRequest: request, presentationID: config.id)
         }
     }
 
