@@ -281,14 +281,15 @@ final class ConnectionRecoveryService: ObservableObject {
         onReady()
     }
 
-    /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start.
+    /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start. One that
+    /// cannot be read, such as one of a later version, undoes nothing and stays.
     func serverWasChosen() {
         do {
-            if try load() != nil {
-                try clear()
-            }
+            guard try load() != nil else { return }
+            _ = try read(for: owner())
+            try clear()
         } catch {
-            Logger.error(error, context: "Failed to delete the saved connection recovery")
+            Logger.error(error, context: "Kept the saved connection recovery")
         }
     }
 
@@ -353,7 +354,7 @@ final class ConnectionRecoveryService: ObservableObject {
     /// A version with ldk-node could save the server of its network graph alone. Such a record asks for nothing now, and
     /// must not keep the wallet from starting.
     private static func namesNoServer(_ record: Record) -> Bool {
-        record.electrum == nil
+        record.version == 1 && record.electrum == nil
     }
 
     private func apply(_ record: Record) throws {
