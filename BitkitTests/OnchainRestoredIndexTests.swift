@@ -386,6 +386,12 @@ final class OnchainRestoredIndexTests: XCTestCase {
 
     private let contacts: [String: UInt32] = ["nativeSegwit": 5, "taproot": 3]
 
+    /// As the starter does it.
+    private func syncAndLook() async throws {
+        try await service.sync()
+        await service.recordPaidIndexes()
+    }
+
     /// v3.2.1 restores its own wallet, which knows the addresses up to 7. A transfer from Spark was paid to 8, which only
     /// this version showed. 5 is a contact's.
     func testTheReservedIndexIsRaisedToTheOneThatReceivedCoins() async throws {
@@ -393,12 +399,12 @@ final class OnchainRestoredIndexTests: XCTestCase {
         try await service.syncAndScan()
         let shown = try await nextIndex()
         XCTAssertEqual(shown, 8)
-        try await service.sync()
+        try await syncAndLook()
         var reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
         XCTAssertEqual(reserved, contacts, "an address that was only shown is not in it")
 
         pay(8, in: wallet)
-        try await service.sync()
+        try await syncAndLook()
 
         reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
         XCTAssertEqual(reserved, ["nativeSegwit": 8, "taproot": 3])
@@ -420,6 +426,7 @@ final class OnchainRestoredIndexTests: XCTestCase {
         paid.pay("spend", "somebody else")
         wallet.listedTxids.append("spend")
         try await service.syncAndScan()
+        await service.recordPaidIndexes()
         let reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
         XCTAssertEqual(reserved, ["nativeSegwit": 6])
     }
@@ -432,6 +439,7 @@ final class OnchainRestoredIndexTests: XCTestCase {
             wallet.listedTxids.append(address)
         }
         try await service.syncAndScan()
+        await service.recordPaidIndexes()
         let reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
         XCTAssertEqual(reserved, contacts)
         XCTAssertEqual(try record().paidIndexes, [:])
@@ -442,6 +450,7 @@ final class OnchainRestoredIndexTests: XCTestCase {
         pay(990, in: wallet)
         pay(1900, in: wallet)
         try await service.syncAndScan()
+        await service.recordPaidIndexes()
         let reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
         XCTAssertEqual(reserved, ["nativeSegwit": 1900])
     }
@@ -451,12 +460,37 @@ final class OnchainRestoredIndexTests: XCTestCase {
         pay(8, in: wallet)
         paid.forget("tx8")
         try await service.syncAndScan()
+        await service.recordPaidIndexes()
         var reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
         XCTAssertEqual(reserved, contacts)
         paid.pay("tx8", "nativeSegwit/0/8")
-        try await service.sync()
+        try await syncAndLook()
         reserved = await service.reservedIndexesForBackup(contacts, walletIndex: 0)
         XCTAssertEqual(reserved, ["nativeSegwit": 8, "taproot": 3])
+    }
+
+    func testNothingIsReadOrDerivedAgainWithoutANewTransaction() async throws {
+        let wallet = try await restore([:], node: 7)
+        pay(6, in: wallet)
+        try await service.syncAndScan()
+        await service.recordPaidIndexes()
+        try await service.stop()
+        restartApp()
+        let reopened = try await open()
+        reopened.listedTxids = ["tx6"]
+        try await service.sync()
+        let reads = paid.reads
+        let derived = reopened.calls.filter { $0 == "addresses" }
+
+        await service.recordPaidIndexes()
+        XCTAssertEqual(paid.reads, reads)
+        XCTAssertEqual(reopened.calls.filter { $0 == "addresses" }, derived)
+
+        pay(9, in: reopened)
+        await service.recordPaidIndexes()
+        XCTAssertGreaterThan(reopened.calls.filter { $0 == "addresses" }.count, derived.count)
+        let reserved = await service.reservedIndexesForBackup(nil, walletIndex: 0)
+        XCTAssertEqual(reserved, ["nativeSegwit": 9])
     }
 
     func testWithoutARecordTheReservedIndexesStayAsTheyAre() async throws {

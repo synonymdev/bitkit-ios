@@ -86,6 +86,8 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The highest receive index of each main account that is known to have received coins, by `OnchainAccount.floorKey`.
     /// For the backup only.
     var paidIndexes: [String: UInt32] = [:]
+    /// The accounts and transactions `paidIndexes` was last looked up for, as a digest. Nil when one could not be read.
+    var paidLook: String?
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -519,5 +521,6 @@ extension OnchainWalletFloors {
         restoredIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .restoredIndexes) ?? [:]
         undecidedSyncs = try container.decodeIfPresent([String: Int].self, forKey: .undecidedSyncs) ?? [:]
         paidIndexes = try container.decodeIfPresent([String: UInt32].self, forKey: .paidIndexes) ?? [:]
+        paidLook = try container.decodeIfPresent(String.self, forKey: .paidLook)
     }
 }

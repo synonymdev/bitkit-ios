@@ -308,7 +308,6 @@ actor OnchainWalletService: OnchainBackend {
         await drainEventsLogged()
         // For a store whose scan was recorded and whose steps after it failed or never ran
         await settleRestoredIndexes(open, isAnotherSync: !isJoining)
-        await recordPaidIndexes(open)
         await hideUnlistedOnce(open)
     }
 
@@ -425,7 +424,6 @@ actor OnchainWalletService: OnchainBackend {
         try await Task {
             try await scan(open, stopGap: stopGap)
             await settleRestoredIndexes(open, isAnotherSync: false)
-            await recordPaidIndexes(open)
             await hideUnlistedOnce(open)
         }.value
         return true
@@ -1272,25 +1270,55 @@ actor OnchainWalletService: OnchainBackend {
 
     // MARK: - The addresses that received coins
 
-    /// Puts the highest receive index of each loaded main account that received coins on record, for the backup. What cannot
-    /// be read now is looked at after the next sync.
-    private func recordPaidIndexes(_ open: OpenedWallet) async {
+    /// bitkit-core answers nothing else, a send included, while it derives the addresses of one call.
+    private static let paidLookStep: UInt32 = 100
+
+    /// Puts the highest receive index of each loaded main account that received coins on record, for the backup. Called after a
+    /// sync, which does not wait for it. It looks only when the transactions or the accounts changed since the last look, and
+    /// again after the next sync when a transaction could not be read.
+    func recordPaidIndexes() async {
         do {
+            let open = try requireOpen()
+            guard !open.work.isLookingForPaid else { return }
+            open.work.isLookingForPaid = true
+            defer { open.work.isLookingForPaid = false }
+            let accounts = try await Self.loadedAccounts(open.wallet).filter { $0.accountIndex == 0 }
+            let txids = try await open.wallet.listTransactions().map(\.txid)
+            let look = Self.digest(ofLookAt: accounts, txids)
+            guard !txids.isEmpty, try await storeTurn.withTurn({ try floors(open).paidLook }) != look else { return }
+            let start = ContinuousClock.now
             let paid = try await paidAddresses(open)
-            guard !paid.isEmpty else { return }
-            for account in try await Self.loadedAccounts(open.wallet) where account.accountIndex == 0 {
-                guard let index = try await highestPaidReceiveIndex(open, account, paid: paid) else { continue }
-                try await storeTurn.withTurn { _ = try updateFloors(open) { $0.paid(account, at: index) } }
+            let isWhole = opened?.readForLookAhead.isSuperset(of: txids) ?? false
+            var indexes: [OnchainAccount: UInt32] = [:]
+            for account in accounts {
+                indexes[account] = try await highestPaidReceiveIndex(open, account, paid: paid)
             }
+            try await storeTurn.withTurn {
+                _ = try updateFloors(open) {
+                    var floors = indexes.reduce($0) { $0.paid($1.key, at: $1.value) }
+                    floors.paidLook = isWhole ? look : nil
+                    return floors
+                }
+            }
+            let (seconds, attoseconds) = start.duration(to: .now).components
+            Logger.info(
+                "Looked for paid addresses in \(seconds * 1000 + attoseconds / 1_000_000_000_000_000) ms: \(txids.count) transactions",
+                context: Self.context
+            )
         } catch {
             Logger.warn("The paid addresses are not on record: \(Self.redacted(error))", context: Self.context)
         }
     }
 
+    private static func digest(ofLookAt accounts: [OnchainAccount], _ txids: [String]) -> String {
+        let text = (accounts.map(\.floorKey).sorted() + txids.sorted()).joined(separator: "\n")
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Looks as far past the floor and the highest paid address as the recovery scan does. Each address is derived once while
     /// the wallet is open.
     private func highestPaidReceiveIndex(_ open: OpenedWallet, _ account: OnchainAccount, paid: Set<String>) async throws -> UInt32? {
-        let floors = try floors(open)
+        let floors = try await storeTurn.withTurn { try floors(open) }
         var highest = floors.paidIndexes[account.floorKey]
         var look = opened?.paidLooks[account] ?? (next: highest.map { $0 + 1 } ?? 0, indexes: [:])
         while true {
@@ -1299,7 +1327,7 @@ actor OnchainWalletService: OnchainBackend {
             guard look.next <= end else { break }
             let infos = try await open.wallet.addressInfosForAccount(
                 addressType: account.addressType.core, accountIndex: 0, keychain: .external, startIndex: look.next,
-                count: min(end - look.next + 1, OnchainWalletFloors.recoveryGap)
+                count: min(end - look.next + 1, Self.paidLookStep)
             )
             guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
             guard let last = infos.map(\.index).max() else { break }
@@ -2362,6 +2390,8 @@ private struct OpenedWallet {
 /// What runs on the network for one opened wallet. Only the service reads and changes it.
 private final class NetworkWork: @unchecked Sendable {
     var isScanning = false
+    /// Not on the network: see `recordPaidIndexes`.
+    var isLookingForPaid = false
     /// Counts the scans on record, for a drain that has to know of one that ended meanwhile.
     var scansRecorded = 0
     /// Syncs that began and did not end, also those that wait for the import.
