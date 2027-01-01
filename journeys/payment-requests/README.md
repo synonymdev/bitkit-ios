@@ -63,8 +63,9 @@ step says otherwise.
   payment may already have been paid." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
   not listed.
 - A waiting request that expires shows one toast (`PaymentRequestExpiredToast`) and leaves the bell.
-- A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
-  Receipt sent, Receipt failed) on the received sheet and on its Activity row, a USDT transfer too.
+- The payment received sheet shows the amount without a receipt line. The matching Activity row
+  shows Sending receipt, Receipt sent or Receipt failed (`PaykitReceiptStatus`) for verified
+  Paykit payments, including USDT.
   USDT that arrived for a sent request is shown under its amount in the list and as the status in its
   details, as Payment verified, Received · Underpaid, Received · After expiry or Received · Before request,
   with the exact amount; only a verified one gets a receipt. A request whose money

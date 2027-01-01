@@ -2798,7 +2798,7 @@ extension AppViewModel {
 
             guard isCurrent() else { return }
             sheetViewModel.showSheet(
-                .receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, receiptPayment: txid), isCurrent: isCurrent
+                .receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats), isCurrent: isCurrent
             )
         }
     }
@@ -2879,7 +2879,7 @@ extension AppViewModel {
 
     func handleLdkNodeEvent(_ event: Event) {
         switch event {
-        case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
+        case let .paymentReceived(paymentId, _, amountMsat, _):
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
@@ -2892,7 +2892,7 @@ extension AppViewModel {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
                     sheetViewModel.showSheet(
                         .receivedTx,
-                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats, receiptPayment: paymentHash)
+                        data: ReceivedTxSheetDetails(type: .lightning, sats: sats)
                     )
                 }
             }
