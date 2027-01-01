@@ -156,7 +156,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         for moment in Moment.allCases {
             for end in End.allCases {
                 try await checkSavingsKnownUnderASwipe(name: "\(moment), \(end)", waits: moment == .endOfWait) { @MainActor flow, app, sheets in
-                    func isDecided() -> Bool {
+                    @MainActor func isDecided() -> Bool {
                         app.scannedLightningInvoice == nil
                     }
                     switch end {
