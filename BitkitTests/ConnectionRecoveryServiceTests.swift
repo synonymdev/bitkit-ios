@@ -103,7 +103,7 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     }
 
     /// A corrupt record, one of a later version with and without a server, and one of another wallet.
-    func testNothingDeletesOrReplacesARecordThatCannotBeRead() async throws {
+    func testOnlyAChosenServerDeletesARecordThatCannotBeRead() async throws {
         let owner: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "original"]
         let other: [String: Any] = ["walletIndex": 0, "network": "regtest", "binding": "other"]
         let chosen: [String: Any] = ["host": "localhost", "port": 50001, "protocolType": "tcp"]
@@ -116,10 +116,10 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
             record["electrum"] = electrum
             let unreadable = try version == 0 ? Data("nonsense".utf8) : JSONSerialization.data(withJSONObject: record)
             data = unreadable
-
             service.serverWasChosen()
-            XCTAssertEqual(data, unreadable, "chosen on the Electrum screen, version \(version)")
+            XCTAssertNil(data, "chosen on the Electrum screen, version \(version)")
 
+            data = unreadable
             XCTAssertThrowsError(try service.editor(), "version \(version)")
             do {
                 try await service.save(editor: editor, electrum: server)
