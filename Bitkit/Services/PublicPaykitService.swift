@@ -721,10 +721,6 @@ enum PublicPaykitService {
         Env.isUsdtEnabled && UsdtPreference.isEnabled(defaults: defaults) && (defaults.object(forKey: usdtPaymentOptionEnabledKey) as? Bool ?? true)
     }
 
-    static func hasLightningRouteHints(bolt11: String) -> Bool {
-        (try? Bolt11.parse(bolt11))?.hasRouteHints ?? false
-    }
-
     /// Runs `operation` under the lock that publishing and removing public endpoints share. Sign-out changes the current
     /// Pubky session before it removes endpoints under this lock, so checking `isSessionCurrent` once the lock is held
     /// stops a publish that would otherwise write endpoints back after that removal. A newer contact payments change

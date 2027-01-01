@@ -33,8 +33,7 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
 
     func testInvoiceWithoutRouteHintsIsPayable() async throws {
         let invoice = Self.invoiceWithoutRouteHints
-        let parsed = try Bolt11.parse(invoice)
-        XCTAssertFalse(parsed.hasRouteHints)
+        let parsed = try await Bolt11.parse(invoice)
         XCTAssertEqual(parsed.paymentHash, Self.paymentHash)
         let service = PrivatePaykitService()
         let endpoint = try bolt11Endpoint(invoice)

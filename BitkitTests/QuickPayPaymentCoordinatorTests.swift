@@ -87,8 +87,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertFalse(QuickPayPaymentCoordinator.isHardReject(Bitkit.AppError(error: NodeError.PersistenceFailed(message: "io"))))
     }
 
-    func testWrappedHardRejectReleasesSpendAndFails() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testWrappedHardRejectReleasesSpendAndFails() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw Bitkit.AppError(error: NodeError.InvalidInvoice(message: "bad"))
@@ -102,8 +102,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
-    func testSparkRefusalReleasesSpendAndFails() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testSparkRefusalReleasesSpendAndFails() async {
+        let invoiceHash = Self.invoiceHash
         // Spark refuses only before anything leaves the wallet, as when its balance can't cover the payment.
         let route = await firstRoute(
             sendBolt11: { _ in
@@ -118,8 +118,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
-    func testWrappedDuplicateDispatchWithSucceededLdkReleasesFreshReserveAndFails() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testWrappedDuplicateDispatchWithSucceededLdkReleasesFreshReserveAndFails() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw Bitkit.AppError(error: NodeError.DuplicatePayment(message: "dup"))
@@ -163,7 +163,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testLeftoverRecordGoesPendingWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         var sent = false
         XCTAssertNotNil(
             try store.reserveBound(
@@ -192,8 +192,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNotNil(store.record(matching: invoiceHash))
     }
 
-    func testLockWhileTheInvoiceIsPreparedOpensReviewWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testLockWhileTheInvoiceIsPreparedOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         let app = appWithInvoice
         app.noteQuickPayChosen()
@@ -212,8 +212,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testAnEarlierPaymentToThePersonOpensReviewWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testAnEarlierPaymentToThePersonOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         var asked: [String?] = []
         let app = appWithInvoice
@@ -235,8 +235,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testLockWhileEarlierPaymentsAreReadOpensReviewWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testLockWhileEarlierPaymentsAreReadOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         let app = appWithInvoice
         app.noteQuickPayChosen()
@@ -297,8 +297,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(shown, ["second"])
     }
 
-    func testLockWhileTheRailWaitsToSubmitOpensReviewWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testLockWhileTheRailWaitsToSubmitOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         let app = appWithInvoice
         app.noteQuickPayChosen()
@@ -318,7 +318,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testLockStopOnAReattachedQuickPayOpensReviewOnTheCurrentScreen() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let app = appWithInvoice
         app.noteQuickPayChosen()
         let session = QuickPayPaymentCoordinator.SessionID(
@@ -357,7 +357,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testLockStopAfterARescanOpensReviewOnTheRescannedScreen() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let app = appWithInvoice
         let invoice = app.scannedLightningInvoice
         app.noteQuickPayChosen()
@@ -406,7 +406,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testLockStopAfterAnotherSendTookOverLeavesItAlone() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let app = appWithInvoice
         app.noteQuickPayChosen()
         let started = expectation(description: "Submission waiting")
@@ -443,8 +443,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testRecoveryOnlyStartWhoseRecordIsGoneOpensReviewWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testRecoveryOnlyStartWhoseRecordIsGoneOpensReviewWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         // The screen allowed the start only because the invoice was tracked after a lock; reconciliation removed
         // the record before the coordinator ran.
@@ -475,8 +475,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(sendCount, 1, "A normal start sends; got \(String(describing: route))")
     }
 
-    func testSendAfterSignalCompletionGoesToSuccess() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testSendAfterSignalCompletionGoesToSuccess() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { [store] _ in
                 store?.signalCompletion(paymentId: nil, paymentHash: invoiceHash, success: true)
@@ -491,8 +491,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testCompleteSuccessAppliesRoutingFee() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testCompleteSuccessAppliesRoutingFee() async {
+        let invoiceHash = Self.invoiceHash
         let wallet = WalletViewModel()
         let holder = CoordinatorHolder()
         let coordinator = QuickPayPaymentCoordinator(
@@ -517,8 +517,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 1012)
     }
 
-    func testAnEndingPaymentLeavesAnotherSendsAmountAlone() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testAnEndingPaymentLeavesAnotherSendsAmountAlone() async {
+        let invoiceHash = Self.invoiceHash
         let (app, wallet) = (appWithInvoice, WalletViewModel())
         let holder = CoordinatorHolder()
         let coordinator = QuickPayPaymentCoordinator(
@@ -570,8 +570,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
     }
 
-    func testCompleteFailureAfterSendGoesToFailure() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testCompleteFailureAfterSendGoesToFailure() async {
+        let invoiceHash = Self.invoiceHash
         let holder = CoordinatorHolder()
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
@@ -593,8 +593,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
     }
 
-    func testAmbiguousDispatchWithOpenRecordGoesPending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testAmbiguousDispatchWithOpenRecordGoesPending() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.PersistenceFailed(message: "io")
@@ -609,8 +609,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNotNil(store.record(matching: invoiceHash))
     }
 
-    func testAmbiguousDispatchWithFailedRowGoesToFailure() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testAmbiguousDispatchWithFailedRowGoesToFailure() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.PersistenceFailed(message: "io")
@@ -633,8 +633,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testDuplicateDispatchWithOpenRecordGoesPending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testDuplicateDispatchWithOpenRecordGoesPending() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.DuplicatePayment(message: "dup")
@@ -650,8 +650,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
-    func testDuplicateDispatchWithPendingLdkKeepsSpend() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testDuplicateDispatchWithPendingLdkKeepsSpend() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.DuplicatePayment(message: "dup")
@@ -676,8 +676,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
-    func testDuplicateDispatchWithSucceededLdkReleasesFreshReserveAndFails() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testDuplicateDispatchWithSucceededLdkReleasesFreshReserveAndFails() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.DuplicatePayment(message: "dup")
@@ -701,8 +701,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
-    func testAmbiguousDispatchWithSucceededLdkKeepsSpend() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testAmbiguousDispatchWithSucceededLdkKeepsSpend() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.PersistenceFailed(message: "io")
@@ -727,8 +727,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
-    func testRepayOfSettledHashFailsWithoutDoubleCounting() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testRepayOfSettledHashFailsWithoutDoubleCounting() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
@@ -769,8 +769,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
-    func testLookupThrowOnDuplicateStillEmitsPending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testLookupThrowOnDuplicateStillEmitsPending() async {
+        let invoiceHash = Self.invoiceHash
         let route = await firstRoute(
             sendBolt11: { _ in
                 throw NodeError.DuplicatePayment(message: "dup")
@@ -788,8 +788,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
-    func testRescanOfPendingHashReplaysPendingToNewSession() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testRescanOfPendingHashReplaysPendingToNewSession() async {
+        let invoiceHash = Self.invoiceHash
         var sendCount = 0
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
@@ -825,7 +825,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testZombieRescanReplaysPendingAfterDetach() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let sendStarted = expectation(description: "send started")
         var sendCount = 0
         var didConfirm = false
@@ -877,7 +877,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testPayIgnoresReentryUntilDetach() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let sendStarted = expectation(description: "send started")
         var sendCount = 0
         var sendCont: CheckedContinuation<String, Never>?
@@ -949,7 +949,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testSameSessionReattachesAfterEarlySettlement() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let app = appWithInvoice
         let session = QuickPayPaymentCoordinator.SessionID(
             presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
@@ -982,7 +982,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testHasOpenIsTrueForLiveOpOrRecoveredRow() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
             sendBolt11: { _ in throw NodeError.DuplicatePayment(message: "dup") },
@@ -1009,7 +1009,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testUnattributableFailedEventAgainstSubmittingRetains() throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         XCTAssertNotNil(
             try store.reserveBound(
                 paymentHash: invoiceHash,
@@ -1029,8 +1029,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertNotNil(store.record(matching: invoiceHash))
     }
 
-    func testReconcileDuringLiveDispatchedOpDoesNotStealCompletion() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testReconcileDuringLiveDispatchedOpDoesNotStealCompletion() async {
+        let invoiceHash = Self.invoiceHash
         let sendStarted = expectation(description: "send started")
         var sendCont: CheckedContinuation<String, Never>?
         let coordinator = QuickPayPaymentCoordinator(
@@ -1087,7 +1087,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testRecoveredHashThatLdkSucceededGoesToSuccess() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         var sent = false
         XCTAssertNotNil(
             try store.reserveBound(
@@ -1127,7 +1127,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testSecondPayOfInFlightHashDoesNotFallBackToConfirm() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         let sendStarted = expectation(description: "send started")
         let firstSettled = expectation(description: "first settled")
         var sendCount = 0
@@ -1180,8 +1180,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertFalse(didConfirm)
     }
 
-    func testDisabledFreshPaymentFallsBackToConfirmWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+    func testDisabledFreshPaymentFallsBackToConfirmWithoutSending() async {
+        let invoiceHash = Self.invoiceHash
         settings.storeQuickpaySettings(enabled: false)
         var sent = false
         let coordinator = QuickPayPaymentCoordinator(
@@ -1204,7 +1204,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testDisabledRepayAfterFailedRecordIsReconciledAwayFallsBackToConfirm() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         try reserveSubmittedRecord(invoiceHash)
         settings.storeQuickpaySettings(enabled: false)
         var sent = false
@@ -1238,7 +1238,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testDisabledSubmittedPendingRecordStaysPendingWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         try reserveSubmittedRecord(invoiceHash)
         settings.storeQuickpaySettings(enabled: false)
         var sent = false
@@ -1263,7 +1263,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
     }
 
     func testDisabledSubmittedRecordThatLdkSucceededSettlesWithoutSending() async throws {
-        let invoiceHash = try Self.invoiceHash
+        let invoiceHash = Self.invoiceHash
         try reserveSubmittedRecord(invoiceHash)
         settings.storeQuickpaySettings(enabled: false)
         var sent = false
@@ -1416,11 +1416,8 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         )
     }
 
-    private static var invoiceHash: String {
-        get throws {
-            try Bolt11.parse(regtestBolt11).paymentHash
-        }
-    }
+    /// The payment hash of `regtestBolt11`.
+    private static let invoiceHash = "a7dd8424366bb969ef36921796f9537b5bfa017dbf7d69dbd82cfc41c875ef3b"
 
     private final class CoordinatorHolder {
         var coordinator: QuickPayPaymentCoordinator?

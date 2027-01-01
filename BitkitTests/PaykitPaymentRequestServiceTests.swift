@@ -1115,18 +1115,18 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
     }
 
-    func testReceivedPaymentContactsIncludeSharedServerRequestsAndLatePayments() throws {
+    func testReceivedPaymentContactsIncludeSharedServerRequestsAndLatePayments() async throws {
         let payer = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         var record = try receivedPaymentRecord(counterparty: payer)
         record.proposalAppId = "paykit-server"
         record.state = .canceled
-        let contacts = PaykitReceivedPaymentContacts(records: [record], network: .regtest)
+        let contacts = await PaykitReceivedPaymentContacts(records: [record], network: .regtest)
 
         XCTAssertEqual(contacts.contact(onchainAddresses: ["bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd"]), payer)
         XCTAssertNil(contacts.contact(onchainAddresses: ["bcrt1qnewlist"]))
     }
 
-    func testReceivedPaymentContactsRejectUnusableRequests() throws {
+    func testReceivedPaymentContactsRejectUnusableRequests() async throws {
         let valid = try receivedPaymentRecord()
         var payer = valid
         payer.localRole = .payer
@@ -1150,32 +1150,32 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         var unaccepted = valid
         unaccepted.terms?.acceptedPaymentEndpointIdentifiers = []
 
-        let contacts = PaykitReceivedPaymentContacts(
+        let contacts = await PaykitReceivedPaymentContacts(
             records: [payer, invalid, invalidReason, unknownRole, noTerms, malformed, wrongAsset, wrongNetwork, badKey, unaccepted],
             network: .regtest
         )
         XCTAssertTrue(contacts.isEmpty)
     }
 
-    func testReceivedPaymentContactsRejectAmbiguousAddressesAndTransactions() throws {
+    func testReceivedPaymentContactsRejectAmbiguousAddressesAndTransactions() async throws {
         let first = try receivedPaymentRecord()
         var sameContact = first
         sameContact.counterparty = String(first.counterparty.dropFirst(5))
         var other = try receivedPaymentRecord(counterparty: "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o")
-        let repeated = PaykitReceivedPaymentContacts(records: [first, sameContact], network: .regtest)
+        let repeated = await PaykitReceivedPaymentContacts(records: [first, sameContact], network: .regtest)
         XCTAssertEqual(repeated.contact(onchainAddresses: ["bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd"]), first.counterparty)
-        let reused = PaykitReceivedPaymentContacts(records: [first, other], network: .regtest)
+        let reused = await PaykitReceivedPaymentContacts(records: [first, other], network: .regtest)
         XCTAssertNil(reused.contact(onchainAddresses: ["bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd"]))
 
         other.terms?.paymentEndpoints = ["btc-regtest-p2wpkh": #"{"value":"bcrt1qpsps9chsjnnd3veems9phzlvw42em682rsj8hh"}"#]
-        let batched = PaykitReceivedPaymentContacts(records: [first, other], network: .regtest)
+        let batched = await PaykitReceivedPaymentContacts(records: [first, other], network: .regtest)
         XCTAssertNil(batched.contact(onchainAddresses: [
             "bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd",
             "bcrt1qpsps9chsjnnd3veems9phzlvw42em682rsj8hh",
         ]))
     }
 
-    func testReceivedPaymentContactsMatchExactLightningInvoiceOnCorrectNetwork() throws {
+    func testReceivedPaymentContactsMatchExactLightningInvoiceOnCorrectNetwork() async throws {
         let invoice = "lnbcrt200n1p5hn4c8dqqnp4qwrgh4a03djj2sl34465uwnxhva0gtpjm4u8kvzgc5jergrkm9syypp55lwcgfpkdwuknmekjgte" +
             "d72n0ddl5qtaha7knk7c9n7yrjr4auassp5jgqw0a9w33e2ta4j7gyjrvsvu0lv844w895305nd8spnknq3f2hq9qyysgqcqzp2x" +
             "qyz5vqrzjq29gjy9sqjrrp48tz7hj2e5vm4l2dukc4csf2mn6qm32u3hted5leapyqqqqqqqtcsqqqqlgqqqqqqgq2qd2gk64eg2" +
@@ -1183,8 +1183,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         var record = try receivedPaymentRecord()
         record.terms?.acceptedPaymentEndpointIdentifiers = ["btc-lightning-bolt11"]
         record.terms?.paymentEndpoints = try ["btc-lightning-bolt11": PublicPaykitService.serializePayload(value: invoice)]
-        let contacts = PaykitReceivedPaymentContacts(records: [record], network: .regtest)
-        let paymentHash = try Bolt11.parse(invoice).paymentHash
+        let contacts = await PaykitReceivedPaymentContacts(records: [record], network: .regtest)
+        let paymentHash = try await Bolt11.parse(invoice).paymentHash
         XCTAssertEqual(contacts.contact(paymentHash: paymentHash.uppercased()), record.counterparty)
         XCTAssertNil(contacts.contact(paymentHash: String(repeating: "0", count: 64)))
         let payment = LightningActivity(
@@ -1196,26 +1196,29 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             return XCTFail("Expected contact from the exact payment hash")
         }
         XCTAssertEqual(updated.contact, record.counterparty)
-        XCTAssertTrue(PaykitReceivedPaymentContacts(records: [record], network: .bitcoin).isEmpty)
+        let unmatched1 = await PaykitReceivedPaymentContacts(records: [record], network: .bitcoin)
+        XCTAssertTrue(unmatched1.isEmpty)
         record.terms?.paymentEndpoints = ["btc-lightning-bolt11": #"{"value":"lnbcrt1invalid"}"#]
-        XCTAssertTrue(PaykitReceivedPaymentContacts(records: [record], network: .regtest).isEmpty)
+        let unmatched2 = await PaykitReceivedPaymentContacts(records: [record], network: .regtest)
+        XCTAssertTrue(unmatched2.isEmpty)
     }
 
-    func testReceivedPaymentContactsUseEndpointNetworkForSignetAddresses() throws {
+    func testReceivedPaymentContactsUseEndpointNetworkForSignetAddresses() async throws {
         let address = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
         var record = try receivedPaymentRecord()
         record.terms?.acceptedPaymentEndpointIdentifiers = ["btc-signet-p2wpkh"]
         record.terms?.paymentEndpoints = try ["btc-signet-p2wpkh": PublicPaykitService.serializePayload(value: address)]
-        XCTAssertEqual(
-            PaykitReceivedPaymentContacts(records: [record], network: .signet).contact(onchainAddresses: [address]), record.counterparty
-        )
-        XCTAssertTrue(PaykitReceivedPaymentContacts(records: [record], network: .bitcoin).isEmpty)
-        XCTAssertTrue(PaykitReceivedPaymentContacts(records: [record], network: .testnet).isEmpty)
+        let signet = await PaykitReceivedPaymentContacts(records: [record], network: .signet)
+        XCTAssertEqual(signet.contact(onchainAddresses: [address]), record.counterparty)
+        let unmatched1 = await PaykitReceivedPaymentContacts(records: [record], network: .bitcoin)
+        XCTAssertTrue(unmatched1.isEmpty)
+        let unmatched2 = await PaykitReceivedPaymentContacts(records: [record], network: .testnet)
+        XCTAssertTrue(unmatched2.isEmpty)
     }
 
-    func testReceivedPaymentAttributionPreservesExistingContactsAndMetadata() throws {
+    func testReceivedPaymentAttributionPreservesExistingContactsAndMetadata() async throws {
         let record = try receivedPaymentRecord()
-        let contacts = PaykitReceivedPaymentContacts(records: [record], network: .regtest)
+        let contacts = await PaykitReceivedPaymentContacts(records: [record], network: .regtest)
         var payment = receivedOnchainActivity()
         XCTAssertNil(contacts.attributing(.onchain(payment)), "Wait for complete transaction outputs")
         guard case let .onchain(updated) = contacts.attributing(.onchain(payment), outputAddresses: [payment.address]) else {
@@ -1232,8 +1235,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertNil(contacts.attributing(.onchain(payment), outputAddresses: [payment.address]))
     }
 
-    func testReceivedPaymentAttributionRequiresReceivingAddressInRequestAndOutputs() throws {
-        let contacts = try PaykitReceivedPaymentContacts(records: [receivedPaymentRecord()], network: .regtest)
+    func testReceivedPaymentAttributionRequiresReceivingAddressInRequestAndOutputs() async throws {
+        let contacts = try await PaykitReceivedPaymentContacts(records: [receivedPaymentRecord()], network: .regtest)
         var payment = receivedOnchainActivity()
         let requestAddress = payment.address
         let otherAddress = "bcrt1qpsps9chsjnnd3veems9phzlvw42em682rsj8hh"
@@ -1242,21 +1245,21 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertNil(contacts.attributing(.onchain(payment), outputAddresses: [otherAddress, requestAddress]))
     }
 
-    func testReceivedPaymentAttributionKeepsAmbiguityVetoAcrossOutputs() throws {
+    func testReceivedPaymentAttributionKeepsAmbiguityVetoAcrossOutputs() async throws {
         let payment = receivedOnchainActivity()
         var other = try receivedPaymentRecord(counterparty: "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o")
         let otherAddress = "bcrt1qpsps9chsjnnd3veems9phzlvw42em682rsj8hh"
         other.terms?.paymentEndpoints = try ["btc-regtest-p2wpkh": PublicPaykitService.serializePayload(value: otherAddress)]
-        let contacts = try PaykitReceivedPaymentContacts(records: [receivedPaymentRecord(), other], network: .regtest)
+        let contacts = try await PaykitReceivedPaymentContacts(records: [receivedPaymentRecord(), other], network: .regtest)
         XCTAssertNil(contacts.attributing(.onchain(payment), outputAddresses: [payment.address, otherAddress]))
     }
 
-    func testReceivedPaymentAttributionMatchesLateServerInvoiceAfterChangeOutput() throws {
+    func testReceivedPaymentAttributionMatchesLateServerInvoiceAfterChangeOutput() async throws {
         var record = try receivedPaymentRecord()
         record.proposalAppId = "paykit-server"
         record.state = .canceled
         let payment = receivedOnchainActivity()
-        let contacts = PaykitReceivedPaymentContacts(records: [record], network: .regtest)
+        let contacts = await PaykitReceivedPaymentContacts(records: [record], network: .regtest)
         guard case let .onchain(updated) = contacts.attributing(
             .onchain(payment), outputAddresses: ["bcrt1qpsps9chsjnnd3veems9phzlvw42em682rsj8hh", payment.address]
         ) else { return XCTFail("Expected the receiving server invoice to identify its contact") }

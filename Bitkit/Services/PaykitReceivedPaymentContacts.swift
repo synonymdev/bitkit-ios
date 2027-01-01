@@ -8,7 +8,9 @@ struct PaykitReceivedPaymentContacts: Equatable {
     private var onchain: [String: Set<String>] = [:]
     private var paymentHashes: [String: Set<String>] = [:]
 
-    init(records: [PaymentRequestRecord] = [], network: Network = Env.network) {
+    init() {}
+
+    init(records: [PaymentRequestRecord], network: Network = Env.network) async {
         for record in records {
             guard record.localRole == .payee,
                   record.state != .invalidConflict,
@@ -37,10 +39,10 @@ struct PaykitReceivedPaymentContacts: Equatable {
                     guard addressNetwork == network || (addressNetwork == .testnet && (network == .signet || network == .regtest)) else { continue }
                     onchain[address.address, default: []].insert(counterparty)
                 } else if method == .bitcoinLightningBolt11,
-                          let invoice = try? Bolt11.parse(payload.value),
+                          let invoice = try? await Bolt11.parse(payload.value),
                           invoice.network == network
                 {
-                    paymentHashes[invoice.paymentHash.lowercased(), default: []].insert(counterparty)
+                    paymentHashes[invoice.paymentHash, default: []].insert(counterparty)
                 }
             }
         }

@@ -540,7 +540,7 @@ extension ChannelFreeRailTests {
 
     func testASparkRetryOfASendInDoubtAfterALeafFailureGoesOutUnderItsKey() async throws {
         try await sendInDoubtAfterALeafFailure()
-        try rail.keyedSends.insert(Bolt11.parse(Self.invoice).paymentHash.lowercased())
+        try await rail.keyedSends.insert(Bolt11.parse(Self.invoice).paymentHash)
 
         _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
 
@@ -1208,14 +1208,43 @@ extension ChannelFreeRailTests {
         try pinTheClockWhileTheInvoiceIsValid()
         let service = Bitkit.LightningService.shared
         let invoice = try await service.receive(amountSats: 1000, description: "")
-        XCTAssertTrue(service.isRailInvoice(invoice.uppercased()))
+        let isOwn = await service.isRailInvoice(invoice.uppercased())
+        XCTAssertTrue(isOwn)
 
         await assertRefusedAsOwnInvoice()
 
         // A wiped wallet's invoices are no longer its own.
         service.forgetRailAttempts()
-        XCTAssertFalse(service.isRailInvoice(invoice))
+        let isStillOwn = await service.isRailInvoice(invoice)
+        XCTAssertFalse(isStillOwn)
         await assertReachesSpark()
+    }
+
+    /// The invoice is read before a send marks its place, so a second one can start while the first reads it.
+    func testTwoSendsOfAnInvoiceStartedTogetherPayOnce() async throws {
+        try pinTheClockWhileTheInvoiceIsValid()
+        for _ in 0 ..< 10 {
+            Bitkit.LightningService.shared.forgetRailAttempts()
+            rail.sends = 0
+            var isFirstDone = false
+            rail.sendGate = { @MainActor in
+                for _ in 0 ..< 400 where !isFirstDone {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+            }
+            let sends = (0 ..< 2).map { _ in
+                Task { @MainActor in
+                    defer { isFirstDone = true }
+                    return try? await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
+                }
+            }
+            var paid = 0
+            for send in sends where await send.value != nil {
+                paid += 1
+            }
+            XCTAssertEqual(rail.sends, 1)
+            XCTAssertEqual(paid, 1)
+        }
     }
 
     func testAnUnreadableOwnInvoiceListRefusesTheSendAndKeepsNoInvoice() async throws {
@@ -1225,7 +1254,8 @@ extension ChannelFreeRailTests {
         defer { service.railAttemptsStore.removeObject(forKey: Bitkit.SparkOwnInvoices.key) }
 
         await assertRefusedAsOwnInvoice()
-        XCTAssertFalse(service.isRailInvoice(Self.invoice))
+        let isOwn = await service.isRailInvoice(Self.invoice)
+        XCTAssertFalse(isOwn)
     }
 
     func testAnInvoiceWithTheWalletsOwnSparkAddressIsNotPaid() async throws {
@@ -1237,9 +1267,11 @@ extension ChannelFreeRailTests {
     func testOnlySparksInvoicesAreKeptForReceiving() async throws {
         try pinTheClockWhileTheInvoiceIsValid()
         let wallet = WalletViewModel()
-        XCTAssertFalse(wallet.canKeepInvoice(Self.invoice), "an invoice the node made can't be paid any more")
+        let keepsNodes = await wallet.canKeepInvoice(Self.invoice)
+        XCTAssertFalse(keepsNodes, "an invoice the node made can't be paid any more")
         let invoice = try await Bitkit.LightningService.shared.receive(amountSats: 1000, description: "")
-        XCTAssertTrue(wallet.canKeepInvoice(invoice))
+        let keepsSparks = await wallet.canKeepInvoice(invoice)
+        XCTAssertTrue(keepsSparks)
     }
 
     func testAnAmountWithAPartOfASatIsNotInvoiced() async {
@@ -2628,6 +2660,10 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
 
     func carriesOwnSparkAddress(bolt11: String) async -> Bool {
         bolt11 == ownSparkAddress
+    }
+
+    func hasRouteHints(bolt11: String) async -> Bool {
+        true
     }
 
     func receive(amountSats: UInt64?, description: String, expirySecs: UInt32) async throws -> String {

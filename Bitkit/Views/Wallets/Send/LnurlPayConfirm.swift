@@ -443,7 +443,7 @@ struct LnurlPayConfirm: View {
             )
             bolt11Invoice = bolt11
 
-            let paymentHash = try Bolt11.parse(bolt11).paymentHash
+            let paymentHash = try await Bolt11.parse(bolt11).paymentHash
             if let incomingPaymentRequest {
                 try await PaykitPaymentProofService.shared.associateLightningPayment(
                     incomingPaymentRequest,
