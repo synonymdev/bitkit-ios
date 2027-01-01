@@ -1799,7 +1799,9 @@ class BackupService {
                 let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot(storedState: storedPaykitBackupState)
                 let transfers = try TransferStorage.shared.getAll()
                 try await PrivatePaykitAddressReservationStore.shared.requireReadableForBackup()
-                let privatePaykitHighestReservedReceiveIndexByAddressType = await PrivatePaykitAddressReservationStore.shared.backupSnapshot()
+                let reservedIndexes = await OnchainWalletService.shared.reservedIndexesForBackup(
+                    PrivatePaykitAddressReservationStore.shared.backupSnapshot(), walletIndex: 0
+                )
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
                 if let wallet = await usdtWallet {
@@ -1816,7 +1818,7 @@ class BackupService {
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
                     transfers: transfers,
-                    privatePaykitHighestReservedReceiveIndexByAddressType: privatePaykitHighestReservedReceiveIndexByAddressType,
+                    privatePaykitHighestReservedReceiveIndexByAddressType: reservedIndexes,
                     paykitSdkBackupState: paykitBackup.state,
                     watchOnlyAccounts: watchOnlyAccountSnapshot.accounts,
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
