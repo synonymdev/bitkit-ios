@@ -67,6 +67,19 @@ final class ServerConnectionResetTests: XCTestCase {
         XCTAssertTrue(settings.rgsIsLoading)
     }
 
+    func testARestartRefusedByAWipeReportsNothing() async {
+        defer { Bitkit.WalletSessions.shared.open() }
+        settings.rgsServerUrl = "https://old.example.com/snapshot"
+
+        // The wipe ends the wallet before it drains server changes.
+        let result = await settings.connectToRgsServer(checkEndpoint: { _ in true }) { _, _ in
+            Bitkit.WalletSessions.shared.end()
+            throw Bitkit.WalletSessionEnded()
+        }
+
+        XCTAssertNil(result, "A wiped wallet's change must not show an error")
+    }
+
     func testElectrumRestartSuccessAfterResetCannotSave() async {
         await verifyLateElectrumRestart(fails: false)
     }

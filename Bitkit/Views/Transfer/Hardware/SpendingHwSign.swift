@@ -267,6 +267,11 @@ struct SpendingHwSign: View {
     }
 
     private func sign(_ quote: SparkTransferQuote) async {
+        // Nothing to fund or record once the wallet is wiped.
+        try? await WalletSessions.shared.carried { await signCarried(quote) }
+    }
+
+    private func signCarried(_ quote: SparkTransferQuote) async {
         hasSignedOnThisScreen = true
         do {
             let result = try await PaykitPaymentProofService.shared.withHardwarePaymentOwnership(walletId: walletId) {

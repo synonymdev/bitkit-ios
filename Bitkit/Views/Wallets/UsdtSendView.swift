@@ -1319,6 +1319,11 @@ struct UsdtSendView: View {
     }
 
     private func send() async {
+        // Nothing to pay or tell once the wallet is wiped.
+        try? await WalletSessions.shared.carried { await sendCarried() }
+    }
+
+    private func sendCarried() async {
         guard hasReview, !busy else { return }
         if let running = session.payment, running !== payment, running.isRunning {
             // This review opened while an earlier view of the sheet still paid, so it goes on with that payment.

@@ -67,6 +67,7 @@ extension PrivatePaykitService {
     }
 
     func persistStateOrThrow(markWalletBackup: Bool = false) throws {
+        try WalletSession.requireCallerActive()
         let data = try JSONEncoder().encode(state)
         UserDefaults.standard.set(data, forKey: Self.cacheStateKey)
         if markWalletBackup {

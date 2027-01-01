@@ -104,8 +104,8 @@ struct LnurlChannel: View {
                     isDisabled: parsedUri.nodeId.isEmpty,
                     isLoading: isConnecting
                 ) {
-                    Task {
-                        await onConnect()
+                    WalletSessions.shared.carrying {
+                        Task { await onConnect() }
                     }
                 }
                 .accessibilityIdentifier("ConnectButton")
@@ -138,11 +138,15 @@ struct LnurlChannel: View {
         }
 
         do {
+            // Not `bound`: a slow server must not hold the next wallet back.
+            try WalletSession.requireCallerActive()
             try await LnurlHelper.handleLnurlChannel(params: channelData, nodeId: nodeId)
             isConnecting = false
+            guard !WalletSession.isCallerEnded else { return }
             navigation.navigate(.fundManualSuccess)
         } catch {
             isConnecting = false
+            guard !WalletSession.isCallerEnded else { return }
             app.toast(error)
         }
     }

@@ -22,6 +22,23 @@ final class WipeCoordinatorTests: XCTestCase {
         WipeCoordinator(store: store, makeExecutor: { executor }, retryDelays: [])
     }
 
+    // MARK: - Wallet session
+
+    func testAConfirmedWipeEndsTheWalletsSessionAndIsNotBoundToIt() async throws {
+        let sessions = Bitkit.WalletSessions()
+        let executor = RecordingWipeExecutor(device: device)
+        let coordinator = WipeCoordinator(store: store, makeExecutor: { executor }, retryDelays: [], walletSessions: sessions)
+
+        try await sessions.carried {
+            try coordinator.begin(.userReset)
+            XCTAssertTrue(sessions.current.isEnded)
+        }
+        await coordinator.waitForCurrentAttempt()
+
+        XCTAssertEqual(executor.ranSteps, WipeStep.allCases)
+        XCTAssertFalse(executor.ranAsWipedWallet, "The wipe's own deletions would be refused")
+    }
+
     // MARK: - Resuming after a kill
 
     func testWipeKilledAfterAnyStepResumesAtLaunchAndDeletesInOrder() async {

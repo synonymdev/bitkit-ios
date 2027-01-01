@@ -85,7 +85,9 @@ final class WipeCoordinator: ObservableObject {
         case unreadable
     }
 
-    static let shared = WipeCoordinator(store: KeychainPinLockoutStore(), makeExecutor: AppReset.attached)
+    static let shared = WipeCoordinator(
+        store: KeychainPinLockoutStore(), makeExecutor: AppReset.attached, walletSessions: .shared
+    )
 
     @Published private(set) var gate: Gate = .none {
         didSet {
@@ -107,6 +109,7 @@ final class WipeCoordinator: ObservableObject {
     private let store: PinLockoutStore
     private let makeExecutor: () -> WipeStepExecutor?
     private let retryDelays: [Duration]
+    private let walletSessions: WalletSessions
     private var reason: WipeReason?
     private var isIntentDurable = false
     private var permitsRemoteCleanup = false
@@ -121,11 +124,13 @@ final class WipeCoordinator: ObservableObject {
     init(
         store: PinLockoutStore,
         makeExecutor: @escaping () -> WipeStepExecutor?,
-        retryDelays: [Duration] = [.seconds(5), .seconds(30), .seconds(120)]
+        retryDelays: [Duration] = [.seconds(5), .seconds(30), .seconds(120)],
+        walletSessions: WalletSessions = WalletSessions()
     ) {
         self.store = store
         self.makeExecutor = makeExecutor
         self.retryDelays = retryDelays
+        self.walletSessions = walletSessions
     }
 
     // MARK: - Entry points
@@ -263,9 +268,12 @@ final class WipeCoordinator: ObservableObject {
 
     private func writeIntent(_ reason: WipeReason) throws {
         let data = try JSONEncoder().encode(WipeIntent(reason: reason, startedAt: Int(Date().timeIntervalSince1970)))
-        try store.saveWipeIntent(data)
-        guard try store.loadWipeIntent() == data else {
-            throw KeychainError.failedToSave
+        // The wipe outlives the wallet, so nothing of it is refused as that wallet's work.
+        try WalletSession.$ofCaller.withValue(nil) {
+            try store.saveWipeIntent(data)
+            guard try store.loadWipeIntent() == data else {
+                throw KeychainError.failedToSave
+            }
         }
     }
 
@@ -337,6 +345,8 @@ final class WipeCoordinator: ObservableObject {
         permitsRemoteCleanup = false
         scheduledRetryCount = 0
         gate = .wiping
+        // Signals everything the wallet still runs to stop; the next wallet waits for it, the wipe does not.
+        walletSessions.end()
     }
 
     private func startAttempt() {
@@ -344,9 +354,11 @@ final class WipeCoordinator: ObservableObject {
         scheduledRetry?.cancel()
         scheduledRetry = nil
         progress = .running(.quiesce)
-        attempt = Task {
-            await runAttempt()
-            attempt = nil
+        attempt = WalletSession.$ofCaller.withValue(nil) {
+            Task {
+                await runAttempt()
+                attempt = nil
+            }
         }
     }
 

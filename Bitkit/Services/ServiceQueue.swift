@@ -61,11 +61,12 @@ class ServiceQueue {
     {
         let startTime = CFAbsoluteTimeGetCurrent()
         let backgroundTime = requestBackgroundTime(for: service, functionName: functionName)
+        let session = WalletSession.ofCaller
         let result = try await withCheckedThrowingContinuation { continuation in
             service.queue.async {
                 defer { backgroundTime?.end() }
                 do {
-                    let res = try blocking()
+                    let res = try run(for: session, blocking)
                     continuation.resume(with: .success(res))
                 } catch {
                     continuation.resume(throwing: queueError(from: error, service: service, wrapErrors: wrapErrors))
@@ -91,12 +92,13 @@ class ServiceQueue {
         let startTime = CFAbsoluteTimeGetCurrent()
 
         let backgroundTime = requestBackgroundTime(for: service, functionName: functionName)
+        let session = WalletSession.ofCaller
         return try await withCheckedThrowingContinuation { continuation in
             service.queue.async {
                 Task {
                     defer { backgroundTime?.end() }
                     do {
-                        let result = try await execute()
+                        let result = try await run(for: session, execute)
                         continuation.resume(returning: result)
                     } catch {
                         continuation.resume(throwing: queueError(from: error, service: service, wrapErrors: wrapErrors))
@@ -106,6 +108,21 @@ class ServiceQueue {
                     Logger.performance("\(functionName) took \(timeElapsed) seconds on \(service) queue")
                 }
             }
+        }
+    }
+
+    /// Runs work queued by `session`'s wallet, unless that wallet was wiped while it waited for its turn.
+    private static func run<T>(for session: WalletSession?, _ work: () throws -> T) throws -> T {
+        try WalletSession.$ofCaller.withValue(session) {
+            try WalletSession.requireCallerActive()
+            return try work()
+        }
+    }
+
+    private static func run<T>(for session: WalletSession?, _ work: () async throws -> T) async throws -> T {
+        try await WalletSession.$ofCaller.withValue(session) {
+            try WalletSession.requireCallerActive()
+            return try await work()
         }
     }
 
@@ -133,10 +150,11 @@ class ServiceQueue {
         let startTime = CFAbsoluteTimeGetCurrent()
 
         let backgroundTime = requestBackgroundTime(for: service, functionName: functionName)
+        let session = WalletSession.ofCaller
         service.queue.async {
             defer { backgroundTime?.end() }
             do {
-                let result = try execute()
+                let result = try run(for: session, execute)
                 let timeElapsed = Double(round(100 * (CFAbsoluteTimeGetCurrent() - startTime)) / 100)
                 Logger.performance("\(functionName) took \(timeElapsed) seconds on \(service) queue")
                 completion(.success(result))
@@ -161,11 +179,12 @@ class ServiceQueue {
         let startTime = CFAbsoluteTimeGetCurrent()
 
         let backgroundTime = requestBackgroundTime(for: service, functionName: functionName)
+        let session = WalletSession.ofCaller
         service.queue.async {
             Task {
                 defer { backgroundTime?.end() }
                 do {
-                    let result = try await execute()
+                    let result = try await run(for: session, execute)
                     let timeElapsed = Double(round(100 * (CFAbsoluteTimeGetCurrent() - startTime)) / 100)
                     Logger.performance("\(functionName) took \(timeElapsed) seconds on \(service) queue")
                     completion(.success(result))

@@ -210,7 +210,7 @@ struct SendPendingScreen: View {
                     app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                     return
                 }
-                Task { await retryOriginalPayment(feeRate: rate) }
+                WalletSessions.shared.carrying { Task { await retryOriginalPayment(feeRate: rate) } }
             }
             .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
         } message: {
@@ -236,7 +236,7 @@ struct SendPendingScreen: View {
         .alert(t("wallet__onchain_abandon"), isPresented: $showingAbandonConfirmation) {
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
-                Task { await abandonExpiredPayment() }
+                WalletSessions.shared.carrying { Task { await abandonExpiredPayment() } }
             }
         } message: {
             Text(t(Self.abandonNoteKey(abandonableAttempt)))

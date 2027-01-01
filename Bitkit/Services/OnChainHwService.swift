@@ -123,9 +123,13 @@ class OnChainHwService {
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void = {}
     ) async throws -> String {
-        try await ServiceQueue.background(.core) {
-            try await Self.broadcastAtBoundary(paymentDeadline: paymentDeadline, beforeDispatch: beforeDispatch) {
-                try await onchainBroadcastRawTx(serializedTx: serializedTx, electrumUrl: electrumUrl)
+        try await PreparedOnchainSendNotSubmitted.onWipe {
+            try await WalletSessions.shared.bound {
+                try await ServiceQueue.background(.core) {
+                    try await Self.broadcastAtBoundary(paymentDeadline: paymentDeadline, beforeDispatch: beforeDispatch) {
+                        try await onchainBroadcastRawTx(serializedTx: serializedTx, electrumUrl: electrumUrl)
+                    }
+                }
             }
         }
     }
@@ -142,6 +146,7 @@ class OnChainHwService {
             try await beforeDispatch()
             try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
             try Task.checkCancellation()
+            try WalletSession.requireCallerActive()
         } catch {
             throw PreparedOnchainSendNotSubmitted(underlying: error)
         }

@@ -1,0 +1,21 @@
+<journey name="next wallet after a wallet wipe">
+  <description>
+    Precondition: a disposable wallet without a PIN, on a build with Spark connected on regtest (see
+    Capabilities in journeys/README.md), holding a Spark balance and at least one received payment. This
+    deletes the wallet. Keep Bitkit running throughout, so work of the deleted wallet could still meet the next one.
+  </description>
+  <actions>
+    <action>On Home, record the Spending balance (id "ActivitySpending") and the newest activity (id "ActivityShort-0")</action>
+    <action>Open Settings, select Security (id "Tab-security"), open the recovery phrase (id "BackupWallet"), reveal it and record its 12 words</action>
+    <action>Return to Security, open Reset wallet (id "ResetAndRestore"), tap Reset Wallet, and confirm the reset</action>
+    <action>Verify Terms of Use shows within a few seconds, with no error message</action>
+    <action>Tap Continue, tap Skip Intro, and tap New Wallet (id "NewWallet")</action>
+    <action>Wait for Home, then verify Savings and Spending both read 0 and no activity is listed</action>
+    <action>Wait 15 seconds and verify the balances are still 0, no activity is listed, and no Received sheet or message about a payment showed</action>
+    <action>Open Settings, select Security (id "Tab-security"), open Reset wallet (id "ResetAndRestore"), tap Reset Wallet, and confirm the reset</action>
+    <action>On Terms of Use tap Continue and tap Skip Intro, then tap Restore (id "RestoreWallet") and "MultipleDevices-button"</action>
+    <action>Enter the recorded words into the word inputs (id "Word-0" onwards) and tap Restore (id "RestoreButton")</action>
+    <action>Wait for Wallet Restored, tap Get Started (id "GetStartedButton"), and wait for the wallet to sync</action>
+    <action>Verify the Spending balance and the newest activity match the ones recorded before the first reset</action>
+  </actions>
+</journey>

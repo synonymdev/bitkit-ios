@@ -1511,6 +1511,21 @@ extension ChannelFreeRailTests {
         await assertReachesTheNode()
     }
 
+    func testAListingThatOutlivesItsWalletLeavesNoAttemptsForTheNextOne() async throws {
+        let service = Bitkit.LightningService.shared
+        let sessions = Bitkit.WalletSessions()
+        service.markSparkHistoryUnseeded()
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: "bb", direction: .outbound, status: .succeeded, preimage: "cc")]
+        rail.onList = {
+            sessions.end()
+            service.forgetRailAttempts()
+        }
+
+        _ = try await sessions.bound { try await service.channelFreeRailPayments() }
+
+        XCTAssertNil(service.railAttemptsStore.stringArray(forKey: Self.railAttemptsKey), "The next wallet must not hold the wiped one's payments")
+    }
+
     func testASyncedSparkWhoseListLacksAPreRestoreInvoiceRefusesToSendItUntilItExpires() async throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let createdAt = TimeInterval(invoice.secondsSinceEpoch())

@@ -338,11 +338,15 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     func isCurrentServerConnection(_ generation: UUID) -> Bool {
-        generation == serverConnectionGeneration && !isWipingServerSettings && !Task.isCancelled
+        generation == serverConnectionGeneration && !isWipingServerSettings && !Task.isCancelled && !WalletSession.isCallerEnded
     }
 
     /// Invalidated attempts return nil so callers suppress stale toasts and navigation.
     func withServerConnection<Result>(_ operation: @escaping @MainActor (UUID) async -> Result?) async -> Result? {
+        try? await WalletSessions.shared.carried { await withCarriedServerConnection(operation) }
+    }
+
+    private func withCarriedServerConnection<Result>(_ operation: @escaping @MainActor (UUID) async -> Result?) async -> Result? {
         guard !isWipingServerSettings, !Task.isCancelled else { return nil }
         let generation = serverConnectionGeneration
         let id = UUID()
@@ -497,7 +501,26 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> Bool {
+    /// Belongs to the wallet it was asked for: once that is wiped it saves nothing, and the next wallet waits for it.
+    /// `changeNode` replaces the change on the node in tests.
+    func setMonitoring(
+        _ addressType: AddressScriptType,
+        enabled: Bool,
+        wallet: WalletViewModel? = nil,
+        changeNode: ((AddressScriptType) async throws -> Void)? = nil
+    ) async -> Bool {
+        let changeNode = changeNode ?? (enabled ? lightningService.addAddressTypeToMonitor : lightningService.removeAddressTypeFromMonitor)
+        return await (try? WalletSessions.shared.bound {
+            await setBoundMonitoring(addressType, enabled: enabled, wallet: wallet, changeNode: changeNode)
+        }) ?? false
+    }
+
+    private func setBoundMonitoring(
+        _ addressType: AddressScriptType,
+        enabled: Bool,
+        wallet: WalletViewModel?,
+        changeNode: (AddressScriptType) async throws -> Void
+    ) async -> Bool {
         guard !isChangingAddressType, enabled || addressType != .nativeSegwit else { return false }
 
         isChangingAddressType = true
@@ -513,8 +536,9 @@ class SettingsViewModel: NSObject, ObservableObject {
                 addressTypesToMonitor = current
 
                 do {
-                    try await lightningService.addAddressTypeToMonitor(addressType)
+                    try await changeNode(addressType)
                 } catch {
+                    guard !WalletSession.isCallerEnded else { return false }
                     guard Self.nodeAlreadyInDesiredState(error, enabled: true) else {
                         Logger.error("Failed to add address type to monitor: \(error)")
                         lastAddressTypeError = error
@@ -523,6 +547,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                     }
                     Logger.info("Node already monitors \(addressType); keeping it in the persisted list")
                 }
+                guard !WalletSession.isCallerEnded else { return false }
 
                 // The type is monitored at this point, so a failed sync only delays balances.
                 do {
@@ -538,10 +563,11 @@ class SettingsViewModel: NSObject, ObservableObject {
 
             do {
                 let balance = try await getBalanceForAddressType(addressType)
-                if balance > 0 {
+                if balance > 0 || WalletSession.isCallerEnded {
                     return false
                 }
             } catch {
+                guard !WalletSession.isCallerEnded else { return false }
                 Logger.error("Failed to check balance for \(addressType), preventing disable: \(error)")
                 lastAddressTypeError = error
                 return false
@@ -551,8 +577,9 @@ class SettingsViewModel: NSObject, ObservableObject {
             addressTypesToMonitor = current
 
             do {
-                try await lightningService.removeAddressTypeFromMonitor(addressType)
+                try await changeNode(addressType)
             } catch {
+                guard !WalletSession.isCallerEnded else { return false }
                 guard Self.nodeAlreadyInDesiredState(error, enabled: false) else {
                     Logger.error("Failed to remove address type from monitor: \(error)")
                     lastAddressTypeError = error
@@ -561,6 +588,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 }
                 Logger.info("Node already stopped monitoring \(addressType); keeping it out of the persisted list")
             }
+            guard !WalletSession.isCallerEnded else { return false }
 
             // The type is no longer monitored at this point, so a failed sync only delays balances.
             do {
@@ -570,12 +598,14 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
+        guard !WalletSession.isCallerEnded else { return false }
         wallet?.syncState()
         if !enabled, let wallet {
             await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
+            guard !WalletSession.isCallerEnded else { return false }
             await wallet.refreshPublicPaykitAddressIfNeeded()
         }
-        return true
+        return !WalletSession.isCallerEnded
     }
 
     func ensureMonitoring(_ addressType: AddressScriptType) {
@@ -669,7 +699,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             changed = true
         }
 
-        guard changed else { return }
+        guard changed, !WalletSession.isCallerEnded else { return }
 
         let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
         addressTypesToMonitor = newMonitored
@@ -680,6 +710,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
         }
+        guard !WalletSession.isCallerEnded else { return }
         do {
             try await lightningService.sync()
             Logger.info(
@@ -705,7 +736,24 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func updateAddressType(_ addressType: AddressScriptType, wallet: WalletViewModel? = nil) async -> Bool {
+    /// Belongs to the wallet it was asked for: once that is wiped it saves nothing, and the next wallet waits for it.
+    /// `changeNode` replaces the change on the node in tests.
+    func updateAddressType(
+        _ addressType: AddressScriptType,
+        wallet: WalletViewModel? = nil,
+        changeNode: ((AddressScriptType) async throws -> Void)? = nil
+    ) async -> Bool {
+        let changeNode = changeNode ?? lightningService.setPrimaryAddressType
+        return await (try? WalletSessions.shared.bound {
+            await updateBoundAddressType(addressType, wallet: wallet, changeNode: changeNode)
+        }) ?? false
+    }
+
+    private func updateBoundAddressType(
+        _ addressType: AddressScriptType,
+        wallet: WalletViewModel?,
+        changeNode: (AddressScriptType) async throws -> Void
+    ) async -> Bool {
         guard !isChangingAddressType else { return false }
         guard addressType != selectedAddressType else { return true }
 
@@ -726,8 +774,9 @@ class SettingsViewModel: NSObject, ObservableObject {
         ensureMonitoring(addressType)
 
         do {
-            try await lightningService.setPrimaryAddressType(addressType)
+            try await changeNode(addressType)
         } catch {
+            guard !WalletSession.isCallerEnded else { return false }
             Logger.error("Failed to set primary address type: \(error)")
             lastAddressTypeError = error
             selectedAddressType = previousSelectedAddressType
@@ -742,6 +791,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             return false
         }
 
+        guard !WalletSession.isCallerEnded else { return false }
         syncMonitoredTypesFromNode()
 
         // The node's primary type is already changed, so a failed sync only delays balances.
@@ -753,13 +803,18 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         await generateAndUpdateAddress(addressType: addressType, wallet: wallet)
 
+        guard !WalletSession.isCallerEnded else { return false }
         wallet?.syncState()
         return true
     }
 
     private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
+        let session = WalletSession.ofCaller
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(
+                addressType: addressType, isCurrent: { session?.isEnded != true }
+            )
+            try WalletSession.requireCallerActive()
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue): \(newAddress)")
                 return
@@ -770,6 +825,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 wallet.bip21 = "bitcoin:\(newAddress)"
             }
         } catch {
+            guard !WalletSession.isCallerEnded else { return }
             Logger.error("Failed to generate new address: \(error)")
             UserDefaults.standard.set("", forKey: "onchainAddress")
             if let wallet {

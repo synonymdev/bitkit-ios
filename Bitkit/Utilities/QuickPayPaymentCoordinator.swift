@@ -130,6 +130,12 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
+    /// Forgets the payments of the wallet being wiped, so the next one can pay the same invoice.
+    func resetForWipe() {
+        detach()
+        operations = [:]
+    }
+
     func pay(
         app: AppViewModel,
         wallet: WalletViewModel,
@@ -153,8 +159,8 @@ final class QuickPayPaymentCoordinator {
         activePresentation = presentation
         let capturedGeneration = generation
         let sendStateGeneration = app.sendStateGeneration
-        Task {
-            await run(
+        WalletSessions.shared.launch { @MainActor in
+            await self.run(
                 generation: capturedGeneration,
                 sendStateGeneration: sendStateGeneration,
                 app: app,
@@ -167,11 +173,13 @@ final class QuickPayPaymentCoordinator {
     }
 
     func reconcileAgainstLdk() {
-        Task {
-            let rows = await loadPaymentRows()
-            let live = liveSubmittingHashes
-            let dispatched = Set(uniqueOps.filter(\.dispatched).map(\.invoiceHash))
-            store.reconcile(rows: rows, liveSubmittingHashes: live) { record, match in
+        WalletSessions.shared.launch { @MainActor in
+            let rows = await self.loadPaymentRows()
+            // The rows are a wiped wallet's, and the store may already be the next one's.
+            guard !WalletSession.isCallerEnded else { return }
+            let live = self.liveSubmittingHashes
+            let dispatched = Set(self.uniqueOps.filter(\.dispatched).map(\.invoiceHash))
+            self.store.reconcile(rows: rows, liveSubmittingHashes: live) { record, match in
                 Self.isAttributedFailure(
                     record: record,
                     dispatched: dispatched.contains(record.invoicePaymentHash),
@@ -440,6 +448,11 @@ final class QuickPayPaymentCoordinator {
     }
 
     private func handleDispatchError(_ error: Error, op: InFlightOp) async {
+        // The wipe took the payment's record and screen, so nothing is left to settle.
+        guard !WalletSession.isCallerEnded else {
+            removeOp(op)
+            return
+        }
         let attached = op.presentation
         if Self.isHardReject(error) {
             store.releaseBound(paymentHash: op.invoiceHash)
@@ -567,6 +580,7 @@ final class QuickPayPaymentCoordinator {
     }
 
     private func register(_ op: InFlightOp) {
+        guard !WalletSession.isCallerEnded else { return }
         currentOperation = op
         operations[op.invoiceHash] = op
         if let paymentId = op.paymentId, !paymentId.isEmpty, paymentId != op.invoiceHash {

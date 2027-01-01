@@ -125,23 +125,27 @@ struct ElectrumSettingsScreen: View {
 
     private func onConnect() {
         let generation = settings.serverConnectionGeneration
-        Task {
-            guard settings.isCurrentServerConnection(generation), let result = await settings.connectToElectrumServer(),
-                  settings.isCurrentServerConnection(generation) else { return }
-            // Sync wallet state to update node lifecycle state for app status
-            wallet.syncState()
-            showToast(result.success, result.host, result.port, result.errorMessage)
+        WalletSessions.shared.carrying {
+            Task {
+                guard settings.isCurrentServerConnection(generation), let result = await settings.connectToElectrumServer(),
+                      settings.isCurrentServerConnection(generation) else { return }
+                // Sync wallet state to update node lifecycle state for app status
+                wallet.syncState()
+                showToast(result.success, result.host, result.port, result.errorMessage)
+            }
         }
     }
 
     private func onReset() {
         let generation = settings.serverConnectionGeneration
-        Task {
-            guard settings.isCurrentServerConnection(generation), let result = await settings.resetElectrumToDefault(),
-                  settings.isCurrentServerConnection(generation) else { return }
-            // Sync wallet state to update node lifecycle state for app status
-            wallet.syncState()
-            showToast(result.success, result.host, result.port, result.errorMessage)
+        WalletSessions.shared.carrying {
+            Task {
+                guard settings.isCurrentServerConnection(generation), let result = await settings.resetElectrumToDefault(),
+                      settings.isCurrentServerConnection(generation) else { return }
+                // Sync wallet state to update node lifecycle state for app status
+                wallet.syncState()
+                showToast(result.success, result.host, result.port, result.errorMessage)
+            }
         }
     }
 

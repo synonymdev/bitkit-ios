@@ -193,6 +193,7 @@
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
 				Utilities/StateLocker.swift,
+				Utilities/WalletSession.swift,
 			);
 			target = 96FE1F712C2DE6AC006D0C8B /* BitkitTests */;
 		};
@@ -225,6 +226,7 @@
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
 				Utilities/StateLocker.swift,
+				Utilities/WalletSession.swift,
 			);
 			target = 961058DB2C355B5500E1F1D8 /* BitkitNotification */;
 		};

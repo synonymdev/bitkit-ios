@@ -74,6 +74,10 @@ struct LnurlWithdrawConfirm: View {
     }
 
     private func performWithdraw() {
+        WalletSessions.shared.carrying { startWithdraw() }
+    }
+
+    private func startWithdraw() {
         isLoading = true
         let presentationID = sheets.activeSheetConfiguration?.presentationID
         let startGeneration = app.sendStateGeneration
@@ -101,6 +105,8 @@ struct LnurlWithdrawConfirm: View {
                 }
 
                 // Perform the LNURL withdraw
+                // Not `bound`: a slow server must not hold the next wallet back.
+                try WalletSession.requireCallerActive()
                 try await LnurlHelper.handleLnurlWithdraw(
                     params: withdrawData,
                     invoice: invoice
@@ -120,7 +126,10 @@ struct LnurlWithdrawConfirm: View {
 
             } catch {
                 await MainActor.run {
-                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                    if !WalletSession.isCallerEnded, !visit.isLeft, Self.isCurrentWithdrawal(
+                        startGeneration: startGeneration,
+                        generation: app.sendStateGeneration
+                    ) {
                         onFailure(submittedAmountSats)
                     }
                     isLoading = false

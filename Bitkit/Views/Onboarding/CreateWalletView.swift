@@ -33,8 +33,9 @@ struct CreateWalletView: View {
                 CustomButton(title: t("onboarding__new_wallet"), isLoading: isCreatingWallet) {
                     guard !isCreatingWallet else { return }
                     isCreatingWallet = true
-                    wallet.nodeLifecycleState = .initializing
                     do {
+                        try await StartupHandler.waitForPreviousWallet()
+                        wallet.nodeLifecycleState = .initializing
                         _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil)
                         try wallet.setWalletExistsState()
                     } catch {
@@ -47,6 +48,7 @@ struct CreateWalletView: View {
                 CustomButton(
                     title: t("onboarding__restore"),
                     variant: .secondary,
+                    isDisabled: isCreatingWallet,
                     destination: MultipleWalletsView()
                 )
                 .accessibilityIdentifier("RestoreWallet")

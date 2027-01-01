@@ -437,7 +437,8 @@ extension PrivatePaykitService {
                   consumption.paymentListVersion == paymentListVersion
             else { return }
 
-            guard outcome == .definitePreBroadcastFailure else {
+            // A wiped wallet's attempt stays open, so its list stays consumed.
+            guard outcome == .definitePreBroadcastFailure, !WalletSession.isCallerEnded else {
                 privatePaymentListConsumptions[consumptionKey] = nil
                 return
             }

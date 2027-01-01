@@ -485,14 +485,14 @@ class WalletViewModel: ObservableObject {
                     self.invalidateReceiveInvoice()
                     let rotatedPublicInvoice = self.isPaykitUIActive && self.rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAfterPaymentReceived(
                             paymentHash: paymentHash, rotatedPublicInvoice: rotatedPublicInvoice, isSessionCurrent: isSessionCurrent
                         )
                     }
                 case .channelReady:
                     self.invalidateReceiveInvoice()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         try? await self.refreshBip21(reportsError: false)
                         await self.refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "channel-ready refresh")
@@ -508,14 +508,14 @@ class WalletViewModel: ObservableObject {
 
                 case let .channelClosed(channelId, _, _, reason):
                     self.invalidateReceiveInvoice()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
                 // MARK: Onchain Transaction Events
 
                 case let .onchainTransactionReceived(_, details):
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(
@@ -526,7 +526,7 @@ class WalletViewModel: ObservableObject {
                     }
 
                 case let .onchainTransactionConfirmed(_, _, _, _, details):
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(
@@ -537,7 +537,7 @@ class WalletViewModel: ObservableObject {
                     }
 
                 case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
                             await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
@@ -554,7 +554,7 @@ class WalletViewModel: ObservableObject {
                     self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
                     Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                         // Only once the refresh has published the synced Savings balance
                         if syncType == .onchainWallet, self.nodeLifecycleState == .running {
@@ -566,7 +566,7 @@ class WalletViewModel: ObservableObject {
                 // MARK: Balance Events
 
                 case .balanceChanged:
-                    Task {
+                    WalletSessions.shared.launch { @MainActor in
                         await self.refreshAndSyncState()
                     }
                 default:
@@ -1411,8 +1411,11 @@ class WalletViewModel: ObservableObject {
     /// Async version that refreshes the cache before syncing state
     /// Use this when you need guaranteed fresh data from the LDK node
     func syncStateAsync() async {
-        await lightningService.refreshCache()
-        syncState()
+        try? await WalletSessions.shared.carried {
+            await lightningService.refreshCache()
+            try WalletSession.requireCallerActive()
+            syncState()
+        }
     }
 
     /// The preference that records the routing data cleanup of the wallet at `walletIndex`. A wallet wipe clears it with
@@ -1716,8 +1719,11 @@ class WalletViewModel: ObservableObject {
     /// Refreshes cache and syncs all UI state including balance
     /// Use this for any event that may have changed balances or channel state
     func refreshAndSyncState() async {
-        await updateBalanceState()
-        syncState()
+        try? await WalletSessions.shared.carried {
+            await updateBalanceState()
+            try WalletSession.requireCallerActive()
+            syncState()
+        }
     }
 
     /// Marks the node stopped when it stopped itself, which ldk-node does after a panic: nothing else notices until a later
@@ -1794,7 +1800,12 @@ class WalletViewModel: ObservableObject {
         isExiting ? (outsideExitSats ?? 0) : balanceSats
     }
 
+    /// Saves nothing once the wallet it was asked for is wiped: the wipe already cleared these values for the next one.
     func updateBalanceState() async {
+        try? await WalletSessions.shared.carried { await refreshBalanceState() }
+    }
+
+    private func refreshBalanceState() async {
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
             // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
@@ -1812,6 +1823,7 @@ class WalletViewModel: ObservableObject {
         do {
             try? await transferService.syncTransferStates()
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
+            guard !WalletSession.isCallerEnded else { return }
             let spark = SparkManager.shared
             balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
             balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
@@ -1840,7 +1852,9 @@ class WalletViewModel: ObservableObject {
                 selectedType: selectedType,
                 monitoredTypes: monitoredTypes
             ) {
-                channelFundableBalanceSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                let fundableSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                guard !WalletSession.isCallerEnded else { return }
+                channelFundableBalanceSats = fundableSats
             }
 
             // Get force close timelock from active transfers
@@ -1852,6 +1866,7 @@ class WalletViewModel: ObservableObject {
             }
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
+            guard !WalletSession.isCallerEnded else { return }
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(

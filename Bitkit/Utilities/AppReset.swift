@@ -1,5 +1,6 @@
 import BitkitCore
 import SwiftUI
+import UserNotifications
 
 /// Runs the steps of a wallet wipe against the live app state tree. `WipeCoordinator` owns the intent, the order and the
 /// retries.
@@ -155,6 +156,7 @@ final class AppReset: WipeStepExecutor {
             try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
             try await Self.bounded("migration sync") { [app] in await app.cancelMigrationSyncForWipe() }
         case .stopNode:
+            try await Self.bounded("node restart") { await LightningService.shared.waitForRestarts() }
             try await wallet.stopForWipe()
         case .removeRemoteEndpoints:
             guard let scope = ProfileOperationAdmission.current else { throw ProfileRemovalStore.StoreError.changed }
@@ -172,6 +174,9 @@ final class AppReset: WipeStepExecutor {
         case .resetLocalServices:
             VssStoreIdProvider.shared.clearCache()
             OnChainHwService.shared.stopAllWatchers()
+            // Shown and scheduled ones tell of the wiped wallet's payments.
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
             // Before the paired devices are wiped, so a reconnect still running cannot save one back.
             try await Self.bounded("hardware wallets") { await Self.hardwareWallets?.resetForWipe() }
             do {
@@ -195,6 +200,7 @@ final class AppReset: WipeStepExecutor {
             try SharedPubkyKeychain.removeAllOwnOrThrow()
             PaykitUsdtPaymentService.shared.resetForWipe()
             PaykitReceiptService.shared.resetForWipe()
+            QuickPayPaymentCoordinator.shared.resetForWipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)

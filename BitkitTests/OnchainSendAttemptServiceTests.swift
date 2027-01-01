@@ -255,6 +255,35 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(sender.broadcasts, 1)
     }
 
+    func testASendStoppedByAWipeReportsThatItNeverWentOut() async throws {
+        for isQueued in [true, false] {
+            let sessions = Bitkit.WalletSessions()
+            let store = MemoryAttemptStore()
+            let service = OnchainSendAttemptService(store: store)
+            let sender = PreparedAttemptNodeMock()
+            let wipe = {
+                sessions.end()
+                // As the keychain refuses a wiped wallet's writes.
+                store.failSave = true
+            }
+            sender.onNativeQueueDispatch = isQueued ? wipe : nil
+            do {
+                _ = try await sessions.bound {
+                    try await service.send(
+                        using: sender, address: "original", amountSats: sender.amount, satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false,
+                        beforeBroadcastAttempt: {
+                            guard !isQueued else { return }
+                            wipe()
+                            throw OnchainSendAttemptError.preDispatchCleanupFailed
+                        }
+                    )
+                }
+                XCTFail("The send must stop before its broadcast")
+            } catch OnchainSendAttemptError.preDispatch {}
+            XCTAssertEqual(sender.broadcasts, 0)
+        }
+    }
+
     func testOriginalRetryChecksDeadlineAfterAuthorizationBeforeNativeDispatch() async throws {
         for expired in [false, true] {
             let store = MemoryAttemptStore()
@@ -2079,6 +2108,7 @@ final class PreparedAttemptNodeMock: OnchainSending {
         let candidateId = txid
         return PreparedOnchainSendDispatch(txid: candidateId, inputs: inputs, recipientAmountSats: amount, miningFeeSats: miningFee) {
             self.onNativeQueueDispatch?()
+            try Bitkit.WalletSession.requireCallerActive()
             do { try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline, at: self.deadlineClock()) }
             catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
             self.broadcasts += 1

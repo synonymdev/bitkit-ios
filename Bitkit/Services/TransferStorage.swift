@@ -238,6 +238,7 @@ class TransferStorage {
     // MARK: - Private Helpers
 
     private func save(_ transfers: [Transfer]) throws {
+        try WalletSession.requireCallerActive()
         let encoder = JSONEncoder()
         let data = try encoder.encode(transfers)
         defaults.set(data, forKey: transfersKey)

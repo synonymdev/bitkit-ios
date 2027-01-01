@@ -464,27 +464,45 @@ class LightningService: NodeLifecycleService {
         return node
     }
 
-    /// Runs after any restart already in progress, so overlapping restarts cannot stop or replace each other's node midway.
     func restart(electrumServerUrl: String? = nil, rgsServerUrl: String? = nil) async throws {
-        let restart: Task<Void, Error> = restartLock.withLock {
-            let previous = lastRestart
-            // A stop requested from here on wins, also while this restart waits behind the previous one or stops the old node.
-            let stopsBefore = requestedStops
-            let restart = Task {
-                _ = await previous?.result
-                try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopsBefore: stopsBefore)
-            }
-            lastRestart = restart
-            pendingRestarts += 1
-            return restart
+        try await queueRestart { stopRequested in
+            try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopRequested: stopRequested)
         }
-        defer { restartLock.withLock { pendingRestarts -= 1 } }
-        try await restart.value
     }
 
-    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?, stopsBefore: Int) async throws {
+    /// Runs `operation` after any restart already in progress, so overlapping restarts cannot stop or replace each other's node
+    /// midway. It belongs to the wallet it was asked for: a wipe counts as a requested stop, and the next wallet waits for it.
+    func queueRestart(
+        sessions: WalletSessions = .shared, _ operation: @escaping (_ stopRequested: @escaping () -> Bool) async throws -> Void
+    ) async throws {
+        try await sessions.bound {
+            let restart: Task<Void, Error> = restartLock.withLock {
+                let previous = lastRestart
+                // A stop requested from here on wins, also while this restart waits behind the previous one or stops the old node.
+                let stopsBefore = requestedStops
+                let restart = Task {
+                    _ = await previous?.result
+                    try await operation {
+                        WalletSession.isCallerEnded || self.restartLock.withLock { self.requestedStops != stopsBefore }
+                    }
+                }
+                lastRestart = restart
+                pendingRestarts += 1
+                return restart
+            }
+            defer { restartLock.withLock { pendingRestarts -= 1 } }
+            try await restart.value
+        }
+    }
+
+    /// Waits for the restarts asked for so far. Between the node it stopped and the one it builds a restart leaves no node, so a
+    /// wipe that only looked for a node to stop would miss the one built next.
+    func waitForRestarts() async {
+        _ = await restartLock.withLock { lastRestart }?.result
+    }
+
+    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?, stopRequested: @escaping () -> Bool) async throws {
         Logger.info("Restarting node with current configuration")
-        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
 
         try await stopCurrentNode(unless: stopRequested)
 
@@ -500,7 +518,7 @@ class LightningService: NodeLifecycleService {
                     try await self.start()
                 }
             },
-            recover: { try await self.restartWithPreviousConfig(stopsBefore: stopsBefore) }
+            recover: { try await self.restartWithPreviousConfig(stopRequested: stopRequested) }
         )
     }
 
@@ -534,9 +552,8 @@ class LightningService: NodeLifecycleService {
 
     /// Restarts the node with the previous stored configuration (recovery method)
     /// This is called when a config change fails to restore the node to a working state
-    private func restartWithPreviousConfig(stopsBefore: Int) async throws {
+    private func restartWithPreviousConfig(stopRequested: @escaping () -> Bool) async throws {
         Logger.debug("Stopping node for recovery attempt")
-        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
         try await stopCurrentNode(unless: stopRequested)
 
         Logger.debug("Starting node with previous config for recovery")
@@ -636,7 +653,9 @@ class LightningService: NodeLifecycleService {
             resetOnchainSyncs()
         }
 
-        guard let startedLoop = listenForEvents(for: node) else {
+        // Whatever handles an event, also later, belongs to the wallet this node runs for.
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
+        guard let startedLoop = WalletSession.$ofCaller.withValue(session, operation: { listenForEvents(for: node) }) else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
@@ -713,8 +732,15 @@ class LightningService: NodeLifecycleService {
     }
 
     /// Stops the node without counting as a requested stop, for the restart and its recovery. With `only`, stops that node
-    /// alone, never one another start configured since.
+    /// alone, never one another start configured since. It belongs to no wallet: a wipe refuses work of its wallet, and a restart
+    /// it ends must still stop that wallet's node before its storage goes.
     private func stopNode(only expected: Node? = nil, clearEventCallback: Bool = false) async throws {
+        try await WalletSession.$ofCaller.withValue(nil) {
+            try await stopUnboundNode(only: expected, clearEventCallback: clearEventCallback)
+        }
+    }
+
+    private func stopUnboundNode(only expected: Node?, clearEventCallback: Bool) async throws {
         guard let node = expected ?? node else {
             Logger.warn("Node not started, nothing to stop")
             return
@@ -1570,6 +1596,25 @@ class LightningService: NodeLifecycleService {
         expectedNode: AnyObject? = nil,
         beforeSubmission: @escaping () throws -> Void = {}
     ) async throws -> OnchainSendResult {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                address: address, sats: sats, satsPerVbyte: satsPerVbyte, utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
+                expectedWalletIndex: expectedWalletIndex, expectedNode: expectedNode, beforeSubmission: beforeSubmission
+            )
+        }
+    }
+
+    private func sendBound(
+        address: String,
+        sats: UInt64,
+        satsPerVbyte: UInt32,
+        utxosToSpend: [SpendableUtxo]?,
+        isMaxAmount: Bool,
+        expectedWalletIndex: Int?,
+        expectedNode: AnyObject?,
+        beforeSubmission: @escaping () throws -> Void
+    ) async throws -> OnchainSendResult {
+        try WalletSession.requireCallerActive()
         guard let node else {
             throw NodeError.NotRunning(message: "Node not set up")
         }
@@ -1612,6 +1657,25 @@ class LightningService: NodeLifecycleService {
         params: RouteParametersConfig? = nil,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
         beforeSubmission: @escaping () throws -> Void = {}
+    ) async throws -> PaymentHash {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                bolt11: bolt11, sats: sats, params: params, recheckBeforeSubmission: recheckBeforeSubmission,
+                beforeSubmission: {
+                    // The last check before either rail sends, and before anything of the attempt is recorded.
+                    try WalletSession.requireCallerActive()
+                    try beforeSubmission()
+                }
+            )
+        }
+    }
+
+    private func sendBound(
+        bolt11: String,
+        sats: UInt64?,
+        params: RouteParametersConfig?,
+        recheckBeforeSubmission: @escaping () async throws -> Void,
+        beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1829,7 +1893,10 @@ class LightningService: NodeLifecycleService {
     }
 
     func clearSparkHistoryUnseeded() {
-        eventCallbackLock.withLock { railAttemptsStore.removeObject(forKey: Self.sparkHistoryUnseededSinceKey) }
+        eventCallbackLock.withLock {
+            guard mayWriteAttempts else { return }
+            railAttemptsStore.removeObject(forKey: Self.sparkHistoryUnseededSinceKey)
+        }
     }
 
     var sparkHistoryUnseededSince: Int? {
@@ -1860,11 +1927,18 @@ class LightningService: NodeLifecycleService {
         railAttemptsStore.dictionary(forKey: Self.expiriesKey(key)) as? [String: Int] ?? [:]
     }
 
+    /// False for work of a wiped wallet, whose attempts the wipe forgets, so none of them reaches the next wallet.
+    /// Callers hold `eventCallbackLock`, which the wipe takes to forget them, so it can't come between check and write.
+    private var mayWriteAttempts: Bool {
+        !WalletSession.isCallerEnded
+    }
+
     /// A retry of a kept hash moves it to the newest end, so a trim working from a listing read before the retry
     /// drops older hashes first.
     private func recordAttempt(paymentHash: String?, expiresAt: Int?, key: String) {
         guard let paymentHash = paymentHash?.lowercased() else { return }
         eventCallbackLock.withLock {
+            guard mayWriteAttempts else { return }
             var hashes = railAttemptsStore.stringArray(forKey: key) ?? []
             hashes.removeAll { $0 == paymentHash }
             hashes.append(paymentHash)
@@ -1882,7 +1956,7 @@ class LightningService: NodeLifecycleService {
     /// the oldest paid or unlisted ones with no known expiry. A hash whose payment may still be pending (`live`) keeps
     /// holding the other rail, as does a paid one whose invoice can still be paid. Callers hold `eventCallbackLock`.
     private func trimSettledAttempts(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>, key: String) {
-        guard let hashes = railAttemptsStore.stringArray(forKey: key) else { return }
+        guard mayWriteAttempts, let hashes = railAttemptsStore.stringArray(forKey: key) else { return }
         let expiries = attemptExpiries(key: key)
         let nowSeconds = Int(now().timeIntervalSince1970)
         // Against now minus the window, as an invoice that never expires is kept at Int.max.
@@ -1947,7 +2021,8 @@ class LightningService: NodeLifecycleService {
 
     /// Callers hold `eventCallbackLock`.
     private func removeAttempts(_ removed: Set<String>, key: String) {
-        guard var hashes = railAttemptsStore.stringArray(forKey: key), hashes.contains(where: removed.contains) else { return }
+        guard mayWriteAttempts, var hashes = railAttemptsStore.stringArray(forKey: key), hashes.contains(where: removed.contains)
+        else { return }
         hashes.removeAll { removed.contains($0) }
         railAttemptsStore.set(hashes, forKey: key)
         railAttemptsStore.set(attemptExpiries(key: key).filter { !removed.contains($0.key) }, forKey: Self.expiriesKey(key))
@@ -1984,6 +2059,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.railAttemptsKey))
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
+            pendingChannelFreeRailEvents = []
         }
         railInvoicesLock.withLock { railInvoices.removeAll() }
     }
@@ -2018,7 +2094,7 @@ class LightningService: NodeLifecycleService {
             .sorted { $0.latestUpdateTimestamp < $1.latestUpdateTimestamp }
         let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.id.lowercased() }) }
         return eventCallbackLock.withLock {
-            if !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
+            if mayWriteAttempts, !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
                 let kept = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
                 let seeded = sends.map { $0.id.lowercased() }.filter { !kept.contains($0) }
                 railAttemptsStore.set(seeded + kept, forKey: Self.ldkAttemptsKey)
@@ -2251,7 +2327,7 @@ class LightningService: NodeLifecycleService {
         let hash = paymentHash.lowercased()
         let now = Int64(max(0, now().timeIntervalSince1970))
         eventCallbackLock.withLock {
-            guard attemptsRecorded(since: mark.records, key: Self.railAttemptsKey).contains(hash) else { return }
+            guard mayWriteAttempts, attemptsRecorded(since: mark.records, key: Self.railAttemptsKey).contains(hash) else { return }
             var uncertain = uncertainRailSendFailedAt()
             guard uncertain[hash] == nil else { return }
             let afterKnownFailure = railFailureCreatedAt[hash].map { Int64(clamping: $0) + Self.railClockSkewSeconds + 1 } ?? 0
@@ -2357,7 +2433,7 @@ class LightningService: NodeLifecycleService {
         let hash = paymentHash.lowercased()
         return eventCallbackLock.withLock {
             var uncertain = uncertainRailSendFailedAt()
-            guard let startedAt = uncertain[hash], isEnded(startedAt) else { return false }
+            guard mayWriteAttempts, let startedAt = uncertain[hash], isEnded(startedAt) else { return false }
             uncertain.removeValue(forKey: hash)
             railAttemptsStore.set(uncertain, forKey: Self.uncertainRailSendsKey)
             return true
@@ -2366,6 +2442,7 @@ class LightningService: NodeLifecycleService {
 
     /// Callers hold `eventCallbackLock`.
     private func noteRailFailure(paymentHash: String, createdAt: UInt64) {
+        guard mayWriteAttempts else { return }
         let hash = paymentHash.lowercased()
         railFailureCreatedAt[hash] = max(railFailureCreatedAt[hash] ?? 0, createdAt)
     }
@@ -2377,6 +2454,7 @@ class LightningService: NodeLifecycleService {
     private func endRailSendByFailure(paymentHash: String, createdAt: UInt64?) -> Bool {
         let hash = paymentHash.lowercased()
         return eventCallbackLock.withLock {
+            guard mayWriteAttempts else { return false }
             if let createdAt {
                 noteRailFailure(paymentHash: hash, createdAt: createdAt)
             }
@@ -2553,20 +2631,22 @@ class LightningService: NodeLifecycleService {
             throw AppError(serviceError: .nodeNotStarted)
         }
 
-        return try await ServiceQueue.background(.ldk) {
-            Logger.debug("Initiating channel close (force=\(force)): userChannelId=\(userChannelId)", context: "LightningService")
+        return try await WalletSessions.shared.bound {
+            try await ServiceQueue.background(.ldk) {
+                Logger.debug("Initiating channel close (force=\(force)): userChannelId=\(userChannelId)", context: "LightningService")
 
-            if force {
-                try node.forceCloseChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId,
-                    reason: forceCloseReason ?? ""
-                )
-            } else {
-                try node.closeChannel(
-                    userChannelId: userChannelId,
-                    counterpartyNodeId: counterpartyNodeId
-                )
+                if force {
+                    try node.forceCloseChannel(
+                        userChannelId: userChannelId,
+                        counterpartyNodeId: counterpartyNodeId,
+                        reason: forceCloseReason ?? ""
+                    )
+                } else {
+                    try node.closeChannel(
+                        userChannelId: userChannelId,
+                        counterpartyNodeId: counterpartyNodeId
+                    )
+                }
             }
         }
     }
@@ -3076,7 +3156,10 @@ extension LightningService {
         if Thread.isMainThread {
             MainActor.assumeIsolated { events.forEach(callback) }
         } else {
-            Task { @MainActor in events.forEach(callback) }
+            Task { @MainActor in
+                guard !WalletSession.isCallerEnded else { return }
+                events.forEach(callback)
+            }
         }
     }
 
@@ -3091,6 +3174,7 @@ extension LightningService {
     /// Spark runs before the node starts, so its events wait until the node's event callback is set rather than being lost.
     /// `paymentCreatedAt` is when Spark created the payment the event is about, in seconds since 1970.
     func emitChannelFreeRailEvent(_ event: Event, paymentCreatedAt: UInt64? = nil) {
+        guard !WalletSession.isCallerEnded else { return }
         switch event {
         case let .paymentFailed(_, paymentHash?, _):
             // An attempt before the send Spark hasn't settled yet ended: that send may still pay, so nothing changes.
@@ -3111,7 +3195,7 @@ extension LightningService {
             return
         }
         let callback = eventCallbackLock.withLock {
-            if storedEventCallback == nil {
+            if storedEventCallback == nil, mayWriteAttempts {
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback
@@ -3123,8 +3207,9 @@ extension LightningService {
 
     /// Passes `event` to the app without settling any hold, as for a send whose hold already ended.
     private func deliverChannelFreeRailEvent(_ event: Event) {
+        guard !WalletSession.isCallerEnded else { return }
         let callback = eventCallbackLock.withLock {
-            if storedEventCallback == nil {
+            if storedEventCallback == nil, mayWriteAttempts {
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback
@@ -3199,6 +3284,7 @@ extension LightningService {
                 // Kept, so after a relaunch the sends Spark listed hold the node until Spark syncs again.
                 let seeded = payments.filter { $0.direction == .outbound && $0.status != .failed }.map { $0.paymentHash.lowercased() }
                 eventCallbackLock.withLock {
+                    guard mayWriteAttempts else { return }
                     let hashes = railAttemptsStore.stringArray(forKey: Self.railAttemptsKey) ?? []
                     let added = Array(Set(seeded).subtracting(hashes)).sorted()
                     railAttemptsStore.set(added + hashes, forKey: Self.railAttemptsKey)
@@ -3217,6 +3303,8 @@ extension LightningService {
     }
 
     func deliverEvent(_ event: Event, onEvent: (@MainActor (Event) -> Void)?) async -> OnchainActivityCompletion? {
+        // Nothing of a wiped wallet is delivered, also when the wipe came after the node handed the event over.
+        guard !WalletSession.isCallerEnded else { return nil }
         let completion: OnchainActivityCompletion? = switch event {
         case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
              .onchainTransactionReorged, .onchainTransactionEvicted:
@@ -3225,7 +3313,12 @@ extension LightningService {
         default:
             nil
         }
-        await onEvent?(event)
+        if let onEvent {
+            await MainActor.run {
+                guard !WalletSession.isCallerEnded else { return }
+                onEvent(event)
+            }
+        }
         return completion
     }
 
@@ -3235,7 +3328,8 @@ extension LightningService {
     }
 
     /// Polls instead of awaiting `nextEventAsync()`: that call cannot be cancelled and never returns once its node stops, so it would keep
-    /// the stopped node, its runtime and this loop alive. The loop ends once `node` is no longer the current node.
+    /// the stopped node, its runtime and this loop alive. The loop ends once `node` is no longer the current node, or its wallet was
+    /// wiped.
     /// Returns the loop it started, or nil when `node` is no longer the configured node.
     @discardableResult
     private func listenForEvents(for node: Node) -> Task<Void, Never>? {
@@ -3257,7 +3351,7 @@ extension LightningService {
             // The previous loop finishes the event it took first, so both never handle the same event.
             await previousLoop?.value
             await stoppingLoop?.value
-            while !Task.isCancelled, self.node === node {
+            while !Task.isCancelled, !WalletSession.isCallerEnded, self.node === node {
                 guard let event = node.nextEvent() else {
                     try? await Task.sleep(for: Self.eventPollInterval)
                     continue
@@ -3296,7 +3390,7 @@ extension LightningService {
                 switch event {
                 case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
                     Logger.info("✅ Payment successful: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) feePaidMsat: \(feePaidMsat ?? 0)")
-                    Task {
+                    WalletSessions.shared.launch {
                         let hash = paymentId ?? paymentHash
                         do {
                             try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
@@ -3308,7 +3402,7 @@ extension LightningService {
                     Logger.info(
                         "❌ Payment failed: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash ?? "") reason: \(reason.debugDescription)"
                     )
-                    Task {
+                    WalletSessions.shared.launch {
                         if let hash = paymentId ?? paymentHash {
                             do {
                                 try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
@@ -3321,7 +3415,7 @@ extension LightningService {
                     }
                 case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
                     Logger.info("🤑 Payment received: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) amountMsat: \(amountMsat)")
-                    Task {
+                    WalletSessions.shared.launch {
                         let hash = paymentId ?? paymentHash
                         do {
                             try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
@@ -3380,7 +3474,7 @@ extension LightningService {
 
                 case let .onchainTransactionReceived(txid, details):
                     Logger.info("📥 Onchain transaction received: txid=\(txid) amountSats=\(details.amountSats)")
-                    Task {
+                    WalletSessions.shared.launch {
                         await self.onchainTransactionReceived?(txid)
                         do {
                             try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
@@ -3392,7 +3486,7 @@ extension LightningService {
                     }
                 case let .onchainTransactionConfirmed(txid, _, blockHeight, _, details):
                     Logger.info("✅ Onchain transaction confirmed: txid=\(txid) blockHeight=\(blockHeight) amountSats=\(details.amountSats)")
-                    Task {
+                    WalletSessions.shared.launch {
                         if let onchainTransactionConfirmed = self.onchainTransactionConfirmed {
                             await onchainTransactionConfirmed(txid)
                         }
@@ -3409,7 +3503,7 @@ extension LightningService {
                     }
                 case let .onchainTransactionReplaced(txid, conflicts):
                     Logger.info("🔄 Onchain transaction replaced (RBF): txid=\(txid) by \(conflicts.count) conflict(s)")
-                    Task {
+                    WalletSessions.shared.launch {
                         do {
                             try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
                                 try await CoreService.shared.activity.handleOnchainTransactionReplaced(txid: txid, conflicts: conflicts)
@@ -3420,7 +3514,7 @@ extension LightningService {
                     }
                 case let .onchainTransactionReorged(txid):
                     Logger.warn("⚠️ Onchain transaction reorged (unconfirmed): txid=\(txid)")
-                    Task {
+                    WalletSessions.shared.launch {
                         do {
                             try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
                                 try await CoreService.shared.activity.handleOnchainTransactionReorged(txid: txid)
@@ -3431,7 +3525,7 @@ extension LightningService {
                     }
                 case let .onchainTransactionEvicted(txid):
                     Logger.warn("🗑️ Onchain transaction removed from mempool: txid=\(txid)")
-                    Task {
+                    WalletSessions.shared.launch {
                         do {
                             try await self.persistOnchainActivity(completion: onchainActivityCompletion) {
                                 try await CoreService.shared.activity.handleOnchainTransactionEvicted(txid: txid)

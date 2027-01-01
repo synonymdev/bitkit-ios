@@ -220,7 +220,7 @@ struct BoostSheet: View {
                 Spacer()
 
                 SwipeButton(title: t("wallet__boost_swipe"), accentColor: .yellowAccent) {
-                    try await performBoost()
+                    try await WalletSessions.shared.carried { try await performBoost() }
                 }
             }
             .padding(.horizontal, 16)

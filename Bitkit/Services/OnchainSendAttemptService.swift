@@ -205,6 +205,16 @@ struct OnchainSendInput: Codable, Equatable, Hashable {
 /// Produced only by the adapter before entering the native broadcast call.
 struct PreparedOnchainSendNotSubmitted: Error {
     let underlying: Error
+
+    /// Runs a broadcast that stops with `WalletSessionEnded` only before its native call, so that a wipe reads as nothing sent.
+    static func onWipe<T>(isolation: isolated (any Actor)? = #isolation, _ broadcast: () async throws -> T) async throws -> T {
+        do {
+            return try await broadcast()
+        } catch {
+            guard ((error as? AppError)?.underlyingError ?? error) is WalletSessionEnded else { throw error }
+            throw PreparedOnchainSendNotSubmitted(underlying: WalletSessionEnded())
+        }
+    }
 }
 
 struct PreparedOnchainSendDispatch {
@@ -701,6 +711,39 @@ actor OnchainSendAttemptService {
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
+        try await WalletSessions.shared.bound {
+            try await sendBound(
+                using: lightningService, address: address, amountSats: amountSats, satsPerVbyte: satsPerVbyte,
+                utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount, requestId: requestId, orderId: orderId,
+                paymentIdentity: paymentIdentity, followupContext: followupContext, transferContext: transferContext,
+                isSparkFunding: isSparkFunding, approvedMiningFeeSats: approvedMiningFeeSats,
+                reviewedMiningFeeSats: reviewedMiningFeeSats, reapprovedCandidateTxid: reapprovedCandidateTxid,
+                paymentDeadline: paymentDeadline, beforeBroadcastAttempt: beforeBroadcastAttempt,
+                onPreDispatchFailure: onPreDispatchFailure
+            )
+        }
+    }
+
+    private func sendBound(
+        using lightningService: any OnchainSending,
+        address: String,
+        amountSats: UInt64,
+        satsPerVbyte: UInt32,
+        utxosToSpend: [SpendableUtxo]?,
+        isMaxAmount: Bool,
+        requestId: PaykitPaymentRequest.ID?,
+        orderId: String?,
+        paymentIdentity: String?,
+        followupContext: OnchainSendFollowupContext?,
+        transferContext: OnchainSendTransferContext?,
+        isSparkFunding: Bool,
+        approvedMiningFeeSats: UInt64?,
+        reviewedMiningFeeSats: UInt64?,
+        reapprovedCandidateTxid: String?,
+        paymentDeadline: PaykitPreciseInstant?,
+        beforeBroadcastAttempt: () async throws -> Void,
+        onPreDispatchFailure: (Error) async throws -> Void
+    ) async throws -> OnchainSendResult {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         let walletIndex = lightningService.currentWalletIndex
         let dispatchNode = lightningService.onchainDispatchNode
@@ -814,6 +857,8 @@ actor OnchainSendAttemptService {
             try await beforeBroadcastAttempt()
             try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
         } catch {
+            // The wipe removes the receipt with the rest of the wallet, and refuses to clear it here.
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(error) }
             if case OnchainSendAttemptError.preDispatchCleanupFailed = error {
                 throw OnchainSendAttemptError.unresolved
             }
@@ -828,8 +873,9 @@ actor OnchainSendAttemptService {
         }
         let result: OnchainSendResult
         // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
+        do { result = try await normalized(PreparedOnchainSendNotSubmitted.onWipe { try await prepared.broadcast() }, candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(failure.underlying) }
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
                 if requestId != nil {
@@ -948,13 +994,20 @@ actor OnchainSendAttemptService {
         } catch {
             // The native dispatch closure has not been entered. Remove only the new
             // candidate from this retry; earlier submitted candidates remain guarded.
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(error) }
             do { try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
-        catch let failure as PreparedOnchainSendNotSubmitted {
+        do {
+            // The approvals above can outlast the wallet, so only the broadcast holds the next one back.
+            result = try await normalized(
+                PreparedOnchainSendNotSubmitted.onWipe { try await WalletSessions.shared.bound { try await prepared.broadcast() } },
+                candidate: prepared.txid
+            )
+        } catch let failure as PreparedOnchainSendNotSubmitted {
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(failure.underlying) }
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
             } catch {
@@ -1072,6 +1125,7 @@ actor OnchainSendAttemptService {
     }
 
     func record(_ result: OnchainSendResult, attemptId: UUID) throws {
+        try WalletSession.requireCallerActive()
         guard var attempt = try knownAttempt ?? currentAttempt(), attempt.id == attemptId else {
             throw OnchainSendAttemptError.outcomeNotSaved
         }

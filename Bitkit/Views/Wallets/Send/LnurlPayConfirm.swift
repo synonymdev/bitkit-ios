@@ -250,7 +250,7 @@ struct LnurlPayConfirm: View {
 
     private func submitPayment() async throws {
         try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
-            try await authorizeAndPerformPayment()
+            try await WalletSessions.shared.carried { try await authorizeAndPerformPayment() }
         }
     }
 

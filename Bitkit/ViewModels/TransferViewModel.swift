@@ -116,6 +116,17 @@ class TransferViewModel: ObservableObject {
         onEvent: @escaping (String, @escaping (Event) -> Void) -> Void,
         removeEvent: @escaping (String) -> Void
     ) async throws -> (channelId: String, fundingTxId: String?) {
+        try await WalletSessions.shared.bound {
+            try await openBoundManualChannel(peer: peer, amountSats: amountSats, onEvent: onEvent, removeEvent: removeEvent)
+        }
+    }
+
+    private func openBoundManualChannel(
+        peer: LnPeer,
+        amountSats: UInt64,
+        onEvent: @escaping (String, @escaping (Event) -> Void) -> Void,
+        removeEvent: @escaping (String) -> Void
+    ) async throws -> (channelId: String, fundingTxId: String?) {
         // Open the channel - this returns the user channel ID
         let userChannelId = try await lightningService.openChannel(
             peer: peer,
@@ -439,13 +450,17 @@ class TransferViewModel: ObservableObject {
             return try await savingsClose.value
         }
         let channels = channelsToClose
+        let session = WalletSession.ofCaller ?? WalletSessions.shared.current
         let run = Task {
-            await withdrawSelectedSpark()
-            let failed = try await closeChannels(channels: channels)
-            if !failed.isEmpty {
-                startCoopCloseRetries(channels: failed)
+            try await WalletSessions.shared.within(session) {
+                await withdrawSelectedSpark()
+                try WalletSession.requireCallerActive()
+                let failed = try await closeChannels(channels: channels)
+                if !failed.isEmpty {
+                    startCoopCloseRetries(channels: failed)
+                }
+                return failed
             }
-            return failed
         }
         savingsClose = run
         return try await run.value
@@ -581,7 +596,7 @@ class TransferViewModel: ObservableObject {
         coopCloseRetryNumber += 1
         let number = coopCloseRetryNumber
 
-        coopCloseRetryTask = Task { @MainActor [weak self] in
+        coopCloseRetryTask = WalletSessions.shared.launch { @MainActor [weak self] in
             guard let self else { return }
 
             var channels = channels
@@ -633,6 +648,7 @@ class TransferViewModel: ObservableObject {
     /// `isCurrent` still holds then.
     func offerForceTransfer(channels: [ChannelDetails], isCurrent: @escaping () -> Bool = { true }) async {
         while sheetViewModel.activeSheetConfiguration != nil || sheetViewModel.isReplacingSheet {
+            guard !Task.isCancelled else { return }
             _ = await sheetViewModel.$activeSheetConfiguration.values.first { $0 == nil }
             // It animates out first.
             try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))

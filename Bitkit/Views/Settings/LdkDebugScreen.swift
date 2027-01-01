@@ -60,8 +60,10 @@ struct LdkDebugScreen: View {
 
                         HStack(spacing: 8) {
                             CustomButton(title: "Restart", size: .small, isLoading: isRestartingNode) {
-                                Task {
-                                    await restartNode()
+                                WalletSessions.shared.carrying {
+                                    Task {
+                                        await restartNode()
+                                    }
                                 }
                             }
                         }
@@ -105,17 +107,20 @@ struct LdkDebugScreen: View {
     }
 
     func restartNode() async {
+        isRestartingNode = true
+        defer { isRestartingNode = false }
+
         do {
-            isRestartingNode = true
             let lightningService = LightningService.shared
             try await lightningService.restart()
+            try WalletSession.requireCallerActive()
             app.toast(type: .success, title: "Node Restarted", description: "Node restarted successfully")
+        } catch where WalletSession.isCallerEnded {
+            Logger.info("Stopped restarting the node of a wiped wallet", context: "LdkDebugScreen")
         } catch {
             Logger.error("Failed to restart node: \(error)")
             app.toast(type: .error, title: "Error", description: "Failed to restart node: \(error.localizedDescription)")
         }
-
-        isRestartingNode = false
     }
 
     func deleteNetworkGraph() async {

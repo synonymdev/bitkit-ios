@@ -506,6 +506,8 @@ actor PaykitAllowanceExecutor {
     private let payer: any PaykitAllowancePaying
     private let lightningLookup: any PaykitLightningPaymentProofLookingUp
     private let now: @Sendable () -> Date
+    /// When this wallet was restored, in seconds since 1970; nil for one created here.
+    private let restoredAt: @Sendable () -> Int?
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
@@ -518,8 +520,10 @@ actor PaykitAllowanceExecutor {
         store: any PaykitAllowanceStoring = PaykitAllowanceKeychainStore(),
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        restoredAt: @escaping @Sendable () -> Int? = { LightningService.shared.sparkRestoredAt }
     ) {
+        self.restoredAt = restoredAt
         self.sdk = sdk
         self.store = store
         self.payer = payer
@@ -684,6 +688,8 @@ actor PaykitAllowanceExecutor {
                 outcomes.append(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: outcome))
             }
         }
+        // A wipe during the lookups leaves their answers unproven, so none is written.
+        try WalletSession.requireCallerActive()
         let reconciled = try await sdk.reconcileAllowanceAccounting(
             Paykit.AllowanceAccountingReconciliation(
                 expectedRevision: current?.revision,
@@ -844,18 +850,19 @@ actor PaykitAllowanceExecutor {
         guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attempt.attemptId }) else {
             return nil
         }
+        let unpaid: Paykit.PaymentOutcome? = isFromBackup(entry) ? nil : .failed
         switch entry.stage {
         case .prepared, .submitted:
             // The live journal is written before the node call, but a restored snapshot may predate the send,
             // so a node that knows the payment decides.
-            guard let paymentHash = entry.paymentHash else { return .failed }
+            guard let paymentHash = entry.paymentHash else { return unpaid }
             switch await lightningLookup.status(paymentHash: paymentHash) {
             case .succeeded:
                 return .succeeded
             case .pending:
                 return nil
             case .failed, .unknown:
-                return .failed
+                return unpaid
             case .unavailable:
                 throw NodeHistoryUnavailable()
             }
@@ -872,7 +879,7 @@ actor PaykitAllowanceExecutor {
             case .succeeded:
                 return .succeeded
             case .failed:
-                return .failed
+                return unpaid
             case .pending, .unknown:
                 return nil
             case .unavailable:
@@ -891,7 +898,8 @@ actor PaykitAllowanceExecutor {
         return await payer.removeLightningProof(paymentHash: paymentHash, requestId: entry.requestId, identity: identity)
     }
 
-    private func record(attemptId: String, outcome: Paykit.PaymentOutcome, identity: String) async throws {
+    private func record(attemptId: String, outcome reported: Paykit.PaymentOutcome, identity: String) async throws {
+        let outcome = reported == .failed && mayBePaid(attemptId: attemptId, identity: identity) ? .unknown : reported
         try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attemptId, outcome: outcome))
         // A settlement and recovery can both record one failure; only the call that ends the attempt releases its list.
         let entry = applyJournalOutcome(attemptId: attemptId, outcome: outcome, identity: identity, onlyIfOpen: outcome == .failed)
@@ -899,6 +907,21 @@ actor PaykitAllowanceExecutor {
             sendQueuedAcceptance(of: entry)
             await releaseConsumedPaymentList(of: entry, identity: identity)
         }
+    }
+
+    /// Whether another send may have paid the request of an attempt reported failed. A wiped wallet can't tell, nor can a
+    /// restored one for an attempt sent before the restore, and a failure would let the request be paid again.
+    private func mayBePaid(attemptId: String, identity: String) -> Bool {
+        if WalletSession.isCallerEnded {
+            return true
+        }
+        return localState(identity: identity).journal
+            .contains { $0.attemptId == attemptId && ![.prepared, .failed].contains($0.stage) && isFromBackup($0) }
+    }
+
+    /// The wallet's payment lists can lack a send made before the restore, so only a listed success settles such an attempt.
+    private func isFromBackup(_ entry: PaykitAllowanceLocalState.JournalEntry) -> Bool {
+        restoredAt().map { Int(entry.createdAt.timeIntervalSince1970) <= $0 } ?? false
     }
 
     /// No proof follows a failed automatic payment, so the acceptance queued for it is sent now, whichever path recorded
@@ -910,7 +933,7 @@ actor PaykitAllowanceExecutor {
         }
         let sdk = sdk
         let counterparty = entry.requestId.counterparty
-        Task.detached {
+        WalletSessions.shared.launch {
             _ = try? await sdk.processOutboundPrivateMessages(counterparty: counterparty)
         }
     }
@@ -1050,10 +1073,12 @@ actor PaykitAllowanceExecutor {
 
         let activation = activeIdentity
         do {
-            try await ensureReconciled(identity: identity)
-            // An unstructured task survives a cancelled caller: stopping after the acceptance would leave the request unpaid.
-            let payment = Task { try await admitAndPay(request, allowances: allowances, identity: identity, activation: activation) }
-            return try await payment.value
+            return try await WalletSessions.shared.bound {
+                try await ensureReconciled(identity: identity)
+                // An unstructured task survives a cancelled caller: stopping after the acceptance would leave the request unpaid.
+                let payment = Task { try await admitAndPay(request, allowances: allowances, identity: identity, activation: activation) }
+                return try await payment.value
+            }
         } catch {
             Logger.warn("Automatic allowance payment stayed manual: \(error)", context: "PaykitAllowance")
             return .manual
@@ -1205,12 +1230,13 @@ actor PaykitAllowanceExecutor {
                 identity: identity
             )
         } catch {
-            if acceptanceSentRequestIds.remove(request.id) == nil {
+            // A wiped wallet sends nothing more.
+            if acceptanceSentRequestIds.remove(request.id) == nil, !WalletSession.isCallerEnded {
                 _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
             }
             throw error
         }
-        if acceptanceSentRequestIds.remove(request.id) == nil, result != .started {
+        if acceptanceSentRequestIds.remove(request.id) == nil, result != .started, !WalletSession.isCallerEnded {
             _ = try? await sdk.processOutboundPrivateMessages(counterparty: request.counterparty)
         }
         return result

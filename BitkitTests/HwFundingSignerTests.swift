@@ -3140,6 +3140,35 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(funding.broadcastCalls, 0)
     }
 
+    func testAPaymentStoppedByAWipeReportsThatItNeverWentOut() async {
+        let sessions = Bitkit.WalletSessions()
+        let funding = MockHwFunding()
+        let store = MockHwRetainedSendStore()
+        let coordinator = makeCoordinator(
+            walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: HwRetainedSendService(store: store)
+        )
+        var outcomes: [PrivatePaymentListSendOutcome] = []
+
+        await assertThrowsAsync {
+            _ = try await sessions.bound {
+                try await coordinator.signAndBroadcast(
+                    manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                    markSignedPaymentRefused: { _, _ in
+                        sessions.end()
+                        // As the keychain refuses a wiped wallet's writes.
+                        store.setFailures(delete: true)
+                        try Bitkit.WalletSession.requireCallerActive()
+                    },
+                    afterFailure: { outcomes.append($0) }
+                )
+            }
+        }
+
+        XCTAssertEqual(outcomes, [.definitePreBroadcastFailure])
+        XCTAssertFalse(coordinator.hasPendingBroadcast)
+        XCTAssertEqual(funding.broadcastCalls, 0)
+    }
+
     func testNotSubmittedRetryKeepsTheRecord() async throws {
         let funding = MockHwFunding()
         let service = HwRetainedSendService.inMemory()
