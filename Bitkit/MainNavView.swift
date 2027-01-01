@@ -536,7 +536,6 @@ struct MainNavView: View {
                 case .transferLearnMore: TransferLearnMoreView()
                 case .settingUp: SettingUpView()
                 case .savingsIntro: SavingsIntroView()
-                case .savingsAvailability: SavingsAvailabilityView()
                 case .savingsConfirm: SavingsConfirmView()
                 case .savingsProgress: SavingsProgressView()
 

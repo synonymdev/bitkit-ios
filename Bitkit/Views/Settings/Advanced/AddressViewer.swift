@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 import SwiftUI
 
 enum AddressKind: CaseIterable, CustomStringConvertible {

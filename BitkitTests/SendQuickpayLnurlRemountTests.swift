@@ -213,8 +213,6 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         let app = app ?? AppViewModel()
         let sheets = sheets ?? SheetViewModel()
         let wallet = WalletViewModel()
-        wallet.channelCount = 0
-        wallet.channels = []
         Bitkit.SparkManager.shared.isAwaitedForTests = false
         addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         let mount = MountState()

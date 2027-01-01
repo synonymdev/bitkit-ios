@@ -1139,7 +1139,7 @@ struct SendSheet: View {
         if isPreparingRequest, config.preparation?.request == nil {
             Color.clear
         } else if shouldShowSyncOverlay {
-            SendSyncScreen(isOnchain: wallet.channels?.isEmpty != false)
+            SendSyncScreen()
                 .transition(.opacity)
         } else {
             NavigationStack(path: $flow.navigationPath) {

@@ -8,7 +8,6 @@ import XCTest
 ///     TEST_RUNNER_WAKE_LIVE_GATEWAY_URL=http://127.0.0.1:9010 TEST_RUNNER_WAKE_LIVE_FAKE_PUSH_URL=http://127.0.0.1:9100 \
 ///         xcodebuild test ... -only-testing:BitkitTests/WakeGatewayLiveTests
 ///
-/// The device registers with `pk:` alone, since a test has no node to sign `ln:` with.
 final class WakeGatewayLiveTests: XCTestCase {
     private var gatewayUrl: String!
     private var fakePushUrl: String!

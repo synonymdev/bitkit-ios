@@ -497,6 +497,17 @@ final class PaykitAllowanceTests: XCTestCase {
         XCTAssertTrue(PaykitAllowanceCapacity.fits(amountSats: 5000, allowance: Fixtures.allowance(), attempts: attempts, now: Fixtures.now))
     }
 
+    /// One that nobody can settle blocks its own month only.
+    func testAnOpenAttemptCountsUntilItsPeriodEnds() throws {
+        let open = try Fixtures.attemptRecord(id: "open", amount: "0.0005", status: .unknown)
+        let history = Fixtures.accountingState(occurrences: [Fixtures.occurrence(requestId: "req", attempts: [open])]).history
+        let attempts = PaykitAllowanceCapacity.attempts(from: history)
+
+        for (now, fits) in [(Fixtures.now, false), (Fixtures.utc("2026-10-01T00:00:00Z"), true)] {
+            XCTAssertEqual(PaykitAllowanceCapacity.fits(amountSats: 1000, allowance: Fixtures.allowance(), attempts: attempts, now: now), fits)
+        }
+    }
+
     func testAnotherContactsAttemptsUnderTheSameIdNeverFillThisContactsCap() {
         let attempts = [
             Fixtures.capacityAttempt(counterparty: Fixtures.otherCounterpartyKey, sats: 45000, at: "2026-09-05T10:00:00Z"),

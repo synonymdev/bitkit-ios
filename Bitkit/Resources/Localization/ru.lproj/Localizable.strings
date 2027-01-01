@@ -267,8 +267,6 @@
 "lightning__savings_intro__title" = "Перевод\n<accent>в Сбережения</accent>";
 "lightning__savings_intro__text" = "Переведите свой баланс расходов в сбережения, чтобы хранить свой биткойн в долгосрочной перспективе и обеспечить своё будущее.";
 "lightning__savings_intro__button" = "Начать";
-"lightning__availability__title" = "Доступность\n<accent>Средств</accent>";
-"lightning__availability__text" = "Перевод средств в сбережения обычно мгновенный, но расчёт может занять до <accent>14 дней</accent> в определённых сетевых условиях.";
 "lightning__savings_confirm__label" = "Перевести в Сбережения";
 "lightning__savings_confirm__amount_too_low" = "Сумма слишком мала для перевода в сбережения.";
 "lightning__savings_confirm__spark_fee" = "Комиссия Spark";
@@ -434,8 +432,6 @@
 "lightning__spark_learn__about_text" = "Ваш баланс расходов использует Spark, который обслуживают Lightspark, Breez и Flashnet.\n\nЕго безопасность зависит от того, что хотя бы один оператор действует честно. Операторы могут приостановить доступ, а для вывода средств без их участия вам нужно инициировать выход в блокчейн (on-chain).";
 "lightning__connection_closed__title" = "Соединение Закрыто";
 "lightning__connection_closed__description" = "Средства на вашем балансе расходов были переведены в ваши сбережения.";
-"lightning__channel_opened_title" = "Баланс Расходов Готов";
-"lightning__channel_opened_msg" = "Теперь вы можете платить кому угодно, где угодно, мгновенно.";
 "lightning__funding__button_hw" = "Перевести с аппаратного кошелька";
 "lightning__order_state__open" = "Соединение Открыто";
 "lightning__transfer_unavailable__nav_title" = "Перевод недоступен";
@@ -988,7 +984,6 @@
 "settings__backup__latest" = "Последние Резервные Копии Данных";
 "settings__backup__status_failed" = "Ошибка резервного копирования: {time}";
 "settings__backup__status_success" = "Последнее Резервное Копирование: {time}";
-"settings__backup__category_connections" = "Соединения";
 "settings__backup__category_transaction_log" = "Журнал Транзакций";
 "settings__backup__category_wallet" = "Ускорения и Переводы";
 "settings__backup__category_settings" = "Настройки";
@@ -1373,7 +1368,6 @@
 "wallet__send_bitcoin" = "Отправить Биткоин";
 "wallet__send_from" = "Откуда";
 "wallet__send_sync_title" = "<accent>Подключение</accent>\nк сети";
-"wallet__send_sync_description" = "Пожалуйста, подождите, пока Bitkit подключается к платёжной сети (±10 секунд).";
 "wallet__send_sync_description_onchain" = "Пожалуйста, подождите, пока Bitkit подключается к сети биткоин (±10 секунд).";
 "wallet__send_sync_long_title" = "<accent>Проблемы</accent>\nс подключением";
 "wallet__send_sync_long_description" = "Похоже, вы отключены. Проверьте подключение. Bitkit будет пытаться переподключиться каждые несколько секунд.";

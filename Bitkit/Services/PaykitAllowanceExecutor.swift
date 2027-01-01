@@ -505,11 +505,16 @@ actor PaykitAllowanceExecutor {
     private let store: any PaykitAllowanceStoring
     private let payer: any PaykitAllowancePaying
     private let lightningLookup: any PaykitLightningPaymentProofLookingUp
+    private let sendHistory: PaykitSendHistory
+    private var loggedOpenAttemptIds: Set<String> = []
     private let openPayments: OnchainOpenPayments
     private let now: @Sendable () -> Date
     /// Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End.
     private let handoffLock = PaykitAllowanceHandoffLock()
     private var inFlightRequestIds = Set<PaykitPaymentRequest.ID>()
+    /// Manual payments from the start of their attempt until they are marked as going out or have ended. Recovery would take
+    /// one in between for never sent.
+    private var manualRuns: [UUID: ManualRun] = [:]
     /// Requests whose payment in progress already sent its acceptance on failure, so autoPay does not send it again.
     private var acceptanceSentRequestIds = Set<PaykitPaymentRequest.ID>()
     private(set) var activeIdentity: String?
@@ -519,6 +524,7 @@ actor PaykitAllowanceExecutor {
         store: any PaykitAllowanceStoring = PaykitAllowanceKeychainStore(),
         payer: any PaykitAllowancePaying = PaykitAllowanceLivePayer(),
         lightningLookup: any PaykitLightningPaymentProofLookingUp = PaykitLightningPaymentProofLookup(),
+        sendHistory: PaykitSendHistory = PaykitSendHistory(),
         openPayments: OnchainOpenPayments = .shared,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -526,6 +532,7 @@ actor PaykitAllowanceExecutor {
         self.store = store
         self.payer = payer
         self.lightningLookup = lightningLookup
+        self.sendHistory = sendHistory
         self.openPayments = openPayments
         self.now = now
     }
@@ -669,7 +676,7 @@ actor PaykitAllowanceExecutor {
     // MARK: Ledger
 
     /// Brings the SDK ledger to a reconciled state. A wallet with no ledger attests an empty history: it has never
-    /// paid through an Allowance. After a restore, outcomes come from the journal and the node. Throws `ledgerBehind`, writing
+    /// paid through an Allowance. After a restore, outcomes come from the journal and the stored payments. Throws `ledgerBehind`, writing
     /// nothing, when the ledger is behind one this wallet has read.
     @discardableResult
     func ensureReconciled(identity: String) async throws -> Paykit.AllowanceAccountingState {
@@ -682,7 +689,7 @@ actor PaykitAllowanceExecutor {
         let history = current?.history ?? Paykit.AllowanceAccountingHistory(associations: [], occurrences: [], watermarks: [])
         var outcomes: [Paykit.PaymentOutcomeReport] = []
         for attempt in history.occurrences.flatMap(\.attempts) {
-            // Throws until the node has its payment history, so a restore reconciles only once the node can answer.
+            // Throws while a restore runs and until Spark lists its payments, so a restore reconciles only once both can answer.
             if let outcome = try await verifiedOutcome(for: attempt, identity: identity) {
                 outcomes.append(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: outcome))
             }
@@ -701,12 +708,14 @@ actor PaykitAllowanceExecutor {
     }
 
     /// Resolves attempts a crash or kill left open. Prepared attempts never got a handoff and are released;
-    /// submitted ones are settled from the node. Nothing is paid again.
+    /// submitted ones are settled from the stored payments and Spark. Nothing is paid again.
     func recover(identity: String) async {
+        // What the backup brings can show a payment that nothing else knows. The wallet's start after it recovers them.
+        guard await !sendHistory.isRestoring() else { return }
         do {
             // No ledger means nothing was ever admitted, so there is nothing to recover and no reason to create one at launch.
             guard try await sdk.allowanceAccountingState() != nil else { return }
-            // Needs no node, so it runs before reconciliation, which waits for the node's payment history.
+            // Needs no payment history, so it runs before reconciliation, which waits for it.
             await retryPaymentListReleases(identity: identity)
             let state = try await ensureReconciled(identity: identity)
             // A failed attempt paid nothing, so it stops counting, also when the journal no longer holds it.
@@ -725,33 +734,25 @@ actor PaykitAllowanceExecutor {
                     counterparty: occurrence.key.request.counterparty
                 )
                 // A payment in progress owns its attempts; checked per occurrence, since one can start while this loop awaits.
-                guard !inFlightRequestIds.contains(requestId) else { continue }
+                guard !isBeingPaid(requestId) else { continue }
                 for attempt in occurrence.attempts {
                     switch attempt.status {
                     case .prepared:
                         // A ledger saved before the handoff still says prepared; the journal knows it was sent.
-                        guard attempt.epoch == state.epoch, !(journalStages[attempt.attemptId].map(Self.sentStages.contains) ?? false)
-                        else { continue }
+                        guard attempt.epoch == state.epoch else { continue }
+                        // It may have been sent without a trace here. A payment that shows up settles it, else it stays open.
+                        if mayHaveBeenSentUnrecorded(attemptId: attempt.attemptId, identity: identity) {
+                            try await settleWhenKnown(attempt, identity: identity)
+                            continue
+                        }
+                        // Read now: a payment of it can have run and gone out while this pass waited for the lookup of another one
+                        let stage = localState(identity: identity).journal.first { $0.attemptId == attempt.attemptId }?.stage
+                        guard !isBeingPaid(requestId), !(stage.map(Self.sentStages.contains) ?? false) else { continue }
                         try await record(attemptId: attempt.attemptId, outcome: .failed, identity: identity)
                     case .submitted, .unknown:
-                        let verified: Paykit.PaymentOutcome?
-                        do {
-                            verified = try await verifiedOutcome(for: attempt, identity: identity)
-                        } catch {
-                            // Left as it is until the node can answer; recovery runs again once it is running.
-                            continue
+                        if try await settleWhenKnown(attempt, identity: identity) == .stillOpen, attempt.status == .submitted {
+                            try await record(attemptId: attempt.attemptId, outcome: .unknown, identity: identity)
                         }
-                        guard let outcome = verified else {
-                            if attempt.status == .submitted {
-                                try await record(attemptId: attempt.attemptId, outcome: .unknown, identity: identity)
-                            }
-                            continue
-                        }
-                        // Left open when the proof could not be removed, so the next recovery tries again.
-                        if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
-                            continue
-                        }
-                        try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
                     case .succeeded, .failed:
                         // Reconciliation can settle an attempt the journal still shows as open.
                         let outcome: Paykit.PaymentOutcome = attempt.status == .succeeded ? .succeeded : .failed
@@ -770,6 +771,35 @@ actor PaykitAllowanceExecutor {
         } catch {
             Logger.warn("Paykit allowance recovery failed: \(error)", context: "PaykitAllowance")
         }
+    }
+
+    private enum Settling {
+        case settled
+        /// Nothing says yet what became of it.
+        case stillOpen
+        /// Spark cannot answer yet, or the proof could not be removed. The next recovery tries again.
+        case notLookedUp
+    }
+
+    /// Records the outcome of an attempt that was or may have been sent, once a payment on record or Spark tells it.
+    @discardableResult
+    private func settleWhenKnown(_ attempt: Paykit.PaymentAttemptRecord, identity: String) async throws -> Settling {
+        let verified: Paykit.PaymentOutcome?
+        do {
+            verified = try await verifiedOutcome(for: attempt, identity: identity)
+        } catch {
+            return .notLookedUp
+        }
+        guard let outcome = verified else { return .stillOpen }
+        if outcome == .failed, await !removeUnsentLightningProof(attemptId: attempt.attemptId, identity: identity) {
+            return .notLookedUp
+        }
+        if attempt.status == .prepared, outcome == .succeeded {
+            // The SDK refuses to go from prepared to succeeded here. A reconciliation makes prepared attempts unknown itself
+            _ = try await sdk.recordPaymentOutcome(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: .unknown))
+        }
+        try await record(attemptId: attempt.attemptId, outcome: outcome, identity: identity)
+        return .settled
     }
 
     /// The SDK's block codes for a request over an amount, count or period limit, as on Android.
@@ -831,36 +861,52 @@ actor PaykitAllowanceExecutor {
         return allowances.filter { !ended.contains($0.scopedId) }
     }
 
-    private struct NodeHistoryUnavailable: Error {}
+    private struct PaymentHistoryUnavailable: Error {}
 
-    /// Throws `NodeHistoryUnavailable` when the answer depends on a node that has no payment history yet.
+    /// Whether a Lightning attempt may have been paid without a trace here: from a backup taken before the send, or by the
+    /// node of a version that kept no list of its sends.
+    private func mayHaveBeenSentUnrecorded(attemptId: String, identity: String) -> Bool {
+        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attemptId }) else { return false }
+        return entry.paymentHash != nil && !sendHistory.recordsSends(entry.createdAt)
+    }
+
+    /// It stays open: it counts against its allowance until its period ends, its request stays hidden, and nothing pays it.
+    private func logKeptOpen(attemptId: String) {
+        guard loggedOpenAttemptIds.insert(attemptId).inserted else { return }
+        Logger.info("Kept allowance attempt \(attemptId) open: an earlier payment may be missing here", context: "PaykitAllowance")
+    }
+
+    /// Throws `PaymentHistoryUnavailable` while a restore runs, and when the answer depends on Spark, which can't list its
+    /// payments yet.
     private func verifiedOutcome(for attempt: Paykit.PaymentAttemptRecord, identity: String) async throws -> Paykit.PaymentOutcome? {
-        switch attempt.status {
-        case .prepared:
-            return .failed
-        case .succeeded, .failed:
-            return nil
-        case .submitted, .unknown:
-            break
-        }
+        guard await !sendHistory.isRestoring() else { throw PaymentHistoryUnavailable() }
+        let mayBeUnrecorded = mayHaveBeenSentUnrecorded(attemptId: attempt.attemptId, identity: identity)
+        guard attempt.status != .succeeded, attempt.status != .failed else { return nil }
 
-        guard let entry = localState(identity: identity).journal.first(where: { $0.attemptId == attempt.attemptId }) else {
-            return nil
+        let journalEntry = localState(identity: identity).journal.first { $0.attemptId == attempt.attemptId }
+        // A ledger from a backup can be older than the send, which the journal then tells. Only one that neither of them
+        // saw go out was not paid
+        if attempt.status == .prepared, journalEntry.map({ $0.stage == .prepared && $0.paymentHash == nil }) ?? true {
+            return .failed
         }
+        guard let entry = journalEntry else { return nil }
         switch entry.stage {
         case .prepared, .submitted:
-            // The live journal is written before the node call, but a restored snapshot may predate the send,
-            // so a node that knows the payment decides.
+            // The live journal is written before the send, but a restored snapshot may predate it, so a payment that
+            // is on record decides, and without one only a record that would hold it.
             guard let paymentHash = entry.paymentHash else { return .failed }
             switch await lightningLookup.status(paymentHash: paymentHash) {
             case .succeeded:
                 return .succeeded
             case .pending:
                 return nil
+            case .unknown where mayBeUnrecorded:
+                logKeptOpen(attemptId: attempt.attemptId)
+                return nil
             case .failed, .unknown:
                 return .failed
             case .unavailable:
-                throw NodeHistoryUnavailable()
+                throw PaymentHistoryUnavailable()
             }
         case .succeeded:
             return .succeeded
@@ -879,7 +925,7 @@ actor PaykitAllowanceExecutor {
             case .pending, .unknown:
                 return nil
             case .unavailable:
-                throw NodeHistoryUnavailable()
+                throw PaymentHistoryUnavailable()
             }
         }
         return entry.transactionId == nil ? nil : .succeeded
@@ -1604,6 +1650,13 @@ actor PaykitAllowanceExecutor {
         guard let identity = activeIdentity, request.billingPeriod == nil, request.direction == .incoming,
               request.isAllowancePayable, PublicPaykitService.MethodId(rawValue: paymentEndpointIdentifier).map({ $0 != .usdtArbitrum }) == true
         else { return nil }
+        let run = UUID()
+        manualRuns[run] = ManualRun(requestId: request.id)
+        defer {
+            if manualRuns[run]?.attemptId == nil {
+                manualRuns[run] = nil
+            }
+        }
         // A ledger read back older than this wallet's records may offer the request again; it is never paid twice.
         if localState(identity: identity).hasSentPayment(request.id) {
             Logger.info("Stopped a manual payment: this wallet already paid the request", context: "PaykitAllowance")
@@ -1652,6 +1705,7 @@ actor PaykitAllowanceExecutor {
                 return nil
             }
             setStage(.submitted, attemptId: prepared.attemptId, identity: identity)
+            manualRuns[run]?.attemptId = prepared.attemptId
             Logger.info("Reported a manual payment to the allowance ledger", context: "PaykitAllowance")
             return prepared.attemptId
         } catch let error as PaykitAllowanceManualPaymentError {
@@ -1662,8 +1716,12 @@ actor PaykitAllowanceExecutor {
         }
     }
 
-    func manualLightningPaymentSent(attemptId: String, paymentHash: String) {
-        guard let identity = activeIdentity else { return }
+    /// Called right before a manual Lightning payment is sent. Nothing may be sent when this throws, as for an on-chain one.
+    func manualLightningPaymentSent(attemptId: String, paymentHash: String) throws {
+        guard let identity = activeIdentity, !hasTerminalStage(attemptId: attemptId, identity: identity) else {
+            throw PaykitAllowanceError.unavailable
+        }
+        defer { endManualRun(attemptId: attemptId) }
         updateLocalState(identity: identity) { state in
             guard let index = state.journal.firstIndex(where: { $0.attemptId == attemptId }) else { return }
             state.journal[index].paymentHash = paymentHash.lowercased()
@@ -1679,14 +1737,30 @@ actor PaykitAllowanceExecutor {
     }
 
     /// Called right before a manual on-chain broadcast, so recovery after a kill reads the attempt as unknown, not failed.
-    func manualOnchainPaymentSending(attemptId: String) {
-        guard let identity = activeIdentity else { return }
-        setStage(.sending, attemptId: attemptId, identity: identity)
+    /// Nothing may be broadcast when this throws: recovery would release the request for a second payment, or did so already,
+    /// when it ran since the payment began and took it for one that was never sent.
+    func manualOnchainPaymentSending(attemptId: String) throws {
+        guard let identity = activeIdentity, !hasTerminalStage(attemptId: attemptId, identity: identity) else {
+            throw PaykitAllowanceError.unavailable
+        }
+        try setStageDurably(.sending, attemptId: attemptId, identity: identity)
+        endManualRun(attemptId: attemptId)
+    }
+
+    /// From here on recovery tells by the stage or by the outcome what became of the payment.
+    private func endManualRun(attemptId: String) {
+        manualRuns = manualRuns.filter { $0.value.attemptId != attemptId }
+    }
+
+    /// Whether a payment of the request runs here, so its attempts are not recovery's to settle.
+    private func isBeingPaid(_ requestId: PaykitPaymentRequest.ID) -> Bool {
+        inFlightRequestIds.contains(requestId) || manualRuns.values.contains { $0.requestId == requestId }
     }
 
     /// Returns whether the outcome was recorded.
     @discardableResult
     func finishManualPayment(attemptId: String, outcome: Paykit.PaymentOutcome, transactionId: String? = nil) async -> Bool {
+        defer { endManualRun(attemptId: attemptId) }
         guard let identity = activeIdentity else { return false }
         if let transactionId {
             updateLocalState(identity: identity) { state in
@@ -1732,6 +1806,12 @@ actor PaykitAllowanceExecutor {
     }
 
     private struct JournalEntryMissing: Error {}
+
+    private struct ManualRun {
+        let requestId: PaykitPaymentRequest.ID
+        /// Nil until the ledger has admitted the attempt.
+        var attemptId: String?
+    }
 
     /// Saved before the handoff: a failed save throws, so no automatic payment leaves uncounted.
     private func rememberSpend(_ spend: PaykitAllowanceLocalState.AutomaticSpend, identity: String) throws {

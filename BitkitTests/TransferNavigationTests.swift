@@ -1,5 +1,4 @@
 @testable import Bitkit
-import LDKNode
 import XCTest
 
 @MainActor
@@ -36,30 +35,20 @@ final class TransferNavigationTests: XCTestCase {
         XCTAssertEqual(navigation.path, [])
     }
 
-    func testSavingsTransferWithOnlySparkSkipsAvailability() {
+    func testSavingsTransferOpensItsConfirmation() {
         let navigation = NavigationViewModel()
 
-        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: TransferViewModel())
+        navigation.navigateToTransferSavings(transfer: TransferViewModel())
 
         XCTAssertEqual(navigation.path, [.savingsConfirm])
-    }
-
-    func testSavingsTransferWithAChannelOpensAvailability() {
-        let navigation = NavigationViewModel()
-
-        navigation.navigateToTransferSavings(isSparkOnly: false, transfer: TransferViewModel())
-
-        XCTAssertEqual(navigation.path, [.savingsAvailability])
     }
 
     func testSavingsTransferOpensTheProgressOfOneThatRunsOrHasAResultToShow() async throws {
         let transfer = TransferViewModel()
         let assertOpensProgress = { (state: String) in
-            for isSparkOnly in [true, false] {
-                let navigation = NavigationViewModel()
-                navigation.navigateToTransferSavings(isSparkOnly: isSparkOnly, transfer: transfer)
-                XCTAssertEqual(navigation.path, [.savingsProgress], state)
-            }
+            let navigation = NavigationViewModel()
+            navigation.navigateToTransferSavings(transfer: transfer)
+            XCTAssertEqual(navigation.path, [.savingsProgress], state)
         }
 
         transfer.sparkBalanceSats = { 0 }
@@ -75,26 +64,8 @@ final class TransferNavigationTests: XCTestCase {
         XCTAssertEqual(transfer.takeSavingsResult(), .success)
         XCTAssertNil(transfer.takeSavingsResult(), "The result shows twice")
         let navigation = NavigationViewModel()
-        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        navigation.navigateToTransferSavings(transfer: transfer)
         XCTAssertEqual(navigation.path, [.savingsConfirm])
-    }
-
-    func testSparkOnlyNeedsARunningNodeWithNoOpenChannelAndASparkBalance() {
-        let pending = ChannelDetails.mock(isChannelReady: false)
-        let open = ChannelDetails.mock(isChannelReady: true)
-
-        XCTAssertTrue(NavigationViewModel.isSparkOnly(nodeLifecycleState: .running, channels: [], sparkSpendingSats: 1000))
-        XCTAssertTrue(NavigationViewModel.isSparkOnly(nodeLifecycleState: .running, channels: [pending], sparkSpendingSats: 1000))
-        XCTAssertFalse(NavigationViewModel.isSparkOnly(nodeLifecycleState: .running, channels: [open], sparkSpendingSats: 1000))
-        XCTAssertFalse(NavigationViewModel.isSparkOnly(nodeLifecycleState: .running, channels: [], sparkSpendingSats: 0))
-        XCTAssertFalse(
-            NavigationViewModel.isSparkOnly(nodeLifecycleState: .running, channels: nil, sparkSpendingSats: 1000),
-            "channels are unknown until they load"
-        )
-        XCTAssertFalse(
-            NavigationViewModel.isSparkOnly(nodeLifecycleState: .starting, channels: [], sparkSpendingSats: 1000),
-            "channels are unknown until the node runs"
-        )
     }
 
     func testAStartedForceTransferOpensItsProgressAboveTheSparkConnection() {

@@ -1,6 +1,5 @@
 import BitkitCore
 import Combine
-import LDKNode
 import os
 import enum Paykit.PaykitError
 import SwiftUI
@@ -151,8 +150,6 @@ struct ScanPaymentOperations {
 
 @MainActor
 class AppViewModel: ObservableObject {
-    /// A wipe is under way, so the address types are not switched off any more.
-    private var isWiping = false
     // Send flow
     @Published var scannedLightningInvoice: LightningInvoice?
     @Published var scannedOnchainInvoice: OnChainInvoice?
@@ -310,8 +307,6 @@ class AppViewModel: ObservableObject {
     private(set) var isQuickPayActive = false
     private var quickPayPaymentHash: String?
 
-    private(set) var restorePruneTask: Task<Void, Never>?
-
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
     /// Consumed by SendPendingScreen via consumeSendSheetPendingResolution.
     @Published var sendSheetPendingResolution: SendSheetPendingResolution?
@@ -450,7 +445,6 @@ class AppViewModel: ObservableObject {
     private let onchainReadiness: OnchainReadinessSource
     /// See `WalletViewModel.savings(atLeast:)`, which the app sets here. Nil without a wallet view model.
     var savingsAtLeast: ((UInt64) async -> UInt64)?
-    private var onchainReadinessCancellable: AnyCancellable?
     private let coreService: CoreService
     private let sheetViewModel: SheetViewModel
     private let navigationViewModel: NavigationViewModel
@@ -494,9 +488,6 @@ class AppViewModel: ObservableObject {
             state.ownedSendStateGeneration = sendStateGeneration
         }
         setupManualEntryValidationDebounce()
-        onchainReadinessCancellable = self.onchainReadiness.$current
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.startRestorePruneOnceHistoryIsComplete() }
 
         Task {
             // Check for app updates on startup
@@ -1977,33 +1968,6 @@ extension AppViewModel {
         sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
     }
 
-    /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until
-    /// that is done: an app that dies before, or a balance that cannot be read, leaves it to a later sync.
-    func startRestorePrune(
-        delay: Duration = .seconds(30),
-        prune: @escaping @MainActor () async -> Bool = { await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore() }
-    ) {
-        guard SettingsViewModel.shared.pendingRestoreAddressTypePrune, restorePruneTask == nil, !isWiping else { return }
-        restorePruneTask = Task { @MainActor in
-            defer { restorePruneTask = nil }
-            guard await (try? Task.sleep(for: delay)) != nil, await prune() else { return }
-            SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-        }
-    }
-
-    /// The next wallet's address types are not this one's to judge.
-    func stopRestorePruneForWipe() async {
-        isWiping = true
-        restorePruneTask?.cancel()
-        await restorePruneTask?.value
-    }
-
-    private func startRestorePruneOnceHistoryIsComplete() {
-        if onchainReadiness.current.isHistoryComplete {
-            startRestorePrune()
-        }
-    }
-
     func handleNodeEvent(_ event: NodeEvent) {
         switch event {
         case let .payment(.received(paymentId, paymentHash, amountMsat)):
@@ -2020,7 +1984,6 @@ extension AppViewModel {
                     sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash))
                 }
                 if PaykitFeatureFlags.isUIEnabled {
-                    try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? [])
                     await PaykitReceiptService.shared.reconcile()
                 }
             }
@@ -2028,17 +1991,7 @@ extension AppViewModel {
             // Only relevant for channels to external nodes
             break
         case .ldk(.channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _)):
-            _ = Task {
-                if await shouldShowFirstChannelReadyToast() {
-                    toast(
-                        type: .lightning,
-                        title: t("lightning__channel_opened_title"),
-                        description: t("lightning__channel_opened_msg"),
-                        visibilityTime: 5.0,
-                        accessibilityIdentifier: "SpendingBalanceReadyToast"
-                    )
-                }
-            }
+            break
         case .ldk(.channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _)):
             break
         case let .payment(.successful(paymentId, paymentHash, paymentPreimage, feePaidMsat)):
@@ -2131,19 +2084,11 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-            // Another try for a prune that could not end
-            startRestorePruneOnceHistoryIsComplete()
 
         // MARK: Balance Events
 
         case let .ldk(.balanceChanged(oldSpendableOnchain, newSpendableOnchain, _, _, oldLightning, newLightning)):
             Logger.debug("Balance changed: onchain \(oldSpendableOnchain)->\(newSpendableOnchain) lightning \(oldLightning)->\(newLightning)")
-        }
-    }
-
-    private func shouldShowFirstChannelReadyToast() async -> Bool {
-        await MainActor.run {
-            max(lightningService.channelCacheCount, lightningService.channels?.count ?? 0) == 1
         }
     }
 }

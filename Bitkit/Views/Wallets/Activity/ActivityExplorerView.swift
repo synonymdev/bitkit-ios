@@ -1,7 +1,6 @@
 import BitkitCore
 import Combine
 import Foundation
-import LDKNode
 import SwiftUI
 
 struct ActivityExplorerView: View {

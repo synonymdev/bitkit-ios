@@ -71,7 +71,7 @@ enum PubkySwapsRouteService {
 
     /// Rebuilds the swaps this wallet started from each provider's listing, after a restore from the seed. The listing
     /// does not carry the contact's address, so a restored swap claims to a fresh Savings address. bitkit-core checks
-    /// each listed lockup against the Lightning payment this node sent for its hash. Swaps already on record keep the
+    /// each listed lockup against the Lightning payment this wallet sent for its hash. Swaps already on record keep the
     /// destination they were committed with.
     static func restoreSwaps(contacts: [String]) async throws -> (restored: [String], known: [String]) {
         let (mnemonic, passphrase) = try secrets()
@@ -100,22 +100,32 @@ enum PubkySwapsRouteService {
         return (providers + contacts).filter { seen.insert(PubkyPublicKeyFormat.normalized($0) ?? $0).inserted }
     }
 
-    /// The Lightning payments this node sent, pending or settled, by hash and the amount paid to the payee.
+    /// The Lightning payments this wallet sent, pending or settled, by hash and the amount paid to the payee. Throws when
+    /// Spark can't list its own or the stored ones can't be read, as no listed swap can be checked without them.
     private static func sentPayments() async throws -> [PubkySwapSentPayment] {
-        // Without the node's payments no listed swap can be checked, so restore nothing rather than nothing silently.
-        guard let payments = await LightningService.shared.listPayments() else {
-            throw AppError(message: "Lightning node not running", debugMessage: "listPayments returned nil")
+        let spark = try await LightningService.shared.channelFreeRailPayments()
+        let stored = try await CoreService.shared.activity.get(filter: .lightning, txType: .sent).compactMap { activity in
+            if case let .lightning(row) = activity {
+                row
+            } else {
+                nil
+            }
         }
-        return payments.compactMap { payment in
-            guard payment.direction == .outbound, payment.status != .failed,
-                  case let .bolt11(hash, _, _, _, _) = payment.kind,
-                  let amountMsat = payment.amountMsat
-            else { return nil }
-            return PubkySwapSentPayment(
-                paymentHashHex: hash,
-                amountSat: amountMsat / 1000,
-                settled: payment.status == .succeeded
-            )
+        return sentPayments(spark: spark, stored: stored)
+    }
+
+    /// A payment Spark lists is judged by that list, any other by its row.
+    static func sentPayments(spark: [ChannelFreeRailPayment], stored: [LightningActivity]) -> [PubkySwapSentPayment] {
+        // A USDT send's row has another id than a payment hash
+        let rows = Dictionary(stored.filter { $0.id.count == 64 && $0.id.allSatisfy(\.isHexDigit) }.map { ($0.id.lowercased(), $0) }) { $1 }
+        let listed = Set(spark.filter { $0.direction == .outbound }.map { $0.paymentHash.lowercased() })
+        return listed.union(rows.keys).sorted().compactMap { hash in
+            let row = rows[hash]
+            let attempt = ChannelFreeRailPayment.latestOutboundAttempt(spark, paymentHash: hash)
+            let isPaid = attempt?.status == .succeeded || row?.status == .succeeded
+            let isPending = attempt.map { $0.status == .pending } ?? (row?.status == .pending)
+            guard isPaid || isPending, let amountSats = attempt?.amountSats ?? row?.value else { return nil }
+            return PubkySwapSentPayment(paymentHashHex: hash, amountSat: amountSats, settled: isPaid)
         }
     }
 

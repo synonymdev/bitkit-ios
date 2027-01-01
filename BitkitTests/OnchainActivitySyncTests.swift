@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class OnchainActivitySyncTests: XCTestCase {
@@ -239,23 +238,6 @@ final class OnchainActivitySyncTests: XCTestCase {
             return []
         })
         XCTAssertTrue(cache.contains("late") { ["late"] })
-    }
-
-    /// The on-chain wallet's own events write those, and the node would write each a second time.
-    func testAnOnchainPaymentOfTheNodeIsNoActivity() async throws {
-        let activity = Bitkit.CoreService.shared.activity
-        let hash = String(repeating: "ab", count: 32)
-        func payment(_ kind: LDKNode.PaymentKind) -> LDKNode.PaymentDetails {
-            LDKNode.PaymentDetails(
-                id: hash, kind: kind, amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 1
-            )
-        }
-        try await activity.syncLdkNodePayments([payment(.onchain(txid: hash, status: .unconfirmed))])
-        var rows = try await activity.get(walletId: WalletScope.default)
-        XCTAssertTrue(rows.isEmpty)
-        try await activity.syncLdkNodePayments([payment(.bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil))])
-        rows = try await activity.get(walletId: WalletScope.default)
-        XCTAssertEqual(rows.count, 1)
     }
 
     func testAContactRemovedDuringTheLookupStaysRemoved() async throws {

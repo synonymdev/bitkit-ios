@@ -2747,6 +2747,38 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertFalse(manager.isApprovedForPayment(request))
     }
 
+    func testOnchainSendWhoseAttemptCannotBeMarkedSendingBroadcastsNothingAndFreesItsCoins() async throws {
+        struct NotSaved: Error {}
+        let request = try PaykitAllowanceFixtures.paymentRequest()
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = PreparedAttemptNodeMock()
+        var steps: [String] = []
+        do {
+            _ = try await SendConfirmationView.sendOnchainPayment(
+                request: request,
+                prepareBroadcast: { _ in steps.append("proof started") },
+                authorize: { _ in steps.append("authorized") },
+                onAuthorizationFailure: { _ in steps.append("rolled back") },
+                onAuthorized: { _ in throw NotSaved() },
+                send: { beforeBroadcastAttempt in
+                    try await service.send(
+                        using: sender, address: "bcrt1qexample", amountSats: sender.amount, satsPerVbyte: 1,
+                        utxosToSpend: nil, isMaxAmount: false, requestId: request.id,
+                        beforeBroadcastAttempt: beforeBroadcastAttempt
+                    )
+                }
+            )
+            XCTFail("Expected the send to end before its broadcast")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            XCTAssertTrue(error is NotSaved, "Refused with \(error)")
+        }
+        XCTAssertEqual(steps, ["proof started", "authorized", "rolled back"])
+        XCTAssertEqual(sender.broadcasts, 0)
+        XCTAssertEqual(sender.releases, [sender.txid], "Its coins are free again")
+        XCTAssertTrue(store.snapshot().isEmpty, "Nothing blocks the next payment of the request")
+    }
+
     func testRefreshMapsSupportedOneTimeBitcoinRequest() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let currentOnchain = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
@@ -6354,8 +6386,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 )
                 let config = try XCTUnwrap(sheets.sendSheetItem)
                 let wallet = PaymentRequestSendWallet()
-                wallet.channelCount = 0
-                wallet.channels = []
                 Bitkit.SparkManager.shared.isAwaitedForTests = true
                 let view = SendSheet(config: config)
                     .environment(manager)
@@ -6395,7 +6425,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     func testBelowMinimumQuotedRequestWaitsForSyncBeforeFallback() async throws {
-        snapshotAppDefaults("channelCount")
         let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(
             amount: "0.10", asset: "usd", conversion: .fixed(rates: [ConversionRate(asset: "btc", value: "0.00001")]),
@@ -6409,8 +6438,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let wallet = PaymentRequestSendWallet()
         Bitkit.SparkManager.shared.isAwaitedForTests = true
         addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
-        wallet.channelCount = 0
-        wallet.channels = []
         let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [
             .init(methodId: onchainMethod, value: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x", min: nil, max: nil, rawPayload: ""),
         ])

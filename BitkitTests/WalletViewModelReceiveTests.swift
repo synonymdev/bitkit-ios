@@ -4,28 +4,6 @@ import XCTest
 
 @MainActor
 final class WalletViewModelReceiveTests: XCTestCase {
-    func testReceiveLightningInvoiceRequiresReadyChannel() {
-        let wallet = WalletViewModel()
-        wallet.channels = [
-            .mock(isChannelReady: false, isUsable: false, inboundCapacityMsat: 50_000_000),
-        ]
-
-        XCTAssertFalse(wallet.canCreateReceiveLightningInvoice(amountSats: nil))
-        XCTAssertEqual(wallet.totalReadyInboundLightningSats, 0)
-    }
-
-    func testReceiveLightningInvoiceUsesReadyInboundCapacityOnly() {
-        let wallet = WalletViewModel()
-        wallet.channels = [
-            .mock(isChannelReady: false, isUsable: false, inboundCapacityMsat: 100_000_000),
-            .mock(isChannelReady: true, isUsable: false, inboundCapacityMsat: 25_000_000),
-        ]
-
-        XCTAssertEqual(wallet.totalReadyInboundLightningSats, 25000)
-        XCTAssertTrue(wallet.canCreateReceiveLightningInvoice(amountSats: 25000))
-        XCTAssertFalse(wallet.canCreateReceiveLightningInvoice(amountSats: 25001))
-    }
-
     func testReceiveRefreshCanSkipPublicSyncWithoutChangingReceiveDetails() async throws {
         snapshotAppDefaultsDomain()
         PublicPaykitService.setCleanupPending(false)
@@ -38,7 +16,6 @@ final class WalletViewModelReceiveTests: XCTestCase {
         let address = "receive-\(UUID().uuidString)"
         wallet.onchainAddress = address
         wallet.bolt11 = "stale-invoice"
-        wallet.channels = []
         wallet.invoiceAmountSats = 1234
         wallet.invoiceNote = "test note"
         let expectedBip21 = "bitcoin:\(address)?amount=0.00001234&message=test%20note"

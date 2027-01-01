@@ -123,26 +123,14 @@ final class PaykitAllowanceManager {
         self.payableNow = payableNow
     }
 
-    /// The covered requests that can be paid right now.
+    /// The covered requests that can be paid right now: what Spark can cover, while it is ready. The rest waits for the
+    /// next refresh.
     static func payableNow(_ covered: [PaykitPaymentRequest]) -> [PaykitPaymentRequest] {
         let rail = LightningService.shared.channelFreeRail
-        return payable(covered, nodeCanPay: nodeCanPay(), sparkSendableSats: rail?.isReady == true ? rail?.sendableSats : nil)
+        return payable(covered, sparkSendableSats: rail?.isReady == true ? rail?.sendableSats : nil)
     }
 
-    /// A node that just started lists its channels before they reconnect, and a payment sent then finds no route.
-    static func nodeCanPay() -> Bool {
-        guard LightningService.shared.status?.isRunning == true,
-              let channels = LightningService.shared.channels
-        else { return false }
-        return channels.isEmpty || channels.contains(where: \.isUsable)
-    }
-
-    /// Everything covered pays while the node can; otherwise Spark pays what it can cover, without the node, and the
-    /// rest waits for the next refresh.
-    static func payable(_ covered: [PaykitPaymentRequest], nodeCanPay: Bool, sparkSendableSats: UInt64?) -> [PaykitPaymentRequest] {
-        if nodeCanPay {
-            return covered
-        }
+    static func payable(_ covered: [PaykitPaymentRequest], sparkSendableSats: UInt64?) -> [PaykitPaymentRequest] {
         guard let sparkSendableSats else { return [] }
         return covered.filter { $0.allowanceAmountSats <= sparkSendableSats }
     }

@@ -35,20 +35,6 @@ final class OnchainSwitchRulesTests: XCTestCase {
         }
     }
 
-    // MARK: - After the start
-
-    func testPaymentsThatCannotBeReadDoNotSkipTheFullBackup() async {
-        var steps: [String] = []
-        await AppScene.finishStart(
-            syncPayments: {
-                steps.append("payments")
-                throw Failed()
-            },
-            scheduleFullBackup: { steps.append("backup") }
-        )
-        XCTAssertEqual(steps, ["payments", "backup"])
-    }
-
     // MARK: - Pull to refresh
 
     func testThePullWaitsForSavingsAndNotForTheNode() async {

@@ -69,8 +69,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     private var owesAddressOfSelectedType = false
     /// The address type calls collapse failures into `false`; this keeps the cause available for diagnostics.
     private(set) var lastAddressTypeError: Error?
-    /// Set during restore when backup contained explicit monitored address types.
-    private(set) var restoredMonitoredTypesFromBackup = false
     private var observedKeys: Set<String> = []
 
     // Reactive publishers for settings changes (used by BackupService)
@@ -263,7 +261,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         typesFoundToTell = []
         owesAddressOfSelectedType = false
         lastAddressTypeError = nil
-        restoredMonitoredTypesFromBackup = false
 
         loadElectrumSettings()
         electrumIsConnected = false
@@ -859,129 +856,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         addressTypesToMonitor = AddressScriptType.allAddressTypes.filter { combined.contains($0) }
     }
 
-    private static let pendingRestoreAddressTypePruneKey = "pendingRestoreAddressTypePrune"
-
-    /// Tracks whether to prune empty address types after restore. Set when the user taps Get Started, or by the import
-    /// from React Native; cleared when the prune ended.
-    var pendingRestoreAddressTypePrune: Bool {
-        get { UserDefaults.standard.bool(forKey: Self.pendingRestoreAddressTypePruneKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.pendingRestoreAddressTypePruneKey) }
-    }
-
-    /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and
-    /// the selected type stay, and every type while the node has a channel or money of a closed one on its way. Answers whether
-    /// it looked at every type and an open payment kept none on, so that it need not run again.
-    @discardableResult
-    func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
-        guard !isChangingAddressType, !addressTypeWork.isNodeStarting(), addressTypeWork.isDoneWithChannels() else { return false }
-
-        let isSameWallet = addressTypeWork.sameWallet()
-        let onchainBackend = backend ?? onchainBackend
-        guard await (try? addressTypeWork.isHistoryComplete()) == true else { return false }
-        do {
-            // The money of the last channel may have arrived since the last sync. The first one can join a sync that
-            // already runs, so only the second surely began after the node was done
-            try await onchainBackend.sync()
-            try await onchainBackend.sync()
-        } catch {
-            Logger.warn("Address types stay for now, the sync before their cleanup failed: \(error)")
-            return false
-        }
-        // Asked again right before the balances: the syncs can have taken long
-        guard isSameWallet(), addressTypeWork.isDoneWithChannels(),
-              await (try? addressTypeWork.isHistoryComplete()) == true else { return false }
-        var empty: Set<AddressScriptType> = []
-        var didReadAll = true
-
-        for type in addressTypesToMonitor where type != .nativeSegwit {
-            do {
-                let balance = try await onchainBackend.balance(account: OnchainAccount(addressType: type))
-                if balance.totalSats == 0 {
-                    empty.insert(type)
-                }
-            } catch {
-                Logger.warn("Could not check balance for \(type), keeping monitored: \(error)")
-                // Don't disable on error - fail safe
-                didReadAll = false
-            }
-        }
-
-        do {
-            let spent = try await addressTypeWork.spentTypes(onchainBackend)
-            let inUse = empty.filter { $0 != selectedAddressType && spent.refusal(of: $0) != nil }
-            empty.subtract(inUse)
-            // Once their payments are settled, a later cleanup takes them
-            didReadAll = didReadAll && inUse.isEmpty
-        } catch {
-            Logger.warn("Address types stay for now, the unconfirmed payments could not be read: \(OnchainWalletService.redacted(error))")
-            return false
-        }
-
-        // The user can have changed the types while the balances were read: only the empty ones leave the list as it is now
-        guard !Task.isCancelled, !isChangingAddressType, isSameWallet(), addressTypeWork.isDoneWithChannels() else { return false }
-        do {
-            // No change of the user begins until the types are removed. The sync after it has no time limit
-            isChangingAddressType = true
-            defer { endAddressTypeChange(isSameWallet) }
-            empty.remove(selectedAddressType)
-            let toRemove = addressTypesToMonitor.filter(empty.contains)
-            var newMonitored = addressTypesToMonitor.filter { !empty.contains($0) }
-            if !newMonitored.contains(.nativeSegwit) {
-                newMonitored.append(.nativeSegwit)
-            }
-            guard newMonitored != addressTypesToMonitor else { return didReadAll }
-
-            addressTypesToMonitor = newMonitored
-            for type in toRemove {
-                do {
-                    try await nodeFollows(enabled: false, isSameWallet) { try await $0.removeMonitoredAddressType(type) }
-                    guard isSameWallet() else { return false }
-                    // As in `stopMonitoring`
-                    let balance = try await onchainBackend.balance(account: OnchainAccount(addressType: type))
-                    guard isSameWallet() else { return false }
-                    // The setting can have got the type back meanwhile
-                    guard balance.totalSats == 0, type != selectedAddressType, !addressTypesToMonitor.contains(type) else {
-                        ensureMonitoring(type)
-                        continue
-                    }
-                    let isInUse = try await addressTypeWork.spentTypes(onchainBackend).refusal(of: type) != nil
-                    guard isSameWallet() else { return false }
-                    guard !isInUse, !addressTypesToMonitor.contains(type) else {
-                        ensureMonitoring(type)
-                        didReadAll = didReadAll && !isInUse
-                        continue
-                    }
-                } catch {
-                    guard isSameWallet() else { return false }
-                    Logger.error(
-                        "The wallet keeps address type \(type), which the node keeps or whose balance is unknown: "
-                            + OnchainWalletService.redacted(error)
-                    )
-                    Logger.debug("The wallet keeps address type \(type): \(error)")
-                    ensureMonitoring(type)
-                    didReadAll = false
-                    continue
-                }
-                do {
-                    try await onchainBackend.removeMonitoredAddressType(type)
-                } catch {
-                    Logger.error("Failed to remove address type \(type) from monitor: \(error)")
-                }
-                guard isSameWallet() else { return false }
-            }
-        }
-        do {
-            try await onchainBackend.sync()
-            Logger.info(
-                "Pruned empty address types after restore: \(addressTypesToMonitor.map(\.stringValue).joined(separator: ","))",
-                context: "SettingsViewModel"
-            )
-        } catch {
-            Logger.error("Failed to sync after prune: \(error)")
-        }
-        return didReadAll && isSameWallet()
-    }
-
     /// Native SegWit monitoring is required to detect delayed Blocktank refund payments.
     func isRequiredRefundAddressType(_ addressType: AddressScriptType) -> Bool {
         addressType == .nativeSegwit
@@ -1406,13 +1280,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         syncAppStorageFromDefaults()
         ensureMonitoring(.nativeSegwit)
 
-        let restoredMonitored = addressTypesToMonitor
-        let restoredPrimary = selectedAddressType
-        restoredMonitoredTypesFromBackup = restoredMonitored.count > 1
-            || (restoredMonitored.count == 1 && restoredMonitored.first != restoredPrimary)
-
         Logger.debug(
-            "Restored settings: selectedAddressType=\(_selectedAddressType), addressTypesToMonitor=\(_addressTypesToMonitor), fromBackup=\(restoredMonitoredTypesFromBackup)",
+            "Restored settings: selectedAddressType=\(_selectedAddressType), addressTypesToMonitor=\(_addressTypesToMonitor)",
             context: "SettingsRestore"
         )
     }

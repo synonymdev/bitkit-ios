@@ -97,7 +97,7 @@ final class StartupHandlerTests: XCTestCase {
             openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
-                    $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats", "pendingRestoreAddressTypePrune"]
+                    $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats"]
                         .map { UserDefaults.standard.string(forKey: $0) ?? "" }
                 }
                 throw DiedHere()
@@ -107,7 +107,6 @@ final class StartupHandlerTests: XCTestCase {
             defaults.set("taproot", forKey: "addressTypesToMonitor")
             defaults.set("bc1qold", forKey: "onchainAddress")
             defaults.set(5000, forKey: "totalOnchainSats")
-            defaults.set(false, forKey: "pendingRestoreAddressTypePrune")
         }
 
         for isImport in [false, true] {
@@ -116,13 +115,13 @@ final class StartupHandlerTests: XCTestCase {
                 mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, walletIndex: 97, writer: writer
             )
             XCTAssertEqual(
-                atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0", isImport ? "1" : "0"], "import: \(isImport)"
+                atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"], "import: \(isImport)"
             )
         }
 
         leaveAnEarlierWallet()
         _ = try? await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: 97, writer: writer)
-        XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0", "0"])
+        XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0"])
     }
 
     /// A restore monitors every address type, and one that gave up must not leave that to the wallet created next.

@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 import SwiftUI
 
 struct HourglassLoadingView: View {
@@ -1114,8 +1113,6 @@ struct SendPendingScreen: View {
     private func searchForActivity() async {
         guard let paymentHash else { return }
         do {
-            try? await activityList.syncLdkNodePayments()
-
             let activity = try await tryNTimes(
                 toTry: { try await activityList.findActivity(byPaymentId: paymentHash) },
                 times: 12,

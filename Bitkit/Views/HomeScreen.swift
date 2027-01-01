@@ -316,25 +316,15 @@ enum WalletPullRefresh {
         await savings()
     }
 
-    /// The activity list sync runs even when the node sync fails, so a payment LDK already knows about still reaches the
-    /// list; the first failure is shown.
     @MainActor
     private static func syncNode(wallet: WalletViewModel, activity: ActivityListViewModel, app: AppViewModel) async {
-        var firstError: Error?
         do {
             try await wallet.sync()
         } catch is CancellationError {
             return
         } catch {
-            firstError = error
+            app.toast(error)
         }
-        do {
-            try await activity.syncLdkNodePayments()
-        } catch {
-            firstError = firstError ?? error
-        }
-        if let firstError {
-            app.toast(firstError)
-        }
+        await activity.refresh()
     }
 }

@@ -680,6 +680,7 @@ struct AppScene: View {
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
+            .onChange(of: SparkManager.shared.isReady) { _, isReady in handleSparkReady(isReady) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: onchain.current.state, initial: true) { tellUnavailableSavings() }
@@ -1226,11 +1227,9 @@ struct AppScene: View {
                 didWalletBackupRestoreFail = false
                 connectionEditor = nil
             }
-            await Self.finishStart(
-                syncPayments: { try await activity.syncLdkNodePayments() },
-                // After wallet create/restore, to prevent epoch dates in backup status
-                scheduleFullBackup: { await BackupService.shared.scheduleFullBackup() }
-            )
+            await activity.refresh()
+            // After wallet create/restore, to prevent epoch dates in backup status
+            await BackupService.shared.scheduleFullBackup()
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
@@ -1241,16 +1240,6 @@ struct AppScene: View {
                 Haptics.notify(.error)
             }
         }
-    }
-
-    /// Activities that cannot be read from the node are no reason to go without a full backup.
-    static func finishStart(syncPayments: () async throws -> Void, scheduleFullBackup: () async -> Void) async {
-        do {
-            try await syncPayments()
-        } catch {
-            Logger.warn("Failed to sync payments after the start: \(error)", context: "AppScene")
-        }
-        await scheduleFullBackup()
     }
 
     @Sendable
@@ -1377,8 +1366,6 @@ struct AppScene: View {
                 Logger.error("Keychain not readable, the next launch checks the RN migration: \(error)", context: "AppScene")
                 return
             }
-            // A wallet the user restores or creates next decides this for itself
-            settings.pendingRestoreAddressTypePrune = false
             app.toast(
                 type: .error,
                 title: "Migration Failed",
@@ -1617,6 +1604,16 @@ struct AppScene: View {
         }
     }
 
+    /// Both ask Spark for its payments, which it may not have listed yet when the wallet started.
+    private func handleSparkReady(_ isReady: Bool) {
+        guard isReady, wallet.nodeLifecycleState == .running else { return }
+        if didCompleteWalletBackupRestore {
+            restorePubkySwaps()
+        }
+        guard PaykitFeatureFlags.isUIEnabled else { return }
+        Task { await paykitAllowanceManager.recoverOpenAttempts() }
+    }
+
     private func handleNodeLifecycleChange(_ state: NodeLifecycleState) {
         failedStartRetry.nodeStateChanged(to: state, isWipeGateUp: { WipeCoordinator.shared.isGateUp }, restarter: nodeRestarter)
         if state == .initializing {
@@ -1628,7 +1625,7 @@ struct AppScene: View {
                 restorePubkySwaps()
             }
             BackupService.shared.startObservingBackups()
-            QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
+            QuickPayPaymentCoordinator.shared.reconcileOpenPayments()
             Task {
                 if !PaykitFeatureFlags.isUIEnabled {
                     await retryPendingPaykitEndpointRemoval()
@@ -1752,7 +1749,7 @@ struct AppScene: View {
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {
         WakeRegistrationInputs(
-            isNodeReady: wallet.nodeLifecycleState == .running && !wipeCoordinator.isGateUp,
+            isWalletReady: wallet.walletExists == true && !wipeCoordinator.isGateUp,
             pushToken: pushManager.deviceToken,
             authorizationStatus: pushManager.authorizationStatus,
             notificationsEnabled: settings.enableNotifications,
@@ -1947,10 +1944,7 @@ struct AppScene: View {
             do {
                 _ = try await tryNTimes(
                     toTry: {
-                        if resolution.walletId == WalletScope.default {
-                            try? await activity.syncLdkNodePayments()
-                        }
-                        return try await activity.findActivity(byPaymentId: resolution.transactionId, walletId: resolution.walletId)
+                        try await activity.findActivity(byPaymentId: resolution.transactionId, walletId: resolution.walletId)
                     },
                     times: 12,
                     interval: 2
@@ -1958,8 +1952,7 @@ struct AppScene: View {
                 try await activity.setContact(
                     resolution.requestId.counterparty,
                     forPaymentId: resolution.transactionId,
-                    walletId: resolution.walletId,
-                    syncLdkPayments: false
+                    walletId: resolution.walletId
                 )
             } catch {
                 Logger.warn(

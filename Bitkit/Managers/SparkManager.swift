@@ -1029,7 +1029,8 @@ final class SparkManager: ChannelFreeLightningRail {
             status: ldkStatus(payment.status),
             preimage: htlcDetails.preimage,
             timestamp: payment.timestamp,
-            feeSats: sats(payment.fees)
+            feeSats: sats(payment.fees),
+            amountSats: sats(payment.amount)
         )
     }
 

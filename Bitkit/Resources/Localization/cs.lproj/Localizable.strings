@@ -270,8 +270,6 @@
 "lightning__savings_intro__title" = "Převést\n<accent>do úspor</accent>";
 "lightning__savings_intro__text" = "Převeďte si disponibilní zůstatek na spoření, abyste si Bitcoiny uložili na delší dobu a zajistili si budoucnost.";
 "lightning__savings_intro__button" = "Začít";
-"lightning__availability__title" = "Finanční prostředky\n<accent>dostupnost</accent>";
-"lightning__availability__text" = "Převod peněz na spořicí účet je obvykle okamžitý, ale za určitých síťových podmínek může vypořádání trvat až <accent>14 dní</accent>.";
 "lightning__savings_confirm__label" = "Převést do úspor";
 "lightning__savings_confirm__amount_too_low" = "Částka je příliš nízká pro převod do úspor.";
 "lightning__savings_confirm__spark_fee" = "Poplatek Spark";
@@ -437,8 +435,6 @@
 "lightning__spark_learn__about_text" = "Váš disponibilní zůstatek využívá Spark, provozovaný společnostmi Lightspark, Breez a Flashnet.\n\nJeho bezpečnost závisí na tom, že alespoň jeden provozovatel jedná poctivě. Provozovatelé mohou přístup pozastavit a výběr bez jejich spolupráce vyžaduje, abyste zahájili on-chain výstup.";
 "lightning__connection_closed__title" = "Připojení uzavřeno";
 "lightning__connection_closed__description" = "Prostředky z vašeho disponibilního zůstatku byly převedeny do úspor.";
-"lightning__channel_opened_title" = "Disponibilní zůstatek připraven";
-"lightning__channel_opened_msg" = "Nyní můžete platit komukoli, kdekoli a okamžitě.";
 "lightning__funding__button_hw" = "Převod z HW peněženky";
 "lightning__order_state__open" = "Spojení otevřeno";
 "lightning__transfer_unavailable__nav_title" = "Převod není dostupný";
@@ -991,7 +987,6 @@
 "settings__backup__latest" = "nejnovější zálohy dat";
 "settings__backup__status_failed" = "Zálohování se nezdařilo: {time}";
 "settings__backup__status_success" = "Poslední záloha: {time}";
-"settings__backup__category_connections" = "Spojení";
 "settings__backup__category_transaction_log" = "Transakční protokol";
 "settings__backup__category_wallet" = "Posílení a převody";
 "settings__backup__category_settings" = "Nastavení";
@@ -1376,7 +1371,6 @@
 "wallet__send_bitcoin" = "Odeslat bitcoin";
 "wallet__send_from" = "Z";
 "wallet__send_sync_title" = "<accent>Připojování</accent>\nk síti";
-"wallet__send_sync_description" = "Počkejte prosím, než se Bitkit připojí k platební síti (±10 sekund).";
 "wallet__send_sync_description_onchain" = "Počkejte prosím, než se Bitkit připojí k síti bitcoin (±10 sekund).";
 "wallet__send_sync_long_title" = "<accent>Problémy</accent>\ns připojením";
 "wallet__send_sync_long_description" = "Zdá se, že jste odpojeni. Zkontrolujte prosím připojení. Bitkit se bude každých několik sekund pokoušet znovu připojit.";

@@ -1823,26 +1823,26 @@ struct SendConfirmationView: View {
         prepareBroadcast: @escaping (PaykitPaymentRequest) async throws -> Void,
         authorize: @escaping (PaykitPaymentRequest) async throws -> Void,
         onAuthorizationFailure: @escaping (Error) async throws -> Void,
-        onAuthorized: @escaping (PaykitPaymentRequest) async -> Void,
+        onAuthorized: @escaping (PaykitPaymentRequest) async throws -> Void,
         send: (@escaping () async throws -> Void) async throws -> Result
     ) async throws -> Result {
         try await send {
             guard let request else { return }
             // A refusal fails the started proof before the send's guard is cleared, so a kill between the two can't
             // leave a started proof without its guard.
-            func authorizeOrRollBack() async throws {
+            func orRollBack(_ step: (PaykitPaymentRequest) async throws -> Void) async throws {
                 do {
-                    try await authorize(request)
+                    try await step(request)
                 } catch {
                     try await onAuthorizationFailure(error)
                     throw error
                 }
             }
             try await prepareBroadcast(request)
-            try await authorizeOrRollBack()
-            await onAuthorized(request)
+            try await orRollBack(authorize)
+            try await orRollBack(onAuthorized)
             // `onAuthorized` awaits, so the request is authorized again after it, right before the broadcast.
-            try await authorizeOrRollBack()
+            try await orRollBack(authorize)
         }
     }
 
@@ -2449,7 +2449,7 @@ struct SendConfirmationView: View {
                             try await paykitPaymentRequestManager.ensurePaymentAllowed(request)
                         }
                     },
-                    markSending: { await PaykitAllowanceExecutor.shared.manualOnchainPaymentSending(attemptId: $0) },
+                    markSending: { try await PaykitAllowanceExecutor.shared.manualOnchainPaymentSending(attemptId: $0) },
                     finishAllowance: {
                         await PaykitAllowanceExecutor.shared.finishManualPayment(attemptId: $0, outcome: $1, transactionId: $2)
                     }
@@ -2605,7 +2605,15 @@ struct SendConfirmationView: View {
                     )
                 }
                 if let manualAllowanceAttemptId {
-                    await PaykitAllowanceExecutor.shared.manualLightningPaymentSent(attemptId: manualAllowanceAttemptId, paymentHash: paymentHash)
+                    do {
+                        try await PaykitAllowanceExecutor.shared.manualLightningPaymentSent(
+                            attemptId: manualAllowanceAttemptId, paymentHash: paymentHash
+                        )
+                    } catch {
+                        // Nothing is sent, and a started proof would hide the request
+                        await PaykitPaymentProofService.shared.failLightningPayment(paymentHash: paymentHash)
+                        throw error
+                    }
                 }
                 createdMetadataPaymentId = paymentHash
                 await createPreActivityMetadata(paymentId: paymentHash, paymentHash: paymentHash)
@@ -2736,7 +2744,7 @@ struct SendConfirmationView: View {
                         onchainPaymentStarted = true
                         privatePaymentListOutcome = .uncertain
                         if let manualAllowanceAttemptId {
-                            await PaykitAllowanceExecutor.shared.manualOnchainPaymentSending(attemptId: manualAllowanceAttemptId)
+                            try await PaykitAllowanceExecutor.shared.manualOnchainPaymentSending(attemptId: manualAllowanceAttemptId)
                         }
                     },
                     send: { beforeBroadcastAttempt in

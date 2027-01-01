@@ -143,6 +143,25 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
+    /// A payment nobody knows of gives no row, so its record stays and keeps counting.
+    func testReconcilingWaitsWhileSparkCannotListItsPayments() async throws {
+        struct Unlistable: Error {}
+        let suite = "QuickPayReconcileRows"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored = Bitkit.StoredLightningPayments(store: defaults) { _ in nil }
+        let records = [QuickPayLedgerRecord(amountCents: 100, dayKey: "2026-11-06", invoicePaymentHash: "cc", paymentId: "cc")]
+
+        do {
+            _ = try await QuickPayPaymentCoordinator.reconcileRows(records: records, stored: stored) { throw Unlistable() }
+            XCTFail("Read as a list without the payment")
+        } catch {
+            XCTAssertTrue(error is Unlistable, "\(error)")
+        }
+        let rows = try await QuickPayPaymentCoordinator.reconcileRows(records: records, stored: stored) { [] }
+        XCTAssertTrue(rows.isEmpty)
+    }
+
     func testLeftoverRecordGoesPendingWithoutSending() async throws {
         let invoiceHash = try Self.invoiceHash
         var sent = false
@@ -1202,7 +1221,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         // Routing still opens QuickPay for the saved hash while it is disabled.
         XCTAssertTrue(coordinator.hasOpen(invoiceHash))
 
-        coordinator.reconcileAgainstLdk()
+        coordinator.reconcileOpenPayments()
         for _ in 0 ..< 200 where store.record(matching: invoiceHash) != nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

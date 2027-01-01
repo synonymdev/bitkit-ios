@@ -259,8 +259,6 @@
 "lightning__savings_intro__title" = "Μεταφορά\n<accent>στις αποταμιεύσεις</accent>";
 "lightning__savings_intro__text" = "Μεταφέρετε το υπόλοιπο δαπανών σας στις αποταμιεύσεις για να αποθηκεύσετε τα Bitcoin σας μακροπρόθεσμα και να εξασφαλίσετε το μέλλον σας.";
 "lightning__savings_intro__button" = "Ξεκινήστε";
-"lightning__availability__title" = "Διαθεσιμότητα\n<accent>κεφαλαίων</accent>";
-"lightning__availability__text" = "Η μεταφορά κεφαλαίων στις αποταμιεύσεις είναι συνήθως άμεση, αλλά η εκκαθάριση μπορεί να διαρκέσει έως <accent>14 ημέρες</accent> υπό ορισμένες συνθήκες δικτύου.";
 "lightning__savings_confirm__label" = "Μεταφορά στις αποταμιεύσεις";
 "lightning__savings_confirm__amount_too_low" = "Το ποσό είναι πολύ χαμηλό για μεταφορά στις αποταμιεύσεις.";
 "lightning__savings_confirm__spark_fee" = "Τέλος Spark";
@@ -418,8 +416,6 @@
 "lightning__spark_learn__about_text" = "Το υπόλοιπο δαπανών σας χρησιμοποιεί το Spark, που λειτουργούν οι Lightspark, Breez και Flashnet.\n\nΗ ασφάλειά του εξαρτάται από το να ενεργεί έντιμα τουλάχιστον ένας διαχειριστής. Οι διαχειριστές μπορούν να παύσουν την πρόσβαση, και η ανάληψη χωρίς τη συνεργασία τους απαιτεί να ξεκινήσετε μια έξοδο on-chain.";
 "lightning__connection_closed__title" = "Η Σύνδεση Έκλεισε";
 "lightning__connection_closed__description" = "Τα κεφάλαια στο υπόλοιπο δαπανών σας έχουν μεταφερθεί στις αποταμιεύσεις σας.";
-"lightning__channel_opened_title" = "Το Υπόλοιπο Δαπανών είναι Έτοιμο";
-"lightning__channel_opened_msg" = "Τώρα μπορείτε να πληρώσετε οποιονδήποτε, οπουδήποτε, άμεσα.";
 "lightning__funding__button_hw" = "Μεταφορά από πορτοφόλι HW";
 "lightning__order_state__open" = "Η σύνδεση είναι ανοιχτή";
 "lightning__transfer_unavailable__nav_title" = "Μεταφορά μη διαθέσιμη";
@@ -896,7 +892,6 @@
 "settings__backup__failed_title" = "Αποτυχία Αντιγράφου Δεδομένων";
 "settings__backup__failed_message" = "Το Bitkit απέτυχε να δημιουργήσει αντίγραφο δεδομένων πορτοφολιού. Επανάληψη σε {interval, plural, one {# λεπτό} other {# λεπτά}}.";
 "settings__backup__latest" = "τελευταία αντίγραφα δεδομένων";
-"settings__backup__category_connections" = "Συνδέσεις";
 "settings__backup__category_transaction_log" = "Αρχείο Συναλλαγών";
 "settings__backup__category_wallet" = "Ενισχύσεις & Μεταφορές";
 "settings__backup__category_settings" = "Ρυθμίσεις";
@@ -1191,7 +1186,6 @@
 "wallet__send_bitcoin" = "Αποστολή Bitcoin";
 "wallet__send_from" = "Από";
 "wallet__send_sync_title" = "<accent>Σύνδεση</accent>\nστο δίκτυο";
-"wallet__send_sync_description" = "Περιμένετε να συνδεθεί το Bitkit στο δίκτυο πληρωμών (±10 δευτερόλεπτα).";
 "wallet__send_sync_description_onchain" = "Περιμένετε να συνδεθεί το Bitkit στο δίκτυο bitcoin (±10 δευτερόλεπτα).";
 "wallet__send_sync_long_title" = "<accent>Προβλήματα</accent>\nσύνδεσης";
 "wallet__send_sync_long_description" = "Φαίνεται ότι είστε αποσυνδεδεμένοι. Ελέγξτε τη σύνδεσή σας. Το Bitkit θα προσπαθεί να επανασυνδεθεί κάθε λίγα δευτερόλεπτα.";

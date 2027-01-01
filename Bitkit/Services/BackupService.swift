@@ -416,7 +416,7 @@ class BackupService {
                 return [Task<BackupOutcome, Never>]()
             }
             return BackupCategory.allCases.compactMap { category -> Task<BackupOutcome, Never>? in
-                guard category != .lightningConnections, !shouldSkipBackup(category: category) else { return nil }
+                guard !shouldSkipBackup(category: category) else { return nil }
                 let status = getBackupStatus(category: category)
                 guard status.isRequired, !status.running,
                       backupJobs[category] == nil, runningBackupTasks[category] == nil
@@ -1398,21 +1398,6 @@ class BackupService {
             }
             .store(in: &listeners)
 
-        // LIGHTNING SYNC STATUS
-        LightningService.shared.syncStatusChangedPublisher
-            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
-            .sink { @Sendable [weak self] lastSync in
-                guard let self, !self.shouldSkipBackup() else { return }
-                updateBackupStatus(category: .lightningConnections) { _ in
-                    BackupItemStatus(
-                        synced: lastSync,
-                        required: lastSync,
-                        running: false
-                    )
-                }
-            }
-            .store(in: &listeners)
-
         return listeners
     }
 
@@ -1441,6 +1426,10 @@ class BackupService {
         stateQueue.sync {
             isRestoring = value
         }
+    }
+
+    var isRestoringBackup: Bool {
+        stateQueue.sync { isRestoring }
     }
 
     private func shouldSkipBackup(category: BackupCategory? = nil) -> Bool {
@@ -1633,7 +1622,7 @@ class BackupService {
     /// The categories whose remote timestamp tells when the wallet was last backed up.
     /// The Spark exit data is left out: reading its time downloads data that can reach several MB.
     static let latestBackupTimeCategories = BackupCategory.allCases.filter {
-        $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
+        $0 != .usdt && $0 != .sparkExit
     }
 
     /// The remote keys read for the latest backup time. The legacy Blocktank key stays in: the newest backup of a
@@ -1900,7 +1889,7 @@ class BackupService {
             throw NSError(
                 domain: "BackupService",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "LIGHTNING_CONNECTIONS backup is managed by ldk-node"]
+                userInfo: [NSLocalizedDescriptionKey: "LIGHTNING_CONNECTIONS is not backed up by the app"]
             )
 
         case .sparkExit:

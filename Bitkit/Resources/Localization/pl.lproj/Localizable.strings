@@ -270,8 +270,6 @@
 "lightning__savings_intro__title" = "Prześlij \n<accent>na saldo oszczędności</accent>";
 "lightning__savings_intro__text" = "Przenieś saldo wydatków do oszczędności, aby przechowywać Bitcoiny długoterminowo i zabezpieczyć swoją przyszłość.";
 "lightning__savings_intro__button" = "Rozpocznij";
-"lightning__availability__title" = "Dostępność  \n<accent>funduszy</accent>";
-"lightning__availability__text" = "Przelew środków na konto oszczędnościowe jest zazwyczaj natychmiastowy, ale rozliczenie może potrwać do <accent>14 dni</accent> w określonych warunkach sieciowych.";
 "lightning__savings_confirm__label" = "Prześlij na Oszczędności";
 "lightning__savings_confirm__amount_too_low" = "Kwota jest zbyt niska, aby przesłać ją na oszczędności.";
 "lightning__savings_confirm__spark_fee" = "Opłata Spark";
@@ -437,8 +435,6 @@
 "lightning__spark_learn__about_text" = "Twoje saldo wydatków korzysta ze Spark, obsługiwanego przez Lightspark, Breez i Flashnet.\n\nJego bezpieczeństwo zależy od tego, czy co najmniej jeden operator działa uczciwie. Operatorzy mogą wstrzymać dostęp, a wypłata bez ich współpracy wymaga zainicjowania wyjścia on-chain.";
 "lightning__connection_closed__title" = "Połączenie zamknięte";
 "lightning__connection_closed__description" = "Środki z salda wydatków zostały przeniesione do oszczędności.";
-"lightning__channel_opened_title" = "Saldo wydatków gotowe";
-"lightning__channel_opened_msg" = "Teraz możesz zapłacić każdemu, gdziekolwiek, natychmiast.";
 "lightning__funding__button_hw" = "Prześlij z portfela HW";
 "lightning__order_state__open" = "Połączenie otwarte";
 "lightning__transfer_unavailable__nav_title" = "Przesłanie niedostępne";
@@ -991,7 +987,6 @@
 "settings__backup__latest" = "ostatnie kopie zapasowe";
 "settings__backup__status_failed" = "Nieudana kopia zapasowa: {time}";
 "settings__backup__status_success" = "Najnowsza kopia zapasowa: {time}";
-"settings__backup__category_connections" = "Połączenia";
 "settings__backup__category_transaction_log" = "Log transakcji";
 "settings__backup__category_wallet" = "Przyśpieszenia i transfery";
 "settings__backup__category_settings" = "Ustawienia";
@@ -1386,7 +1381,6 @@
 "wallet__send_bitcoin" = "Wyślij Bitcoin";
 "wallet__send_from" = "Z";
 "wallet__send_sync_title" = "<accent>Łączenie</accent>\nz siecią";
-"wallet__send_sync_description" = "Poczekaj, aż Bitkit połączy się z siecią płatności (±10 sekund).";
 "wallet__send_sync_description_onchain" = "Poczekaj, aż Bitkit połączy się z siecią bitcoin (±10 sekund).";
 "wallet__send_sync_long_title" = "<accent>Problemy</accent>\nz połączeniem";
 "wallet__send_sync_long_description" = "Wygląda na to, że nie masz połączenia. Sprawdź połączenie. Bitkit będzie próbował połączyć się ponownie co kilka sekund.";

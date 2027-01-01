@@ -268,8 +268,6 @@
 "lightning__savings_intro__title" = "Overboeking\n<accent>naar spaargeld</accent>";
 "lightning__savings_intro__text" = "Boek uw bestedingssaldo over naar uw spaargeld om uw Bitcoin langdurig te bewaren en uw toekomst veilig te stellen.";
 "lightning__savings_intro__button" = "Starten";
-"lightning__availability__title" = "Beschikbaarheid\n<accent>van geld</accent>";
-"lightning__availability__text" = "Geld overmaken naar uw spaarsaldo is meestal direct, maar de overboeking kan tot <accent>14 dagen</accent> duren onder bepaalde netwerkvoorwaarden.";
 "lightning__savings_confirm__label" = "Overboeking naar spaargeld";
 "lightning__savings_confirm__amount_too_low" = "Bedrag is te laag om naar spaargeld over te boeken.";
 "lightning__savings_confirm__spark_fee" = "Spark-vergoeding";
@@ -435,8 +433,6 @@
 "lightning__spark_learn__about_text" = "Uw bestedingssaldo gebruikt Spark, beheerd door Lightspark, Breez en Flashnet.\n\nDe veiligheid ervan hangt af van ten minste één operator die eerlijk handelt. Operators kunnen de toegang pauzeren, en om zonder hun medewerking op te nemen moet u zelf een on-chain exit starten.";
 "lightning__connection_closed__title" = "Verbinding Gesloten";
 "lightning__connection_closed__description" = "Het geld op uw bestedingssaldo is overgemaakt naar uw spaargeld.";
-"lightning__channel_opened_title" = "Bestedingssaldo Gereed";
-"lightning__channel_opened_msg" = "U kunt nu directe betalingen maken aan wie u wilt, wanneer u wilt.";
 "lightning__funding__button_hw" = "Overboeken van HW-wallet";
 "lightning__order_state__open" = "Verbinding open";
 "lightning__transfer_unavailable__nav_title" = "Overboeking niet beschikbaar";
@@ -989,7 +985,6 @@
 "settings__backup__latest" = "laatste back-ups van gegevens";
 "settings__backup__status_failed" = "Mislukte Backups: {time}";
 "settings__backup__status_success" = "Meest Recente Backup: {time}";
-"settings__backup__category_connections" = "Verbindingen";
 "settings__backup__category_transaction_log" = "Transactie Log";
 "settings__backup__category_wallet" = "Boosts & Overboekingen";
 "settings__backup__category_settings" = "Instellingen";
@@ -1382,7 +1377,6 @@
 "wallet__send_bitcoin" = "Bitcoin Versturen";
 "wallet__send_from" = "Van";
 "wallet__send_sync_title" = "<accent>Verbinden</accent>\nmet netwerk";
-"wallet__send_sync_description" = "Wacht tot Bitkit verbinding heeft gemaakt met het betaalnetwerk (±10 seconden).";
 "wallet__send_sync_description_onchain" = "Wacht tot Bitkit verbinding heeft gemaakt met het bitcoinnetwerk (±10 seconden).";
 "wallet__send_sync_long_title" = "<accent>Verbindings</accent>\nproblemen";
 "wallet__send_sync_long_description" = "Het lijkt erop dat u niet verbonden bent. Controleer uw verbinding. Bitkit probeert om de paar seconden opnieuw verbinding te maken.";

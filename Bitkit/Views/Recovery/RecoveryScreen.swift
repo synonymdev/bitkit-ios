@@ -164,12 +164,6 @@ struct RecoveryScreen: View {
         body += "Platform: \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)\n"
         body += "Version: \(appVersion) (\(buildNumber))\n"
 
-        // Get LDK node info
-        let nodeId = LightningService.shared.nodeId
-        if let nodeId {
-            body += "LDK node ID: \(nodeId)\n"
-        }
-
         // URL encode the subject and body
         let encodedSubject = subject.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? subject
         let encodedBody = body.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? body

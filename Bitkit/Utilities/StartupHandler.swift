@@ -58,10 +58,6 @@ class StartupHandler {
             // The seed can have been paid at any address type, so all of them are monitored
             let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
             UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
-            if isImport {
-                // The ones without money are switched off again. After a restore, Get Started asks for that
-                UserDefaults.standard.set(true, forKey: "pendingRestoreAddressTypePrune")
-            }
             beforeSave()
         }, whenSaved: {
             await forgetVssClient()

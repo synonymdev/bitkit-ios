@@ -91,6 +91,8 @@ struct ChannelFreeRailPayment: Equatable {
     let preimage: String?
     var timestamp: UInt64 = 0
     var feeSats: UInt64 = 0
+    /// Without the fee; nil for a send Spark doesn't list yet.
+    var amountSats: UInt64?
 
     /// The attempt that decides an outbound payment of `paymentHash`: a retried invoice is listed once per attempt,
     /// so a pending or settled one wins over failed ones, then the newest.
@@ -196,15 +198,11 @@ class LightningService: NodeLifecycleService {
 
     var currentWalletIndex: Int = 0
 
-    private let syncStatusChangedSubject = PassthroughSubject<UInt64, Never>()
-
     private var channelCache: [String: ChannelDetails] = [:]
 
-    // Cached values to avoid blocking LDK calls on main thread
-    // MainActor isolated to prevent data races between background writes and UI reads
+    /// Cached values to avoid blocking LDK calls on main thread
+    /// MainActor isolated to prevent data races between background writes and UI reads
     @MainActor private var cachedStatus: NodeStatus?
-    @MainActor private var cachedBalances: BalanceDetails?
-    @MainActor private var cachedChannels: [ChannelDetails]?
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
@@ -233,10 +231,6 @@ class LightningService: NodeLifecycleService {
     /// Writes the Activity row of a rail send Spark never settled once its invoice expired: from Spark's own attempt of it
     /// when listed, otherwise by failing the stored pending row. Returns the status saved, nil when the row wasn't.
     var railSendExpired: ((String) async -> PaymentStatus?)?
-
-    var syncStatusChangedPublisher: AnyPublisher<UInt64, Never> {
-        syncStatusChangedSubject.eraseToAnyPublisher()
-    }
 
     static var shared = LightningService()
 
@@ -936,16 +930,6 @@ class LightningService: NodeLifecycleService {
 
         await refreshChannelCache()
         await refreshCache()
-
-        // Emit state change with sync timestamp from node status
-        let nodeStatus = node.status()
-        if let latestSyncTimestamp = nodeStatus.latestLightningWalletSyncTimestamp {
-            let syncTimestamp = UInt64(latestSyncTimestamp)
-            syncStatusChangedSubject.send(syncTimestamp)
-        } else {
-            let syncTimestamp = UInt64(Date().timeIntervalSince1970)
-            syncStatusChangedSubject.send(syncTimestamp)
-        }
     }
 
     /// Derives the account xpub from the wallet mnemonic instead of asking the node, so a Pubky auth approval does not
@@ -1154,9 +1138,6 @@ class LightningService: NodeLifecycleService {
             throw error
         }
     }
-
-    /// The node's payment list; tests replace it, as they run without a node.
-    lazy var nodePayments: () async -> [PaymentDetails]? = { [unowned self] in await listPayments() }
 
     /// Reads a stored activity; tests replace it.
     var storedActivity: (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
@@ -1790,20 +1771,6 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { railSendsInFlight.contains(paymentHash.lowercased()) }
     }
 
-    func sign(message: String) async throws -> String {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        guard let msg = message.data(using: .utf8) else {
-            throw AppError(serviceError: .invalidNodeSigningMessage)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            node.signMessage(msg: [UInt8](msg))
-        }
-    }
-
     func dumpLdkLogs() {
         let logFilePath = Logger.sessionLogFile
         let fileURL = URL(fileURLWithPath: logFilePath)
@@ -1837,10 +1804,6 @@ class LightningService: NodeLifecycleService {
 // MARK: UI Helpers (Published via WalletViewModel)
 
 extension LightningService {
-    var nodeId: String? {
-        node?.nodeId()
-    }
-
     var hasNode: Bool {
         node != nil
     }
@@ -1858,48 +1821,25 @@ extension LightningService {
         restartLock.withLock { pendingRestarts > 0 }
     }
 
-    /// Use cached values to avoid blocking LDK calls on main thread
-    @MainActor var balances: BalanceDetails? {
-        cachedBalances
-    }
-
+    /// Use the cached value to avoid blocking LDK calls on main thread
     @MainActor var status: NodeStatus? {
         cachedStatus
     }
 
-    @MainActor var channels: [ChannelDetails]? {
-        cachedChannels
-    }
-
-    func listPayments() async -> [PaymentDetails]? {
-        try? await ServiceQueue.background(.ldk) { [self] in
-            node?.listPayments()
-        }
-    }
-
-    /// Refresh all cached values asynchronously
+    /// Refresh the cached status asynchronously
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
         // Skip if node isn't set up yet - don't block on the LDK queue
         guard let node else { return }
 
         do {
-            // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newChannels) = try await ServiceQueue.background(.ldk) {
-                (
-                    node.status(),
-                    node.listBalances(),
-                    node.listChannels()
-                )
-            }
+            let newStatus = try await ServiceQueue.background(.ldk) { node.status() }
 
             // Update cache on main actor
             await MainActor.run {
                 // A node released meanwhile would put back the status its stop cleared
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
-                cachedBalances = newBalances
-                cachedChannels = newChannels
             }
         } catch {
             Logger.error("Failed to refresh cache: \(error)", context: "LightningService")
@@ -1910,20 +1850,12 @@ extension LightningService {
     @MainActor
     func clearCache() {
         cachedStatus = nil
-        cachedBalances = nil
-        cachedChannels = nil
     }
 
     /// Replaces the cached status in tests, which have no node to read one from.
     @MainActor
     func setCachedStatusForTesting(_ status: NodeStatus?) {
         cachedStatus = status
-    }
-
-    /// Replaces the cached balances in tests, which have no node to read them from.
-    @MainActor
-    func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        cachedBalances = balances
     }
 
     func addAddressTypeToMonitor(_ addressType: LDKNode.AddressType) async throws {
@@ -2001,10 +1933,6 @@ extension LightningService {
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
         }
         return (selectedType, monitoredTypes)
-    }
-
-    @MainActor var channelCacheCount: Int {
-        channelCache.count
     }
 }
 
@@ -2095,15 +2023,10 @@ extension LightningService {
         noteAttempt(on: rail, paymentHash: String(hash))
     }
 
-    /// The rail the latest attempt to pay `paymentHash` went out on, nil when none went out since launch.
-    func attemptRail(paymentHash: String) -> LightningPaymentRail? {
-        eventCallbackLock.withLock { attemptRails[paymentHash.lowercased()] }
-    }
-
     /// A failure `rail` reports for a payment whose latest attempt went out on the other rail: it ended an earlier
     /// attempt, so it must not settle the retry.
     func isStaleFailure(paymentHash: String, from rail: LightningPaymentRail) -> Bool {
-        guard let current = attemptRail(paymentHash: paymentHash) else { return false }
+        guard let current = eventCallbackLock.withLock({ attemptRails[paymentHash.lowercased()] }) else { return false }
         return current != rail
     }
 
@@ -2225,39 +2148,12 @@ extension LightningService {
                 switch event {
                 case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
                     Logger.info("✅ Payment successful: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) feePaidMsat: \(feePaidMsat ?? 0)")
-                    Task {
-                        let hash = paymentId ?? paymentHash
-                        do {
-                            try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                        } catch {
-                            Logger.error("Failed to handle payment success for \(hash): \(error)", context: "LightningService")
-                        }
-                    }
                 case let .paymentFailed(paymentId, paymentHash, reason):
                     Logger.info(
                         "❌ Payment failed: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash ?? "") reason: \(reason.debugDescription)"
                     )
-                    Task {
-                        if let hash = paymentId ?? paymentHash {
-                            do {
-                                try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                            } catch {
-                                Logger.error("Failed to handle payment failure for \(hash): \(error)", context: "LightningService")
-                            }
-                        } else {
-                            Logger.warn("No paymentId or paymentHash available for failed payment", context: "LightningService")
-                        }
-                    }
                 case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
                     Logger.info("🤑 Payment received: paymentId: \(paymentId ?? "?") paymentHash: \(paymentHash) amountMsat: \(amountMsat)")
-                    Task {
-                        let hash = paymentId ?? paymentHash
-                        do {
-                            try await CoreService.shared.activity.handlePaymentEvent(paymentHash: hash)
-                        } catch {
-                            Logger.error("Failed to handle payment received for \(hash): \(error)", context: "LightningService")
-                        }
-                    }
                 case let .paymentClaimable(paymentId, paymentHash, claimableAmountMsat, _, _):
                     Logger.info(
                         "🫰 Payment claimable: paymentId: \(paymentId) paymentHash: \(paymentHash) claimableAmountMsat: \(claimableAmountMsat)"
@@ -2269,8 +2165,6 @@ extension LightningService {
                         .info(
                             "❌ Probe failed: paymentId: \(paymentId) paymentHash: \(paymentHash) shortChannelId: \(String(describing: shortChannelId))"
                         )
-                // Payment claimable doesn't need activity update - it's still pending
-                // The payment will be updated when it succeeds or fails via paymentSuccessful/paymentFailed events
                 case let .channelPending(channelId, userChannelId, formerTemporaryChannelId, counterpartyNodeId, _):
                     Logger.info(
                         "⏳ Channel pending: channelId: \(channelId) userChannelId: \(userChannelId) formerTemporaryChannelId: \(formerTemporaryChannelId) counterpartyNodeId: \(counterpartyNodeId)"
@@ -2321,8 +2215,6 @@ extension LightningService {
                         )
                 case let .syncCompleted(syncType, syncedBlockHeight):
                     Logger.info("✅ Sync completed: type=\(syncType) height=\(syncedBlockHeight)")
-                    // Send sync status update - PassthroughSubject is thread-safe
-                    syncStatusChangedSubject.send(UInt64(Date().timeIntervalSince1970))
 
                 // MARK: Balance Events
 

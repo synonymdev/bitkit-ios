@@ -34,12 +34,8 @@ struct ReportIssue: View {
             let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
             let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
 
-            // Get LDK info
             var logs = ""
             var logsFileName = ""
-
-            // Try to get LDK information
-            let nodeId = LightningService.shared.nodeId
 
             // Get logs
             if let logData = LogService.shared.zipLogsForSupport() {
@@ -53,7 +49,8 @@ struct ReportIssue: View {
                 "message": message.trimmingCharacters(in: .whitespacesAndNewlines),
                 "platform": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
                 "version": "\(appVersion) (\(buildNumber))",
-                "ldkNodeId": nodeId ?? "",
+                // The support server expects the field. The app has no node id to send
+                "ldkNodeId": "",
                 "logs": logs,
                 "logsFileName": logsFileName,
             ]

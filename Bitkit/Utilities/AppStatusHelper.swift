@@ -53,55 +53,27 @@ struct AppStatusHelper {
     static func bitcoinNodeStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
         bitcoinNodeStatus(
             isOnline: network.isConnected,
-            nodeState: wallet.nodeLifecycleState,
             hasReachedElectrum: wallet.hasReachedCurrentElectrumServer,
             savings: OnchainReadinessSource.shared.current
         )
     }
 
-    /// The node connects to Electrum only at the end of its start, so while it is being built the row keeps the result of
-    /// the last start against this server instead of showing "Connecting...".
-    /// Savings ask the same server themselves: when their last sync failed the row shows an error, whatever the node says.
-    /// The node decides alone while savings cannot be used.
-    nonisolated static func bitcoinNodeStatus(
-        isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool, savings: OnchainReadiness
-    ) -> HealthStatus {
-        guard isOnline, !savings.lastSyncFailed || savings.unavailableText != nil else {
+    /// Savings ask the server: the row is ready once a sync of this run ended and red when the last one failed or savings
+    /// cannot be used. Until the first one ends it keeps the last result against this server instead of "Connecting...".
+    nonisolated static func bitcoinNodeStatus(isOnline: Bool, hasReachedElectrum: Bool, savings: OnchainReadiness) -> HealthStatus {
+        guard isOnline, !savings.lastSyncFailed, savings.unavailableText == nil else {
             return .error
         }
-
-        switch nodeState {
-        case .running:
-            return .ready
-        case .starting, .initializing:
-            return hasReachedElectrum ? .ready : .pending
-        case .stopping, .stopped:
-            return .pending
-        case .errorStarting:
-            return .error
-        }
+        return savings.lastSyncAt != nil || hasReachedElectrum ? .ready : .pending
     }
 
-    static func channelsStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
-        channelsStatus(
-            isOnline: network.isConnected,
-            hasUsableChannels: wallet.hasUsableChannels,
-            hasChannels: wallet.channelCount > 0,
-            isSparkUsable: canSparkPay(isReady: SparkManager.shared.isReady, isExiting: SparkManager.shared.isExiting)
-        )
+    /// Spark carries Lightning, except during a force transfer, which takes it off the Lightning rail.
+    static func lightningStatus(network: NetworkMonitor) -> HealthStatus {
+        lightningStatus(sparkStatus: sparkStatus(network: network), isExiting: SparkManager.shared.isExiting)
     }
 
-    static func isLightningViaSpark(from wallet: WalletViewModel, network: NetworkMonitor) -> Bool {
-        isLightningViaSpark(
-            isOnline: network.isConnected,
-            hasUsableChannels: wallet.hasUsableChannels,
-            isSparkUsable: canSparkPay(isReady: SparkManager.shared.isReady, isExiting: SparkManager.shared.isExiting)
-        )
-    }
-
-    /// Spark carries Lightning only while ready and out of an emergency exit, which takes it off the Lightning rail.
-    nonisolated static func canSparkPay(isReady: Bool, isExiting: Bool) -> Bool {
-        isReady && !isExiting
+    nonisolated static func lightningStatus(sparkStatus: HealthStatus?, isExiting: Bool) -> HealthStatus {
+        isExiting ? .error : sparkStatus ?? .error
     }
 
     /// Spark can take payments only while the device is online, the same check that shows it "Offline...".
@@ -123,31 +95,6 @@ struct AppStatusHelper {
     /// Spark's detail has no balance to show until Spark has read its state; once it has, the detail opens offline too.
     nonisolated static func opensSparkDetail(status: HealthStatus, isReady: Bool) -> Bool {
         status == .ready || isReady
-    }
-
-    /// Spark carries Lightning when no channel can, so the connection is ready through it; red only when neither can pay.
-    nonisolated static func channelsStatus(
-        isOnline: Bool,
-        hasUsableChannels: Bool,
-        hasChannels: Bool,
-        isSparkUsable: Bool
-    ) -> HealthStatus {
-        if !isOnline {
-            return .error
-        }
-
-        if hasUsableChannels || isSparkUsable {
-            return .ready
-        } else if !hasChannels {
-            return .error
-        } else {
-            return .pending
-        }
-    }
-
-    /// No channel is usable, so Spark carries Lightning payments.
-    nonisolated static func isLightningViaSpark(isOnline: Bool, hasUsableChannels: Bool, isSparkUsable: Bool) -> Bool {
-        isOnline && !hasUsableChannels && isSparkUsable
     }
 
     nonisolated static func sparkStatus(isOnline: Bool, isSupported: Bool, isReady: Bool, hasStartFailed: Bool) -> HealthStatus? {

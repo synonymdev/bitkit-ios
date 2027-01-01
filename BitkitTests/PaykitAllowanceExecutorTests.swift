@@ -1045,6 +1045,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
             store: harness.store,
             payer: harness.payer,
             lightningLookup: harness.lookup,
+            sendHistory: harness.history.history,
             openPayments: harness.notes,
             now: { PaykitAllowanceFixtures.now }
         )
@@ -1919,6 +1920,42 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(journal.map(\.stage), [.sent])
     }
 
+    /// Spark's start recovers the open attempts and lets a waiting request be paid at the same time.
+    func testRecoveryLeavesAPaymentAloneThatWentOutWhileItLookedUpAnother() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let otherHash = String(repeating: "3", count: 64)
+        let other = PaykitAllowanceLocalState.JournalEntry(
+            attemptId: "other", isAutomatic: true,
+            requestId: PaykitPaymentRequest.ID(paymentRequestId: "req-other", counterparty: request.counterparty),
+            allowanceId: nil, amountSats: 1, paymentEndpointIdentifier: "", paymentHash: otherHash, onchainAddress: nil,
+            transactionId: nil, stage: .sent, createdAt: Fixtures.now
+        )
+        harness.store.seed(PaykitAllowanceLocalState(journal: [other]), identity: Fixtures.identityKey)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [
+            Fixtures.occurrence(requestId: "req-other", attempts: [Fixtures.attemptRecord(id: "other", status: .unknown)]),
+            Fixtures.occurrence(
+                requestId: request.paymentRequestId,
+                attempts: [Fixtures.attemptRecord(id: AllowanceSdkMock.automaticAttemptId, status: .prepared)]
+            ),
+        ]))
+        await harness.lookup.setStatuses([otherHash: .pending])
+        let gate = await harness.lookup.holdNextLookup()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+
+        let recovery = Task { await harness.executor.recover(identity: Fixtures.identityKey) }
+        await Self.waitUntil { harness.log.entries.contains("lightningStatus") }
+        let result = await harness.executor.autoPay(request, allowances: [Fixtures.allowance()], identity: Fixtures.identityKey)
+        gate.open()
+        await recovery.value
+
+        XCTAssertEqual(result, .started)
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes, [], "A payment that went out must not be taken for one that was never sent")
+        let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+        XCTAssertEqual(journal.first { $0.attemptId == AllowanceSdkMock.automaticAttemptId }?.stage, .sent)
+    }
+
     // MARK: Cancellation
 
     func testLightningPaymentStillStartsWhenItsCallerIsCancelledDuringTheSend() async throws {
@@ -2492,6 +2529,127 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertFalse(harness.log.entries.contains("reserveManualPayment"))
     }
 
+    /// Without the mark, recovery after a kill would take the broadcast payment for one that was never sent.
+    func testAManualOnchainPaymentThatCannotBeMarkedSendingEndsAsNotSent() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(request, paymentEndpointIdentifier: Fixtures.lightningIdentifier)
+        let attemptId = try XCTUnwrap(begun)
+
+        harness.store.failSaves()
+        do {
+            try await harness.executor.manualOnchainPaymentSending(attemptId: attemptId)
+            XCTFail("The broadcast would go on")
+        } catch {}
+        harness.store.restoreSaves()
+        let isRecorded = await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .failed)
+
+        XCTAssertTrue(isRecorded)
+        let state = await harness.executor.localState(identity: Fixtures.identityKey)
+        XCTAssertEqual(state.journal.map(\.stage), [.failed])
+        XCTAssertFalse(state.hasSentPayment(request.id), "The request stays payable")
+    }
+
+    /// The SDK takes the second "failed" as it is no other outcome, so the send can roll its proof back.
+    func testAManualOnchainPaymentThatEndedMeanwhileIsNotSent() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(request, paymentEndpointIdentifier: Fixtures.lightningIdentifier)
+        let attemptId = try XCTUnwrap(begun)
+
+        await harness.executor.settleManualPayment(requestId: request.id, outcome: .failed)
+        do {
+            try await harness.executor.manualOnchainPaymentSending(attemptId: attemptId)
+            XCTFail("The broadcast would go on")
+        } catch {}
+        let isRecorded = await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .failed)
+
+        XCTAssertTrue(isRecorded)
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes.map(\.outcome), [.failed, .failed])
+        let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+        XCTAssertEqual(journal.map(\.stage), [.failed])
+    }
+
+    func testRecoveryLeavesAManualPaymentAloneUntilItIsMarkedSent() async throws {
+        let paymentHash = String(repeating: "3", count: 64)
+        for status in [Paykit.PaymentExecutionStatus.prepared, .submitted] {
+            let harness = AllowanceHarness()
+            await harness.executor.activate(identity: Fixtures.identityKey)
+            let request = try Fixtures.paymentRequest()
+            let begun = try await harness.executor.beginManualPayment(
+                request, paymentEndpointIdentifier: Fixtures.lightningIdentifier, paymentHash: paymentHash
+            )
+            let attemptId = try XCTUnwrap(begun)
+            try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 4, occurrences: [
+                Fixtures.occurrence(
+                    requestId: request.paymentRequestId,
+                    attempts: [Fixtures.attemptRecord(id: attemptId, mode: .manual, allowanceId: nil, status: status)]
+                ),
+            ]))
+
+            await harness.executor.recover(identity: Fixtures.identityKey)
+            let outcomes = await harness.sdk.recordedOutcomes
+            XCTAssertEqual(outcomes, [], "\(status): nothing was sent yet, which is no failure, as the payment still goes out")
+
+            try await harness.executor.manualLightningPaymentSent(attemptId: attemptId, paymentHash: paymentHash)
+            let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+            XCTAssertEqual(journal.map(\.stage), [.sent])
+            XCTAssertFalse(harness.log.entries.contains("removeLightningProof:\(paymentHash)"))
+        }
+    }
+
+    func testAManualLightningPaymentThatEndedMeanwhileIsNotSentAndFreesItsRequest() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let paymentHash = String(repeating: "3", count: 64)
+        let begun = try await harness.executor.beginManualPayment(
+            request, paymentEndpointIdentifier: Fixtures.lightningIdentifier, paymentHash: paymentHash
+        )
+        let attemptId = try XCTUnwrap(begun)
+
+        await harness.executor.settleManualPayment(requestId: request.id, outcome: .failed)
+        do {
+            try await harness.executor.manualLightningPaymentSent(attemptId: attemptId, paymentHash: paymentHash)
+            XCTFail("The payment would go out")
+        } catch {}
+
+        let state = await harness.executor.localState(identity: Fixtures.identityKey)
+        XCTAssertEqual(state.journal.map(\.stage), [.failed])
+        XCTAssertFalse(state.hasSentPayment(request.id))
+        let again = try await harness.executor.beginManualPayment(
+            request, paymentEndpointIdentifier: Fixtures.lightningIdentifier, paymentHash: paymentHash
+        )
+        XCTAssertNotNil(again, "The request can be paid again")
+    }
+
+    /// A cancelled or refused payment, or one whose PIN the app lock took away, ends with this outcome.
+    func testRecoverySettlesAManualPaymentOnceItHasEnded() async throws {
+        let harness = AllowanceHarness()
+        await harness.executor.activate(identity: Fixtures.identityKey)
+        let request = try Fixtures.paymentRequest()
+        let begun = try await harness.executor.beginManualPayment(
+            request, paymentEndpointIdentifier: Fixtures.lightningIdentifier, paymentHash: String(repeating: "3", count: 64)
+        )
+        let attemptId = try XCTUnwrap(begun)
+        await harness.executor.finishManualPayment(attemptId: attemptId, outcome: .unknown)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 4, occurrences: [
+            Fixtures.occurrence(
+                requestId: request.paymentRequestId,
+                attempts: [Fixtures.attemptRecord(id: attemptId, mode: .manual, allowanceId: nil, status: .submitted)]
+            ),
+        ]))
+        await harness.lookup.setStatuses([String(repeating: "3", count: 64): .failed])
+
+        await harness.executor.recover(identity: Fixtures.identityKey)
+
+        let outcomes = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(outcomes.map(\.outcome), [.unknown, .failed])
+    }
+
     func testRecoveryFailsARefusedManualLightningPaymentWhoseOutcomeWasNotRecorded() async throws {
         let harness = AllowanceHarness()
         await harness.executor.activate(identity: Fixtures.identityKey)
@@ -2502,7 +2660,7 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
             paymentHash: paymentHash
         )
         let manualAttemptId = try XCTUnwrap(attemptId)
-        await harness.executor.manualLightningPaymentSent(attemptId: manualAttemptId, paymentHash: paymentHash)
+        try await harness.executor.manualLightningPaymentSent(attemptId: manualAttemptId, paymentHash: paymentHash)
 
         // Killed after the refusal cleared the proof, before the failure reached the ledger.
         await harness.executor.manualLightningPaymentRefused(attemptId: manualAttemptId)
@@ -2633,7 +2791,11 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         ]))
         await harness.lookup.setStatuses([paidHash: .succeeded(preimage: String(repeating: "0", count: 64))])
 
-        await harness.executor.recover(identity: Fixtures.identityKey)
+        let relaunched = PaykitAllowanceExecutor(
+            sdk: harness.sdk, store: harness.store, payer: harness.payer, lightningLookup: harness.lookup,
+            sendHistory: harness.history.history, openPayments: harness.notes, now: { PaykitAllowanceFixtures.now }
+        )
+        await relaunched.recover(identity: Fixtures.identityKey)
 
         let outcomes = await harness.sdk.recordedOutcomes
         XCTAssertEqual(outcomes.map(\.outcome), [.succeeded])
@@ -2675,6 +2837,166 @@ final class PaykitAllowanceExecutorTests: XCTestCase {
         XCTAssertEqual(reconciliation.outcomes, [])
         XCTAssertEqual(reconciliation.trustedTime, PaykitAllowanceTime.format(Fixtures.now))
         XCTAssertFalse(reconciled.requiresReconciliation)
+    }
+
+    /// From before a restore, or before the version that listed the node's sends: nobody knowing it proves nothing.
+    func testAnOpenPaymentThatMayBeMissingOnRecordStaysOpen() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let hashes = ["unknown", "prepared", "prepared-paid", "paid", "failed"].enumerated().map { ($1, String(repeating: "\($0)", count: 64)) }
+        let hash = Dictionary(uniqueKeysWithValues: hashes)
+        let ids = ["unknown", "prepared", "prepared-paid", "paid", "failed", "no-hash"]
+        let prepared: Set = ["prepared", "prepared-paid", "no-hash"]
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 7, requiresReconciliation: true, occurrences: ids.map {
+            let status: Paykit.PaymentExecutionStatus = prepared.contains($0) ? .prepared : .submitted
+            return try Fixtures.occurrence(requestId: "req-\($0)", attempts: [Fixtures.attemptRecord(id: $0, status: status)])
+        }))
+        harness.store.seed(
+            PaykitAllowanceLocalState(journal: ids.map {
+                let stage: PaykitAllowanceLocalState.Stage = prepared.contains($0) ? .prepared : .submitted
+                return Self.journalEntry(attemptId: $0, request: request, stage: stage, paymentHash: hash[$0])
+            }),
+            identity: Fixtures.identityKey
+        )
+        try await harness.lookup.setStatuses([
+            XCTUnwrap(hash["unknown"]): .unknown, XCTUnwrap(hash["prepared"]): .unknown,
+            XCTUnwrap(hash["prepared-paid"]): .succeeded(preimage: nil),
+            XCTUnwrap(hash["paid"]): .succeeded(preimage: nil), XCTUnwrap(hash["failed"]): .failed,
+        ])
+        harness.history.set(recordedSince: Fixtures.now.addingTimeInterval(1))
+
+        await harness.executor.recover(identity: Fixtures.identityKey)
+
+        let reconciliation = await harness.sdk.reconciliations.first
+        XCTAssertEqual(reconciliation?.outcomes, [
+            Paykit.PaymentOutcomeReport(attemptId: "prepared-paid", outcome: .succeeded),
+            Paykit.PaymentOutcomeReport(attemptId: "paid", outcome: .succeeded),
+            Paykit.PaymentOutcomeReport(attemptId: "failed", outcome: .failed),
+            Paykit.PaymentOutcomeReport(attemptId: "no-hash", outcome: .failed),
+        ])
+        let recorded = await harness.sdk.recordedOutcomes
+        XCTAssertFalse(recorded.contains { ["unknown", "prepared"].contains($0.attemptId) && $0.outcome == .failed })
+        let payments = await harness.payer.lightningPayments
+        XCTAssertTrue(payments.isEmpty, "Never paid again by itself")
+        let removed = try "removeLightningProof:\(XCTUnwrap(hash["failed"]))"
+        let payerCalls = await harness.payer.callCount
+        XCTAssertEqual(payerCalls, 1, "Only the unsent proof of the failed payment is removed")
+        XCTAssertTrue(harness.log.entries.contains(removed))
+        let stages = await Dictionary(uniqueKeysWithValues: harness.executor.localState(identity: Fixtures.identityKey).journal.map {
+            ($0.attemptId, $0.stage)
+        })
+        for id in ["unknown", "prepared"] {
+            XCTAssertEqual(try XCTUnwrap(stages[id]).isTerminal, false, id)
+        }
+    }
+
+    /// The ledger of a backup can be older than the send. An on-chain payment has no hash, so the journal alone tells.
+    func testReconcilingAnOlderLedgerDoesNotFailAPaymentTheJournalSawGoOut() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let stages: [(id: String, stage: PaykitAllowanceLocalState.Stage?)] = [
+            ("no-entry", nil), ("prepared", .prepared), ("sending", .sending), ("sent", .sent), ("unknown", .unknown),
+            ("broadcast", .sent), ("succeeded", .succeeded),
+        ]
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(
+            revision: 7, requiresReconciliation: true, occurrences: stages.map {
+                try Fixtures.occurrence(requestId: "req-\($0.id)", attempts: [Fixtures.attemptRecord(id: $0.id, status: .prepared)])
+            }
+        ))
+        harness.store.seed(
+            PaykitAllowanceLocalState(journal: stages.compactMap { id, stage in
+                guard let stage else { return nil }
+                var entry = Self.journalEntry(attemptId: id, request: request, stage: stage)
+                entry.transactionId = id == "broadcast" ? "txid" : nil
+                return entry
+            }),
+            identity: Fixtures.identityKey
+        )
+
+        try await harness.executor.ensureReconciled(identity: Fixtures.identityKey)
+
+        let reconciliation = await harness.sdk.reconciliations.first
+        XCTAssertEqual(reconciliation?.outcomes, [
+            Paykit.PaymentOutcomeReport(attemptId: "no-entry", outcome: .failed),
+            Paykit.PaymentOutcomeReport(attemptId: "prepared", outcome: .failed),
+            Paykit.PaymentOutcomeReport(attemptId: "broadcast", outcome: .succeeded),
+            Paykit.PaymentOutcomeReport(attemptId: "succeeded", outcome: .succeeded),
+        ])
+    }
+
+    /// The ledger asks for no reconciliation here, as on a wallet that was updated and not restored.
+    func testRecoveryLooksUpAPreparedAttemptThatMayHaveBeenSent() async throws {
+        let harness = AllowanceHarness()
+        let request = try Fixtures.paymentRequest()
+        let hash = String(repeating: "1", count: 64)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [
+            Fixtures.occurrence(requestId: "req", attempts: [Fixtures.attemptRecord(id: "prepared", status: .prepared)]),
+        ]))
+        harness.store.seed(
+            PaykitAllowanceLocalState(journal: [
+                Self.journalEntry(attemptId: "prepared", request: request, stage: .prepared, paymentHash: hash),
+            ]),
+            identity: Fixtures.identityKey
+        )
+        harness.history.set(recordedSince: Fixtures.now.addingTimeInterval(1))
+
+        for status in [PaykitLightningPaymentProofStatus.unavailable, .unknown, .pending] {
+            await harness.lookup.setStatuses([hash: status])
+            await harness.executor.recover(identity: Fixtures.identityKey)
+            let recorded = await harness.sdk.recordedOutcomes
+            XCTAssertEqual(recorded, [], "\(status)")
+        }
+
+        await harness.lookup.setStatuses([hash: .succeeded(preimage: nil)])
+        await harness.executor.recover(identity: Fixtures.identityKey)
+        let recorded = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(recorded.map(\.outcome), [.unknown, .succeeded])
+        let journal = await harness.executor.localState(identity: Fixtures.identityKey).journal
+        XCTAssertEqual(journal.map(\.stage), [.succeeded])
+        let payerCalls = await harness.payer.callCount
+        XCTAssertEqual(payerCalls, 0)
+    }
+
+    func testAnUnknownPaymentThatWouldBeOnRecordWasNeverSent() async throws {
+        let harness = AllowanceHarness()
+        let hash = String(repeating: "1", count: 64)
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(occurrences: [
+            Fixtures.occurrence(requestId: "req", attempts: [Fixtures.attemptRecord(id: "unknown", status: .submitted)]),
+        ]))
+        try harness.store.seed(
+            PaykitAllowanceLocalState(journal: [
+                Self.journalEntry(attemptId: "unknown", request: Fixtures.paymentRequest(), stage: .submitted, paymentHash: hash),
+            ]),
+            identity: Fixtures.identityKey
+        )
+        await harness.lookup.setStatuses([hash: .unknown])
+        harness.history.set(recordedSince: Fixtures.now)
+
+        await harness.executor.recover(identity: Fixtures.identityKey)
+
+        let recorded = await harness.sdk.recordedOutcomes
+        XCTAssertEqual(recorded, [Paykit.PaymentOutcomeReport(attemptId: "unknown", outcome: .failed)])
+    }
+
+    func testNothingIsSettledWhileARestoreRunsAndItIsLookedAtAgainAfterIt() async throws {
+        let harness = AllowanceHarness()
+        try await harness.sdk.setAccountingState(Fixtures.accountingState(revision: 7, requiresReconciliation: true, occurrences: [
+            Fixtures.occurrence(requestId: "req", attempts: [Fixtures.attemptRecord(id: "prepared", status: .prepared)]),
+        ]))
+        harness.history.set(isRestoring: true)
+
+        await harness.executor.recover(identity: Fixtures.identityKey)
+        do {
+            try await harness.executor.ensureReconciled(identity: Fixtures.identityKey)
+            XCTFail("Reconciled during a restore")
+        } catch {}
+        var reconciliations = await harness.sdk.reconciliations
+        XCTAssertTrue(reconciliations.isEmpty)
+
+        harness.history.set(isRestoring: false)
+        await harness.executor.recover(identity: Fixtures.identityKey)
+        reconciliations = await harness.sdk.reconciliations
+        XCTAssertEqual(reconciliations.first?.outcomes, [Paykit.PaymentOutcomeReport(attemptId: "prepared", outcome: .failed)])
     }
 
     func testLedgerThatRequiresReconciliationIsReconciledAtItsRevision() async throws {
@@ -3460,6 +3782,7 @@ private struct AllowanceHarness {
     let sdk: AllowanceSdkMock
     let payer: AllowancePayerMock
     let lookup: AllowanceLightningLookupMock
+    let history = AllowanceSendHistory()
     let openPayments = OpenPaymentsSource()
     let notes: OnchainOpenPayments
     let notesStore = MemoryDefaults()
@@ -3470,9 +3793,11 @@ private struct AllowanceHarness {
         payer = AllowancePayerMock(log: log, payment: payment)
         lookup = AllowanceLightningLookupMock(log: log)
         let clock = clock
+        let history = history
         notes = OnchainOpenPayments(environment: openPayments.environment, defaults: notesStore)
         executor = PaykitAllowanceExecutor(
-            sdk: sdk, store: store, payer: payer, lightningLookup: lookup, openPayments: notes, now: { clock.now() }
+            sdk: sdk, store: store, payer: payer, lightningLookup: lookup, sendHistory: history.history, openPayments: notes,
+            now: { clock.now() }
         )
     }
 
@@ -3705,6 +4030,27 @@ private final class AllowanceGate: @unchecked Sendable {
 
 private enum AllowanceMockError: Error {
     case unsupported
+}
+
+/// Whether a restore runs, and since when each send would be on record.
+private final class AllowanceSendHistory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isRestoring = false
+    private var recordedSince = Date.distantPast
+
+    func set(isRestoring: Bool = false, recordedSince: Date = .distantPast) {
+        lock.withLock {
+            self.isRestoring = isRestoring
+            self.recordedSince = recordedSince
+        }
+    }
+
+    var history: PaykitSendHistory {
+        PaykitSendHistory(
+            isRestoring: { self.lock.withLock { self.isRestoring } },
+            recordsSends: { madeAt in self.lock.withLock { madeAt >= self.recordedSince } }
+        )
+    }
 }
 
 private actor AllowanceLightningLookupMock: PaykitLightningPaymentProofLookingUp {
@@ -4351,8 +4697,19 @@ private actor AllowanceSdkMock: PaykitAllowanceSdkHandling {
         return gate
     }
 
+    /// As the SDK does: "Unissued payment cannot be reported as settled". Not in a reconciliation, which makes prepared
+    /// attempts unknown before it applies the outcomes.
+    private func refuseUnissued(_ reports: [Paykit.PaymentOutcomeReport]) throws {
+        var prepared = Set((accountingState?.history.occurrences ?? []).flatMap(\.attempts).filter { $0.status == .prepared }.map(\.attemptId))
+        for report in reports {
+            guard report.outcome != .succeeded || !prepared.contains(report.attemptId) else { throw AllowanceMockError.unsupported }
+            prepared.remove(report.attemptId)
+        }
+    }
+
     func recordPaymentOutcome(_ report: Paykit.PaymentOutcomeReport) async throws -> Paykit.PaymentAttemptRecord {
         log.append("recordPaymentOutcome")
+        try refuseUnissued(recordedOutcomes.filter { $0.attemptId == report.attemptId } + [report])
         recordedOutcomes.append(report)
         if let gate = outcomeGate {
             outcomeGate = nil

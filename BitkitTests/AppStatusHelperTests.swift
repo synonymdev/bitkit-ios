@@ -2,25 +2,21 @@
 import XCTest
 
 final class AppStatusHelperTests: XCTestCase {
-    private struct StartFailure: Error {}
-
     private func bitcoinNodeStatus(
-        _ state: NodeLifecycleState, isOnline: Bool = true, hasReachedElectrum: Bool, savings: OnchainReadiness = .ready
+        isOnline: Bool = true, hasReachedElectrum: Bool, savings: OnchainReadiness = .ready
     ) -> HealthStatus {
-        AppStatusHelper.bitcoinNodeStatus(isOnline: isOnline, nodeState: state, hasReachedElectrum: hasReachedElectrum, savings: savings)
+        AppStatusHelper.bitcoinNodeStatus(isOnline: isOnline, hasReachedElectrum: hasReachedElectrum, savings: savings)
     }
 
     func testAFailedLastSyncOfSavingsIsAnError() {
         var savings = OnchainReadiness.ready
         savings.lastSyncFailed = true
-        for state in [NodeLifecycleState.running, .starting, .initializing, .stopped, .errorStarting(cause: StartFailure())] {
-            XCTAssertEqual(bitcoinNodeStatus(state, hasReachedElectrum: true, savings: savings), .error)
-            XCTAssertEqual(bitcoinNodeStatus(state, hasReachedElectrum: false, savings: savings), .error)
+        for hasReached in [true, false] {
+            XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: hasReached, savings: savings), .error)
         }
-        // Savings that cannot be used say nothing about the server
-        savings.state = .unavailable(.other)
-        XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: true, savings: savings), .ready)
-        XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: true, savings: OnchainReadiness()), .ready)
+        var closed = OnchainReadiness.ready
+        closed.state = .unavailable(.other)
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: closed), .error)
     }
 
     @MainActor
@@ -32,30 +28,6 @@ final class AppStatusHelperTests: XCTestCase {
         for (savings, expected) in [(OnchainReadiness.ready, true), (OnchainReadiness(), true), (failed, false), (closed, true)] {
             XCTAssertEqual(SettingsViewModel.isElectrumConnected(isNodeRunning: true, savings: savings), expected)
             XCTAssertFalse(SettingsViewModel.isElectrumConnected(isNodeRunning: false, savings: savings))
-        }
-    }
-
-    func testBitcoinNodeIsNotConnectingWhileTheNodeIsBuiltAgainstAServerItReachedBefore() {
-        XCTAssertEqual(bitcoinNodeStatus(.starting, hasReachedElectrum: true), .ready)
-        XCTAssertEqual(bitcoinNodeStatus(.initializing, hasReachedElectrum: true), .ready)
-    }
-
-    func testBitcoinNodeIsConnectingWhileTheNodeStartsAgainstAServerItHasNotReached() {
-        XCTAssertEqual(bitcoinNodeStatus(.starting, hasReachedElectrum: false), .pending)
-        XCTAssertEqual(bitcoinNodeStatus(.initializing, hasReachedElectrum: false), .pending)
-    }
-
-    func testBitcoinNodeShowsAFailedStartAsAnErrorWhateverItReachedBefore() {
-        for hasReachedElectrum in [true, false] {
-            XCTAssertEqual(bitcoinNodeStatus(.errorStarting(cause: StartFailure()), hasReachedElectrum: hasReachedElectrum), .error)
-        }
-    }
-
-    func testBitcoinNodeIsReadyWhileTheNodeRunsAndPendingWhileItIsStopped() {
-        for hasReachedElectrum in [true, false] {
-            XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: hasReachedElectrum), .ready)
-            XCTAssertEqual(bitcoinNodeStatus(.stopping, hasReachedElectrum: hasReachedElectrum), .pending)
-            XCTAssertEqual(bitcoinNodeStatus(.stopped, hasReachedElectrum: hasReachedElectrum), .pending)
         }
     }
 
@@ -78,10 +50,25 @@ final class AppStatusHelperTests: XCTestCase {
     }
 
     func testBitcoinNodeIsAnErrorOfflineInEveryState() {
-        let states: [NodeLifecycleState] = [.running, .starting, .initializing, .stopping, .stopped, .errorStarting(cause: StartFailure())]
-        for state in states {
-            XCTAssertEqual(bitcoinNodeStatus(state, isOnline: false, hasReachedElectrum: true), .error, "\(state)")
+        for savings in [OnchainReadiness.ready, OnchainReadiness()] {
+            XCTAssertEqual(bitcoinNodeStatus(isOnline: false, hasReachedElectrum: true, savings: savings), .error)
         }
+    }
+
+    func testBitcoinNodeWaitsForTheFirstSyncOnlyAgainstAServerItHasNotReached() {
+        var savings = OnchainReadiness()
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: false, savings: savings), .pending)
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: savings), .ready)
+        savings.lastSyncAt = Date()
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: false, savings: savings), .ready)
+    }
+
+    func testLightningFollowsSparkExceptDuringAForceTransfer() {
+        for status in [HealthStatus.ready, .pending, .error] {
+            XCTAssertEqual(AppStatusHelper.lightningStatus(sparkStatus: status, isExiting: false), status)
+            XCTAssertEqual(AppStatusHelper.lightningStatus(sparkStatus: status, isExiting: true), .error)
+        }
+        XCTAssertEqual(AppStatusHelper.lightningStatus(sparkStatus: nil, isExiting: false), .error, "Spark is not supported")
     }
 
     func testSparkStatusIsNilWhenSparkIsUnsupported() {
@@ -107,41 +94,11 @@ final class AppStatusHelperTests: XCTestCase {
         XCTAssertFalse(AppStatusHelper.opensSparkDetail(status: .error, isReady: false))
     }
 
-    func testChannelsStatusIsReadyThroughSparkWhenNoChannelIsUsable() {
-        let status = AppStatusHelper.channelsStatus(isOnline: true, hasUsableChannels: false, hasChannels: true, isSparkUsable: true)
-        XCTAssertEqual(status, .ready)
-        XCTAssertTrue(AppStatusHelper.isLightningViaSpark(isOnline: true, hasUsableChannels: false, isSparkUsable: true))
-    }
-
-    func testChannelsStatusIsOpenWhenAChannelIsUsableBesideSpark() {
-        let status = AppStatusHelper.channelsStatus(isOnline: true, hasUsableChannels: true, hasChannels: true, isSparkUsable: true)
-        XCTAssertEqual(status, .ready)
-        XCTAssertFalse(AppStatusHelper.isLightningViaSpark(isOnline: true, hasUsableChannels: true, isSparkUsable: true))
-    }
-
-    func testChannelsStatusIsErrorWhenNeitherAChannelNorSparkCanPay() {
-        let status = AppStatusHelper.channelsStatus(isOnline: true, hasUsableChannels: false, hasChannels: false, isSparkUsable: false)
-        XCTAssertEqual(status, .error)
-        XCTAssertFalse(AppStatusHelper.isLightningViaSpark(isOnline: true, hasUsableChannels: false, isSparkUsable: false))
-    }
-
-    func testChannelsStatusIsErrorOfflineEvenWithSpark() {
-        let status = AppStatusHelper.channelsStatus(isOnline: false, hasUsableChannels: false, hasChannels: false, isSparkUsable: true)
-        XCTAssertEqual(status, .error)
-        XCTAssertFalse(AppStatusHelper.isLightningViaSpark(isOnline: false, hasUsableChannels: false, isSparkUsable: true))
-    }
-
     func testCombinedStatusCountsSpark() {
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready]), .ready)
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, nil]), .ready)
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .pending]), .pending)
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .pending, .error]), .error)
-    }
-
-    func testSparkCannotPayDuringAnEmergencyExit() {
-        XCTAssertTrue(AppStatusHelper.canSparkPay(isReady: true, isExiting: false))
-        XCTAssertFalse(AppStatusHelper.canSparkPay(isReady: true, isExiting: true))
-        XCTAssertFalse(AppStatusHelper.canSparkPay(isReady: false, isExiting: false))
     }
 
     // MARK: - Header
@@ -151,7 +108,7 @@ final class AppStatusHelperTests: XCTestCase {
     ) -> HealthStatus {
         AppStatusHelper.headerStatus(
             internet: isOnline ? .ready : .error,
-            savings: bitcoinNodeStatus(.running, isOnline: isOnline, hasReachedElectrum: true, savings: savings),
+            savings: bitcoinNodeStatus(isOnline: isOnline, hasReachedElectrum: true, savings: savings),
             spark: spark, hasSynced: hasSynced
         )
     }
@@ -159,7 +116,7 @@ final class AppStatusHelperTests: XCTestCase {
     func testTheHeaderHoldsAnErrorOfSavingsBackUntilTheFirstSyncAndAppStatusDoesNot() {
         var failed = OnchainReadiness()
         failed.lastSyncFailed = true
-        XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: true, savings: failed), .error, "The row of App Status")
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: failed), .error, "The row of App Status")
         XCTAssertEqual(headerStatus(savings: failed, hasSynced: false), .ready)
         XCTAssertEqual(headerStatus(savings: failed, spark: nil, hasSynced: false), .ready)
         XCTAssertEqual(headerStatus(savings: failed, spark: .pending, hasSynced: false), .pending, "Spark still connects")
