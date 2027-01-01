@@ -55,6 +55,7 @@ struct CreateSubscriptionView: View {
                             onChooseRecipient()
                         }
                         .buttonBottomPadding(isFocused: isNameFocused || isDescriptionFocused)
+                        .background(Color.gray7)
                         .accessibilityIdentifier("SubscriptionChooseRecipient")
                     }
                     .onChange(of: isDescriptionFocused ? geometry.size.height : nil) { _, focusedHeight in
