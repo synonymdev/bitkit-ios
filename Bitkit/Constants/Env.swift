@@ -142,10 +142,10 @@ enum Env {
         }
     }
 
-    /// The current execution context of the app
-    static var currentExecutionContext: ExecutionContext {
+    /// Starts the names of the log files: the app and the notification extension write their own.
+    static var logFilePrefix: String {
         let isNotificationExtension = Bundle.main.bundleIdentifier?.lowercased().contains("notification") == true
-        return isNotificationExtension ? .pushNotificationExtension : .foregroundApp
+        return isNotificationExtension ? "background" : "foreground"
     }
 
     /// {Team ID}.{Keychain Group}

@@ -554,7 +554,7 @@ class LightningService {
     /// read (`mark`) or since, or one recorded after it keeps holding its invoice. Returns those live hashes.
     private func keepRailAttempts(from payments: [ChannelFreeRailPayment], since mark: AttemptMark) -> Set<String> {
         let outbound = payments.filter { $0.direction == .outbound }
-        let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.paymentHash.lowercased() }) }
+        let hashes = { (status: LightningPaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.paymentHash.lowercased() }) }
         return eventCallbackLock.withLock {
             // A send Spark hasn't settled keeps its record and expiry, whatever its earlier attempts show.
             let live = hashes(.pending).union(attemptsLive(since: mark))
@@ -895,7 +895,7 @@ class LightningService {
         let starts = eventCallbackLock.withLock { railSendsInFlight.contains(hash) ? nil : railSendStarts[hash] ?? 0 }
         guard let starts else { return false }
         // Its Activity row is written first, so a stop in between finds the send held and writes it again.
-        var status = PaymentStatus.failed
+        var status = LightningPaymentStatus.failed
         if let record = railSendExpired {
             guard let recorded = await record(hash) else { return false }
             status = recorded

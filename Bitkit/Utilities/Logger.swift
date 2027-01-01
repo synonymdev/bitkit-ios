@@ -26,7 +26,7 @@ class Logger {
         let timestamp = dateFormatter.string(from: Date())
 
         let baseDir = Env.logDirectory
-        let contextPrefix = Env.currentExecutionContext.filenamePrefix
+        let contextPrefix = Env.logFilePrefix
         let part = logFileCount > 1 ? ".\(logFileCount)" : ""
         let sessionLogPath = "\(baseDir)/bitkit_\(contextPrefix)_\(timestamp)\(part).log"
 
