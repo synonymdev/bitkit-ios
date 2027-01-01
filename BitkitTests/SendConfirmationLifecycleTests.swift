@@ -74,6 +74,29 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.paykitDestination, onchainTerms, "The leg pays the on-chain endpoint")
     }
 
+    func testAChangedServiceAmountOrFeeRequiresAnotherSwipe() throws {
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: invoice.address)
+        func route(_ delivered: UInt64, _ debit: UInt64) -> PaykitRouteUi {
+            PaykitRouteUi(
+                endpoints: [endpoint], offersSparkLeg: true,
+                serviceLeg: ServiceRouteLeg(
+                    service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(delivered), debit: .sats(debit),
+                    atomicity: "trusted", validUntilUnix: 0
+                )
+            )
+        }
+
+        let reviewed = route(5000, 5300)
+        try SendConfirmationView.checkServiceTerms(reviewed: reviewed, current: reviewed)
+        try SendConfirmationView.checkServiceTerms(reviewed: nil, current: nil)
+        XCTAssertThrowsError(try SendConfirmationView.checkServiceTerms(reviewed: nil, current: reviewed))
+        for current in [route(5000, 5301), route(5001, 5301), nil] {
+            XCTAssertThrowsError(try SendConfirmationView.checkServiceTerms(reviewed: reviewed, current: current)) {
+                XCTAssertTrue($0 is CancellationError)
+            }
+        }
+    }
+
     func testQuotedWalletSwitchRebindsAmountOnConfirmation() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1850,6 +1873,60 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             XCTAssertEqual(path, [])
             XCTAssertEqual(wallet.paidInvoices, [])
         }
+    }
+
+    func testSuccessfulFaceIDAfterAnAppLockCannotSubmitTheOldPayment() async throws {
+        requirePinForPayments()
+        SettingsViewModel.shared.useBiometrics = true
+        let wallet = savingsWallet()
+        let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+        var checked = false
+        let submission = Binding<Bool>(get: { false }, set: {
+            if $0 {
+                XCTFail("Submitted after app lock")
+            }
+        })
+        let window = hostSavingsRequest(
+            app: app, wallet: wallet, setup: setup, isSubmittingPayment: submission, firstPayment: payment,
+            biometrics: PaymentBiometrics(isAvailable: { true }, authenticate: {
+                checked = true
+                app.noteAppLocked()
+                app.noteAppUnlocked()
+                return .success
+            })
+        )
+        defer { close(window) }
+        setup.isPending = false
+        try await waitFor(wallet.started)
+        wallet.resume()
+        await waitUntil { checked && !payment.isAutomatic }
+        XCTAssertTrue(checked)
+        XCTAssertFalse(payment.isAutomatic)
+        XCTAssertEqual(wallet.paidInvoices, [])
+    }
+
+    func testLeavingDuringAWarningEndsTheSwipeWithoutPaying() async throws {
+        requirePinForPayments(false)
+        let wallet = savingsWallet()
+        (wallet.spendableOnchainBalanceSats, wallet.totalOnchainSats, wallet.feeSats) = (4500, 4500, 1300)
+        let (setup, payment) = try (SendConfirmationTestSetup(), firstPayment())
+        let submission = Binding<Bool>(get: { false }, set: {
+            if $0 {
+                XCTFail("Unexpected submission")
+            }
+        })
+        let window = hostSavingsRequest(wallet: wallet, setup: setup, isSubmittingPayment: submission, firstPayment: payment)
+        defer { close(window) }
+        setup.isPending = false
+        try await waitFor(wallet.started)
+        wallet.resume()
+        await waitUntil { shownAlert(window) != nil }
+        XCTAssertEqual(shownAlert(window)?.message, t("wallet__send_dialog2"))
+        XCTAssertTrue(payment.isAutomatic)
+
+        window.rootViewController = UIHostingController(rootView: Color.black)
+        await waitUntil { !payment.isAutomatic }
+        XCTAssertFalse(payment.isAutomatic, "The interrupted swipe leaves the next decision to the user")
     }
 
     func testASecondWarningDoesNotShowOverALinkOpenedDuringTheFirst() async throws {

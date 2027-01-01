@@ -64,6 +64,68 @@ final class SendConfirmationSwipeTests: XCTestCase {
     }
 
     @MainActor
+    func testConfirmRebuiltWhileValidatingWaitsForTheOldSwipeAndRequiresAFreshApproval() throws {
+        let flow = SendPresentationState(initialRoute: .confirm)
+        let app = AppViewModel()
+        let original = ConfirmSwipeLock()
+        let rebuilt = ConfirmSwipeLock()
+        let visit = ConfirmScreenVisit()
+        func start(_ lock: ConfirmSwipeLock) -> Bool {
+            lock.onRunChange = { flow.confirmSwipeRuns($0) }
+            return lock.beginReview(anotherRunning: flow.runningConfirmSwipes > 0, stillUnlocked: app.lockCheck())
+        }
+
+        XCTAssertTrue(start(original))
+        visit.leave()
+        XCTAssertThrowsError(try original.checkReview(visit))
+        // Pushing the payment PIN intentionally hides Confirm, but an app lock revokes its approval.
+        try original.checkReview(visit, approvedByPin: true)
+        app.noteAppLocked()
+        app.noteAppUnlocked()
+        XCTAssertFalse(start(rebuilt))
+        XCTAssertThrowsError(try original.checkReview(visit, approvedByPin: true))
+        original.end()
+
+        XCTAssertTrue(start(rebuilt))
+        try rebuilt.checkReview(ConfirmScreenVisit())
+        rebuilt.end()
+        XCTAssertFalse(flow.swipeHoldsSource)
+    }
+
+    @MainActor
+    func testLockingTwiceDuringOnePaymentReleasesItsSourceWhenItEnds() {
+        let flow = SendPresentationState(initialRoute: .confirm)
+        func showConfirm() -> ConfirmSwipeLock {
+            let lock = ConfirmSwipeLock()
+            lock.onLockChange = { flow.confirmSwipeHolds += $0 ? 1 : -1 }
+            lock.onRunChange = { flow.confirmSwipeRuns($0) }
+            lock.setSubmittingPayment(flow.isSubmittingPayment)
+            lock.setVisible(true)
+            return lock
+        }
+
+        let original = showConfirm()
+        original.begin()
+        flow.isSubmittingPayment = true
+        original.setSubmittingPayment(true)
+        original.setVisible(false)
+
+        let rebuilt = showConfirm()
+        XCTAssertTrue(flow.holdsDrag)
+        rebuilt.setVisible(false)
+        XCTAssertFalse(flow.holdsDrag)
+        XCTAssertTrue(flow.swipeHoldsSource)
+
+        // Only the original swipe can report completion while both screens are gone.
+        original.end()
+        XCTAssertEqual(flow.runningConfirmSwipes, 0)
+        XCTAssertTrue(flow.swipeHoldsSource)
+        flow.isSubmittingPayment = false
+        original.setSubmittingPayment(false)
+        XCTAssertFalse(flow.swipeHoldsSource)
+    }
+
+    @MainActor
     func testARunningSwipeHoldsConfirmUntilItMovesOnOrReturns() {
         let holdsBefore = SwipeBackState.confirmSwipeHolds
         let lock = ConfirmSwipeLock()
