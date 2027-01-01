@@ -7,6 +7,7 @@ struct WalletBackupV1: Codable {
     let version: Int
     let createdAt: UInt64
     let transfers: [Transfer]
+    /// Also covers the addresses that received coins, see `OnchainWalletService.reservedIndexesForBackup`.
     let privatePaykitHighestReservedReceiveIndexByAddressType: [String: UInt32]?
     let paykitSdkBackupState: String?
     let watchOnlyAccounts: [WatchOnlyAccountRecord]?
