@@ -111,6 +111,19 @@ final class LdkOnchainBackendTests: XCTestCase {
         XCTAssertEqual(OnchainSendOutcome(ldk: .unknown(txid: txid)), .unknown(txid: txid))
     }
 
+    /// ldk-node names its transactions in lower case; a stored ID need not be.
+    func testATransactionStoredInUpperCaseIsFoundInTheNode() {
+        let stored = txid.uppercased()
+        XCTAssertEqual(LdkOnchainBackend.winner(of: [stored], confirmed: [], isKnown: { $0 == self.txid }), txid)
+        XCTAssertEqual(LdkOnchainBackend.winner(of: [stored, "cd"], confirmed: [txid], isKnown: { _ in false }), txid)
+
+        let heights: [String: UInt32] = [txid: 100, "cd": 101, "ef": 102, "01": 99, "23": 103]
+        XCTAssertEqual(
+            LdkOnchainBackend.possibleSpenders(in: heights, notIn: [stored], unrelated: ["23"], from: 100), ["ef", "cd"],
+            "A payment's own transaction is not taken for another one that spent its coins"
+        )
+    }
+
     // MARK: - Fee rates
 
     func testFeeRateFitsLdkOrIsRefused() throws {
@@ -161,7 +174,7 @@ final class LdkOnchainBackendTests: XCTestCase {
             ("selectUtxos", { _ = try await backend.selectUtxos(targetSats: 1000, satsPerVByte: 2, algorithm: .branchAndBound, from: nil) }),
             ("totalFee", { _ = try await backend.totalFee(address: address, amountSats: 1000, satsPerVByte: 2, utxos: nil) }),
             ("sendAllFee", { _ = try await backend.sendAllFee(address: address, satsPerVByte: 2) }),
-            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid, urgent: true) }),
+            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid) }),
             ("sync", { try await backend.sync() }),
         ]
         for (name, call) in calls {
@@ -181,15 +194,13 @@ final class LdkOnchainBackendTests: XCTestCase {
         XCTAssertEqual(types, [])
     }
 
-    /// The send journal matches on `NodeError`, so a prepare without a node still throws it bare.
+    /// The node's errors reach the caller unchanged, so that each keeps its text; `OnchainError.of` reads the reason.
     func testPrepareWithoutANodeThrowsNodeErrorNotRunning() async throws {
         try XCTSkipIf(Bitkit.LightningService.shared.hasNode, "The host app built a node")
         let backend = LdkOnchainBackend.shared
         do {
-            _ = try await backend.prepareOnchainSend(
-                address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", sats: 1000, satsPerVbyte: 2, utxosToSpend: nil,
-                isMaxAmount: false, expectedWalletIndex: backend.currentWalletIndex, expectedNode: backend.onchainDispatchNode,
-                paymentDeadline: nil
+            _ = try await backend.prepareSend(
+                address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", amountSats: 1000, satsPerVByte: 2, utxos: nil, deadline: nil
             )
             XCTFail("Prepared a send without a node")
         } catch NodeError.NotRunning {

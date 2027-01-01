@@ -715,8 +715,19 @@ actor PaykitPaymentProofService {
         return try (request, request.submissionDeadline(quoteId: proof.conversionQuoteId))
     }
 
+    /// Whether Send Pending offers to end the unresolved payment: its request has ended, or a confirmed transaction
+    /// that is none of its own spent one of its coins without paying its address, which the caller has looked up.
+    func onchainCancelIsOffered(_ attempt: OnchainSendAttempt, coinsSpentElsewhere: Bool) async -> Bool {
+        if coinsSpentElsewhere {
+            return true
+        }
+        return attempt.canBeAbandoned ? await (try? onchainRequestHasEnded(attempt)) == true : false
+    }
+
     /// Whether the request behind an unresolved payment can no longer be paid: the payee ended it, or its deadline
-    /// passed. A record that is missing, carries a proof or needs recovery never counts as ended.
+    /// passed. A cancel only spends the payment's coins back to the wallet after showing that none of its
+    /// transactions reached the network, so a request without a payer or without a record also counts as ended, and
+    /// one whose record carries a proof does once its deadline has passed.
     func onchainRequestHasEnded(_ attempt: OnchainSendAttempt, now: Date = Date()) async throws -> Bool {
         // Blocktank no longer sells channels, so an unpaid order has ended.
         if attempt.isBlocktankFunding {
@@ -725,8 +736,8 @@ actor PaykitPaymentProofService {
         if attempt.mayFundSparkExit {
             return try await sparkExitFundingHasEnded(attempt)
         }
-        guard attempt.canBeAbandoned, let requestId = attempt.requestId, let payer = attempt.recoveryContext?.paymentIdentity
-        else { return false }
+        guard attempt.canBeAbandoned, let requestId = attempt.requestId else { return false }
+        guard let payer = attempt.recoveryContext?.paymentIdentity else { return true }
         try await requireRecoveryPayer(payer)
         if attempt.releaseApproved == true {
             return true
@@ -734,11 +745,13 @@ actor PaykitPaymentProofService {
         guard let record = try await sdk.paymentRequests().first(where: {
             $0.localRole == .payer && $0.paymentRequestId == requestId.paymentRequestId &&
                 PubkyPublicKeyFormat.matches($0.counterparty, requestId.counterparty)
-        }) else { return false }
+        }) else { return true }
         if requestId.billingPeriodStartsAt != nil {
             return try await recurringPeriodHasEnded(record, requestId: requestId, payer: payer, now: now)
         }
-        guard record.paymentProofs.isEmpty else { return false }
+        guard record.paymentProofs.isEmpty else {
+            return PaykitPaymentRequest(historyRecord: record, now: now)?.isExpired(at: now) == true
+        }
         switch record.state {
         case .proposalExpired, .rejected, .canceled:
             return true
@@ -808,37 +821,69 @@ actor PaykitPaymentProofService {
         }
     }
 
-    /// Cancels an unresolved payment whose request has ended. After a fresh sync shows that none of its transactions
-    /// reached the network, it spends the original's coins back to the wallet at a higher fee, so no candidate can
+    /// Ends an unresolved payment that can no longer be paid.
+    ///
+    /// When a confirmed transaction that is none of the payment's spent one of its coins without paying its address,
+    /// no transaction of the payment can confirm: the payment ends at once, whatever its kind, and nothing is sent.
+    ///
+    /// Otherwise the payment's request must have ended. After a fresh sync shows that none of its transactions
+    /// reached the network, the original's coins are spent back to the wallet at a higher fee, so no candidate can
     /// confirm. The guard and the started proof stay until that release is accepted or the wallet sees it.
     func abandonUnbroadcastOnchainPayment(
         context: OnchainSendPendingContext,
-        wallet: any OnchainReleasing,
+        wallet: any OnchainSendWallet,
         approveRelease: (PreparedOnchainSend) async throws -> Void
     ) async throws {
-        guard var attempt = try await attemptService.pendingAttempt(context: context), attempt.canBeAbandoned
+        guard try await attemptService.pendingAttempt(context: context)?.status != .accepted else {
+            throw OnchainSendAttemptError.unresolved
+        }
+        // The wallet is read first: a payment found there is settled, never cancelled.
+        if try await attemptService.settle(using: wallet) != nil {
+            throw OnchainSendAbandonError.mayStillConfirm
+        }
+        // Read after the settle, which may have recorded that the transaction was handed over.
+        guard var attempt = try await attemptService.pendingAttempt(context: context), attempt.status != .accepted
         else { throw OnchainSendAttemptError.unresolved }
-        guard try await onchainRequestHasEnded(attempt) else { throw OnchainSendAbandonError.requestOpen }
-        if let releaseTxid = attempt.releaseTxid, await wallet.walletKnowsTransaction(releaseTxid) {
+        if try await OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: wallet) {
             try await finishRelease(attempt, context: context)
             return
         }
-        guard try await wallet.onchainCandidatesNeverReachedNetwork(attempt) else { throw OnchainSendAbandonError.mayStillConfirm }
+        guard attempt.canBeAbandoned else { throw OnchainSendAttemptError.unresolved }
+        guard try await onchainRequestHasEnded(attempt) else { throw OnchainSendAbandonError.requestOpen }
+        if let releaseTxid = attempt.releaseTxid, case .accepted = try await wallet.broadcastStatus(txids: [releaseTxid]) {
+            try await finishRelease(attempt, context: context)
+            return
+        }
+        guard try await wallet.candidatesNeverReachedNetwork(attempt) else { throw OnchainSendAbandonError.mayStillConfirm }
         // Approve before anything changes, so a cancel cut short after the proof is removed can still finish.
         if attempt.releaseApproved != true {
             attempt = try await attemptService.approveRelease(attempt)
         }
-        // No candidate is known, yet a coin is spent: an earlier release, or another transaction, already made the
-        // original unconfirmable, including one whose ID a restart or a restore lost.
-        if try await wallet.originalCoinSpentElsewhere(attempt) {
-            try await finishRelease(attempt, context: context)
-            return
+        let prepared = try await wallet.prepareCancel(attempt)
+        // From here to the broadcast, every exit frees the coins of the release.
+        do {
+            guard OnchainSendAttemptService.releaseOutbids(prepared, attempt) else { throw OnchainSendAttemptError.retryConstruction }
+            try await approveRelease(prepared)
+            attempt = try await attemptService.recordRelease(attempt, txid: prepared.txid)
+        } catch {
+            // A second cancel can build the release that the first one is sending: that one keeps its coins.
+            if await !attemptService.releaseMayBeOut(txid: prepared.txid) {
+                await prepared.release()
+            }
+            throw error
         }
-        let prepared = try await wallet.prepareRelease(attempt)
-        guard OnchainSendAttemptService.releaseOutbids(prepared, attempt) else { throw OnchainSendAttemptError.retryConstruction }
-        try await approveRelease(prepared)
-        attempt = try await attemptService.recordRelease(attempt, txid: prepared.txid)
-        switch try await prepared.broadcast() {
+        let outcome: OnchainSendOutcome
+        do {
+            outcome = try await attemptService.broadcastRelease(attempt, prepared)
+        } catch is PreparedOnchainSendNotSubmitted {
+            // The release was not sent. A conflicting candidate may be in a mempool; the cancel is offered again.
+            await prepared.release()
+            throw OnchainSendAbandonError.mayStillConfirm
+        } catch {
+            // The release may be out. Its ID is saved, so a later cancel finishes once the wallet knows it.
+            throw OnchainSendAbandonError.releasePending
+        }
+        switch outcome {
         case .accepted:
             try await finishRelease(attempt, context: context)
         case .rejected:
@@ -850,18 +895,16 @@ actor PaykitPaymentProofService {
     }
 
     /// Removes the started proof, then the attempt, so a crash in between leaves an attempt a later cancel finishes.
+    /// An attempt without a payer has no proof this device could have started, so it ends without that step.
     private func finishRelease(_ attempt: OnchainSendAttempt, context: OnchainSendPendingContext) async throws {
-        if attempt.isBlocktankFunding || attempt.mayFundSparkExit {
-            // A Blocktank or Spark exit funding has no Shop proof to remove.
+        guard let requestId = attempt.requestId, let payer = attempt.recoveryContext?.paymentIdentity else {
+            // Only a request's payment has a Shop proof to remove.
             try await mutationLock.withLock {
                 guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
-                try await attemptService.abandonUnbroadcast(attempt)
+                try await attemptService.closeUnpayable(attempt)
             }
-            logInfo("Released funding \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "")")
+            logInfo("Ended on-chain payment \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "another transaction")")
             return
-        }
-        guard let requestId = attempt.requestId, let payer = attempt.recoveryContext?.paymentIdentity else {
-            throw OnchainSendAttemptError.unresolved
         }
         try await mutationLock.withLock {
             guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
@@ -876,7 +919,7 @@ actor PaykitPaymentProofService {
                 try await persist(remaining)
             }
             do {
-                try await attemptService.abandonUnbroadcast(attempt)
+                try await attemptService.closeUnpayable(attempt)
             } catch {
                 if remaining != proofs {
                     try? await persist(proofs)

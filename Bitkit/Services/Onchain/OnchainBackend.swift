@@ -2,8 +2,9 @@ import Foundation
 
 /// The on-chain wallet as the app sees it. Amounts are in satoshis and fee rates in sat/vB.
 ///
-/// Errors are the wallet engine's own and reach the caller unchanged.
-protocol OnchainBackend: Sendable {
+/// Errors are the wallet engine's own and reach the caller unchanged, so that each keeps its text. Code that acts
+/// on why a transaction could not be built or sent reads the reason with `OnchainError.of`.
+protocol OnchainBackend: OnchainSendWallet, Sendable {
     /// Read from the wallet's store, once every wallet sync requested before it has ended.
     func balance(account: OnchainAccount) async throws -> OnchainBalance
 
@@ -25,9 +26,59 @@ protocol OnchainBackend: Sendable {
     func totalFee(address: String, amountSats: UInt64, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> UInt64
     func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64
     /// The rate, rounded up to a whole sat/vB, a child needs to bring its parent to the target.
-    func cpfpFeeRate(parentTxid: String, urgent: Bool) async throws -> UInt64
+    func cpfpFeeRate(parentTxid: String) async throws -> UInt64
+
+    /// Whether the wallet's own events link a replacement to the activity it replaces. The app records the link
+    /// itself only for a wallet that does not.
+    var replacementsComeAsEvents: Bool { get }
+    /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`.
+    func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome
+    /// Spends an output of the unconfirmed `txid` to `destination`, or to a new address of the wallet, at a rate
+    /// that brings both to `satsPerVByte`.
+    func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome
 
     func sync() async throws
+}
+
+/// The part of the wallet the send journal works with: it prepares the transactions of one payment and tells what
+/// became of them.
+protocol OnchainSendWallet {
+    var currentWalletIndex: Int { get }
+    /// The object that prepares and sends. A prepared transaction can only be sent while this is unchanged.
+    var sendingWallet: AnyObject? { get }
+    /// The coins the wallet can spend now, nil when the wallet cannot tell.
+    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>?
+    /// Runs `action` before the wallet stops, while it is still the one that prepares.
+    func beforeWalletStops(_ action: @escaping () async -> Void)
+
+    func prepareSend(
+        address: String, amountSats: UInt64, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend
+    func prepareSendAll(
+        address: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend
+    /// The attempt's payment once more at `satsPerVByte`: the same address and amount, from coins that make it
+    /// conflict with every earlier transaction of the attempt.
+    func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend
+    /// Spends the attempt's coins back to the wallet at a fee above every transaction of the attempt.
+    func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend
+
+    /// What the wallet knows now about the transactions of one payment.
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus
+    /// Whether a fresh view of the chain shows that none of the attempt's transactions reached the network while the
+    /// transactions its coins came from are known.
+    func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool
+    /// A confirmed transaction that spends one of `coins` and is none of `candidates`. Nil when there is none, and
+    /// when its inputs or outputs cannot be read. A coin that is merely not spendable is no evidence.
+    func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender?
+}
+
+extension OnchainSendWallet {
+    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
+        nil
+    }
+
+    func beforeWalletStops(_: @escaping () async -> Void) {}
 }
 
 enum OnchainKeychain: Hashable, Sendable {
@@ -76,7 +127,83 @@ enum OnchainSendOutcome: Equatable, Sendable {
     case unknown(txid: String)
 }
 
-/// Produced only by the backend before entering the native broadcast call.
+/// What the wallet knows about the transactions of one payment.
+enum OnchainBroadcastStatus: Equatable, Sendable {
+    /// `txid` is the payment: the server has it, or it is confirmed. `feeSats` is nil when the wallet cannot tell.
+    case accepted(txid: String, feeSats: UInt64?)
+    /// A transaction was handed over and the server has not listed it yet, or several are possible and none is
+    /// confirmed.
+    case unknown
+    /// The server no longer has any of them. Another node may.
+    case dropped
+    /// The wallet has no record of one of them and lists none.
+    case unlisted
+}
+
+/// A confirmed transaction that spent a coin of a payment.
+struct OnchainSpender: Equatable, Sendable {
+    struct Output: Equatable, Sendable {
+        let address: String?
+        let sats: UInt64
+    }
+
+    let txid: String
+    let feeSats: UInt64?
+    let outputs: [Output]
+
+    /// What the transaction pays to `address`, nil when it has no output to it.
+    func paidSats(to address: String) -> UInt64? {
+        let wanted = Self.comparable(address)
+        let paid = outputs.filter { $0.address.map(Self.comparable) == wanted }
+        return paid.isEmpty ? nil : paid.reduce(0) { $0 + $1.sats }
+    }
+
+    /// A segwit address is the same address in upper and in lower case; every other kind is compared as written.
+    static func comparable(_ address: String) -> String {
+        let lowered = address.lowercased()
+        return ["bc1", "tb1", "bcrt1"].contains(where: lowered.hasPrefix) ? lowered : address
+    }
+}
+
+/// The confirmed transactions already read for the coins of one payment and found to spend none of them. A
+/// transaction's inputs never change, so these are not read again while the search is for the same coins.
+final class OnchainSpenderMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var coins: Set<OnchainOutpoint> = []
+    private var unrelated: Set<String> = []
+
+    func unrelated(to coins: Set<OnchainOutpoint>) -> Set<String> {
+        lock.withLock { self.coins == coins ? unrelated : [] }
+    }
+
+    func add(_ txids: [String], unrelatedTo coins: Set<OnchainOutpoint>) {
+        guard !txids.isEmpty else { return }
+        lock.withLock {
+            if self.coins != coins {
+                self.coins = coins
+                unrelated = []
+            }
+            unrelated.formUnion(txids.map { $0.lowercased() })
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            coins = []
+            unrelated = []
+        }
+    }
+
+    /// The lowest block a confirmed spender of one of the coins can be in: a transaction cannot confirm below the
+    /// transaction whose output it spends. Zero, which bounds nothing, when the height of a coin's transaction is not
+    /// known.
+    static func lowestSpenderHeight(of coins: Set<OnchainOutpoint>, heights: (_ txid: String) -> UInt32?) -> UInt32 {
+        coins.map { heights($0.txid) ?? 0 }.min() ?? 0
+    }
+}
+
+/// Nothing was sent: thrown by a backend's `broadcast` before the transaction was handed to a server, or after the
+/// wallet took it back. Any other error of `broadcast` leaves the outcome unknown.
 struct PreparedOnchainSendNotSubmitted: Error {
     let underlying: Error
 }
@@ -87,5 +214,33 @@ struct PreparedOnchainSend {
     let inputs: [OnchainOutpoint]
     let recipientAmountSats: UInt64
     var miningFeeSats: UInt64?
+    /// Sends the transaction once: every later call gets the first call's result.
     let broadcast: () async throws -> OnchainSendOutcome
+    /// Frees the coins of a transaction that will not be sent.
+    var release: () async -> Void = {}
+}
+
+/// Runs a broadcast once and hands its result to every caller. The work is not cancelled with a caller.
+final class OnchainBroadcastOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<OnchainSendOutcome, Error>?
+
+    func run(_ broadcast: @escaping @Sendable () async throws -> OnchainSendOutcome) async throws -> OnchainSendOutcome {
+        let task = lock.withLock {
+            if let running = self.task {
+                return running
+            }
+            let started = Task { try await broadcast() }
+            self.task = started
+            return started
+        }
+        return try await task.value
+    }
+}
+
+/// The wallet the app sends from. This is the one place that names it.
+enum OnchainWallets {
+    static var sending: any OnchainBackend {
+        LdkOnchainBackend.shared
+    }
 }

@@ -64,7 +64,21 @@ actor OnchainWalletService: OnchainBackend {
     /// leave the wallet on a server the settings do not name.
     private let serverChange = OnchainTurnGate()
 
-    private var opened: OpenedWallet?
+    private var opened: OpenedWallet? {
+        didSet {
+            sendingMirror.set(walletIndex: opened?.walletIndex, wallet: opened?.wallet)
+            if opened?.wallet !== oldValue?.wallet {
+                cancelAddresses = [:]
+                spenderMemory.reset()
+            }
+        }
+    }
+
+    /// What the send journal reads of the open wallet without waiting for the service.
+    private let sendingMirror = OnchainSendingMirror()
+    private let spenderMemory = OnchainSpenderMemory()
+    /// The addresses handed to cancels, by attempt. Emptied when the wallet stops.
+    private var cancelAddresses: [UUID: String] = [:]
 
     /// Wallets whose stop failed. They may still hold their store, so they are stopped again when a store is in use.
     private var unstopped: [any OnchainWalletHandle] = []
@@ -333,6 +347,22 @@ actor OnchainWalletService: OnchainBackend {
             try await drainEvents()
         } catch {
             Logger.warn("Failed to apply on-chain events: \(Self.redacted(error))", context: Self.context)
+        }
+        // In its own task: it reads and writes activities, which the caller does not wait for
+        Task { await self.repairCpfpLinks() }
+    }
+
+    /// Writes the link from a boosted received transaction to its child where it is missing: the app died after the
+    /// child was sent, or its outcome was unknown. The children come from the wallet's broadcast records, their
+    /// parents from the inputs the event pump stored.
+    func repairCpfpLinks() async {
+        guard let open = opened else { return }
+        do {
+            for (child, parents) in try await sender(open).cpfpChildren() {
+                await environment.linkCpfpChild(child, parents)
+            }
+        } catch {
+            Logger.warn("Failed to read boosts for their links: \(Self.redacted(error))", context: Self.context)
         }
     }
 
@@ -694,6 +724,119 @@ actor OnchainWalletService: OnchainBackend {
         )
     }
 
+    // MARK: - Sending
+
+    nonisolated var currentWalletIndex: Int {
+        sendingMirror.walletIndex
+    }
+
+    nonisolated var sendingWallet: AnyObject? {
+        sendingMirror.wallet
+    }
+
+    nonisolated func beforeWalletStops(_ action: @escaping () async -> Void) {
+        sendingMirror.setBeforeStop(action)
+    }
+
+    func prepareSend(
+        address: String, amountSats: UInt64, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend {
+        try await readySender().prepareSend(
+            address: address, amountSats: amountSats, satsPerVByte: satsPerVByte, utxos: utxos, deadline: deadline
+        )
+    }
+
+    func prepareSendAll(
+        address: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend {
+        try await readySender().prepareSendAll(address: address, satsPerVByte: satsPerVByte, utxos: utxos, deadline: deadline)
+    }
+
+    func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend {
+        try await readySender().prepareRetry(attempt, satsPerVByte: satsPerVByte, deadline: deadline)
+    }
+
+    func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+        try await readySender().prepareCancel(attempt)
+    }
+
+    func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome {
+        try await readySender().bumpFeeByRbf(txid: txid, satsPerVByte: satsPerVByte)
+    }
+
+    func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome {
+        try await readySender().accelerateByCpfp(txid: txid, satsPerVByte: satsPerVByte, destination: destination)
+    }
+
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
+        try await sender(requireOpen()).broadcastStatus(txids: txids)
+    }
+
+    /// Syncs first: only a fresh view shows that no transaction of the payment is at the server.
+    func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex) else { return false }
+        do {
+            try await sync()
+        } catch {
+            throw OnchainSendAbandonError.syncUnavailable
+        }
+        return try await readySender().candidatesNeverReachedNetwork(attempt)
+    }
+
+    func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
+        try await sender(requireOpen()).confirmedSpender(of: coins, notIn: candidates)
+    }
+
+    /// The one check every prepare, fee bump and child passes: the wallet sends nothing while an account owes the
+    /// import of ldk-node's indexes or a scan, because until then it may not know all of its coins and transactions.
+    private func readySender() async throws -> OnchainCoreSend {
+        let open = try requireOpen()
+        let floors = try floors(open)
+        for account in try await Self.loadedAccounts(open.wallet) {
+            if floors.isImportOwed(account) {
+                throw OnchainWalletImportPending()
+            }
+            if floors.isScanOwed(account) {
+                throw OnchainWalletScanOwed()
+            }
+        }
+        return sender(open)
+    }
+
+    private func sender(_ open: OpenedWallet) -> OnchainCoreSend {
+        OnchainCoreSend(
+            wallet: open.wallet,
+            isOpen: { [weak self] in await self?.isOpen(open.wallet) == true },
+            cancelAddress: { [weak self] attemptId in
+                guard let self else { throw OnchainWalletNotOpen() }
+                return try await cancelAddress(for: attemptId, of: open.wallet)
+            },
+            storedDetails: environment.transactionDetails,
+            spenderMemory: spenderMemory
+        )
+    }
+
+    /// One address per cancelled attempt, so that building a cancel again reveals no further address. Kept while the
+    /// wallet is open; a new one after a restart costs one address.
+    private func cancelAddress(for attemptId: UUID, of wallet: any OnchainWalletHandle) async throws -> String {
+        if let known = cancelAddresses[attemptId] {
+            return known
+        }
+        let address = try await newAddress(account: nil).address
+        guard isOpen(wallet) else { throw OnchainWalletNotOpen() }
+        // Another cancel of the attempt may have stored its address while this one waited
+        if let known = cancelAddresses[attemptId] {
+            return known
+        }
+        cancelAddresses[attemptId] = address
+        return address
+    }
+
+    /// bitkit-core's `Replaced` event links a fee bump to the activity it replaces.
+    nonisolated var replacementsComeAsEvents: Bool {
+        true
+    }
+
     func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64 {
         try await wallet().calculateSendAllFee(address: address, feeRate: Self.feeRate(satsPerVByte: satsPerVByte), utxosToSpend: nil)
     }
@@ -711,8 +854,8 @@ actor OnchainWalletService: OnchainBackend {
         )
     }
 
-    func cpfpFeeRate(parentTxid: String, urgent: Bool) async throws -> UInt64 {
-        try await Self.satsPerVByteCeil(wallet().calculateCpfpFeeRate(parentTxid: parentTxid, urgent: urgent, destinationAddress: nil))
+    func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {
+        try await Self.satsPerVByteCeil(wallet().calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
     }
 
     // MARK: - Fee rates
@@ -1110,6 +1253,8 @@ actor OnchainWalletService: OnchainBackend {
 
     private func stopLocked() async throws {
         guard let current = opened else { return }
+        // A send kept for a renewed approval is dropped while its wallet can still free its coins
+        await sendingMirror.beforeStop?()
         opened = nil
         if let error = await stopHandle(current.wallet) {
             throw error
@@ -1284,9 +1429,67 @@ protocol OnchainWalletHandle: AnyObject, Sendable {
     func calculateSendAllFee(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64
     func quoteSendAll(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> BitkitCore.OnchainSendAllQuote
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress: String?) async throws -> OnchainFeeRate
+
+    func listPendingBroadcasts() async throws -> [OnchainPendingBroadcast]
+    func preparedSend(
+        address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?
+    ) async throws -> any PreparedOnchainSendProtocol
+    func preparedSendAll(address: String, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?) async throws -> any PreparedOnchainSendProtocol
+    func preparedBump(txid: String, feeRate: OnchainFeeRate) async throws -> any PreparedOnchainSendProtocol
+    func preparedChild(txid: String, feeRate: OnchainFeeRate, destinationAddress: String?) async throws -> any PreparedOnchainSendProtocol
 }
 
-extension OnchainWallet: OnchainWalletHandle {}
+/// The prepare calls return the object's protocol, so that a test can stand in for a prepared send too.
+extension OnchainWallet: OnchainWalletHandle {
+    func preparedSend(
+        address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?
+    ) async throws -> any PreparedOnchainSendProtocol {
+        try await prepareSendToAddress(address: address, amountSats: amountSats, feeRate: feeRate, utxosToSpend: utxos)
+    }
+
+    func preparedSendAll(address: String, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?) async throws -> any PreparedOnchainSendProtocol {
+        try await prepareSendAllToAddress(address: address, feeRate: feeRate, utxosToSpend: utxos)
+    }
+
+    func preparedBump(txid: String, feeRate: OnchainFeeRate) async throws -> any PreparedOnchainSendProtocol {
+        try await prepareBumpFeeByRbf(txid: txid, feeRate: feeRate)
+    }
+
+    func preparedChild(txid: String, feeRate: OnchainFeeRate, destinationAddress: String?) async throws -> any PreparedOnchainSendProtocol {
+        try await prepareAccelerateByCpfp(txid: txid, feeRate: feeRate, destinationAddress: destinationAddress)
+    }
+}
+
+/// The open wallet as the send journal reads it from outside the service's actor.
+private final class OnchainSendingMirror: @unchecked Sendable {
+    private let lock = NSLock()
+    private var index = 0
+    private weak var handle: AnyObject?
+    private var stopAction: (() async -> Void)?
+
+    var walletIndex: Int {
+        lock.withLock { index }
+    }
+
+    var wallet: AnyObject? {
+        lock.withLock { handle }
+    }
+
+    var beforeStop: (() async -> Void)? {
+        lock.withLock { stopAction }
+    }
+
+    func set(walletIndex: Int?, wallet: AnyObject?) {
+        lock.withLock {
+            index = walletIndex ?? index
+            handle = wallet
+        }
+    }
+
+    func setBeforeStop(_ action: @escaping () async -> Void) {
+        lock.withLock { stopAction = action }
+    }
+}
 
 /// The calls of bitkit-core that take no wallet object.
 struct OnchainWalletCore: Sendable {
@@ -1346,6 +1549,17 @@ struct OnchainWalletEnvironment: Sendable {
     /// How long a sync's full scan waits for the import, in seconds.
     var ldkImportGrace: TimeInterval = 3
     var now: @Sendable () -> Date = { Date() }
+    /// The inputs and outputs the event pump stored for a transaction of the main wallet.
+    var transactionDetails: @Sendable (_ txid: String) async -> BitkitCore.TransactionDetails? = { txid in
+        let stored = try? await ServiceQueue.background(.core) { try BitkitCore.getTransactionDetails(walletId: WalletScope.default, txId: txid) }
+        // A row without inputs and outputs is what the pump's write probe can leave: it counts as missing
+        return stored.flatMap { $0.inputs.isEmpty && $0.outputs.isEmpty ? nil : $0 }
+    }
+
+    /// Marks the received activities of `parents` as boosted by the child.
+    var linkCpfpChild: @Sendable (_ childTxid: String, _ parents: Set<String>) async -> Void = {
+        await CoreService.shared.activity.linkCpfpChild($0, parents: $1)
+    }
 
     static let live = OnchainWalletEnvironment(
         isRestorePending: { BackupService.shared.hasPendingWalletRestore() },
@@ -1516,6 +1730,10 @@ extension OnchainAddress {
 }
 
 extension OnchainOutpoint {
+    init(core outpoint: OnchainOutPoint) {
+        self.init(txid: outpoint.txid, vout: outpoint.vout)
+    }
+
     var core: OnchainOutPoint {
         OnchainOutPoint(txid: txid, vout: vout)
     }

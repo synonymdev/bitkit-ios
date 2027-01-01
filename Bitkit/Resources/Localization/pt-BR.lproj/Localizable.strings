@@ -862,6 +862,8 @@
 "wallet__onchain_abandon_sync" = "O Bitkit não conseguiu sincronizar com a rede. Verifique sua conexão e tente novamente.";
 "wallet__onchain_abandon_transfer_note" = "As transferências para o saldo de gastos não estão mais disponíveis. O Bitkit primeiro verifica a rede e depois devolve as moedas desta transferência para sua carteira, para que a transferência original nunca seja confirmada. Isso tem uma taxa de rede.";
 "wallet__onchain_abandon_exit_note" = "Esta transferência forçada não precisa mais deste pagamento. O Bitkit primeiro verifica a rede e depois devolve as moedas dele para sua carteira, para que nunca seja confirmado. Isso tem uma taxa de rede.";
+"wallet__onchain_abandon_spent_note" = "Outra transação confirmada gastou as moedas deste pagamento, portanto este pagamento nunca poderá ser confirmado. Removê-lo não envia nada e não tem taxa.";
+"wallet__onchain_abandon_spent_done" = "Pagamento removido. Outra transação gastou as moedas dele.";
 "watch_only_accounts__active_section" = "Contas ativas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor Paykit aprovado recebe uma conta Bitcoin separada. Desative o acompanhamento para descarregar uma conta sem excluir o histórico da carteira dela.";
@@ -1609,6 +1611,8 @@
 "wallet__boost_success_msg" = "A transação foi acelerada com sucesso.";
 "wallet__boost_error_title" = "Aceleração Falhou";
 "wallet__boost_error_msg" = "A Bitkit não conseguiu acelerar a transação.";
+"wallet__boost_pending_title" = "Aceleração pendente";
+"wallet__boost_pending_msg" = "A aceleração está pendente. Os detalhes atualizados da transação ainda não estão prontos.";
 "wallet__boost_fee_custom" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Configure sua taxa personalizada abaixo.";
 "wallet__boost_fee_recomended" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Aqui está uma recomendação:";
 "wallet__boost_fee_error" = "Não conseguimos carregar a taxa. Tente novamente.";

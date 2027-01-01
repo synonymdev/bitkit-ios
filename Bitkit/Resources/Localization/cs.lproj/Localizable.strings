@@ -862,6 +862,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit se nepodařilo synchronizovat se sítí. Zkontrolujte připojení a zkuste to znovu.";
 "wallet__onchain_abandon_transfer_note" = "Převody na útratový zůstatek už nejsou dostupné. Bitkit nejprve zkontroluje síť a pak vrátí mince tohoto převodu do vaší peněženky, aby se původní převod nikdy nepotvrdil. Stojí to síťový poplatek.";
 "wallet__onchain_abandon_exit_note" = "Tento vynucený převod už tuto platbu nepotřebuje. Bitkit nejprve zkontroluje síť a pak vrátí její mince do vaší peněženky, aby se nikdy nepotvrdila. Stojí to síťový poplatek.";
+"wallet__onchain_abandon_spent_note" = "Mince této platby utratila jiná potvrzená transakce, takže tato platba už nemůže být potvrzena. Jejím odebráním se nic neodešle a neplatí se žádný poplatek.";
+"wallet__onchain_abandon_spent_done" = "Platba odebrána. Její mince utratila jiná transakce.";
 "watch_only_accounts__active_section" = "Aktivní účty";
 "watch_only_accounts__copy_xpub" = "Kopírovat xpub";
 "watch_only_accounts__description" = "Každý schválený server Paykit získá samostatný bitcoinový účet. Vypnutím sledování účet uvolníte, aniž byste smazali historii jeho peněženky.";
@@ -1598,6 +1600,8 @@
 "wallet__boost_success_msg" = "Transakce byla úspěšně posílena.";
 "wallet__boost_error_title" = "Posílení se nezdařilo";
 "wallet__boost_error_msg" = "Bitkit se nepodařilo posílit transakci.";
+"wallet__boost_pending_title" = "Posílení čeká";
+"wallet__boost_pending_msg" = "Posílení čeká na vyřízení. Aktualizované údaje o transakci ještě nejsou k dispozici.";
 "wallet__boost_fee_custom" = "Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Níže si nastavte vlastní poplatek.";
 "wallet__boost_fee_recomended" = "Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Zde je doporučení:";
 "wallet__boost_fee_error" = "Poplatek se nepodařilo načíst. Zkuste to prosím znovu.";

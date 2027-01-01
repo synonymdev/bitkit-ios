@@ -462,7 +462,7 @@ final class SparkExitManager {
         let paidAgain: (txid: String, isAccepted: Bool)?
         do {
             paidAgain = try await Self.payRefusedAgain(refused, record: current, fundingSeenSats: fundingSeenSats) { context in
-                try await attempts.retrySamePayment(using: LdkOnchainBackend.shared, context: context) { attempt, _ in
+                try await attempts.retrySamePayment(using: OnchainWallets.sending, context: context) { attempt, _ in
                     guard attempt.id == refused.id, attempt.address == refused.address, attempt.status == .rejected
                     else { throw OnchainSendAttemptError.unresolved }
                     // Funding from another wallet may have reached the address while the payment was prepared.
@@ -1743,7 +1743,7 @@ final class SparkExitManager {
     /// Pays the fee funding from savings. It shows as an ordinary payment, not as a transfer to spending.
     @discardableResult
     func payFunding(address: String, sats: UInt64, satsPerVbyte: UInt32, feeSats: UInt64) async throws -> String {
-        let wallet = LdkOnchainBackend.shared
+        let wallet = OnchainWallets.sending
         let attempts = attemptService
         let result = try await Self.sendFunding(
             using: wallet, attempts: attempts, address: address, sats: sats, satsPerVbyte: satsPerVbyte, feeSats: feeSats
@@ -1770,7 +1770,7 @@ final class SparkExitManager {
     /// Sends the fee funding from savings for the mining fee `feeSats` the user confirmed, which it never exceeds: a higher
     /// one is refused before broadcast (`SparkFundingChanged`) and asks again.
     nonisolated static func sendFunding(
-        using sender: any OnchainSending,
+        using sender: any OnchainSendWallet,
         attempts: OnchainSendAttemptService,
         address: String,
         sats: UInt64,

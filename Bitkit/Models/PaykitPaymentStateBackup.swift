@@ -231,6 +231,8 @@ struct PaykitPaymentStateBackup: Codable {
         let sparkFunding: Bool?
 
         init(_ attempt: OnchainSendAttempt, wallet: Wallet, billingPeriod: PaykitBillingPeriod? = nil) throws {
+            // A winner the journal did not build is not written: see `OnchainSendAttempt.forBackup`
+            let attempt = attempt.forBackup.attempt
             guard attempt.walletId == wallet.originalWalletId else { throw invalidBackup("On-chain attempt belongs to another backup wallet") }
             version = 1
             self.wallet = wallet

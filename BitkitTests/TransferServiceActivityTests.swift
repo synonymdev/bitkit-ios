@@ -97,9 +97,9 @@ final class TransferServiceActivityTests: XCTestCase {
     }
 
     @MainActor
-    private func makeWallet(attempts: OnchainSendAttemptService) -> WalletViewModel {
+    private func makeWallet(attempts: OnchainSendAttemptService, backend: any OnchainBackend = OnchainWallets.sending) -> WalletViewModel {
         WalletViewModel(
-            transferService: makeService(), sheetViewModel: SheetViewModel(),
+            onchainBackend: backend, transferService: makeService(), sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: attempts
         )
     }
@@ -856,9 +856,12 @@ final class TransferServiceActivityTests: XCTestCase {
                                                txTotalSats: 4444,
                                                preTransferOnchainSats: 10000
                                            ) : nil)
-                let wallet = makeWallet(attempts: service)
+                let backend = ObservingBackend()
+                let wallet = makeWallet(attempts: service, backend: backend)
+                backend.known.insert(String(repeating: "ef", count: 32))
                 await Bitkit.LightningService.shared.onchainTransactionReceived?(String(repeating: "ef", count: 32))
                 XCTAssertNotEqual(store.snapshot().first?.status, .accepted)
+                backend.known.insert(txid)
                 await Bitkit.LightningService.shared.onchainTransactionReceived?(txid)
                 XCTAssertEqual(
                     store.snapshot().first?.status,
@@ -927,10 +930,13 @@ final class TransferServiceActivityTests: XCTestCase {
                 followupContext: OnchainSendFollowupContext(feeSats: 123, feeRate: 2, tags: [], contact: nil, createdAt: 100)
             )
             let restarted = OnchainSendAttemptService(store: store)
-            let wallet = makeWallet(attempts: restarted)
+            let backend = ObservingBackend()
+            let wallet = makeWallet(attempts: restarted, backend: backend)
             XCTAssertNotNil(Bitkit.LightningService.shared.onchainTransactionReceived, "App observation callback must be installed")
+            backend.known.insert(String(repeating: "ef", count: 32))
             await Bitkit.LightningService.shared.onchainTransactionReceived?(String(repeating: "ef", count: 32))
             XCTAssertEqual(store.snapshot().first?.localFollowupComplete, false)
+            backend.known.insert(txid)
             await Bitkit.LightningService.shared.onchainTransactionReceived?(txid.uppercased())
             XCTAssertEqual(store.snapshot().first?.status, .accepted)
             XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
@@ -1023,6 +1029,8 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertFalse(activity.isContactDetached(activityId: synced.id, walletId: activityWalletId))
         XCTAssertTrue(activity.isContactDetached(activityId: synced.id, walletId: "trezor:other-wallet"))
         expectedAttempt.localFollowupComplete = true
+        // The follow-up keeps the fee it wrote as this transaction's own
+        expectedAttempt.recoveryContext?.candidateFeeSats = [txid: 123]
         XCTAssertEqual(store.snapshot().first, expectedAttempt)
         XCTAssertEqual(node.calls, 1, "Restoring contact attribution dispatched another payment")
     }
@@ -1034,6 +1042,7 @@ final class TransferServiceActivityTests: XCTestCase {
             let store = MemoryAttemptStore()
             let txid = String(repeating: index == 0 ? "ab" : "ef", count: 32)
             let node = AttemptNodeMock(result: .accepted(txid: txid))
+            node.sendAllSats = 4321
             let original = OnchainSendAttemptService(store: store)
             let context = OnchainSendFollowupContext(feeSats: 123, feeRate: 2, tags: ["saved-tag"], contact: originalContact, createdAt: 100)
             _ = try await original.send(
@@ -1093,6 +1102,8 @@ final class TransferServiceActivityTests: XCTestCase {
             let activities = try await activity.get(filter: .onchain, limit: 50, sortDirection: .desc)
             XCTAssertEqual(activities.count, (index + 1) * 2, "Repeated follow-up duplicated a durable activity")
             expectedAttempt.localFollowupComplete = true
+            // The follow-up keeps the fee it wrote as this transaction's own
+            expectedAttempt.recoveryContext?.candidateFeeSats = [txid: 123]
             XCTAssertEqual(store.snapshot().first, expectedAttempt, "Recovery changed the original accepted payment context")
             _ = try await restartedAgain.send(
                 using: node,
@@ -1306,4 +1317,75 @@ private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unche
     }
 
     func save(_: [OnchainSendAttempt]) {}
+}
+
+/// A wallet behind the view model that knows the transactions in `known`; the event of one only says to look.
+final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendable {
+    var currentWalletIndex = 0
+    var known: Set<String> = []
+    var sendingWallet: AnyObject? {
+        nil
+    }
+
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
+        LdkOnchainBackend.winner(of: txids, confirmed: [], isKnown: known.contains).map { .accepted(txid: $0, feeSats: nil) } ?? .unlisted
+    }
+
+    let replacementsComeAsEvents = false
+
+    func balance(account _: OnchainAccount) async throws -> OnchainBalance {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func newAddress(account _: OnchainAccount?) async throws -> OnchainAddress {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func addressAt(account _: OnchainAccount, keychain _: OnchainKeychain, index _: UInt32) async throws -> OnchainAddress {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32) async throws {}
+
+    func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
+        []
+    }
+
+    func setPrimaryAddressType(_: Bitkit.AddressType) async throws {}
+
+    func addMonitoredAddressType(_: Bitkit.AddressType) async throws {}
+
+    func removeMonitoredAddressType(_: Bitkit.AddressType) async throws {}
+
+    func spendableOutputs() async throws -> [OnchainUtxo] {
+        []
+    }
+
+    func selectUtxos(
+        targetSats _: UInt64, satsPerVByte _: UInt64, algorithm _: OnchainCoinSelection, from _: [OnchainOutpoint]?
+    ) async throws -> [OnchainUtxo] {
+        []
+    }
+
+    func totalFee(address _: String, amountSats _: UInt64, satsPerVByte _: UInt64, utxos _: [OnchainOutpoint]?) async throws -> UInt64 {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func sendAllFee(address _: String, satsPerVByte _: UInt64) async throws -> UInt64 {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func cpfpFeeRate(parentTxid _: String) async throws -> UInt64 {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func bumpFeeByRbf(txid _: String, satsPerVByte _: UInt64) async throws -> OnchainSendOutcome {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func accelerateByCpfp(txid _: String, satsPerVByte _: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
+    func sync() async throws {}
 }

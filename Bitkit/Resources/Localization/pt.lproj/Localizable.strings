@@ -11,6 +11,8 @@
 "wallet__onchain_abandon_sync" = "A Bitkit não conseguiu sincronizar com a rede. Verifique a ligação e tente novamente.";
 "wallet__onchain_abandon_transfer_note" = "As transferências para o saldo de gastos já não estão disponíveis. A Bitkit verifica primeiro a rede e depois devolve as moedas desta transferência à sua carteira, para que a transferência original nunca seja confirmada. Isto tem uma taxa de rede.";
 "wallet__onchain_abandon_exit_note" = "Esta transferência forçada já não precisa deste pagamento. A Bitkit verifica primeiro a rede e depois devolve as suas moedas à sua carteira, para que nunca seja confirmado. Isto tem uma taxa de rede.";
+"wallet__onchain_abandon_spent_note" = "Outra transação confirmada gastou as moedas deste pagamento, pelo que este pagamento nunca poderá ser confirmado. Removê-lo não envia nada e não tem taxa.";
+"wallet__onchain_abandon_spent_done" = "Pagamento removido. Outra transação gastou as suas moedas.";
 "wallet__payment_recipient_rejected" = "O destinatário rejeitou este pagamento Lightning. Verifique a fatura e tente novamente.";
 "wallet__payment_abandoned" = "O pagamento Lightning foi interrompido antes de ser concluído.";
 "wallet__payment_expired" = "Este pagamento Lightning expirou. Peça uma nova fatura.";
@@ -1330,6 +1332,8 @@
 "wallet__boost_success_msg" = "A transação foi acelerada com sucesso.";
 "wallet__boost_error_title" = "Aceleração Falhou";
 "wallet__boost_error_msg" = "A Bitkit não conseguiu acelerar a transação.";
+"wallet__boost_pending_title" = "Aceleração pendente";
+"wallet__boost_pending_msg" = "A aceleração está pendente. Os detalhes atualizados da transação ainda não estão prontos.";
 "wallet__boost_fee_recomended" = "Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Aqui está uma recomendação:";
 "wallet__boost_fee_error" = "Não foi possível carregar a taxa. Tente novamente.";
 "wallet__boost_fee_not_set" = "Defina uma taxa antes de acelerar.";

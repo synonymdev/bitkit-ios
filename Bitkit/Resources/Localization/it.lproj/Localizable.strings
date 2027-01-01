@@ -845,6 +845,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit non è riuscito a sincronizzarsi con la rete. Controlla la connessione e riprova.";
 "wallet__onchain_abandon_transfer_note" = "I trasferimenti al saldo di spesa non sono più disponibili. Bitkit controlla prima la rete, poi rimanda le monete di questo trasferimento al tuo wallet, così il trasferimento originale non potrà mai essere confermato. Questo costa una commissione di rete.";
 "wallet__onchain_abandon_exit_note" = "Questo trasferimento forzato non ha più bisogno di questo pagamento. Bitkit controlla prima la rete, poi rimanda le sue monete al tuo wallet, così non potrà mai essere confermato. Questo costa una commissione di rete.";
+"wallet__onchain_abandon_spent_note" = "Un'altra transazione confermata ha speso le monete di questo pagamento, che quindi non potrà mai essere confermato. Rimuoverlo non invia nulla e non costa commissioni.";
+"wallet__onchain_abandon_spent_done" = "Pagamento rimosso. Un'altra transazione ne ha speso le monete.";
 "watch_only_accounts__active_section" = "Account attivi";
 "watch_only_accounts__copy_xpub" = "Copia xpub";
 "watch_only_accounts__description" = "Ogni server Paykit approvato riceve un account Bitcoin separato. Disattiva il monitoraggio per scaricare un account senza eliminare lo storico del suo wallet.";
@@ -1573,6 +1575,8 @@
 "wallet__boost_success_msg" = "La transazione è stata potenziata con successo.";
 "wallet__boost_error_title" = "Potenziamento non riuscito";
 "wallet__boost_error_msg" = "Bitkit non è stato in grado di potenziare la transazione.";
+"wallet__boost_pending_title" = "Potenziamento in sospeso";
+"wallet__boost_pending_msg" = "Il potenziamento è in sospeso. I dettagli aggiornati della transazione non sono ancora pronti.";
 "wallet__boost_fee_custom" = "La transazione può essere regolata più velocemente se include una commissione di rete aggiuntiva. Imposta la tua tariffa personalizzata qui sotto.";
 "wallet__boost_fee_recomended" = "La transazione può essere regolata più velocemente se includi una fee di rete aggiuntiva. Ecco una raccomandazione:";
 "wallet__boost_fee_error" = "Non è stato possibile caricare la commissione. Riprova.";

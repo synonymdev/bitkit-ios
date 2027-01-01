@@ -258,10 +258,7 @@ struct BoostSheet: View {
                     Logger.info("Processing incoming transaction - calculating CPFP fee rate", context: "BoostSheet.fetchFeeRate")
 
                     // For incoming transactions, calculate optimal CPFP fee rate
-                    let cpfpResult = try await LdkOnchainBackend.shared.cpfpFeeRate(
-                        parentTxid: onchainActivity.txId,
-                        urgent: true
-                    )
+                    let cpfpResult = try await OnchainWallets.sending.cpfpFeeRate(parentTxid: onchainActivity.txId)
                     Logger.debug("CPFP calculation result: \(cpfpResult)", context: "BoostSheet.fetchFeeRate")
 
                     // Get the current fast fee rate as a baseline for CPFP
@@ -371,9 +368,9 @@ struct BoostSheet: View {
 
         do {
             // Perform the boost operation via CoreService
-            let txid = try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
+            let outcome = try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
 
-            Logger.info("Boost transaction completed successfully: \(txid)", context: "BoostSheet.performBoost")
+            Logger.info("Boost transaction outcome: \(outcome)", context: "BoostSheet.performBoost")
 
             Logger.debug("Starting wallet sync after boost", context: "BoostSheet.performBoost")
             // Sync wallet to refresh state
@@ -384,13 +381,23 @@ struct BoostSheet: View {
             await activityList.syncState()
             Logger.debug("Activity list state synced after boost", context: "BoostSheet.performBoost")
 
-            // Show success message after everything is synced
-            app.toast(
-                type: .success,
-                title: t("wallet__boost_success_title"),
-                description: t("wallet__boost_success_msg"),
-                accessibilityIdentifier: "BoostSuccessToast"
-            )
+            // Show the outcome after everything is synced
+            if case .accepted = outcome {
+                app.toast(
+                    type: .success,
+                    title: t("wallet__boost_success_title"),
+                    description: t("wallet__boost_success_msg"),
+                    accessibilityIdentifier: "BoostSuccessToast"
+                )
+            } else {
+                // The boost may be out: the activity shows it once the wallet sees it.
+                app.toast(
+                    type: .info,
+                    title: t("wallet__boost_pending_title"),
+                    description: t("wallet__boost_pending_msg"),
+                    accessibilityIdentifier: "BoostPendingToast"
+                )
+            }
 
             Logger.info("Boost transaction completed successfully, hiding sheet", context: "BoostSheet.performBoost")
             sheets.hideSheet()

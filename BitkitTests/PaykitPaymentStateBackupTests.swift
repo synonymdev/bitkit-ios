@@ -946,6 +946,101 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         XCTAssertTrue(try decoded.restored(wallet: Self.goldenWallet(), proofs: []).0.isSparkFunding)
     }
 
+    /// Every state of an attempt with a transaction that the journal can hold, for one kind of send.
+    private func journalStates(of base: OnchainSendAttempt) -> [(String, OnchainSendAttempt)] {
+        let original = String(repeating: "ab", count: 32)
+        let retry = String(repeating: "cd", count: 32)
+        let found = String(repeating: "12", count: 32)
+        var states: [(String, OnchainSendAttempt)] = []
+        for candidates in [[original], [original, retry]] {
+            var open = base
+            open.paidAmountSats = nil
+            open.recoveryContext?.candidateTxids = candidates
+            open.recoveryContext?.candidateFeeRates = candidates.count == 1 ? [original: 2] : [original: 2, retry: 4]
+            open.recoveryContext?.candidateFeeSats = [original: 300]
+            open.txid = candidates.last
+            for status in [OnchainSendAttempt.Status.pending, .unknown, .rejected, .accepted] {
+                var own = open
+                own.status = status
+                states.append(("\(candidates.count) own, \(status.rawValue)", own))
+            }
+            // Settled by a transaction the journal did not build: named by the wallet, or a confirmed spender that
+            // pays the asked amount, less or more
+            for paid in [UInt64?.none, base.amountSats - 1, base.amountSats + 1] {
+                var settled = open
+                settled.status = .accepted
+                settled.txid = found
+                settled.recoveryContext?.candidateTxids.append(found)
+                settled.recoveryContext?.candidateFeeSats?[found] = 410
+                settled.paidAmountSats = paid
+                settled.followupContext?.feeSats = 410
+                states.append(("\(candidates.count) own, found winner paying \(paid.map(String.init) ?? "the amount")", settled))
+            }
+        }
+        return states
+    }
+
+    func testEveryStateTheJournalCanHoldGoesIntoABackupThatReadsBack() throws {
+        let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
+        let state = try XCTUnwrap(envelope.paykitPaymentState)
+        let wire = try XCTUnwrap(state.activeOnchainAttempt)
+        let proofs = try state.pendingProofs.map { try $0.restored() }
+        let request = try wire.restored(wallet: Self.goldenWallet(), proofs: proofs).0
+        XCTAssertNotNil(request.requestId)
+        // The same send without a request, and as a transfer to the Spark deposit address
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])
+        object["requestId"] = nil
+        object["payerIdentity"] = nil
+        let ordinary = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
+                                                from: JSONSerialization.data(withJSONObject: object))
+            .restored(wallet: Self.goldenWallet(), proofs: []).0
+        var deposit = ordinary
+        deposit.sparkFunding = true
+
+        let original = String(repeating: "ab", count: 32)
+        let found = String(repeating: "12", count: 32)
+        var checked = 0
+        for (kind, base, kindProofs) in [("request", request, proofs), ("ordinary", ordinary, []), ("deposit", deposit, [])] {
+            for (name, attempt) in journalStates(of: base) {
+                let label = "\(kind), \(name)"
+                let backup: PaykitPaymentStateBackup.ActiveOnchainAttempt
+                do {
+                    backup = try PaykitPaymentStateBackup.ActiveOnchainAttempt(attempt, wallet: Self.goldenWallet())
+                } catch {
+                    XCTFail("no record for \(label): \(error)")
+                    continue
+                }
+                let data = try JSONEncoder().encode(backup)
+                let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys
+                XCTAssertFalse(keys.contains("paidAmountSats"), "\(label): the paid amount stays in the journal")
+                // The reader's rules are the released version's: nothing was added to them
+                let restored: OnchainSendAttempt
+                do {
+                    restored = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self, from: data)
+                        .restored(wallet: Self.goldenWallet(), proofs: kindProofs).0
+                } catch {
+                    XCTFail("the record of \(label) does not read back: \(error)")
+                    continue
+                }
+                checked += 1
+                XCTAssertEqual(restored.amountSats, 1234, label)
+                XCTAssertNil(restored.paidAmountSats, label)
+                XCTAssertFalse(restored.candidateTxids.contains(found), "\(label): only the journal's own transactions")
+                if attempt.txid == found {
+                    XCTAssertEqual(restored.status, .unknown, "\(label): as before the settle, so the wallet settles it again")
+                    XCTAssertEqual(restored.txid, attempt.recoveryContext?.candidateTxids.dropLast().last, label)
+                    XCTAssertFalse(restored.paidShort, label)
+                    XCTAssertEqual(restored.followupContext?.feeSats, 300, "\(label): the first transaction's fee")
+                } else {
+                    XCTAssertEqual(restored.status, attempt.status, label)
+                    XCTAssertEqual(restored.txid, attempt.txid, label)
+                }
+                XCTAssertEqual(restored.recoveryContext?.candidateTxids.first, original, label)
+            }
+        }
+        XCTAssertEqual(checked, 3 * 2 * 7)
+    }
+
     func testCandidateFeeRatesRoundtripAndRejectForeignOrMalformedRates() throws {
         let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
         let state = try XCTUnwrap(envelope.paykitPaymentState)

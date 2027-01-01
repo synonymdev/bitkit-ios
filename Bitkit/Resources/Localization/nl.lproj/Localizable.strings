@@ -860,6 +860,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit kon niet synchroniseren met het netwerk. Controleer je verbinding en probeer het opnieuw.";
 "wallet__onchain_abandon_transfer_note" = "Overboekingen naar je bestedingssaldo zijn niet meer beschikbaar. Bitkit controleert eerst het netwerk en stuurt de munten van deze overboeking dan terug naar je wallet, zodat de oorspronkelijke overboeking nooit bevestigd wordt. Dit kost netwerkkosten.";
 "wallet__onchain_abandon_exit_note" = "Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.";
+"wallet__onchain_abandon_spent_note" = "Een andere bevestigde transactie heeft de munten van deze betaling uitgegeven, dus deze betaling kan nooit worden bevestigd. Verwijderen verstuurt niets en kost geen fee.";
+"wallet__onchain_abandon_spent_done" = "Betaling verwijderd. Een andere transactie heeft de munten uitgegeven.";
 "watch_only_accounts__active_section" = "Actieve accounts";
 "watch_only_accounts__copy_xpub" = "xpub kopiëren";
 "watch_only_accounts__description" = "Elke goedgekeurde Paykit-server krijgt een apart Bitcoin-account. Schakel volgen uit om een account te ontladen zonder de walletgeschiedenis te verwijderen.";
@@ -1604,6 +1606,8 @@
 "wallet__boost_success_msg" = "De transactie is met succes geboost.";
 "wallet__boost_error_title" = "Boost Mislukt";
 "wallet__boost_error_msg" = "Bitkit kon de transactie niet boosten.";
+"wallet__boost_pending_title" = "Boost in behandeling";
+"wallet__boost_pending_msg" = "De boost is in behandeling. De bijgewerkte transactiegegevens zijn nog niet beschikbaar.";
 "wallet__boost_fee_custom" = "Uw transactie kan sneller bevestigd worden als u een hogere vergoeding betaalt. Hieronder kunt u een aangepaste vergoeding instellen. ";
 "wallet__boost_fee_recomended" = "Uw transactie kan sneller bevestigd worden als u een hogere vergoeding betaalt. Hieronder ziet u een voorstel:";
 "wallet__boost_fee_error" = "We konden de vergoeding niet laden. Probeer het opnieuw.";
