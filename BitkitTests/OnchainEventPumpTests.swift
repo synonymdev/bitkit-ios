@@ -2256,7 +2256,12 @@ final class OnchainEventPumpServiceTests: XCTestCase {
             await hold.waitUntilReached()
             await assertGivesUp { try await wipe(within: .milliseconds(50)) }
             // This one keeps the store while it waits for the events
-            let store = Task { try await service.wipe(walletIndex: 0, within: .seconds(20)) }
+            let begun = expectation(description: "the second one runs")
+            let store = Task {
+                begun.fulfill()
+                try await service.wipe(walletIndex: 0, within: .seconds(20))
+            }
+            await fulfillment(of: [begun], timeout: 5)
             try await Task.sleep(for: .milliseconds(100))
             await assertGivesUp { try await wipe(within: .milliseconds(50)) }
             await assertGivesUp { try await service.stop(within: .milliseconds(50)) }
@@ -2658,7 +2663,12 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
         let draining = Task { try? await service.drainEvents() }
         await hold.waitUntilReached()
-        let wiping = Task { try await service.wipe(walletIndex: 0) }
+        let begun = expectation(description: "the second one runs")
+        let wiping = Task {
+            begun.fulfill()
+            try await service.wipe(walletIndex: 0)
+        }
+        await fulfillment(of: [begun], timeout: 5)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(core.deletes, [])
         hold.release()
