@@ -72,8 +72,9 @@ final class InvoiceReadersCompareTests: XCTestCase {
         XCTAssertEqual(differences.unexpected, [])
         XCTAssertEqual(differences.otherPayee, ["leading zeros"])
         XCTAssertEqual(differences.onlyCore, ["leading zeros, payee named"])
-        // Bitkit has no simnet, and core gives an amount of zero as no amount
-        XCTAssertEqual(differences.onlyLdkNode, ["simnet", "zero amount"])
+        // Bitkit has no simnet, and core gives an amount of zero as no amount. Core also verifies the payee that it finds, and
+        // refuses a signature with a high S. ldk-node does so only for a payee that the invoice names.
+        XCTAssertEqual(differences.onlyLdkNode, ["simnet", "zero amount", "zero with multiplier", "high S"])
     }
 
     /// Core would look these up or read another request in them.
