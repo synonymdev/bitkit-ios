@@ -258,7 +258,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         var isReading = false
         var shown: [String] = []
         let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, _ in
-            throw ChannelFreeRailSendRefused(reason: "refused")
+            throw Bitkit.ChannelFreeRailSendRefused(reason: "refused")
         }, listRows: { [] }, hasEarlierPayment: { _ in
             isReading = true
             await wait.wait()
