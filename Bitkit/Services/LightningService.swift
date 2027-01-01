@@ -464,27 +464,45 @@ class LightningService: NodeLifecycleService {
         return node
     }
 
-    /// Runs after any restart already in progress, so overlapping restarts cannot stop or replace each other's node midway.
     func restart(electrumServerUrl: String? = nil, rgsServerUrl: String? = nil) async throws {
-        let restart: Task<Void, Error> = restartLock.withLock {
-            let previous = lastRestart
-            // A stop requested from here on wins, also while this restart waits behind the previous one or stops the old node.
-            let stopsBefore = requestedStops
-            let restart = Task {
-                _ = await previous?.result
-                try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopsBefore: stopsBefore)
-            }
-            lastRestart = restart
-            pendingRestarts += 1
-            return restart
+        try await queueRestart { stopRequested in
+            try await self.restartNode(electrumServerUrl: electrumServerUrl, rgsServerUrl: rgsServerUrl, stopRequested: stopRequested)
         }
-        defer { restartLock.withLock { pendingRestarts -= 1 } }
-        try await restart.value
     }
 
-    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?, stopsBefore: Int) async throws {
+    /// Runs `operation` after any restart already in progress, so overlapping restarts cannot stop or replace each other's node
+    /// midway. It belongs to the wallet it was asked for: a wipe counts as a requested stop, and the next wallet waits for it.
+    func queueRestart(
+        sessions: WalletSessions = .shared, _ operation: @escaping (_ stopRequested: @escaping () -> Bool) async throws -> Void
+    ) async throws {
+        try await sessions.bound {
+            let restart: Task<Void, Error> = restartLock.withLock {
+                let previous = lastRestart
+                // A stop requested from here on wins, also while this restart waits behind the previous one or stops the old node.
+                let stopsBefore = requestedStops
+                let restart = Task {
+                    _ = await previous?.result
+                    try await operation {
+                        WalletSession.isCallerEnded || self.restartLock.withLock { self.requestedStops != stopsBefore }
+                    }
+                }
+                lastRestart = restart
+                pendingRestarts += 1
+                return restart
+            }
+            defer { restartLock.withLock { pendingRestarts -= 1 } }
+            try await restart.value
+        }
+    }
+
+    /// Waits for the restarts asked for so far. Between the node it stopped and the one it builds a restart leaves no node, so a
+    /// wipe that only looked for a node to stop would miss the one built next.
+    func waitForRestarts() async {
+        _ = await restartLock.withLock { lastRestart }?.result
+    }
+
+    private func restartNode(electrumServerUrl: String?, rgsServerUrl: String?, stopRequested: @escaping () -> Bool) async throws {
         Logger.info("Restarting node with current configuration")
-        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
 
         try await stopCurrentNode(unless: stopRequested)
 
@@ -500,7 +518,7 @@ class LightningService: NodeLifecycleService {
                     try await self.start()
                 }
             },
-            recover: { try await self.restartWithPreviousConfig(stopsBefore: stopsBefore) }
+            recover: { try await self.restartWithPreviousConfig(stopRequested: stopRequested) }
         )
     }
 
@@ -534,9 +552,8 @@ class LightningService: NodeLifecycleService {
 
     /// Restarts the node with the previous stored configuration (recovery method)
     /// This is called when a config change fails to restore the node to a working state
-    private func restartWithPreviousConfig(stopsBefore: Int) async throws {
+    private func restartWithPreviousConfig(stopRequested: @escaping () -> Bool) async throws {
         Logger.debug("Stopping node for recovery attempt")
-        let stopRequested = { self.restartLock.withLock { self.requestedStops != stopsBefore } }
         try await stopCurrentNode(unless: stopRequested)
 
         Logger.debug("Starting node with previous config for recovery")
@@ -715,8 +732,15 @@ class LightningService: NodeLifecycleService {
     }
 
     /// Stops the node without counting as a requested stop, for the restart and its recovery. With `only`, stops that node
-    /// alone, never one another start configured since.
+    /// alone, never one another start configured since. It belongs to no wallet: a wipe refuses work of its wallet, and a restart
+    /// it ends must still stop that wallet's node before its storage goes.
     private func stopNode(only expected: Node? = nil, clearEventCallback: Bool = false) async throws {
+        try await WalletSession.$ofCaller.withValue(nil) {
+            try await stopUnboundNode(only: expected, clearEventCallback: clearEventCallback)
+        }
+    }
+
+    private func stopUnboundNode(only expected: Node?, clearEventCallback: Bool) async throws {
         guard let node = expected ?? node else {
             Logger.warn("Node not started, nothing to stop")
             return

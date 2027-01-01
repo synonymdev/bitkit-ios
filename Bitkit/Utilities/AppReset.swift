@@ -156,6 +156,7 @@ final class AppReset: WipeStepExecutor {
             try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
             try await Self.bounded("migration sync") { [app] in await app.cancelMigrationSyncForWipe() }
         case .stopNode:
+            try await Self.bounded("node restart") { await LightningService.shared.waitForRestarts() }
             try await wallet.stopForWipe()
         case .removeRemoteEndpoints:
             guard let scope = ProfileOperationAdmission.current else { throw ProfileRemovalStore.StoreError.changed }

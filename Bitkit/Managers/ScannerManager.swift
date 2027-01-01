@@ -126,7 +126,7 @@ class ScannerManager: ObservableObject {
             await processSendScan(uri, scope: scope, isCurrent: isCurrent) { _ in }
         case .electrum:
             playScanSuccess()
-            await handleElectrumScan(uri)
+            try? await WalletSessions.shared.carried { await handleElectrumScan(uri) }
         }
     }
 

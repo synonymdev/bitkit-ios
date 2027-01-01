@@ -121,25 +121,28 @@ struct AddressTypePreferenceView: View {
                                         accessibilityIdentifier: "AddressTypeApplyingToast"
                                     )
 
-                                    Task {
-                                        let success = await settingsViewModel.updateAddressType(addressType, wallet: wallet)
-                                        if success {
-                                            Haptics.notify(.success)
-                                            app.toast(
-                                                type: .success,
-                                                title: t("settings__adv__addr_type_changed_title"),
-                                                description: t(
-                                                    "settings__adv__addr_type_changed_desc",
-                                                    variables: ["type": addressType.localizedTitle]
-                                                ),
-                                                accessibilityIdentifier: "AddressTypeSettingsUpdatedToast"
-                                            )
-                                        } else {
-                                            app.toast(
-                                                type: .error,
-                                                title: t("settings__adv__addr_type_failed_title"),
-                                                description: t("settings__adv__addr_type_change_failed_desc")
-                                            )
+                                    WalletSessions.shared.carrying {
+                                        Task {
+                                            let success = await settingsViewModel.updateAddressType(addressType, wallet: wallet)
+                                            guard !WalletSession.isCallerEnded else { return }
+                                            if success {
+                                                Haptics.notify(.success)
+                                                app.toast(
+                                                    type: .success,
+                                                    title: t("settings__adv__addr_type_changed_title"),
+                                                    description: t(
+                                                        "settings__adv__addr_type_changed_desc",
+                                                        variables: ["type": addressType.localizedTitle]
+                                                    ),
+                                                    accessibilityIdentifier: "AddressTypeSettingsUpdatedToast"
+                                                )
+                                            } else {
+                                                app.toast(
+                                                    type: .error,
+                                                    title: t("settings__adv__addr_type_failed_title"),
+                                                    description: t("settings__adv__addr_type_change_failed_desc")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -181,38 +184,41 @@ struct AddressTypePreferenceView: View {
 
                                         app.toast(type: .info, title: t("settings__adv__addr_type_applying"), autoHide: false)
 
-                                        Task {
-                                            let success = await settingsViewModel.setMonitoring(addressType, enabled: enabled, wallet: wallet)
-                                            if success {
-                                                Haptics.notify(.success)
-                                                app.toast(
-                                                    type: .success,
-                                                    title: t("settings__adv__addr_type_monitored_updated_title"),
-                                                    description: t("settings__adv__addr_type_monitored_updated_desc")
-                                                )
-                                            } else if !enabled {
-                                                if settingsViewModel.isRequiredRefundAddressType(addressType) {
+                                        WalletSessions.shared.carrying {
+                                            Task {
+                                                let success = await settingsViewModel.setMonitoring(addressType, enabled: enabled, wallet: wallet)
+                                                guard !WalletSession.isCallerEnded else { return }
+                                                if success {
+                                                    Haptics.notify(.success)
                                                     app.toast(
-                                                        type: .error,
-                                                        title: t("settings__adv__addr_type_cannot_disable_title"),
-                                                        description: t("settings__adv__addr_type_cannot_disable_native_desc")
+                                                        type: .success,
+                                                        title: t("settings__adv__addr_type_monitored_updated_title"),
+                                                        description: t("settings__adv__addr_type_monitored_updated_desc")
                                                     )
+                                                } else if !enabled {
+                                                    if settingsViewModel.isRequiredRefundAddressType(addressType) {
+                                                        app.toast(
+                                                            type: .error,
+                                                            title: t("settings__adv__addr_type_cannot_disable_title"),
+                                                            description: t("settings__adv__addr_type_cannot_disable_native_desc")
+                                                        )
+                                                    } else {
+                                                        app.toast(
+                                                            type: .error,
+                                                            title: t("settings__adv__addr_type_cannot_disable_title"),
+                                                            description: t(
+                                                                "settings__adv__addr_type_cannot_disable_balance_desc",
+                                                                variables: ["type": addressType.localizedTitle]
+                                                            )
+                                                        )
+                                                    }
                                                 } else {
                                                     app.toast(
                                                         type: .error,
-                                                        title: t("settings__adv__addr_type_cannot_disable_title"),
-                                                        description: t(
-                                                            "settings__adv__addr_type_cannot_disable_balance_desc",
-                                                            variables: ["type": addressType.localizedTitle]
-                                                        )
+                                                        title: t("settings__adv__addr_type_failed_title"),
+                                                        description: t("settings__adv__addr_type_monitored_failed_desc")
                                                     )
                                                 }
-                                            } else {
-                                                app.toast(
-                                                    type: .error,
-                                                    title: t("settings__adv__addr_type_failed_title"),
-                                                    description: t("settings__adv__addr_type_monitored_failed_desc")
-                                                )
                                             }
                                         }
                                     }

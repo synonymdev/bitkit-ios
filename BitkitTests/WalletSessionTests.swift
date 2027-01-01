@@ -212,6 +212,110 @@ final class WalletSessionTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: key))
     }
 
+    func testANodeRestartOfAWipedWalletStopsBeforeTheNextWalletOpens() async throws {
+        let sessions = Bitkit.WalletSessions()
+        let service = Bitkit.LightningService.shared
+        let started = expectation(description: "started")
+        let (wiped, signalWiped) = AsyncStream<Void>.makeStream()
+        let isOver = LockedFlag()
+        let isOpen = LockedFlag()
+        let isDrained = LockedFlag()
+        var stopRequestedBeforeTheWipe: Bool?
+        var stopRequestedAfterTheWipe: Bool?
+
+        let restart = Task {
+            try await service.queueRestart(sessions: sessions) { stopRequested in
+                stopRequestedBeforeTheWipe = stopRequested()
+                started.fulfill()
+                for await _ in wiped {}
+                stopRequestedAfterTheWipe = stopRequested()
+                isOver.set()
+            }
+        }
+        await fulfillment(of: [started], timeout: 10)
+        sessions.end()
+        let drain = Task {
+            await service.waitForRestarts()
+            isDrained.set()
+        }
+        let next = Task {
+            try await sessions.openOnceOver()
+            isOpen.set()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(isOpen.isSet, "The next wallet must wait for the restart")
+        XCTAssertFalse(isDrained.isSet, "The wipe must not look for a node while a restart can still build one")
+
+        signalWiped.finish()
+        try await restart.value
+        await drain.value
+        try await next.value
+
+        XCTAssertTrue(isOver.isSet)
+        XCTAssertEqual(stopRequestedBeforeTheWipe, false)
+        XCTAssertEqual(stopRequestedAfterTheWipe, true, "No node of the wiped wallet may start")
+    }
+
+    func testANodeRestartOfAWipedWalletDoesNotBegin() async {
+        let sessions = Bitkit.WalletSessions()
+        sessions.end()
+
+        do {
+            try await Bitkit.LightningService.shared.queueRestart(sessions: sessions) { _ in XCTFail("The restart must not run") }
+            XCTFail("The restart must be refused")
+        } catch {
+            XCTAssertTrue(error is Bitkit.WalletSessionEnded)
+        }
+    }
+
+    @MainActor
+    func testAFailedAddressTypeChangeOfAWipedWalletRestoresNothing() async {
+        snapshotAppDefaultsDomain()
+        let settings = Bitkit.SettingsViewModel.shared
+        settings.resetToDefaults()
+        defer {
+            Bitkit.WalletSessions.shared.open()
+            settings.resetToDefaults()
+        }
+        UserDefaults.standard.set("wiped-address", forKey: "onchainAddress")
+        UserDefaults.standard.set("bitcoin:wiped-address", forKey: "bip21")
+
+        let isChanged = await settings.updateAddressType(.taproot) { _ in try self.wipeDuringAChange(of: settings) }
+
+        XCTAssertFalse(isChanged)
+        XCTAssertNil(UserDefaults.standard.string(forKey: "onchainAddress"), "The next wallet must not show the wiped one's address")
+        XCTAssertNil(UserDefaults.standard.string(forKey: "bip21"))
+        XCTAssertEqual(settings.selectedAddressType, .nativeSegwit)
+        XCTAssertNil(settings.lastAddressTypeError)
+    }
+
+    @MainActor
+    func testAFailedMonitoringChangeOfAWipedWalletRestoresNothing() async {
+        snapshotAppDefaultsDomain()
+        let settings = Bitkit.SettingsViewModel.shared
+        settings.resetToDefaults()
+        defer {
+            Bitkit.WalletSessions.shared.open()
+            settings.resetToDefaults()
+        }
+        settings.addressTypesToMonitor = [.nativeSegwit, .nestedSegwit]
+
+        let isChanged = await settings.setMonitoring(.taproot, enabled: true) { _ in try self.wipeDuringAChange(of: settings) }
+
+        XCTAssertFalse(isChanged)
+        XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit])
+        XCTAssertNil(settings.lastAddressTypeError)
+    }
+
+    @MainActor
+    private func wipeDuringAChange(of settings: Bitkit.SettingsViewModel) throws {
+        Bitkit.WalletSessions.shared.end()
+        UserDefaults.standard.removeObject(forKey: "onchainAddress")
+        UserDefaults.standard.removeObject(forKey: "bip21")
+        settings.resetToDefaults()
+        throw CancellationError()
+    }
+
     func testALateRetryKeyOfAWipedWalletIsNotKept() async throws {
         let stored = UserDefaults.standard.data(forKey: "sparkSendAttempts")
         defer { UserDefaults.standard.set(stored, forKey: "sparkSendAttempts") }
@@ -236,5 +340,18 @@ final class WalletSessionTests: XCTestCase {
                 XCTFail("The work must be refused")
             } catch {}
         }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.withLock { value }
+    }
+
+    func set() {
+        lock.withLock { value = true }
     }
 }
