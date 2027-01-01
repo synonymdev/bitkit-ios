@@ -590,6 +590,8 @@
 "other__pay_insufficient_savings_amount_description" = "₿ {amount} de plus pour payer cette facture en bitcoins.";
 "other__pay_insufficient_spending_description" = "Plus de ₿ nécessaire pour payer cette facture Lightning.";
 "other__pay_insufficient_spending_amount_description" = "₿ {amount} de plus pour payer cette facture Lightning.";
+"other__pay_self_invoice_title" = "Impossible de payer votre propre facture";
+"other__pay_self_invoice_description" = "Cette facture a été créée par votre propre portefeuille. Partagez-la avec quelqu'un d'autre pour recevoir un paiement.";
 "other__swipe" = "Balayez pour confirmer";
 "other__scan_err_decoding" = "Erreur de décodage";
 "other__scan_err_interpret_title" = "Incapable d\'interpréter les données fournies";

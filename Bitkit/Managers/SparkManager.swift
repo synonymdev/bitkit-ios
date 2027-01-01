@@ -68,6 +68,21 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && !isExiting
     }
 
+    /// Spark can still become ready: it runs here, is not connected and no exit keeps it off. A failed start can be retried.
+    var isAwaited: Bool {
+        #if DEBUG
+            if let isAwaitedForTests {
+                return isAwaitedForTests
+            }
+        #endif
+        return isSupported && !isReady && !isExiting
+    }
+
+    #if DEBUG
+        /// Replaces `isAwaited`: a unit test has no Spark that connects.
+        var isAwaitedForTests: Bool?
+    #endif
+
     /// The balance Spending and its connections show: 0 during an emergency exit, whose amount shows in transfer to
     /// savings instead.
     var shownSpendingSats: UInt64 {
@@ -959,6 +974,24 @@ final class SparkManager: ChannelFreeLightningRail {
         let prepared = try await prepareSend(paymentRequest: bolt11, amountSats: sats)
         guard case let .bolt11Invoice(_, sparkTransferFeeSats, _) = prepared.paymentMethod else { return false }
         return Self.paysBySparkTransfer(prefersSpark: Self.prefersSpark, sparkTransferFeeSats: sparkTransferFeeSats)
+    }
+
+    /// The channel a Spark address hint names in an invoice.
+    nonisolated static let sparkAddressHintChannelId = "16000000x16000000x1"
+
+    nonisolated func carriesOwnSparkAddress(bolt11: String) async -> Bool {
+        guard let sdk = try? await requireSdk(), case let .bolt11Invoice(invoice) = try? await sdk.parse(input: bolt11),
+              let identityPubkey = await sparkIdentityPubkey()
+        else { return false }
+        return Self.namesSparkIdentity(invoice, identityPubkey: identityPubkey)
+    }
+
+    /// Whether the invoice carries the Spark address of the wallet with `identityPubkey`. Bitkit's own invoices carry none,
+    /// so this only recognises the ones another app made on the same seed.
+    nonisolated static func namesSparkIdentity(_ invoice: Bolt11InvoiceDetails, identityPubkey: String) -> Bool {
+        invoice.routingHints.flatMap(\.hops).contains {
+            $0.shortChannelId == sparkAddressHintChannelId && $0.srcNodeId.caseInsensitiveCompare(identityPubkey) == .orderedSame
+        }
     }
 
     /// The SDK quotes a Spark transfer fee only for an invoice that carries a Spark address, and sends to that address

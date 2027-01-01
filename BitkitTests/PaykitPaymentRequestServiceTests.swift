@@ -2059,8 +2059,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         AppViewModel(
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
             scanPaymentOperations: ScanPaymentOperations(
-                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
-                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                state: { ScanPaymentState(spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0) },
                 canSendLightning: { _ in false },
                 decodeInvoice: decodeInvoice
             )
@@ -3042,46 +3042,6 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 }
                 XCTAssertEqual(sent, !crossesDeadline, route)
                 XCTAssertEqual(authorizationFailed, crossesDeadline, route)
-            }
-        }
-    }
-
-    func testPaymentDeadlineIsCheckedInsideTheLdkSubmissionQueue() async throws {
-        for crossesDeadline in [false, true] {
-            let clock = PaymentRequestTestClock(Date(timeIntervalSince1970: 1_800_000_000))
-            let deadline = PaykitPreciseInstant(date: clock.now().addingTimeInterval(1))
-            let blocked = expectation(description: "LDK queue blocked")
-            let submissionStarted = expectation(description: "submission queued")
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
-            let blocker = Task {
-                try await Bitkit.ServiceQueue.background(.ldk) {
-                    blocked.fulfill()
-                    XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
-                }
-            }
-            await fulfillment(of: [blocked], timeout: 2)
-            let submission = Task {
-                submissionStarted.fulfill()
-                return try await Bitkit.LightningService.submitPayment(beforeSubmission: {
-                    try PaykitPaymentRequest.checkPaymentDeadline(deadline, at: clock.now())
-                }) { "submitted" }
-            }
-            await fulfillment(of: [submissionStarted], timeout: 2)
-            clock.advance(by: crossesDeadline ? 1.001 : 1)
-            release.signal()
-            try await blocker.value
-            do {
-                let result = try await submission.value
-                XCTAssertFalse(crossesDeadline)
-                XCTAssertEqual(result, "submitted")
-            } catch {
-                XCTAssertTrue(crossesDeadline)
-                XCTAssertEqual((error as? Bitkit.AppError)?.underlyingError as? PaykitPaymentRequestError, .requestExpired)
-                XCTAssertTrue(PaykitPaymentProofService.isDefiniteOnchainPreBroadcastFailure(error))
-                XCTAssertEqual(SendConfirmationView.privatePaymentListOutcomeAfterFailure(
-                    currentOutcome: .uncertain, walletType: .onchain, onchainPaymentStarted: true, error: error
-                ), .uncertain, "A raw queue error cannot release a started payment; only the typed pre-dispatch result proves no broadcast")
             }
         }
     }
@@ -5448,11 +5408,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 10000,
-                        hasChannels: true,
-                        hasUsableChannels: true
+                        totalLightningBalanceSats: 10000
                     )
                 },
                 canSendLightning: {
@@ -5488,6 +5445,35 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try app.handleLnurlPayInvoice(data)
         XCTAssertNotNil(app.lnurlPayData)
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    @MainActor
+    func testAScannedLnurlPaymentWaitsForSparkInTheSendSheet() throws {
+        var awaitsSpark = true
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(awaitsSpark: awaitsSpark, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 0) },
+                canSendLightning: { _ in false }
+            )
+        )
+        let data = LnurlPayData(
+            uri: "https://example.com/pay", callback: "https://example.com/callback",
+            minSendable: 1_000_000, maxSendable: 5_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+
+        try app.handleLnurlPayInvoice(data)
+        XCTAssertNotNil(app.lnurlPayData)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertTrue(AppViewModel.lacksCapacity(for: data, spendingSats: 999))
+        XCTAssertFalse(AppViewModel.lacksCapacity(for: data, spendingSats: 1000))
+
+        app.lnurlPayData = nil
+        awaitsSpark = false
+        try app.handleLnurlPayInvoice(data)
+        XCTAssertNil(app.lnurlPayData)
     }
 
     func testDeferredRefreshPreservesRequestsAndAllowsRecoveryAndRetry() async throws {
@@ -6247,11 +6233,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                     scanPaymentOperations: ScanPaymentOperations(
                         state: {
                             ScanPaymentState(
-                                isNodeRunning: nodeIsRunning,
+                                awaitsSpark: !nodeIsRunning,
                                 spendableOnchainBalanceSats: 100_000,
-                                totalLightningBalanceSats: 0,
-                                hasChannels: false,
-                                hasUsableChannels: false
+                                totalLightningBalanceSats: 0
                             )
                         },
                         canSendLightning: { _ in false }
@@ -6299,6 +6283,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let settings = SettingsViewModel.shared
         settings.usdtPreference = .disabled
+        addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         let onchain = PublicPaykitService.onchainMethodId(for: address)
         for rail in ["savings", "spendingUnavailable", "lnurl", "lnurlWithSavings"] {
@@ -6322,8 +6307,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 let app = AppViewModel(
                     sheetViewModel: sheets, navigationViewModel: NavigationViewModel(),
                     scanPaymentOperations: ScanPaymentOperations(
-                        state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
-                                                  totalLightningBalanceSats: 100_000, hasChannels: false, hasUsableChannels: false) },
+                        state: { ScanPaymentState(spendableOnchainBalanceSats: 100_000,
+                                                  totalLightningBalanceSats: 100_000) },
                         canSendLightning: { _ in rail != "spendingUnavailable" },
                         decodeInvoice: { value in
                             if value.contains(address) {
@@ -6371,7 +6356,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 let wallet = PaymentRequestSendWallet()
                 wallet.channelCount = 0
                 wallet.channels = []
-                wallet.nodeLifecycleState = .stopped
+                Bitkit.SparkManager.shared.isAwaitedForTests = true
                 let view = SendSheet(config: config)
                     .environment(manager)
                     .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
@@ -6396,7 +6381,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 XCTAssertTrue(config.state.didStartSetup)
                 XCTAssertFalse(config.state.isSetupPending)
                 XCTAssertGreaterThan(wallet.feeRateLoadCount, 0)
-                wallet.nodeLifecycleState = .running
+                Bitkit.SparkManager.shared.isAwaitedForTests = false
                 let deadline = ContinuousClock.now + .seconds(3)
                 while !config.state.hasValidatedAfterSync, sheets.activeSheetConfiguration != nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
@@ -6422,7 +6407,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         let sheets = SheetViewModel()
         let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
         let wallet = PaymentRequestSendWallet()
-        // A persisted channel count would wait for peers instead of exercising the no-channel fallback.
+        Bitkit.SparkManager.shared.isAwaitedForTests = true
+        addTeardownBlock { @MainActor in Bitkit.SparkManager.shared.isAwaitedForTests = nil }
         wallet.channelCount = 0
         wallet.channels = []
         let context = ContactPaymentContext(publicKey: request.counterparty, incomingPaymentRequest: request, endpoints: [
@@ -6470,9 +6456,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
         try await waitUntil { wallet.sendAmountSats == app.paykitPaymentTerms?.amount.atomic }
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertNotNil(sheets.activeSheetConfiguration, "Confirmation must wait for wallet synchronization")
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "Confirmation must wait for Spark")
 
-        wallet.nodeLifecycleState = .running
+        Bitkit.SparkManager.shared.isAwaitedForTests = false
         try await waitUntil { sheets.activeSheetConfiguration == nil }
 
         let toast = try XCTUnwrap(ToastWindowManager.shared.currentToast)
@@ -6500,11 +6486,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 100_000,
-                        totalLightningBalanceSats: 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 0
                     )
                 },
                 canSendLightning: { _ in false }
@@ -6534,11 +6517,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 10000,
-                        hasChannels: true,
-                        hasUsableChannels: true
+                        totalLightningBalanceSats: 10000
                     )
                 },
                 canSendLightning: {
@@ -6579,11 +6559,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 100,
-                        totalLightningBalanceSats: 0,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 0
                     )
                 },
                 canSendLightning: { _ in false }

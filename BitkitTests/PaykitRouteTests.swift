@@ -703,11 +703,8 @@ final class PaykitRouteTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 997_506,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 997_506
                     )
                 },
                 canSendLightning: { $0 <= 997_506 },
@@ -890,11 +887,8 @@ final class PaykitRouteTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true,
                         spendableOnchainBalanceSats: 0,
-                        totalLightningBalanceSats: 10000,
-                        hasChannels: false,
-                        hasUsableChannels: false
+                        totalLightningBalanceSats: 10000
                     )
                 },
                 canSendLightning: { $0 <= 10000 },

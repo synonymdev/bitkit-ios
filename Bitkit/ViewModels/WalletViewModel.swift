@@ -717,14 +717,9 @@ class WalletViewModel: ObservableObject {
     /// Replaces the Paykit follow-up of a sync in tests, so a pass can be held open without a homeserver.
     var paykitPostSyncOperationForTesting: (@MainActor (@escaping @MainActor () -> Bool) async -> Void)?
 
-    func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil, isPaykitEndpoint: Bool = false) async throws -> String {
+    func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil) async throws -> String {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
-        let invoice = try await lightningService.receive(
-            amountSats: amountSats,
-            description: note,
-            expirySecs: finalExpirySecs,
-            isPaykitEndpoint: isPaykitEndpoint
-        )
+        let invoice = try await lightningService.receive(amountSats: amountSats, description: note, expirySecs: finalExpirySecs)
         return invoice.lowercased()
     }
 
@@ -734,16 +729,20 @@ class WalletViewModel: ObservableObject {
         return invoice.lowercased()
     }
 
-    /// Waits while the node starts, until it runs or Spark can make an invoice without it.
-    func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+    /// Waits while Spark starts, until it can make an invoice or its start failed.
+    func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
         let startTime = Date()
-        while nodeLifecycleState == .starting, !canReceiveWithSpark {
+        while isSparkStarting, !canReceiveWithSpark {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if Task.isCancelled || Date().timeIntervalSince(startTime) > timeoutSeconds {
                 break
             }
         }
-        return nodeLifecycleState == .running || canReceiveWithSpark
+        return canReceiveWithSpark
+    }
+
+    var isSparkStarting: Bool {
+        SparkManager.shared.isAwaited && !SparkManager.shared.hasStartFailed
     }
 
     var isSavingsOpen: Bool {
@@ -1394,11 +1393,9 @@ class WalletViewModel: ObservableObject {
     /// A Spark-to-Spark payment settles inside the send call, so its completion event can fire before `watchSend`
     /// starts listening; the rail's own payment list still has the outcome.
     private func finishWatchSendIfRailAlreadySettled(hash: String, eventId: String) async {
-        // A send skipped because the node already paid the invoice gets no new event.
-        if let paid = await lightningService.nodePayments()?.first(where: {
-            $0.direction == .outbound && $0.status == .succeeded && $0.id.caseInsensitiveCompare(hash) == .orderedSame
-        }) {
-            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: (paid.feePaidMsat ?? 0) / 1000)))
+        // A send skipped because its stored payment is paid gets no new event.
+        if case let .paid(paid) = await lightningService.storedPayments.status(paymentHash: hash) {
+            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: paid.fee ?? 0)))
             return
         }
         // A retry over a channel settles from LDK; an earlier Spark attempt's outcome doesn't decide it.
@@ -2155,9 +2152,9 @@ class WalletViewModel: ObservableObject {
         return channels?.contains(where: \.isUsable) ?? false
     }
 
-    /// Whether Lightning can be received, through a usable channel or Spark; Paykit publishes a Lightning endpoint only then.
+    /// Whether Lightning can be received; Paykit publishes a Lightning endpoint only then.
     var canReceiveLightning: Bool {
-        hasUsableChannels || SparkManager.shared.isReady
+        SparkManager.shared.isReady
     }
 
     /// Whether Spark can make an invoice now, which it does without the node: connected, attached as the rail and not
@@ -2538,7 +2535,7 @@ class WalletViewModel: ObservableObject {
 
     private func hasReusablePublicPaykitInvoice() async -> Bool {
         guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
-              canKeepInvoiceForNodeState(publicPaykitBolt11),
+              canKeepInvoice(publicPaykitBolt11),
               case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
         return !lightningInvoice.isExpired &&
             lightningInvoice.amountSatoshis == 0 &&
@@ -2547,7 +2544,7 @@ class WalletViewModel: ObservableObject {
     }
 
     private func refreshPublicPaykitBolt11(canCommitInvoice: () async throws -> Bool) async throws -> Bool {
-        let invoice = try await createInvoice(amountSats: nil, note: "", isPaykitEndpoint: true)
+        let invoice = try await createInvoice(amountSats: nil, note: "")
         let decodedInvoice = try await decode(invoice: invoice)
         guard try await canCommitInvoice() else { return false }
         guard case let .lightning(lightningInvoice) = decodedInvoice else {
@@ -2840,13 +2837,13 @@ class WalletViewModel: ObservableObject {
     }
 
     func isReceiveInvoiceReusable(_ invoice: String) async throws -> Bool {
-        guard canKeepInvoiceForNodeState(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
+        guard canKeepInvoice(invoice), case let .lightning(decoded) = try await decode(invoice: invoice) else { return false }
         return !decoded.isExpired
     }
 
-    /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
-    func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
-        nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
+    /// Only Spark's invoices can be paid, so one the node made before an update is replaced.
+    func canKeepInvoice(_ invoice: String) -> Bool {
+        lightningService.isRailInvoice(invoice)
     }
 
     func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {

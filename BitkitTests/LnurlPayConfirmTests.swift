@@ -237,8 +237,7 @@ final class LnurlPayConfirmTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 1_000_000,
-                        hasChannels: true, hasUsableChannels: true
+                        spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 1_000_000
                     )
                 },
                 canSendLightning: { _ in true },

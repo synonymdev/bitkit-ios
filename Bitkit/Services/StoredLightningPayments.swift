@@ -1,0 +1,81 @@
+import BitkitCore
+import Foundation
+
+/// What the app itself stored of the Lightning payments it sent: the activity rows, whose id is the payment hash, and the
+/// list of sends the Lightning node made, which nothing adds to any more. A local read that waits for nothing.
+struct StoredLightningPayments {
+    enum Status {
+        case paid(LightningActivity)
+        case pending
+        case failed
+        case notKnown
+    }
+
+    /// What a new send of an invoice has to respect.
+    enum SendCheck {
+        case paid(LightningActivity)
+        /// It may have gone out, whatever Spark lists of it: the node sent it, or the rows can't be read.
+        case pending
+        /// Its row is pending. Spark decides when it knows the payment, as a row doesn't say who sent it.
+        case pendingRow
+        case clear
+
+        var isPendingRow: Bool {
+            if case .pendingRow = self {
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /// The payment hashes the node sent, as earlier versions kept them.
+    static let nodeSendsKey = "ldkAttemptedPaymentHashes"
+
+    let store: UserDefaults
+    let activity: (_ id: String) async throws -> Activity?
+
+    /// Without regard to the invoice's expiry, as a payment can settle after it.
+    func status(paymentHash: String) async -> Status {
+        switch await row(paymentHash: paymentHash) {
+        case let .success(row?) where row.status == .succeeded: .paid(row)
+        case .failure: .pending
+        case _ where isNodeSend(paymentHash: paymentHash): .pending
+        case let .success(row): row.map { $0.status == .pending ? .pending : .failed } ?? .notKnown
+        }
+    }
+
+    /// A payment that may have gone out holds the invoice only until it expires (`expiresAt`, in seconds since 1970), as
+    /// nobody can pay it then.
+    func sendCheck(paymentHash: String, expiresAt: Int?, now: Int) async -> SendCheck {
+        let row = await row(paymentHash: paymentHash)
+        if case let .success(row?) = row, row.status == .succeeded {
+            return .paid(row)
+        }
+        if let expiresAt, expiresAt <= now {
+            return .clear
+        }
+        switch row {
+        case .failure: return .pending
+        case _ where isNodeSend(paymentHash: paymentHash): return .pending
+        case let .success(row): return row?.status == .pending ? .pendingRow : .clear
+        }
+    }
+
+    private func row(paymentHash: String) async -> Result<LightningActivity?, Error> {
+        do {
+            guard case let .lightning(row) = try await activity(paymentHash.lowercased()), row.txType == .sent else { return .success(nil) }
+            return .success(row)
+        } catch {
+            Logger.warn("Failed to read the stored payment '\(paymentHash)': \(error)", context: "StoredLightningPayments")
+            return .failure(error)
+        }
+    }
+
+    /// A list that can't be read counts as holding the payment.
+    private func isNodeSend(paymentHash: String) -> Bool {
+        guard let stored = store.object(forKey: Self.nodeSendsKey) else { return false }
+        guard let hashes = stored as? [String] else { return true }
+        return hashes.contains(paymentHash.lowercased())
+    }
+}

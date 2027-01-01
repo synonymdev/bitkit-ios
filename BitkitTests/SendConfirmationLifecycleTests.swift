@@ -1414,8 +1414,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             scanPaymentOperations: ScanPaymentOperations(
                 state: {
                     ScanPaymentState(
-                        isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 0,
-                        hasChannels: false, hasUsableChannels: false
+                        spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 0
                     )
                 },
                 canSendLightning: { _ in false },
@@ -1972,8 +1971,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 scanPaymentOperations: ScanPaymentOperations(
                     state: {
                         ScanPaymentState(
-                            isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 1_000_000,
-                            hasChannels: true, hasUsableChannels: true
+                            spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 1_000_000
                         )
                     },
                     canSendLightning: { _ in true },

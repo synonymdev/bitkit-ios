@@ -762,8 +762,8 @@ final class PaymentNavigationHelperTests: XCTestCase {
             sheetViewModel: sheets,
             navigationViewModel: NavigationViewModel(),
             scanPaymentOperations: ScanPaymentOperations(
-                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
-                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                state: { ScanPaymentState(spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0) },
                 canSendLightning: { _ in false },
                 decodeInvoice: decode
             )

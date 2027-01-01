@@ -102,7 +102,7 @@ final class SendPresentationState {
     let quickPayPresentationID = UUID()
     let usdtSend = UsdtSendSession()
     var hasValidatedAfterSync = false
-    /// The node started or Savings synced while a recipient step showed, so the target that step goes on to may have
+    /// Spark connected or Savings synced while a recipient step showed, so the target that step goes on to may have
     /// been decided before it, and is validated when it opens.
     var missedValidationOnRecipientStep = false
     /// A QuickPay root that waited behind the sync overlay, which then stays up until the late validation has run.
@@ -146,9 +146,9 @@ final class SendPresentationState {
     var pendingEmbeddedRetryRoute: SendRoute?
     var routingCacheResetAttempted = false
     var syncTimedOut = false
-    /// The channel wait timed out for the current target, so a later validation (the first on-chain sync) falls back
-    /// without waiting for the channel again.
-    var channelWaitExpired = false
+    /// The wait for Spark timed out for the current target, so a later validation (the first on-chain sync) falls back
+    /// without waiting for Spark again.
+    var sparkWaitExpired = false
     var isResumingAcceptedOrdinarySend = false
     var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
     var setupTask: Task<Void, Never>?
@@ -261,7 +261,7 @@ final class SendPresentationState {
         validatesAfterSwipe = false
         missedValidationOnRecipientStep = false
         syncTimedOut = false
-        channelWaitExpired = false
+        sparkWaitExpired = false
         return true
     }
 }
@@ -501,13 +501,13 @@ struct SendSheet: View {
         }
     }
 
-    /// How long the sync overlay may wait for channels to become usable before falling back
-    private static let syncTimeoutSeconds: TimeInterval = 20
+    /// How long the sync overlay may wait for Spark before falling back. A failed start ends the wait at once.
+    static func syncTimeoutSeconds(hasSparkFailed: Bool) -> TimeInterval {
+        hasSparkFailed ? 0 : 15
+    }
 
-    /// Show sync overlay when node is not ready for payments
-    /// For lightning: need node running AND at least one usable channel (peer connected).
-    /// If there are no channels at all, we should NOT wait behind the sync UI – that's a capacity issue, not a sync issue.
-    /// A payment from savings needs no node.
+    /// Shows the sync overlay while Spark, which pays Lightning, still connects. A payment from savings waits only for the
+    /// savings its fallback needs.
     private var shouldShowSyncOverlay: Bool {
         if isPreparingRequest || hwSend.isActive || flow.isResumingAcceptedOrdinarySend || app.paykitUsesUsdt ||
             (app.contactPaymentPicksSource && currentRoot == .amount && flow.navigationPath.isEmpty)
@@ -515,11 +515,11 @@ struct SendSheet: View {
             return false
         }
         let route = flow.navigationPath.last ?? currentRoot
-        // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
+        // A Spark payment can be submitted while the sheet waits, and its balance then no longer covers it
         if !Self.reviewsBitcoinTarget(route) || hasSubmittedPayment {
             return false
         }
-        // QuickPay pays as it appears, which comes before the node-start validation can pick another route
+        // QuickPay pays as it appears, which comes before the validation after a wait can pick another route
         if Self.holdsQuickPay(
             route: route,
             awaitsValidation: flow.quickPayAwaitsValidation,
@@ -535,7 +535,6 @@ struct SendSheet: View {
                 awaitsSync: wallet.awaitsSavingsSync, hasSynced: wallet.hasSyncedOnchainSinceStart, hasEndedWait: flow.hasEndedSavingsWait
             ),
             sparkCanPay: sparkCanPayScannedInvoice,
-            channelsCanPay: channelsCanPayScannedInvoice,
             hardwareCovers: Self.hardwareCovers(
                 amountSats: nil,
                 invoiceAmountSats: app.scannedOnchainInvoice?.amountSatoshis,
@@ -545,34 +544,21 @@ struct SendSheet: View {
             return true
         }
 
-        // Spark receives a withdrawal without the node, as the standalone scanner does
-        let spark = SparkManager.shared
-        if Self.sparkReceivesWithdraw(route: route, withdraw: app.lnurlWithdrawData, isRailReady: spark.isReady && !spark.isExiting) {
-            return false
-        }
-
-        return Self.waitsForNode(
-            isNodeRunning: wallet.nodeLifecycleState == .running,
-            paysFromSavings: paysFromSavings,
-            isLightningPayment: isLightningPayment,
-            hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
-            hasUsableChannels: wallet.hasUsableChannels,
-            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount)
-        )
+        return Self.waitsForSpark(isAwaited: SparkManager.shared.isAwaited, paysFromSavings: paysFromSavings)
     }
 
-    /// Only a scan in flight decided its target before the node start or sync. A target left on a recipient step was
+    /// Only a scan in flight decided its target before Spark connected or savings synced. A target left on a recipient step was
     /// abandoned with Back, and a later route (a USDT address) must not validate it.
     static func notesMissedValidation(route: SendRoute, isScanInFlight: Bool) -> Bool {
         isRecipientStep(route) && isScanInFlight
     }
 
-    /// A node start or Savings sync that landed on a recipient step is validated once the payer leaves it for a target.
+    /// Spark connecting or a Savings sync that landed on a recipient step is validated once the payer leaves it for a target.
     static func validatesOnLeavingRecipientStep(missedValidation: Bool, route: SendRoute) -> Bool {
         missedValidation && reviewsBitcoinTarget(route)
     }
 
-    /// The steps before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the node,
+    /// The steps before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs Spark,
     /// and a Lightning invoice Spark can pay must get through them, so the sync overlay waits for the next step.
     /// Whether the route shows the scanned Bitcoin target. A standalone USDT form does not, though an abandoned Bitcoin
     /// target can remain in app state behind it, so neither the sync wait nor a deferred validation applies there.
@@ -580,17 +566,6 @@ struct SendSheet: View {
         switch route {
         case .usdt, .usdtAddress: return false
         default: return !isRecipientStep(route)
-        }
-    }
-
-    /// A withdrawal has no outgoing invoice. When Spark can receive it, its steps need no node.
-    static func sparkReceivesWithdraw(route: SendRoute, withdraw: LnurlWithdrawData?, isRailReady: Bool) -> Bool {
-        switch route {
-        case .lnurlWithdrawAmount, .lnurlWithdrawConfirm:
-            guard let withdraw else { return false }
-            return AppViewModel.isWithdrawReceivedOnRail(withdraw, isRailReady: isRailReady)
-        default:
-            return false
         }
     }
 
@@ -610,7 +585,7 @@ struct SendSheet: View {
         )
     }
 
-    /// Whether this send was already submitted, so a late node start must not validate it again.
+    /// Whether this send was already submitted, so Spark connecting late must not validate it again.
     private var hasSubmittedPayment: Bool {
         flow.didFinish || flow.isSubmittingPayment || PaykitPaymentActivity.shared.isActive || Self.isPastSubmission(
             flow.navigationPath.last ?? currentRoot,
@@ -658,17 +633,17 @@ struct SendSheet: View {
         isWaiting || missedValidation
     }
 
-    /// Spark becoming ready can pay it without the node, so it releases the hold like the validation would.
+    /// Spark becoming ready can pay it, so it releases the hold like the validation would.
     static func holdsQuickPay(route: SendRoute, awaitsValidation: Bool, hasValidated: Bool, sparkCanPay: Bool) -> Bool {
         route == .quickpay && awaitsValidation && !hasValidated && !sparkCanPay
     }
 
-    /// An unsubmitted Spending review of a unified invoice that neither the usable channels nor Spark can pay any
-    /// more. However it was validated before the first Savings sync, the sync decides it again.
+    /// An unsubmitted Spending review of a unified invoice that Spark can't pay any more. However it was validated before the first Savings sync, the
+    /// sync decides it again.
     static func spendingReviewLostCover(
-        isUnified: Bool, paysFromSpending: Bool, channelsCanPay: Bool, sparkCanPay: Bool, hasSubmitted: Bool
+        isUnified: Bool, paysFromSpending: Bool, sparkCanPay: Bool, hasSubmitted: Bool
     ) -> Bool {
-        isUnified && paysFromSpending && !channelsCanPay && !sparkCanPay && !hasSubmitted
+        isUnified && paysFromSpending && !sparkCanPay && !hasSubmitted
     }
 
     enum SpendingRecheck: Equatable {
@@ -678,7 +653,7 @@ struct SendSheet: View {
     }
 
     /// The sync timeout runs for a review not yet validated, one validated before the first Savings sync, one whose
-    /// recheck waits for a Confirm the overlay hides, and a validated Spending review whose channels dropped later.
+    /// recheck waits for a Confirm the overlay hides, and a validated Spending review Spark no longer covers.
     static func timeoutRuns(
         hasValidatedAfterSync: Bool,
         hasSyncedOnchain: Bool,
@@ -701,7 +676,7 @@ struct SendSheet: View {
     /// What the first Savings sync does with the review. A Spending review that lost its cover under a screen on top of
     /// Confirm, or under a running swipe, waits for Confirm whether or not it was validated, so nothing re-routes that
     /// screen. Otherwise a lost cover is decided at once, and a review not yet validated is validated now.
-    /// When the channel wait has already timed out and its overlay hides the screen, the fallback runs at once instead.
+    /// When the wait for Spark has already timed out and its overlay hides the screen, the fallback runs at once instead.
     static func firstSyncStep(
         lostCover: Bool,
         recheck: SpendingRecheck,
@@ -736,9 +711,9 @@ struct SendSheet: View {
         }
     }
 
-    /// Runs a recheck the first Savings sync left for Confirm, once Confirm shows idle with the node running. A swipe that
+    /// Runs a recheck the first Savings sync left for Confirm, once Confirm shows idle with Spark connected. A swipe that
     /// paid meanwhile is submitted, so the recheck leaves it alone.
-    /// A running swipe pays from the source it was approved with, so a channel or node change under it waits for the swipe
+    /// A running swipe pays from the source it was approved with, so a Spark change under it waits for the swipe
     /// to end and is rechecked then.
     private func validateUnlessSwipeHoldsSource() {
         if flow.swipeHoldsSource {
@@ -765,22 +740,22 @@ struct SendSheet: View {
         )
     }
 
-    /// A payment that the node has no part in. A withdrawal has no invoice, and a routed payment can need Lightning.
+    /// A payment that Spark has no part in. A withdrawal has no invoice, and a routed payment can need Lightning.
     static func paysFromSavings(isLightningPayment: Bool, hasOnchainInvoice: Bool, isRouted: Bool) -> Bool {
         hasOnchainInvoice && !isLightningPayment && !isRouted
     }
 
-    /// Whether what the target needs to be decided is there. An expired channel wait falls back to savings without the node.
+    /// Whether what the target needs to be decided is there. An expired wait for Spark falls back to savings.
     private var canValidate: Bool {
         Self.canValidate(
-            isNodeRunning: wallet.nodeLifecycleState == .running,
+            awaitsSpark: SparkManager.shared.isAwaited,
             paysFromSavings: paysFromSavings,
-            channelWaitExpired: flow.channelWaitExpired
+            sparkWaitExpired: flow.sparkWaitExpired
         )
     }
 
-    static func canValidate(isNodeRunning: Bool, paysFromSavings: Bool, channelWaitExpired: Bool) -> Bool {
-        isNodeRunning || paysFromSavings || channelWaitExpired
+    static func canValidate(awaitsSpark: Bool, paysFromSavings: Bool, sparkWaitExpired: Bool) -> Bool {
+        !awaitsSpark || paysFromSavings || sparkWaitExpired
     }
 
     /// A running swipe that pays from savings answers for itself: a refusal now would close the sheet under it.
@@ -793,7 +768,7 @@ struct SendSheet: View {
         if flow.swipeHoldsSource {
             flow.validatesAfterSwipe = true
         } else if !hasSubmittedPayment {
-            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+            validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
         }
     }
 
@@ -805,7 +780,7 @@ struct SendSheet: View {
         flow.validatesAfterSwipe = false
         // The retry of a failed payment may have decided it already
         guard !flow.hasValidatedAfterSync else { return }
-        validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+        validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
     }
 
     private func runDeferredSpendingRecheck() {
@@ -815,14 +790,14 @@ struct SendSheet: View {
         flow.rechecksSpendingOnConfirm = false
         if spendingReviewLostCover {
             flow.hasValidatedAfterSync = false
-            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+            validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
         } else if spendingLostCoverForTimeout {
-            if !syncTimeoutPhase.isActive, wallet.hasUsableChannels {
-                // A channel came back under the swipe: the capacity check it deferred runs now, as it would have
-                // without the swipe, and reports a Lightning target the channels cannot pay
+            if !syncTimeoutPhase.isActive, !SparkManager.shared.isAwaited {
+                // Spark came back under the swipe: the balance check it deferred runs now, as it would have without the
+                // swipe, and reports a Lightning target Spark cannot pay
                 flow.hasValidatedAfterSync = false
-                validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
-            } else if flow.channelWaitExpired, syncTimeoutPhase.isActive {
+                validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
+            } else if flow.sparkWaitExpired, syncTimeoutPhase.isActive {
                 // A Lightning target with no Savings fallback: the wait the swipe held has expired, so it ends now
                 flow.hasValidatedAfterSync = false
                 handleSyncTimeout()
@@ -830,14 +805,13 @@ struct SendSheet: View {
         }
     }
 
-    /// Any Spending review whose channels and Spark can no longer pay it, a Lightning-only invoice, LNURL Pay and a
-    /// contact's invoice included: its new channel wait still times out, and the timeout decides whether the target has
+    /// Any Spending review Spark can no longer pay, a Lightning-only invoice, LNURL Pay and a
+    /// contact's invoice included: its new wait for Spark still times out, and the timeout decides whether the target has
     /// a Savings fallback or shows Connection issues.
     private var spendingLostCoverForTimeout: Bool {
         Self.spendingReviewLostCover(
             isUnified: app.scannedLightningInvoice != nil || app.lnurlPayData != nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning,
-            channelsCanPay: channelsCanPayScannedInvoice,
             sparkCanPay: sparkCanPayScannedInvoice,
             hasSubmitted: hasSubmittedPayment
         )
@@ -847,18 +821,17 @@ struct SendSheet: View {
         Self.spendingReviewLostCover(
             isUnified: app.scannedLightningInvoice != nil && app.scannedOnchainInvoice != nil && app.contactPaymentContext == nil,
             paysFromSpending: app.selectedWalletToPayFrom == .lightning,
-            channelsCanPay: channelsCanPayScannedInvoice,
             sparkCanPay: sparkCanPayScannedInvoice,
             hasSubmitted: hasSubmittedPayment
         )
     }
 
     /// Confirm would offer a Spending payment that can't succeed while the fallback to Savings waits for its first sync.
-    /// Spark, a hardware wallet or another channel, whose balances can arrive later, is a way to pay without that sync.
+    /// Spark or a hardware wallet, whose balances can arrive later, is a way to pay without that sync.
     static func holdsConfirmForSavingsFallback(
-        route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, channelsCanPay: Bool, hardwareCovers: Bool
+        route: SendRoute, fallbackAwaitsSavings: Bool, hasSynced: Bool, sparkCanPay: Bool, hardwareCovers: Bool
     ) -> Bool {
-        route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !channelsCanPay && !hardwareCovers
+        route == .confirm && fallbackAwaitsSavings && !hasSynced && !sparkCanPay && !hardwareCovers
     }
 
     /// Whether the fallback to Savings is decided. The wait for them goes on after a first sync that did not complete them.
@@ -882,39 +855,12 @@ struct SendSheet: View {
         }
     }
 
-    /// An amountless Lightning invoice's amount can be entered without the node when Spark can send, since an amount
-    /// within its balance pays without channels. An LNURL payment still waits for the node.
-    private var sparkTakesScannedAmount: Bool {
-        guard let invoice = app.scannedLightningInvoice, app.lnurlPayData == nil else { return false }
-        let paysLightning = app.scannedOnchainInvoice == nil || app.selectedWalletToPayFrom == .lightning
-        let spark = SparkManager.shared
-        return paysLightning && Self.sparkTakesAmount(
-            invoiceSats: invoice.amountSatoshis, isReady: spark.isReady && !spark.isExiting, balanceSats: spark.balanceSats
-        )
+    /// Spark pays every Lightning target, so it is waited for unless savings pay. A Spark that cannot run here, or is off
+    /// for an exit, isn't awaited, and validation reports the missing balance instead.
+    static func waitsForSpark(isAwaited: Bool, paysFromSavings: Bool) -> Bool {
+        isAwaited && !paysFromSavings
     }
 
-    static func sparkTakesAmount(invoiceSats: UInt64, isReady: Bool, balanceSats: UInt64) -> Bool {
-        invoiceSats == 0 && isReady && ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) > 0
-    }
-
-    /// A payment from savings needs no node, and a Lightning payment Spark can pay goes ahead without it. Otherwise the
-    /// node must run, and a Lightning payment over channels waits for a usable one. With no channels at all there is
-    /// nothing to sync into, so validation reports the missing capacity instead.
-    static func waitsForNode(
-        isNodeRunning: Bool, paysFromSavings: Bool, isLightningPayment: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool
-    ) -> Bool {
-        if paysFromSavings {
-            return false
-        }
-        if isLightningPayment, sparkCanPay {
-            return false
-        }
-        guard isNodeRunning else { return true }
-        guard isLightningPayment, hasAnyChannels, !sparkCanPay else { return false }
-        return !hasUsableChannels
-    }
-
-    /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
     private var sparkCanPayScannedInvoice: Bool {
         guard Self.spendingPays(
             hasOnchainInvoice: app.scannedOnchainInvoice != nil,
@@ -928,25 +874,13 @@ struct SendSheet: View {
         return !spark.isExiting && Self.sparkCanPay(amountSats: amountSats, isReady: spark.isReady, balanceSats: spark.balanceSats)
     }
 
-    private var channelsCanPayScannedInvoice: Bool {
-        LightningService.channelsCover(
-            amountSats: Self.deferredLightningAmount(
-                requested: nil,
-                invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
-                enteredSats: wallet.sendAmountSats
-            ),
-            channels: wallet.channels ?? []
-        )
-    }
-
-    /// Spark only pays when Spending does: a unified invoice switched to Savings keeps its Lightning invoice, so Savings
-    /// still waits for the node, as `sparkTakesScannedAmount` does.
+    /// Spark only pays when Spending does: a unified invoice switched to Savings keeps its Lightning invoice.
     static func spendingPays(hasOnchainInvoice: Bool, paysFromSpending: Bool) -> Bool {
         !hasOnchainInvoice || paysFromSpending
     }
 
     /// A unified invoice, or a contact's LNURL beside an on-chain endpoint, switched to Savings keeps its Lightning
-    /// target but pays on-chain, so it waits only for the node, never for a channel.
+    /// target but pays on-chain, so it does not wait for Spark.
     static func isLightningPayment(
         hasLightningInvoice: Bool,
         hasLnurlPay: Bool,
@@ -973,11 +907,10 @@ struct SendSheet: View {
 
     /// Identity for the sync timeout task. The timer only counts down while the overlay is visible
     /// and the device is online (while offline, `offlineSheetOverlay` covers the sheet and a timeout
-    /// would act on stale state). Node readiness is part of the identity so the window restarts when
-    /// the node reaches `.running` mid-wait and the timeout can still fall back with fresh balances.
+    /// would act on stale state). A failed Spark start is part of the identity, as it ends the wait at once.
     private struct SyncTimeoutPhase: Equatable {
         let isActive: Bool
-        let isNodeRunning: Bool
+        let hasSparkFailed: Bool
         /// A new target restarts the window
         let sendGeneration: UUID
     }
@@ -985,7 +918,7 @@ struct SendSheet: View {
     private var syncTimeoutPhase: SyncTimeoutPhase {
         SyncTimeoutPhase(
             isActive: shouldShowSyncOverlay && network.isConnected,
-            isNodeRunning: wallet.nodeLifecycleState == .running,
+            hasSparkFailed: SparkManager.shared.hasStartFailed,
             sendGeneration: app.sendStateGeneration
         )
     }
@@ -1043,7 +976,7 @@ struct SendSheet: View {
             exitMissingLnurlPayment()
         }
         .onChange(of: shouldShowSyncOverlay, initial: true) { _, isShowing in
-            Logger.debug("shouldShowSyncOverlay: \(isShowing) (node: \(wallet.nodeLifecycleState))", context: "SendSheet")
+            Logger.debug("shouldShowSyncOverlay: \(isShowing) (awaits Spark: \(SparkManager.shared.isAwaited))", context: "SendSheet")
             if isShowing, (flow.navigationPath.last ?? currentRoot) == .quickpay {
                 flow.quickPayAwaitsValidation = true
             }
@@ -1060,7 +993,7 @@ struct SendSheet: View {
                 flow.missedValidationOnRecipientStep = false
                 guard !isPreparingRequest, app.hasSendPaymentTarget, canValidate,
                       !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
-                let result = validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+                let result = validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
                 // A Savings fallback waiting for the first sync keeps the pushed QuickPay behind the overlay until then
                 if Self.holdsQuickPayForValidation(result, route: newPath.last ?? currentRoot) {
                     flow.quickPayAwaitsValidation = true
@@ -1071,13 +1004,13 @@ struct SendSheet: View {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
                 flow.ownedSendStateGeneration = app.sendStateGeneration
-                // A new target gets its own deferred validation, channel timeout and QuickPay hold, not the previous
+                // A new target gets its own deferred validation, timeout and QuickPay hold, not the previous
                 // target's
                 flow.hasValidatedAfterSync = false
                 flow.fallbackAwaitsSavings = false
                 flow.rechecksSpendingOnConfirm = false
                 flow.validatesAfterSwipe = false
-                flow.channelWaitExpired = false
+                flow.sparkWaitExpired = false
                 flow.quickPayAwaitsValidation = false
             }
         }
@@ -1091,30 +1024,25 @@ struct SendSheet: View {
             }
             setUpSend()
         }
-        .onChange(of: wallet.nodeLifecycleState) { _, state in
+        .onChange(of: SparkManager.shared.isAwaited) { _, isAwaited in
             runDeferredSpendingRecheck()
             // A scan in flight has cleared the previous target and not yet set its own, so the miss is noted first.
-            if state == .running, Self.notesMissedValidation(
+            if !isAwaited, Self.notesMissedValidation(
                 route: flow.navigationPath.last ?? currentRoot,
                 isScanInFlight: app.isHandlingScannedData
             ) {
                 flow.missedValidationOnRecipientStep = true
             }
             guard !isPreparingRequest else { return }
-            // When the node becomes running and we have a scanned invoice, run deferred validation.
-            // This covers:
-            // - Unified invoices where we may need to fall back from lightning to onchain
-            // Lightning-first flows where the node was already running are handled in AppViewModel.
+            // Once Spark is ready, or can't become so, a scanned invoice gets its deferred validation, where a unified one may
+            // fall back to on-chain. Without a wait, AppViewModel decided it.
             let hasScannedInvoice = app.scannedLightningInvoice != nil
                 || app.scannedOnchainInvoice != nil
                 || app.lnurlPayData != nil
-            guard hasScannedInvoice else { return }
-
-            // Spark can pay before the node runs, so a send may already be paying or settled when it starts
-            guard !hasSubmittedPayment else { return }
+            guard hasScannedInvoice, !hasSubmittedPayment else { return }
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            if state == .running, !flow.hasValidatedAfterSync, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot) {
+            if !isAwaited, !flow.hasValidatedAfterSync, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot) {
                 validateUnlessSwipeHoldsSource()
             }
         }
@@ -1131,13 +1059,13 @@ struct SendSheet: View {
                 return
             }
             let route = flow.navigationPath.last ?? currentRoot
-            // A Spending review validated before this sync on channels that have since gone is decided as if it had
-            // waited. Clearing the validation also lets a wait for the channels time out into Savings.
+            // A Spending review validated before this sync on a Spark balance that has since gone is decided as if it had
+            // waited. Clearing the validation also lets a wait for Spark time out into Savings.
             let step = Self.firstSyncStep(
                 lostCover: spendingReviewLostCover,
                 recheck: Self.spendingRecheck(root: currentRoot, path: flow.navigationPath, isConfirmLocked: flow.swipeHoldsSource),
                 hasValidatedAfterSync: flow.hasValidatedAfterSync,
-                overlayHidesExpiredWait: flow.channelWaitExpired && shouldShowSyncOverlay,
+                overlayHidesExpiredWait: flow.sparkWaitExpired && shouldShowSyncOverlay,
                 isConfirmLocked: flow.swipeHoldsSource
             )
             switch step {
@@ -1158,32 +1086,16 @@ struct SendSheet: View {
                   app.hasSendPaymentTarget, canValidate, !swipePaysFromSavings else { return }
             validateForSavingsUnlessSwipeRuns()
         }
-        .onChange(of: wallet.hasUsableChannels) { _, hasUsable in
-            guard !isPreparingRequest else { return }
-            // Only validate if channels just became usable and we have a scanned invoice
-            // (Validation already happened in AppViewModel if channels were already usable)
-            guard app.hasSendPaymentTarget else { return }
-
-            // A unified invoice switched to Savings pays on-chain: a channel coming up must not revalidate its Lightning
-            // target, which could replace the open Savings review with Amount.
-            // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
-               !hasSubmittedPayment, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot)
-            {
-                validateUnlessSwipeHoldsSource()
-            }
-        }
-        .onChange(of: flow.fallbackAwaitsSavings && channelsCanPayScannedInvoice) { _, isReleased in
-            // Another channel can make the invoice payable while `hasUsableChannels` stays true. Validating it here keeps
-            // the first Savings sync from deciding it again under the payer's review.
+        .onChange(of: flow.fallbackAwaitsSavings && sparkCanPayScannedInvoice) { _, isReleased in
+            // A larger Spark balance can make the invoice payable meanwhile. Validating it here keeps the first Savings sync
+            // from deciding it again under the payer's review.
             guard isReleased, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), !isPreparingRequest,
                   app.hasSendPaymentTarget, canValidate,
                   !flow.hasValidatedAfterSync, !hasSubmittedPayment else { return }
-            validatePaymentAfterSync(ignoreChannelWait: flow.channelWaitExpired)
+            validatePaymentAfterSync(ignoresSparkWait: flow.sparkWaitExpired)
         }
         .task(id: syncTimeoutPhase) {
-            // Bound the sync overlay wait so a peer that never connects can't leave the user
-            // waiting indefinitely (the onChange above only fires if channels become usable).
+            // Bound the sync overlay wait so a Spark that never connects can't leave the user waiting indefinitely.
             guard syncTimeoutPhase.isActive else {
                 // Reset the connection-issues overlay only once the sync wait actually resolves;
                 // going offline merely pauses the timer and keeps the timed-out state.
@@ -1193,7 +1105,7 @@ struct SendSheet: View {
                 return
             }
 
-            try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds))
+            try? await Task.sleep(for: .seconds(Self.syncTimeoutSeconds(hasSparkFailed: syncTimeoutPhase.hasSparkFailed)))
             // A validated send still waiting for its first Savings sync times out too
             guard !Task.isCancelled, syncTimeoutPhase.isActive,
                   Self.timeoutRuns(
@@ -1206,14 +1118,14 @@ struct SendSheet: View {
             if Self.timeoutDefersToSwipe(spendingLostCover: spendingLostCoverForTimeout, isConfirmLocked: flow.swipeHoldsSource) {
                 // The swipe keeps the source it was approved with. Its release without paying rechecks Confirm, and the
                 // expired wait sends that recheck straight to Savings for a fresh review.
-                flow.channelWaitExpired = true
+                flow.sparkWaitExpired = true
                 flow.rechecksSpendingOnConfirm = true
                 return
             }
             // The overlay hides the screen on top of Confirm, so the recheck waiting for Confirm runs as the timeout
             flow.rechecksSpendingOnConfirm = false
             if spendingLostCoverForTimeout {
-                // Channels that validated this review have dropped since, so it is decided again as a new wait
+                // Spark covered this review when it was validated and no longer does, so it is decided again as a new wait
                 flow.hasValidatedAfterSync = false
             }
 
@@ -1342,10 +1254,10 @@ struct SendSheet: View {
         flow.rechecksSpendingOnConfirm = false
         flow.validatesAfterSwipe = false
         flow.quickPayAwaitsValidation = false
-        // This runs after the overlay's first change, so a QuickPay opened while the node syncs is caught here
+        // This runs after the overlay's first change, so a QuickPay opened while Spark connects is caught here
         flow.quickPayAwaitsValidation = (flow.navigationPath.last ?? currentRoot) == .quickpay && shouldShowSyncOverlay
         flow.syncTimedOut = false
-        flow.channelWaitExpired = false
+        flow.sparkWaitExpired = false
         if canUsePayment {
             if currentRoot == .options, flow.ownedSendStateGeneration == nil {
                 app.resetSendState(ownerID: config.presentationID)
@@ -1407,23 +1319,23 @@ struct SendSheet: View {
         }
     }
 
-    /// Called when the sync overlay has been visible for `syncTimeoutSeconds` without channels becoming usable.
+    /// Called when the wait for Spark ended without it.
     /// Unified invoices fall back to onchain; everything else shows the connection-issues screen
-    /// (via the forced `offlineSheetOverlay`) and keeps waiting for the peer.
+    /// (via the forced `offlineSheetOverlay`) and keeps waiting for Spark.
     private func handleSyncTimeout() {
         let canFallBackToOnchain = app.scannedLightningInvoice != nil && app.scannedOnchainInvoice != nil
 
         var fallback: PaymentValidationResult?
         if canFallBackToOnchain {
-            flow.channelWaitExpired = true
-            fallback = validatePaymentAfterSync(ignoreChannelWait: true)
+            flow.sparkWaitExpired = true
+            fallback = validatePaymentAfterSync(ignoresSparkWait: true)
         }
         if Self.timeoutShowsConnectionIssues(fallback: fallback, stillWaits: shouldShowSyncOverlay) {
             flow.syncTimedOut = true
         }
     }
 
-    /// A timeout with no on-chain fallback shows Connection issues. So does one that keeps a Lightning target the node cannot
+    /// A timeout with no on-chain fallback shows Connection issues. So does one that keeps a Lightning target Spark cannot
     /// pay yet. A fallback that waits for savings ends by itself.
     static func timeoutShowsConnectionIssues(fallback: PaymentValidationResult?, stillWaits: Bool) -> Bool {
         switch fallback {
@@ -1559,11 +1471,11 @@ struct SendSheet: View {
     /// Validates payment affordability after sync completes
     /// For lightning: falls back to onchain for unified invoices, shows error for pure lightning invoices
     /// For onchain: validates balance and shows error if insufficient
-    /// Pass `ignoreChannelWait: true` to validate even while channels are unusable (sync timeout).
+    /// Pass `ignoresSparkWait: true` to validate even while Spark is awaited (sync timeout).
     @discardableResult
-    private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) -> PaymentValidationResult {
+    private func validatePaymentAfterSync(ignoresSparkWait: Bool = false) -> PaymentValidationResult {
         guard !flow.isResumingAcceptedOrdinarySend else { return .ready }
-        let result = performPaymentValidationAfterSync(ignoreChannelWait: ignoreChannelWait)
+        let result = performPaymentValidationAfterSync(ignoresSparkWait: ignoresSparkWait)
         guard let route = flow.pendingEmbeddedRetryRoute else { return result }
 
         switch result {
@@ -1578,7 +1490,7 @@ struct SendSheet: View {
         return result
     }
 
-    private func performPaymentValidationAfterSync(ignoreChannelWait: Bool) -> PaymentValidationResult {
+    private func performPaymentValidationAfterSync(ignoresSparkWait: Bool) -> PaymentValidationResult {
         flow.fallbackAwaitsSavings = false
         if let request = flow.incomingPaymentRequest,
            let proof = paykitPaymentRequestManager.retainedHardwareRetries[request.id],
@@ -1625,6 +1537,9 @@ struct SendSheet: View {
                 flow.hasValidatedAfterSync = true
                 return .failed
             }
+            if SparkManager.shared.isAwaited, !ignoresSparkWait {
+                return .waiting
+            }
             guard LightningService.shared.canSend(amountSats: requestedAmount) else {
                 let spendingBalance = (LightningService.shared.balances?.totalLightningBalanceSats ?? 0)
                     + (LightningService.shared.channelFreeRail?.balanceSats ?? 0)
@@ -1637,15 +1552,26 @@ struct SendSheet: View {
             return .ready
         }
 
+        // A scanned LNURL whose amount the payer still picks; a contact's payment keeps its own checks
+        if let lnurlPayData = app.lnurlPayData, app.contactPaymentContext == nil {
+            if SparkManager.shared.isAwaited, !ignoresSparkWait {
+                return .waiting
+            }
+            if AppViewModel.lacksCapacity(for: lnurlPayData, spendingSats: LightningService.shared.channelFreeRail?.balanceSats ?? 0) {
+                showPaymentSetupFailure(
+                    title: t("other__lnurl_pay_error"),
+                    description: t("other__lnurl_pay_error_no_capacity"),
+                    accessibilityIdentifier: "LnurlPayNoCapacityToast"
+                )
+                flow.hasValidatedAfterSync = true
+                return .failed
+            }
+        }
+
         // Validate lightning payment if present
         if let lightningInvoice = app.scannedLightningInvoice {
-            // For lightning, if we have channels but none are usable yet, wait for them
-            // to become usable. If there are no channels at all, or channels are already
-            // usable, proceed with validation/fallback.
-            // Use channelCount as fallback in case channels array is nil but count is cached
-            let hasAnyChannels = (wallet.channels?.isEmpty == false) || wallet.channelCount > 0
-            if hasAnyChannels, !wallet.hasUsableChannels, !ignoreChannelWait, !sparkCanPayScannedInvoice {
-                // We have channels but none usable yet → wait
+            let awaitsSpark = SparkManager.shared.isAwaited
+            if awaitsSpark, !ignoresSparkWait {
                 return .waiting
             }
 
@@ -1663,6 +1589,12 @@ struct SendSheet: View {
                     if waitsForSavings(atLeast: requestedAmount ?? onchainInvoice.amountSatoshis) {
                         // Confirm routes a contact payment itself
                         flow.fallbackAwaitsSavings = app.contactPaymentContext == nil
+                        return .waiting
+                    }
+
+                    // Savings can't pay it either, so it keeps waiting for Spark behind Connection issues.
+                    if awaitsSpark, currentOnchainBalanceSats < max(1, requestedAmount ?? onchainInvoice.amountSatoshis) {
+                        flow.syncTimedOut = true
                         return .waiting
                     }
 
@@ -2050,7 +1982,7 @@ struct SendSheet: View {
                 isCurrentPresentation: {
                     isCurrentPresentation && Self.isActiveQuickPayRoute(path: flow.navigationPath, root: currentRoot)
                 },
-                // A node start or sync during the scan is validated as this route opens, and may pick Savings instead
+                // Spark connecting or a sync during the scan is validated as this route opens, and may pick Savings instead
                 isHeld: Self.holdsPushedQuickPay(isWaiting: shouldShowSyncOverlay, missedValidation: flow.missedValidationOnRecipientStep)
             )
             .id(flow.quickPaySession)
@@ -2361,7 +2293,7 @@ struct SendSheet: View {
         if retryRoute == .quickpay {
             flow.quickPayAwaitsValidation = shouldShowSyncOverlay
         }
-        // A node that started while the payment was in flight skipped its validation, and does not start again
+        // Spark that connected while the payment was in flight skipped its validation, and does not start again
         let hasScannedInvoice = app.scannedLightningInvoice != nil || app.scannedOnchainInvoice != nil
         if Self.revalidatesRetry(
             hasScannedInvoice: hasScannedInvoice,
@@ -2386,8 +2318,8 @@ struct SendSheet: View {
         return enteredSats ?? 0
     }
 
-    /// A retry that Spark cannot pay runs the node-start validation now when it was skipped, so a unified invoice
-    /// can still fall back to Savings; one still waiting for the node is validated when the node is ready.
+    /// A retry that Spark cannot pay runs the validation after a wait now when it was skipped, so a unified invoice
+    /// can still fall back to Savings; one still waiting for Spark is validated once it is ready.
     static func revalidatesRetry(
         hasScannedInvoice: Bool,
         canValidate: Bool,

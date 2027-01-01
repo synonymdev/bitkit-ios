@@ -947,7 +947,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             offersLightningInvoice
         }
 
-        override func createInvoice(amountSats: UInt64?, note: String, expirySecs: UInt32?, isPaykitEndpoint: Bool) async throws -> String {
+        override func createInvoice(amountSats: UInt64?, note: String, expirySecs: UInt32?) async throws -> String {
             invoiceCreationCount += 1
             return "new-invoice"
         }

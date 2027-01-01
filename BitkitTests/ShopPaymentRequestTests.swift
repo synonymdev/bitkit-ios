@@ -212,8 +212,8 @@ final class ShopPaymentRequestTests: XCTestCase {
         let app = AppViewModel(
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
             scanPaymentOperations: ScanPaymentOperations(
-                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
-                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                state: { ScanPaymentState(spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 0) },
                 canSendLightning: { _ in false }
             ), usdtBalance: { 1_000_000 }
         )

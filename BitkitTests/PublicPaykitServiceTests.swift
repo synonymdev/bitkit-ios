@@ -638,29 +638,39 @@ final class PublicPaykitServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testTheNodeWaitEndsOnceSparkCanReceive() async {
+    func testTheWaitForSparkEndsOnceItCanReceive() async {
         let wallet = SparkReceivingWallet()
-        wallet.nodeLifecycleState = .starting
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 200_000_000)
             wallet.isSparkReady = true
         }
         let start = Date()
 
-        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 10)
+        let isReady = await wallet.waitForSpark(timeoutSeconds: 10)
 
         XCTAssertTrue(isReady)
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
     @MainActor
-    func testTheNodeWaitTimesOutWhileSparkCannotReceive() async {
+    func testTheWaitForSparkTimesOutWhileItCannotReceive() async {
         let wallet = SparkReceivingWallet()
-        wallet.nodeLifecycleState = .starting
 
-        let isReady = await wallet.waitForNodeOrSpark(timeoutSeconds: 0)
+        let isReady = await wallet.waitForSpark(timeoutSeconds: 0)
 
         XCTAssertFalse(isReady)
+    }
+
+    @MainActor
+    func testTheWaitForSparkEndsAtOnceWhenItsStartFailed() async {
+        let wallet = SparkReceivingWallet()
+        wallet.hasStartFailed = true
+        let start = Date()
+
+        let isReady = await wallet.waitForSpark(timeoutSeconds: 10)
+
+        XCTAssertFalse(isReady)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
     private func setLightningOnlyPublication() {
@@ -706,15 +716,14 @@ private final class EndpointPublicationWallet: WalletViewModel {
     static let invoice =
         "lnbcrt200n1p5hn4c8dqqnp4qwrgh4a03djj2sl34465uwnxhva0gtpjm4u8kvzgc5jergrkm9syypp55lwcgfpkdwuknmekjgted72n0ddl5qtaha7knk7c9n7yrjr4auassp5jgqw0a9w33e2ta4j7gyjrvsvu0lv844w895305nd8spnknq3f2hq9qyysgqcqzp2xqyz5vqrzjq29gjy9sqjrrp48tz7hj2e5vm4l2dukc4csf2mn6qm32u3hted5leapyqqqqqqqtcsqqqqlgqqqqqqgq2qd2gk64eg2kfxtdaryrlh98hvu97jdaxz2ma7aeyuy2uy9vkn9x5qft47p9taju297xnrehva20xcfml7wacuv737xv3xjjzyrtplcxqpfpu9dt"
 
-    override var hasUsableChannels: Bool {
+    override var canReceiveLightning: Bool {
         true
     }
 
     override func createInvoice(
         amountSats: UInt64? = nil,
         note: String,
-        expirySecs: UInt32? = nil,
-        isPaykitEndpoint: Bool = false
+        expirySecs: UInt32? = nil
     ) async throws -> String {
         Self.invoice
     }
@@ -740,7 +749,7 @@ private final class NodeStartingWallet: WalletViewModel {
         return false
     }
 
-    override func waitForNodeOrSpark(timeoutSeconds: Double = 10.0) async -> Bool {
+    override func waitForSpark(timeoutSeconds: Double = 10.0) async -> Bool {
         nodeWaits += 1
         isSparkReady = sparkConnectsDuringWait
         return isSparkReady
@@ -749,8 +758,7 @@ private final class NodeStartingWallet: WalletViewModel {
     override func createInvoice(
         amountSats: UInt64? = nil,
         note: String,
-        expirySecs: UInt32? = nil,
-        isPaykitEndpoint: Bool = false
+        expirySecs: UInt32? = nil
     ) async throws -> String {
         EndpointPublicationWallet.invoice
     }
@@ -759,9 +767,14 @@ private final class NodeStartingWallet: WalletViewModel {
 @MainActor
 private final class SparkReceivingWallet: WalletViewModel {
     var isSparkReady = false
+    var hasStartFailed = false
 
     override var canReceiveWithSpark: Bool {
         isSparkReady
+    }
+
+    override var isSparkStarting: Bool {
+        !isSparkReady && !hasStartFailed
     }
 }
 
