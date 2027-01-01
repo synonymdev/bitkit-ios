@@ -180,6 +180,7 @@ private final class WiredWallet: OnchainStarterWallet, @unchecked Sendable {
 
     func applyReservations() {}
     func extendWatchOnlyLookAhead() {}
+    func recordPaidIndexes() {}
 
     func serverUrl() -> String {
         "tcp://first:50001"
