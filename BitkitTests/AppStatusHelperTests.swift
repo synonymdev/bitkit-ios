@@ -100,4 +100,34 @@ final class AppStatusHelperTests: XCTestCase {
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .pending]), .pending)
         XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .pending, .error]), .error)
     }
+
+    // MARK: - Header
+
+    private func headerStatus(
+        isOnline: Bool = true, savings: OnchainReadiness = .ready, spark: HealthStatus? = .ready, hasStarted: Bool
+    ) -> HealthStatus {
+        let internet: HealthStatus = isOnline ? .ready : .error
+        let node = bitcoinNodeStatus(isOnline: isOnline, hasReachedElectrum: true, savings: savings)
+        return AppStatusHelper.headerStatus(
+            AppStatusHelper.combinedStatus(of: [internet, node, spark]), internet: internet, hasStarted: hasStarted
+        )
+    }
+
+    func testTheHeaderHoldsAnErrorBackUntilTheFirstSyncAndAppStatusDoesNot() {
+        var failed = OnchainReadiness()
+        failed.lastSyncFailed = true
+        XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: failed), .error, "The row of App Status")
+        XCTAssertEqual(headerStatus(savings: failed, hasStarted: false), .ready)
+        XCTAssertEqual(headerStatus(savings: failed, hasStarted: true), .error)
+        XCTAssertEqual(headerStatus(spark: .error, hasStarted: false), .ready, "Spark failed to start")
+        XCTAssertEqual(headerStatus(spark: .error, hasStarted: true), .error)
+    }
+
+    func testTheHeaderShowsOfflineAndAConnectionInProgressAtOnce() {
+        for hasStarted in [false, true] {
+            XCTAssertEqual(headerStatus(isOnline: false, hasStarted: hasStarted), .error)
+            XCTAssertEqual(headerStatus(spark: .pending, hasStarted: hasStarted), .pending)
+            XCTAssertEqual(headerStatus(hasStarted: hasStarted), .ready)
+        }
+    }
 }
