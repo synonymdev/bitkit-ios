@@ -2712,8 +2712,10 @@ final class PrivatePaykitServiceTests: XCTestCase {
                 try await service.resolvePrivatePaymentListConsumption(
                     publicKey: publicKey, context: context, attemptId: attemptId, outcome: .definitePreBroadcastFailure
                 )
-                try await service.releaseUnsentPaymentListVersion(publicKey: publicKey, version: 7)
+                try? await service.releaseUnsentPaymentListVersion(publicKey: publicKey, version: 7)
+                try? await service.retainOriginalPaymentListVersion(publicKey: publicKey, version: 9)
             }
+
             let contactState = await service.testContactState(publicKey: publicKey)
             XCTAssertEqual(contactState?.consumedPrivatePaymentListVersion, 7)
         }
@@ -2725,7 +2727,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
 
             try await Bitkit.WalletSessions.shared.carried {
                 Bitkit.WalletSessions.shared.end()
-                try await service.releaseConsumedPaymentList(publicKey: publicKey, version: 7, previousVersion: nil, owner: "attempt")
+                try? await service.releaseConsumedPaymentList(publicKey: publicKey, version: 7, previousVersion: nil, owner: "attempt")
             }
 
             let contactState = await service.testContactState(publicKey: publicKey)

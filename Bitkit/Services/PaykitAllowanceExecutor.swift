@@ -688,6 +688,8 @@ actor PaykitAllowanceExecutor {
                 outcomes.append(Paykit.PaymentOutcomeReport(attemptId: attempt.attemptId, outcome: outcome))
             }
         }
+        // A wipe during the lookups leaves their answers unproven, so none is written.
+        try WalletSession.requireCallerActive()
         let reconciled = try await sdk.reconcileAllowanceAccounting(
             Paykit.AllowanceAccountingReconciliation(
                 expectedRevision: current?.revision,
@@ -913,7 +915,8 @@ actor PaykitAllowanceExecutor {
         if WalletSession.isCallerEnded {
             return true
         }
-        return localState(identity: identity).journal.contains { $0.attemptId == attemptId && $0.stage != .prepared && isFromBackup($0) }
+        return localState(identity: identity).journal
+            .contains { $0.attemptId == attemptId && ![.prepared, .failed].contains($0.stage) && isFromBackup($0) }
     }
 
     /// The wallet's payment lists can lack a send made before the restore, so only a listed success settles such an attempt.

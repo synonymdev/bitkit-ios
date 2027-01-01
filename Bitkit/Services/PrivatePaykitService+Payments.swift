@@ -470,7 +470,6 @@ extension PrivatePaykitService {
     /// Rolls back a list version a failed automatic payment consumed, which a restart may have left without its
     /// in-memory consumption record. A list another payment consumed, or one this attempt never consumed, is left alone.
     func releaseConsumedPaymentList(publicKey: String, version: UInt64, previousVersion: UInt64?, owner: String) throws {
-        guard !WalletSession.isCallerEnded else { return }
         return try profileAdmission.withSynchronousOperation {
             guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey) else {
                 throw PrivatePaykitError.invalidPublicKey
@@ -528,7 +527,6 @@ extension PrivatePaykitService {
 
     /// The caller must establish an exact receipt that definitely never reached native dispatch.
     func releaseUnsentPaymentListVersion(publicKey: String, version: UInt64, previousVersion: UInt64? = nil) throws {
-        guard !WalletSession.isCallerEnded else { return }
         return try profileAdmission.withSynchronousOperation {
             guard let key = PubkyPublicKeyFormat.normalized(publicKey) else { throw PrivatePaykitError.invalidPublicKey }
             // A list an automatic payment attempt consumed is that attempt's to give back.
