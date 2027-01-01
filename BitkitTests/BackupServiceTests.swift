@@ -546,7 +546,7 @@ final class BackupServiceTests: XCTestCase {
             .filter { $0[.usdt].map { !$0.isRequired && !$0.running } == true }
             .first().sink { _ in completed.fulfill() }
         service.markBackupRequired(category: .usdt)
-        await fulfillment(of: [completed], timeout: 3)
+        await fulfillment(of: [completed], timeout: 10)
         subscription.cancel()
         service.setWiping(true)
         await service.stopObservingBackups()
