@@ -40,9 +40,7 @@ final class ActivityListSyncTests: XCTestCase {
             amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
             latestUpdateTimestamp: UInt64(Date().timeIntervalSince1970)
         )
-        let model = Bitkit.ActivityListViewModel(transferService: Bitkit.TransferService(
-            lightningService: .shared
-        ), listPayments: {
+        let model = Bitkit.ActivityListViewModel(transferService: Bitkit.TransferService(), listPayments: {
             await withCheckedContinuation {
                 continuation = $0
                 entered.fulfill()
@@ -80,9 +78,7 @@ final class ActivityListSyncTests: XCTestCase {
         var resume: CheckedContinuation<Void, Never>?
         var loads = 0
         let model = Bitkit.ActivityListViewModel(
-            transferService: Bitkit.TransferService(
-                lightningService: .shared
-            ),
+            transferService: Bitkit.TransferService(),
             listPayments: {
                 loads += 1
                 if loads == 1 {

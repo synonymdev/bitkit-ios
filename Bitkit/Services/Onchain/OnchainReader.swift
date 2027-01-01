@@ -1,32 +1,16 @@
 import Foundation
-import LDKNode
 
 /// What the app reads of the on-chain wallet apart from the calls of `OnchainBackend`: the numbers the wallet's last
-/// read left, which screens take without waiting for the wallet, and the reading the balance is derived from.
+/// read left, which screens take without waiting for the wallet, and its balance.
 /// `OnchainWallets.reading` is the one place that names where they come from.
 protocol OnchainReader: Sendable {
     /// The wallet's total and spendable balance as last shown. Nil before the first.
     @MainActor var lastBalance: OnchainBalance? { get }
 
-    /// What the balance is derived from. Nil when nothing of it can be read.
-    func balanceReading() async -> OnchainBalanceReading?
-    /// A fresh reading together with the wallet's spendable coins, in which the coins are the ones the balances
-    /// count. Nil when the wallet cannot be read now.
-    func balanceReadingWithOutputs() async -> OnchainBalanceReading?
+    /// The wallet's balance. Nil when it cannot be read now.
+    func balance() async -> OnchainBalance?
 
-    /// The transactions the wallet lists, in lower case. Nil when it has no list now.
-    func walletTxids() async -> Set<String>?
     /// The height of the block each of `txids` is in, 0 while unconfirmed, from one read of the wallet's list. One the
     /// wallet does not list is left out. Nil when it has no list now.
     func confirmationHeights(txids: [String]) async -> [String: UInt32]?
-}
-
-/// One reading of what the app's balance is derived from. The on-chain numbers are the wallet's; Lightning and the
-/// sweeps of closed channels are ldk-node's for as long as it holds channels.
-/// Each half can be missing on its own: the node runs without the wallet, and the wallet without the node.
-struct OnchainBalanceReading {
-    let node: BalanceDetails?
-    let onchain: OnchainBalance?
-    /// The wallet's spendable coins. Empty in a reading taken without them.
-    var outputs: [OnchainUtxo] = []
 }

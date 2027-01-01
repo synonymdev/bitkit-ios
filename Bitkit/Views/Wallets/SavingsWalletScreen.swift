@@ -13,9 +13,9 @@ struct SavingsWalletScreen: View {
         return wallet.totalOnchainSats == 0 && wallet.spendableOnchainBalanceSats == 0 && !hasOnchainActivities
     }
 
-    /// Calculate remaining duration for force close transfers
-    private var forceCloseRemainingDuration: String? {
-        guard let claimableAtHeight = wallet.forceCloseClaimableAtHeight,
+    /// How long a running Spark exit still takes until its money can move
+    private var exitRemainingDuration: String? {
+        guard let claimableAtHeight = wallet.exitClaimableAtHeight,
               wallet.currentBlockHeight > 0
         else {
             return nil
@@ -50,7 +50,7 @@ struct SavingsWalletScreen: View {
                     if wallet.balanceInTransferToSavings > 0 {
                         IncomingTransfer(
                             amount: UInt64(wallet.balanceInTransferToSavings),
-                            remainingDuration: forceCloseRemainingDuration
+                            remainingDuration: exitRemainingDuration
                         )
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 16)

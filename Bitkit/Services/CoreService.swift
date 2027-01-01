@@ -837,20 +837,6 @@ class ActivityService {
         await (try? getOnchainActivityByTxId(txid: txid)) != nil
     }
 
-    /// Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
-    /// the mempool, such as a cooperative close a force close replaced, never reaches Savings.
-    func hasOnchainActivityForChannel(channelId: String) async -> Bool {
-        guard let activities = try? await get(filter: .onchain, limit: 50, sortDirection: .desc) else {
-            return false
-        }
-        return activities.contains { activity in
-            if case let .onchain(onchain) = activity {
-                return onchain.channelId == channelId && onchain.txType == .received && onchain.doesExist
-            }
-            return false
-        }
-    }
-
     /// Fetch activities. `walletId` defaults to the normal Bitkit wallet; pass `nil` to query
     /// every wallet globally (Bitkit + watch-only hardware wallets) for the merged Home / All
     /// Activity lists.
@@ -2128,6 +2114,12 @@ class BlocktankService {
     func orders(orderIds: [String]? = nil, filter: BtOrderState2? = nil) async throws -> [IBtOrder] {
         try await ServiceQueue.background(.core) {
             try await getOrders(orderIds: orderIds, filter: filter)
+        }
+    }
+
+    func cjitEntries() async throws -> [IcJitEntry] {
+        try await ServiceQueue.background(.core) {
+            try await getCjitEntries(entryIds: nil, filter: nil)
         }
     }
 

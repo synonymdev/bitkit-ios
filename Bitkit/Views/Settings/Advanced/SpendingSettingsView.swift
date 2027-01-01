@@ -23,7 +23,7 @@ struct SpendingSettingsView: View {
         .shared
     }
 
-    /// The balance Home shows holds more than Spark does, so channels hold the rest.
+    /// Home still shows the number an earlier version saved, which can hold more than Spark does.
     private var hasBalanceOutsideSpark: Bool {
         UInt64(max(0, wallet.totalLightningSats)) > spark.shownSpendingSats
     }

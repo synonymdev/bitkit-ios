@@ -3,15 +3,12 @@ import SwiftUI
 enum SavingsProgressState: Equatable {
     case inProgress
     case success
-    case failed
-    /// Spark's balance didn't move; `channelsMoved` when the channels still did.
-    case sparkFailed(channelsMoved: Bool)
+    case sparkFailed
 
     init(_ outcome: SavingsTransferOutcome) {
         switch outcome {
         case .success: self = .success
-        case .channelsInterrupted: self = .failed
-        case let .sparkFailed(channelsMoved): self = .sparkFailed(channelsMoved: channelsMoved)
+        case .sparkFailed: self = .sparkFailed
         }
     }
 }
@@ -29,7 +26,6 @@ struct SavingsProgressContentView: View {
     var navTitle: String {
         switch progressState {
         case .inProgress: return t("lightning__transfer__nav_title")
-        case .failed: return t("lightning__savings_interrupted__nav_title")
         case .success: return t("lightning__transfer_success__nav_title")
         case .sparkFailed: return t("lightning__transfer__nav_title")
         }
@@ -38,7 +34,6 @@ struct SavingsProgressContentView: View {
     var title: String {
         switch progressState {
         case .inProgress: return t("lightning__savings_progress__title")
-        case .failed: return t("lightning__savings_interrupted__title")
         case .success: return t("lightning__transfer_success__title_savings")
         case .sparkFailed: return t("lightning__savings_spark_failed__title")
         }
@@ -47,10 +42,8 @@ struct SavingsProgressContentView: View {
     var text: String {
         switch progressState {
         case .inProgress: return t("lightning__savings_progress__text")
-        case .failed: return t("lightning__savings_interrupted__text")
         case .success: return t("lightning__transfer_success__text_savings")
-        case let .sparkFailed(channelsMoved):
-            return t(channelsMoved ? "lightning__savings_spark_failed__text_partial" : "lightning__savings_spark_failed__text")
+        case .sparkFailed: return t("lightning__savings_spark_failed__text")
         }
     }
 
@@ -193,16 +186,7 @@ struct SavingsProgressView: View {
 
 #Preview("Spark Failed") {
     NavigationStack {
-        SavingsProgressContentView(progressState: .sparkFailed(channelsMoved: true))
-            .environmentObject(AppViewModel())
-            .environmentObject(TransferViewModel())
-    }
-    .preferredColorScheme(.dark)
-}
-
-#Preview("Failed") {
-    NavigationStack {
-        SavingsProgressContentView(progressState: .failed)
+        SavingsProgressContentView(progressState: .sparkFailed)
             .environmentObject(AppViewModel())
             .environmentObject(TransferViewModel())
     }

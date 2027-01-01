@@ -142,12 +142,11 @@ final class SparkPaymentSafetyTests: XCTestCase {
     func testSwipeWaitsForTheSparkWithdrawalFee() {
         let transfer = TransferViewModel()
 
-        XCTAssertFalse(transfer.isSparkWithdrawalPriced(withdrawsSpark: true))
-        XCTAssertTrue(transfer.isSparkWithdrawalPriced(withdrawsSpark: false))
+        XCTAssertFalse(transfer.savingsConfirmState(sparkSats: 99901).canSwipe)
 
         transfer.sparkWithdrawFeeSats = 2190
 
-        XCTAssertTrue(transfer.isSparkWithdrawalPriced(withdrawsSpark: true))
+        XCTAssertTrue(transfer.savingsConfirmState(sparkSats: 99901).canSwipe)
     }
 
     func testRecheckShowsTheHigherFeeAndAsksAgain() async throws {
@@ -180,7 +179,7 @@ final class SparkPaymentSafetyTests: XCTestCase {
         for _ in 0 ..< 100 where transfer.isPricingSparkWithdrawal {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true)
+        transfer.onTransferToSavingsConfirm()
 
         for _ in 0 ..< 100 where transfer.isSavingsTransferRunning {
             try await Task.sleep(nanoseconds: 20_000_000)

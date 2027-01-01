@@ -139,7 +139,7 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let reader = FakeOnchainReader()
         let wallet = WalletViewModel.reading(from: reader)
-        reader.reading = OnchainBalanceReading(node: nil, onchain: OnchainBalance(totalSats: 7000, spendableSats: 6000))
+        reader.set(total: 7000, spendable: 6000)
         await wallet.onchainRouterActions(notice: { _ in }).refreshBalance()
         XCTAssertEqual(wallet.totalOnchainSats, 7000)
         XCTAssertEqual(wallet.spendableOnchainBalanceSats, 6000)

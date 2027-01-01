@@ -329,7 +329,6 @@ actor OnchainWalletService: OnchainBackend {
             open.work.txidsBeforeSync[syncId] = view.txids ?? []
         }
         defer { open.work.txidsBeforeSync[syncId] = nil }
-        pump.refreshSweeps()
         let result = try await open.wallet.sync()
         let scanned = Set(result.syncedAccounts.filter { $0.kind == .fullScan }.map { OnchainAccount(core: $0.account) })
         var unsettled: [OnchainAccount] = []
@@ -468,7 +467,6 @@ actor OnchainWalletService: OnchainBackend {
             }
             return ready
         }
-        pump.refreshSweeps()
         let result = try await wallet.fullScan(stopGap: stopGap)
         try await storeTurn.withTurn {
             // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own

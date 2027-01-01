@@ -405,8 +405,7 @@ final class WalletSeedWriterTests: XCTestCase {
         defaults.set("bitcoin:bc1qold", forKey: "bip21")
         defaults.set(7, forKey: "totalLightningSats")
         defaults.set(5007, forKey: "totalBalanceSats")
-        defaults.set(6, forKey: "maxSendLightningSats")
-        defaults.set(4, forKey: "maxSendChannelSats")
+        NodeRemovalRecorder(defaults: defaults).keepSavedTotal(7)
         defaults.set("bc1qold", forKey: "spentReceiveAddress")
         shown.setLastShown("bc1qold")
         XCTAssertEqual(shown.tell(address: "bc1qtold", sats: 5, listed: []), 5)
@@ -424,8 +423,7 @@ final class WalletSeedWriterTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "bip21"), "")
         XCTAssertEqual(defaults.object(forKey: "totalLightningSats") as? Int, 0)
         XCTAssertEqual(defaults.object(forKey: "totalBalanceSats") as? Int, 0)
-        XCTAssertEqual(defaults.object(forKey: "maxSendLightningSats") as? Int, 0)
-        XCTAssertEqual(defaults.object(forKey: "maxSendChannelSats") as? Int, -1, "no limit was reported")
+        XCTAssertNil(NodeRemovalRecorder(defaults: defaults).record)
         XCTAssertEqual(defaults.string(forKey: "spentReceiveAddress"), "")
     }
 

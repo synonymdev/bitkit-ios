@@ -127,9 +127,7 @@ class ActivityListViewModel: ObservableObject {
         coreService: CoreService = .shared,
         lightningService: LightningService = .shared
     ) {
-        let transferService = TransferService(
-            lightningService: lightningService
-        )
+        let transferService = TransferService()
         self.init(
             coreService: coreService,
             lightningService: lightningService,

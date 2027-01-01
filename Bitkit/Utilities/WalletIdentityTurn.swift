@@ -164,14 +164,12 @@ enum SavedOnchainDisplay {
     static func clear(defaults: UserDefaults = .standard) {
         defaults.set(0, forKey: "totalOnchainSats")
         defaults.set(0, forKey: "spendableOnchainBalanceSats")
-        // The parts of the node and of Spark are told from it while none is saved
+        // Shown until Spark answered once
         defaults.set(0, forKey: "totalLightningSats")
         defaults.set(0, forKey: "totalBalanceSats")
-        defaults.set(0, forKey: "maxSendLightningSats")
-        // Not reported yet, see `WalletViewModel`
-        defaults.set(-1, forKey: "maxSendChannelSats")
         CoreOnchainReader.clearSyncTime(defaults: defaults)
         BalanceManager.clearInTransfer(defaults: defaults)
+        NodeRemovalRecorder(defaults: defaults).clear()
         SparkSentDeposits(defaults: defaults).clear()
         defaults.set("", forKey: "bip21")
         defaults.set("", forKey: "spentReceiveAddress")

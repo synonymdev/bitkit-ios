@@ -17,7 +17,7 @@ final class WalletViewModelRecoveryServersTests: XCTestCase {
             lightningService: lightningService,
             electrumConfigService: electrumConfigService,
             rgsConfigService: rgsConfigService,
-            transferService: TransferService(lightningService: lightningService),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )
@@ -58,7 +58,7 @@ final class WalletViewModelRecoveryServersTests: XCTestCase {
         lightningService.beforeNodeStarts = { _ in isDefault = true }
         _ = WalletViewModel(
             lightningService: lightningService,
-            transferService: TransferService(lightningService: lightningService),
+            transferService: TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )

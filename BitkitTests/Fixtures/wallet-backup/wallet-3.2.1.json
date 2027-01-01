@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "createdAt": 1798740000000,
+  "transfers": [
+    {
+      "id": "order",
+      "type": "TO_SPENDING",
+      "amountSats": 50000,
+      "isSettled": false,
+      "createdAt": 1798000000,
+      "lspOrderId": "order-1",
+      "fundingTxId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "txTotalSats": 50300,
+      "preTransferOnchainSats": 90000
+    },
+    {
+      "id": "manual",
+      "type": "MANUAL_SETUP",
+      "amountSats": 50000,
+      "isSettled": true,
+      "createdAt": 1798000000,
+      "channelId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "fundingTxId": "2222222222222222222222222222222222222222222222222222222222222222",
+      "settledAt": 1798000600
+    },
+    {
+      "id": "savings",
+      "type": "TO_SAVINGS",
+      "amountSats": 50000,
+      "isSettled": false,
+      "createdAt": 1798000000,
+      "channelId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "id": "coop",
+      "type": "COOP_CLOSE",
+      "amountSats": 50000,
+      "isSettled": false,
+      "createdAt": 1798000000,
+      "channelId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "id": "force",
+      "type": "FORCE_CLOSE",
+      "amountSats": 50000,
+      "isSettled": false,
+      "createdAt": 1798000000,
+      "channelId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "claimableAtHeight": 902016,
+      "sweepShares": {
+        "3333333333333333333333333333333333333333333333333333333333333333": {
+          "channelSats": 48000,
+          "totalSats": 96000
+        }
+      }
+    },
+    {
+      "id": "exit",
+      "type": "SPARK_EXIT",
+      "amountSats": 50000,
+      "isSettled": false,
+      "createdAt": 1798000000,
+      "claimableAtHeight": 903000
+    }
+  ],
+  "privatePaykitHighestReservedReceiveIndexByAddressType": {
+    "nativeSegwit": 12,
+    "taproot": 3
+  },
+  "paykitSdkBackupState": "sdk-state",
+  "watchOnlyAccounts": [
+    {
+      "id": "550E8400-E29B-41D4-A716-446655440000",
+      "walletIndex": 0,
+      "accountIndex": 1,
+      "addressType": "nativeSegwit",
+      "xpub": "tpub-of-a-test",
+      "requestFingerprint": "fingerprint",
+      "createdAt": 1798000000,
+      "name": "Shop",
+      "isTrackingEnabled": true,
+      "setupState": "active"
+    }
+  ],
+  "watchOnlyAccountAllocationState": {
+    "highestAccountIndexByWallet": {
+      "0": 1
+    },
+    "pendingAccountIndexByRequest": {
+      "fingerprint": 1
+    }
+  },
+  "usdtWallet": "usdt-state",
+  "publicPaykitLegacyAddresses": [
+    "bcrt1qlegacy"
+  ],
+  "paykitPaymentState": {
+    "subscriptions": {},
+    "pendingProofs": [
+      {
+        "identity": "pubkypayer",
+        "requestId": {
+          "paymentRequestId": "request",
+          "counterparty": "pubkypayee"
+        },
+        "paymentAppId": "bitkit",
+        "paymentEndpointIdentifier": "btc-bitcoin-p2wpkh",
+        "kind": "bitcoin-onchain-txid",
+        "paymentStarted": true,
+        "paymentIdentifier": "4444444444444444444444444444444444444444444444444444444444444444",
+        "onchainAddress": "bcrt1qpayee",
+        "onchainAmountSats": 7000,
+        "onchainWalletId": "bitkit",
+        "onchainMatchingTransactionIdsBeforeAttempt": [
+          "5555555555555555555555555555555555555555555555555555555555555555"
+        ],
+        "onchainAcceptanceVerified": true
+      }
+    ],
+    "activeOnchainAttempt": {
+      "version": 1,
+      "wallet": {
+        "kind": "software",
+        "network": "regtest",
+        "binding": "fe843546f607f38ba7b1e8fe479c3103139ebea5b83628cbaa465e41cf6cb6c0",
+        "sourceIndex": "0"
+      },
+      "attemptId": "550e8400-e29b-41d4-a716-446655440001",
+      "requestId": null,
+      "orderId": null,
+      "payerIdentity": null,
+      "address": "bcrt1qoriginal",
+      "amountSats": "100000",
+      "isMaxAmount": true,
+      "status": "unknown",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "rejectionReason": null,
+      "originalInputs": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": "0"
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": "1"
+        }
+      ],
+      "candidateTxids": [
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      ],
+      "feeRateSatsPerVByte": "2",
+      "followup": {
+        "feeSats": "360",
+        "tags": [
+          "original tag"
+        ],
+        "contact": null,
+        "createdAtMillis": "1791234000000",
+        "channelId": null
+      },
+      "transfer": null,
+      "candidateFeeRates": {
+        "abababababababababababababababababababababababababababababababab": "2",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "4"
+      },
+      "candidateMiningFees": {
+        "abababababababababababababababababababababababababababababababab": "360",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "440"
+      }
+    },
+    "acceptedOneTimeRequests": {
+      "pubkypayer": [
+        {
+          "paymentRequestId": "request",
+          "counterparty": "pubkypayee"
+        }
+      ]
+    },
+    "sentReceipts": {
+      "pubkypayer": [
+        "receipt"
+      ]
+    }
+  }
+}

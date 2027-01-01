@@ -985,12 +985,9 @@ class BackupService {
     ) async throws {
         guard !additions.isEmpty else { return }
         if !additions.transfers.isEmpty {
-            let claimed = await MainActor.run { () -> Set<String>? in
-                guard let balances = LightningService.shared.balances else { return nil }
-                return Set(balances.lightningBalances.map(\.channelIdString))
-                    .union(balances.pendingBalancesFromChannelClosures.compactMap(\.sweepChannelId))
-            }
-            try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
+            try transfers.insertMissingOrSettled(additions.transfers)
+            // The other device can run a version with ldk-node, whose transfers never end here
+            await settleNodeTransfers(in: transfers)
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
@@ -1007,6 +1004,15 @@ class BackupService {
         }
         receipts.restoreBackup(additions.sentReceipts)
         Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
+    }
+
+    /// The next sync settles what fails here.
+    private static func settleNodeTransfers(in transfers: TransferStorage = .shared, duringRestore: Bool = false) async {
+        do {
+            try await TransferService(storage: transfers).syncTransferStates(duringRestore: duringRestore)
+        } catch {
+            Logger.warn("Failed to settle the transfers of a backup: \(error)", context: "BackupService")
+        }
     }
 
     func hasPendingWalletRestore() -> Bool {
@@ -1255,6 +1261,8 @@ class BackupService {
             }
 
             await restoreBlocktankOrders()
+            // Once the activities and the orders are back, which it marks and counts
+            await Self.settleNodeTransfers(duringRestore: true)
 
             await restoreSparkExit()
             markRestoreComplete(category: .sparkExit)

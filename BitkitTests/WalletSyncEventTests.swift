@@ -7,7 +7,7 @@ import XCTest
 final class WalletSyncEventTests: XCTestCase {
     private func makeWallet() -> WalletViewModel {
         WalletViewModel(
-            transferService: Bitkit.TransferService(lightningService: .shared),
+            transferService: Bitkit.TransferService(),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager()
         )

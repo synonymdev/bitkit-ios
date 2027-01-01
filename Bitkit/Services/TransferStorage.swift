@@ -47,10 +47,7 @@ class TransferStorage {
 
     /// Inserts the transfers whose id isn't stored yet, and settles a stored pending one that a transfer comes settled
     /// for, keeping the stored one's details; every other stored transfer stays as it is.
-    /// A transfer on a channel in `claimedChannelIds`, which this node still holds a balance for, stays pending: the other
-    /// device's node may not hold the channel and settles it early. With `nil` (this node's balances are unknown), every
-    /// transfer on a channel stays pending.
-    func insertMissingOrSettled(_ transfers: [Transfer], claimedChannelIds: Set<String>? = []) throws {
+    func insertMissingOrSettled(_ transfers: [Transfer]) throws {
         lock.lock()
         defer { lock.unlock() }
         var allTransfers = try getAll()
@@ -58,8 +55,7 @@ class TransferStorage {
         for transfer in transfers {
             if let index = allTransfers.firstIndex(where: { $0.id == transfer.id }) {
                 let own = allTransfers[index]
-                let heldHere = own.channelId.map { claimedChannelIds?.contains($0) ?? true } ?? false
-                guard transfer.isSettled, !own.isSettled, !heldHere else { continue }
+                guard transfer.isSettled, !own.isSettled else { continue }
                 allTransfers[index] = Transfer(
                     id: own.id,
                     type: own.type,
@@ -173,35 +169,6 @@ class TransferStorage {
             txTotalSats: transfer.txTotalSats,
             preTransferOnchainSats: transfer.preTransferOnchainSats,
             sweepShares: transfer.sweepShares
-        )
-        try save(transfers)
-        transfersChangedSubject.send()
-    }
-
-    /// Adds the sweeps LDK reported for a close transfer's channel, keeping the ones recorded before.
-    func addSweepShares(id: String, shares: [String: SweepShare]) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        var transfers = try getAll()
-        guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
-        let transfer = transfers[index]
-        let recorded = transfer.sweepShares ?? [:]
-        let merged = recorded.merging(shares.map { ($0.key.lowercased(), $0.value) }) { _, latest in latest }
-        guard merged != recorded else { return }
-        transfers[index] = Transfer(
-            id: transfer.id,
-            type: transfer.type,
-            amountSats: transfer.amountSats,
-            channelId: transfer.channelId,
-            fundingTxId: transfer.fundingTxId,
-            lspOrderId: transfer.lspOrderId,
-            isSettled: transfer.isSettled,
-            createdAt: transfer.createdAt,
-            settledAt: transfer.settledAt,
-            claimableAtHeight: transfer.claimableAtHeight,
-            txTotalSats: transfer.txTotalSats,
-            preTransferOnchainSats: transfer.preTransferOnchainSats,
-            sweepShares: merged
         )
         try save(transfers)
         transfersChangedSubject.send()

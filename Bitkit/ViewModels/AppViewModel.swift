@@ -140,9 +140,8 @@ struct ScanPaymentOperations {
             state: {
                 ScanPaymentState(
                     awaitsSpark: SparkManager.shared.isAwaited,
-                    spendableOnchainBalanceSats: OnchainWallets.reading(node: lightningService).lastBalance?.spendableSats ?? 0,
-                    totalLightningBalanceSats: (lightningService.balances?.totalLightningBalanceSats ?? 0)
-                        + (lightningService.channelFreeRail?.balanceSats ?? 0)
+                    spendableOnchainBalanceSats: OnchainWallets.reading.lastBalance?.spendableSats ?? 0,
+                    totalLightningBalanceSats: lightningService.channelFreeRail?.balanceSats ?? 0
                 )
             },
             canSendLightning: lightningService.canSend
