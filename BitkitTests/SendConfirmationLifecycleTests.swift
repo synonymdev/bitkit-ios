@@ -1366,7 +1366,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         send.setup.isPending = false
         send.setup.pays = true
         send.open = { [unowned self, unowned send] in
-            host(
+            // The shown screen can outlive the test's last use of it
+            let send = send
+            return host(
                 app: send.app, wallet: send.wallet, sheets: send.sheets,
                 path: Binding(get: { send.path }, set: { send.path = $0 }), setup: send.setup,
                 isSubmittingPayment: Binding(get: { send.isSubmitting }, set: { send.isSubmitting = $0 })
