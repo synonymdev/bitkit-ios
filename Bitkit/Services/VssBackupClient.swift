@@ -177,11 +177,10 @@ class VssBackupClient {
 
     static let shared = VssBackupClient()
 
-    /// The only keys the app deletes from its store. ldk-node's data has the same store id, and `USDT_RECOVERY_…` and
-    /// `SPARK_EXIT_REJECTED_…` can be needed to get money back, so no other key is deleted. `BLOCKTANK` is an old backup.
-    static let deletableAppKeys = [
-        "ACTIVITY", "WALLET", "USDT_RECOVERY", "SETTINGS", "WIDGETS", "METADATA", "SPARK_EXIT", "BLOCKTANK",
-    ]
+    /// The only keys the app deletes from its store. ldk-node's data has the same store id. `SPARK_EXIT`,
+    /// `SPARK_EXIT_REJECTED_…` and `USDT_RECOVERY_…` can be needed to get money back: while a Spark exit runs, its data is
+    /// not uploaded again, so the stored copy can be the only one. `BLOCKTANK` is an old backup.
+    static let deletableAppKeys = ["ACTIVITY", "WALLET", "SETTINGS", "WIDGETS", "METADATA", "BLOCKTANK"]
 
     private let coordinator = VssClientCoordinator()
 
