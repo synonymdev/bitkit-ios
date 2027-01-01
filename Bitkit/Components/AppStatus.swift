@@ -59,11 +59,7 @@ struct AppStatus: View {
     // MARK: - Computed Properties
 
     private var appStatus: HealthStatus {
-        AppStatusHelper.headerStatus(
-            AppStatusHelper.combinedAppStatus(network: network),
-            internet: AppStatusHelper.internetStatus(network: network),
-            hasSynced: wallet.hasSyncedOnchainSinceStart
-        )
+        AppStatusHelper.combinedAppStatus(from: wallet, network: network)
     }
 
     private var statusColor: Color {

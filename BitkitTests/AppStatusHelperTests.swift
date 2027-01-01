@@ -94,26 +94,28 @@ final class AppStatusHelperTests: XCTestCase {
     private func headerStatus(
         isOnline: Bool = true, savings: OnchainReadiness = .ready, spark: HealthStatus? = .ready, hasSynced: Bool
     ) -> HealthStatus {
-        let internet: HealthStatus = isOnline ? .ready : .error
-        let node = bitcoinNodeStatus(isOnline: isOnline, hasReachedElectrum: true, savings: savings)
-        return AppStatusHelper.headerStatus(
-            AppStatusHelper.combinedStatus(of: [internet, node, spark]), internet: internet, hasSynced: hasSynced
+        AppStatusHelper.headerStatus(
+            internet: isOnline ? .ready : .error,
+            savings: bitcoinNodeStatus(isOnline: isOnline, hasReachedElectrum: true, savings: savings),
+            spark: spark, hasSynced: hasSynced
         )
     }
 
-    func testTheHeaderHoldsAnErrorBackUntilTheFirstSyncAndAppStatusDoesNot() {
+    func testTheHeaderHoldsAnErrorOfSavingsBackUntilTheFirstSyncAndAppStatusDoesNot() {
         var failed = OnchainReadiness()
         failed.lastSyncFailed = true
         XCTAssertEqual(bitcoinNodeStatus(hasReachedElectrum: true, savings: failed), .error, "The row of App Status")
         XCTAssertEqual(headerStatus(savings: failed, hasSynced: false), .ready)
+        XCTAssertEqual(headerStatus(savings: failed, spark: nil, hasSynced: false), .ready)
+        XCTAssertEqual(headerStatus(savings: failed, spark: .pending, hasSynced: false), .pending, "Spark still connects")
+        XCTAssertEqual(headerStatus(savings: failed, spark: .error, hasSynced: false), .error, "Spark failed too")
         XCTAssertEqual(headerStatus(savings: failed, hasSynced: true), .error)
-        XCTAssertEqual(headerStatus(spark: .error, hasSynced: false), .ready, "Spark failed to start")
-        XCTAssertEqual(headerStatus(spark: .error, hasSynced: true), .error)
     }
 
-    func testTheHeaderShowsOfflineAndAConnectionInProgressAtOnce() {
+    func testTheHeaderShowsOfflineAndSparkAtOnce() {
         for hasSynced in [false, true] {
             XCTAssertEqual(headerStatus(isOnline: false, hasSynced: hasSynced), .error)
+            XCTAssertEqual(headerStatus(spark: .error, hasSynced: hasSynced), .error)
             XCTAssertEqual(headerStatus(spark: .pending, hasSynced: hasSynced), .pending)
             XCTAssertEqual(headerStatus(hasSynced: hasSynced), .ready)
         }

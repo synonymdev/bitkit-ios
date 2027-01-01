@@ -106,7 +106,7 @@ struct AppStatusHelper {
         return hasStartFailed ? .error : .pending
     }
 
-    static func combinedAppStatus(network: NetworkMonitor) -> HealthStatus {
+    static func combinedAppStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
         let internetState = internetStatus(network: network)
         let bitcoinNodeState = bitcoinNodeStatus(network: network)
 
@@ -115,13 +115,18 @@ struct AppStatusHelper {
             ? .pending
             : sparkStatus(network: network)
 
-        return combinedStatus(of: [internetState, bitcoinNodeState, sparkState])
+        return headerStatus(
+            internet: internetState, savings: bitcoinNodeState, spark: sparkState, hasSynced: wallet.hasSyncedOnchainSinceStart
+        )
     }
 
-    /// The icon in the header and the drawer. Until savings synced once, it holds an error back, as a first try
-    /// can fail and the next one succeed. The rows of App Status show it at once, and being offline always shows.
-    nonisolated static func headerStatus(_ combined: HealthStatus, internet: HealthStatus, hasSynced: Bool) -> HealthStatus {
-        combined == .error && internet != .error && !hasSynced ? .ready : combined
+    /// The icon in the header and the drawer. Until savings synced once, it holds their error back, as a first try can fail
+    /// and the next one succeed. The row of App Status shows it at once, and being offline always shows.
+    nonisolated static func headerStatus(
+        internet: HealthStatus, savings: HealthStatus, spark: HealthStatus?, hasSynced: Bool
+    ) -> HealthStatus {
+        let isHeldBack = savings == .error && internet != .error && !hasSynced
+        return combinedStatus(of: [internet, isHeldBack ? .ready : savings, spark])
     }
 
     /// Red when any component errs, yellow when any is pending, green otherwise; a nil component (Spark where it is

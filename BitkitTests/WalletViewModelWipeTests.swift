@@ -211,8 +211,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         reader.set(total: 5000, spendable: 4000)
         let wallet = makeWallet(onchainReader: reader, onchainReadiness: source)
         func header() -> HealthStatus {
-            let node = AppStatusHelper.bitcoinNodeStatus(isOnline: true, hasReachedElectrum: true, savings: source.current)
-            return AppStatusHelper.headerStatus(node, internet: .ready, hasSynced: wallet.hasSyncedOnchainSinceStart)
+            AppStatusHelper.headerStatus(
+                internet: .ready,
+                savings: AppStatusHelper.bitcoinNodeStatus(isOnline: true, hasReachedElectrum: true, savings: source.current),
+                spark: .ready, hasSynced: wallet.hasSyncedOnchainSinceStart
+            )
         }
         func sync(succeeds: Bool) async {
             source.current.lastSyncFailed = !succeeds
