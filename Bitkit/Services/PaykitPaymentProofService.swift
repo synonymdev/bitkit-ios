@@ -427,10 +427,10 @@ actor PaykitPaymentProofService {
                 proof.paymentStarted && proof.onchainAcceptanceVerified != true
             {
                 guard active?.requestId?.restored(billingPeriod: proof.billingPeriod) == proof.requestId else {
-                    throw OnchainSendAttemptError.unresolved
+                    throw PaymentProofsUnsettled()
                 }
             }
-            guard try await store.load() == proofs else { throw OnchainSendAttemptError.unresolved }
+            guard try await store.load() == proofs else { throw PaymentProofsUnsettled() }
             return try PaykitPaymentStateBackup(subscriptions: PaykitSubscriptionStateStore().backupSnapshot(),
                                                 pendingProofs: proofs.map(PaykitPaymentStateBackup.Proof.init), activeOnchainAttempt: active,
                                                 acceptedOneTimeRequests: PaykitPaymentRequestIdStore(key: .paykitAcceptedPaymentRequests)
@@ -674,20 +674,11 @@ actor PaykitPaymentProofService {
               proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.amountSats,
               proof.paymentIdentifier == nil || attempt.containsCandidate(proof.paymentIdentifier)
         else { throw PaykitPaymentRequestError.operationInProgress }
-        let records = try await sdk.paymentRequests()
-        guard let record = records.first(where: {
-            $0.localRole == .payer && $0.paymentRequestId == requestId.paymentRequestId &&
-                PubkyPublicKeyFormat.matches($0.counterparty, requestId.counterparty)
-        }) else { throw PaykitPaymentRequestError.requestUnavailable }
+        let record = try await payerRecord(requestId)
         let now = Date()
         let request: PaykitPaymentRequest
         if let period = proof.billingPeriod {
-            guard let subscription = PaykitSubscription(record: record), subscription.isPayer,
-                  subscription.isActive(at: now),
-                  subscription.recurrence.unit.isSupported, subscription.recurrence.canMaterializePeriods,
-                  period.startsAt <= now, subscription.recurrence.contains(period)
-            else { throw PaykitPaymentRequestError.requestUnavailable }
-            request = PaykitPaymentRequest(subscription: subscription, billingPeriod: period, lifecycleState: .activeRecurring)
+            request = try Self.recurringRequest(record, period: period, now: now)
         } else {
             guard let original = PaykitPaymentRequest(record: record, now: now) else {
                 throw PaykitPaymentRequestError.requestUnavailable
@@ -713,6 +704,102 @@ actor PaykitPaymentProofService {
             }
         }
         return try (request, request.submissionDeadline(quoteId: proof.conversionQuoteId))
+    }
+
+    private func payerRecord(_ requestId: PaykitPaymentRequest.ID) async throws -> Paykit.PaymentRequestRecord {
+        guard let record = try await sdk.paymentRequests().first(where: {
+            $0.localRole == .payer && $0.paymentRequestId == requestId.paymentRequestId &&
+                PubkyPublicKeyFormat.matches($0.counterparty, requestId.counterparty)
+        }) else { throw PaykitPaymentRequestError.requestUnavailable }
+        return record
+    }
+
+    private static func recurringRequest(
+        _ record: Paykit.PaymentRequestRecord, period: PaykitBillingPeriod, now: Date
+    ) throws -> PaykitPaymentRequest {
+        guard let subscription = PaykitSubscription(record: record), subscription.isPayer,
+              subscription.isActive(at: now),
+              subscription.recurrence.unit.isSupported, subscription.recurrence.canMaterializePeriods,
+              period.startsAt <= now, subscription.recurrence.contains(period)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        return PaykitPaymentRequest(subscription: subscription, billingPeriod: period, lifecycleState: .activeRecurring)
+    }
+
+    /// As `authorizeOnchainRecovery`, for a payment that was accepted once: its proof may be written, and delivered.
+    ///
+    /// A delivered proof is only in the request's record, an earlier one in the store. Every proof of the request and
+    /// billing period, in either place, must name one of the payment's transactions, and one has to: a proof of another
+    /// payment means that the request is paid without this one. Changes no proof.
+    func authorizeClosedOnchainPayment(
+        _ attempt: OnchainSendAttempt
+    ) async throws -> (request: PaykitPaymentRequest, paymentDeadline: PaykitPreciseInstant?) {
+        guard let requestId = attempt.requestId, let payer = attempt.recoveryContext?.paymentIdentity else {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
+        try await requireRecoveryPayer(payer)
+        // The app can end between the note of an attempt and the start of its proof, so the attempt is asked too
+        if let open = try await attemptService.unresolvedAttempt(walletId: attempt.walletId), open.requestId == requestId,
+           open.txid.map(attempt.containsCandidate) != true
+        {
+            throw PaykitPaymentRequestError.requestUnavailable
+        }
+        let record = try await payerRecord(requestId)
+        // A proof is marked as started before its payment goes out, so one that is not belongs to no payment, except to an
+        // open attempt whose proof was not marked yet, which the check above refuses. `prepare` replaces such a proof too
+        let stored = try await loadProofs().filter {
+            PubkyPublicKeyFormat.matches($0.identity, payer) && $0.requestId == requestId &&
+                ($0.paymentStarted || $0.paymentIdentifier != nil || $0.proofData != nil || $0.hasUnsupportedOnchainWallet ||
+                    $0.hardwareSignedTransaction != nil)
+        }
+        var delivered: [(proof: Paykit.PaymentProofRecord, period: PaykitBillingPeriod?)] = []
+        for proof in record.paymentProofs {
+            let period = proof.billingPeriod.flatMap { PaykitBillingPeriod(sdkPeriod: $0) }
+            guard proof.billingPeriod == nil || period != nil else { throw PaykitPaymentRequestError.requestUnavailable }
+            if period?.startsAt == requestId.billingPeriodStartsAt {
+                delivered.append((proof, period))
+            }
+        }
+        var named: [String] = []
+        for proof in stored {
+            guard proof.kind == .onchain, !proof.hasUnsupportedOnchainWallet,
+                  proof.onchainAddress == nil || proof.onchainAddress == attempt.address,
+                  proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.amountSats
+            else { throw PaykitPaymentRequestError.requestUnavailable }
+            let txids = [proof.paymentIdentifier, proof.proofData].compactMap { $0 }
+            // A payment may have started for it whose transaction was not noted
+            guard !txids.isEmpty else { throw PaykitPaymentRequestError.requestUnavailable }
+            named += txids
+        }
+        for (proof, _) in delivered {
+            guard let values = Self.proofValues(proof.proof.exportText()), values["type"] == PaykitPaymentProofKind.onchain.rawValue,
+                  let txid = values["data"]
+            else { throw PaykitPaymentRequestError.requestUnavailable }
+            named.append(txid)
+        }
+        guard !named.isEmpty, named.allSatisfy({ attempt.containsCandidate($0) }),
+              let endpoint = stored.last?.paymentEndpointIdentifier ?? delivered.last?.proof.paymentEndpointIdentifier,
+              let method = PublicPaykitService.MethodId(rawValue: endpoint)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        let quoteId = stored.last.map(\.conversionQuoteId) ?? delivered.last?.proof.conversionQuoteId
+
+        let now = Date()
+        let request: PaykitPaymentRequest
+        if requestId.billingPeriodStartsAt != nil {
+            guard let period = stored.last?.billingPeriod ?? delivered.last?.period else {
+                throw PaykitPaymentRequestError.requestUnavailable
+            }
+            request = try Self.recurringRequest(record, period: period, now: now)
+        } else {
+            guard let original = PaykitPaymentRequest(historyRecord: record, now: now),
+                  original.lifecycleState == .accepted || original.lifecycleState == .proofSubmitted
+            else { throw PaykitPaymentRequestError.requestUnavailable }
+            request = original
+        }
+        guard request.id == requestId, request.matchesOnchainPayment(amountSats: attempt.amountSats, method: method, quoteId: quoteId),
+              request.acceptedPaymentEndpointIdentifiers.contains(endpoint), !request.isExpired(at: now)
+        else { throw PaykitPaymentRequestError.requestUnavailable }
+        try await requireRecoveryPayer(payer)
+        return try (request, request.submissionDeadline(quoteId: quoteId))
     }
 
     /// Whether Send Pending offers to end the unresolved payment: its request has ended, or a confirmed transaction
@@ -1918,6 +2005,15 @@ actor PaykitPaymentProofService {
         try await loadProofs().last {
             PubkyPublicKeyFormat.matches($0.identity, identity) && $0.requestId == requestId && $0.kind == .onchain && $0.paymentStarted
         }
+    }
+
+    /// The requests with a stored proof that names one of the wallet's transactions `txids`, which are in lower case.
+    func requestIds(ofOnchainPayment txids: Set<String>) async throws -> Set<PaykitPaymentRequest.ID> {
+        let proofs = try await loadProofs().filter { proof in
+            proof.kind == .onchain && !proof.hasUnsupportedOnchainWallet &&
+                [proof.paymentIdentifier, proof.proofData].contains { $0.map { txids.contains($0.lowercased()) } == true }
+        }
+        return Set(proofs.map(\.requestId))
     }
 
     func protectedRequestIdsForSubscriptionCancellation(

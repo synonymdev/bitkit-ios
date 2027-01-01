@@ -135,7 +135,7 @@ struct SendPendingScreen: View {
             SheetHeader(title: t("wallet__send_pending"), showBackButton: false)
 
             if let sendAmountSats = pendingAmountSats {
-                if onchainAttempt?.requestId == nil, onchainAttempt != nil {
+                if onchainAttempt?.requestId == nil, onchainAttempt != nil, ordinaryPendingContext?.isOwnPayment != true {
                     BodySSBText(t("wallet__onchain_earlier_payment"))
                         .accessibilityIdentifier("EarlierOnchainPayment")
                 }
@@ -170,7 +170,9 @@ struct SendPendingScreen: View {
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
                     let minimum = refusedRetry.flatMap { $0.attemptId == onchainAttempt?.id ? $0.minimum : nil }
-                    retryFeeRate = String(Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum))
+                    retryFeeRate = String(
+                        Self.retryFeeRate(onchainAttempt, refusedMinimum: minimum, openPayments: OnchainOpenPayments.shared.list)
+                    )
                     showingRetryConfirmation = true
                 }
                 .accessibilityIdentifier("RetryOriginalOnchainPayment")
@@ -213,13 +215,13 @@ struct SendPendingScreen: View {
             }
             Button(t("common__cancel"), role: .cancel) {}
             Button(t("common__continue")) {
-                guard let rate = UInt32(retryFeeRate), rate > 0, rate <= Self.maxRetryFeeRate else {
+                guard let rate = Self.retryRate(typed: retryFeeRate) else {
                     app.toast(type: .warning, title: Self.invalidRetryFeeText(max: Self.maxRetryFeeRate))
                     return
                 }
                 Task { await retryOriginalPayment(feeRate: rate) }
             }
-            .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= Self.maxRetryFeeRate } != true)
+            .disabled(Self.retryRate(typed: retryFeeRate) == nil)
         } message: {
             Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
                 "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
@@ -441,55 +443,37 @@ struct SendPendingScreen: View {
         defer { retryingOnchain = false }
         let context = OnchainSendPendingContext(attemptId: original.id, walletId: original.walletId, txid: original.txid)
         do {
-            // Blocktank no longer sells channels, so an unpaid order is never paid again.
-            if original.orderId != nil {
-                Logger.warn("Stopped a retry of a transfer to spending: transfers are unavailable", context: "SendPendingScreen")
-                sheets.showSheet(.transferUnavailable)
-                return
-            }
-            let feeLimits = await wallet.getFeeLimits()
-            guard feeRate > 0, feeRate <= feeLimits.maxFee else {
-                app.toast(type: .warning, title: Self.invalidRetryFeeText(max: feeLimits.maxFee))
-                return
-            }
-            // Capture the original request deadline without mutating its proof before authentication.
-            let paymentDeadline: PaykitPreciseInstant? = if original.requestId != nil {
-                try await proofService.authorizeOnchainRecovery(original, restoreStartedProof: false).paymentDeadline
-            } else {
-                nil
-            }
-            let result = try await attemptService.retrySamePayment(
-                using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
-                approvePrepared: { prepared in
-                    guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                    let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
-                        t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
-                    guard await requestRetryApproval(message) else { throw CancellationError() }
-                    if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
-                        guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
-                    }
-                    if fee > original.amountSats / 2 {
-                        guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
+            try OnchainSendAgain(open: original).checkOrder()
+            let result = try await OnchainSendAgain.retry(
+                original,
+                check: { try await $0.authorize(isApproved: $1, requests: paymentRequests, proofs: proofService) },
+                authenticate: {
+                    guard settings.requirePinForPayments && settings.pinEnabled else { return }
+                    if settings.useBiometrics && BiometricAuth.isAvailable {
+                        isAuthenticatingRecovery = true
+                        defer { isAuthenticatingRecovery = false }
+                        guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
+                    } else {
+                        guard await requestPinCheck() else { throw CancellationError() }
                     }
                 },
-                authorize: { attempt, _ in
-                    if settings.requirePinForPayments && settings.pinEnabled {
-                        if settings.useBiometrics && BiometricAuth.isAvailable {
-                            isAuthenticatingRecovery = true
-                            defer { isAuthenticatingRecovery = false }
-                            guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
-                        } else {
-                            guard await requestPinCheck() else { throw CancellationError() }
-                        }
-                    }
-                    // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
-                    try await SparkExitFundingRelease.authorizePayAgain(attempt)
-                    if attempt.requestId != nil {
-                        let authorization = try await paymentRequests.ensureOnchainRecoveryAllowed(attempt, proofService: proofService)
-                        guard authorization.paymentDeadline == paymentDeadline,
-                              let payer = attempt.recoveryContext?.paymentIdentity else { throw PaykitPaymentRequestError.requestUnavailable }
-                        try await proofService.requireRecoveryPayer(payer)
-                    }
+                send: { paymentDeadline, authorize in
+                    try await attemptService.retrySamePayment(
+                        using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                        approvePrepared: { prepared in
+                            guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
+                            let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
+                                t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
+                            guard await requestRetryApproval(message) else { throw CancellationError() }
+                            if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
+                                guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
+                            }
+                            if fee > original.amountSats / 2 {
+                                guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
+                            }
+                        },
+                        authorize: { attempt, _ in try await authorize(attempt) }
+                    )
                 }
             )
             let proofPriority: PaykitSdkOperationLock.Priority =
@@ -499,6 +483,9 @@ struct SendPendingScreen: View {
                     .ordered
                 }
             try await refreshOriginalOutcome(context: context, proofPriority: proofPriority)
+        } catch is OnchainSendAgain.TransferUnavailable {
+            Logger.warn("Stopped a retry of a transfer to spending: transfers are unavailable", context: "SendPendingScreen")
+            sheets.showSheet(.transferUnavailable)
         } catch is CancellationError {
             // A positive original observation may have won while authentication awaited.
             try? await refreshOriginalOutcome(context: context)
@@ -519,11 +506,23 @@ struct SendPendingScreen: View {
 
     private static let maxRetryFeeRate: UInt32 = 999
 
+    /// The rate typed for a retry, nil when it is none. Today's estimates set no limit: the payment can have paid more, and
+    /// a retry has to pay more than it did.
+    static func retryRate(typed: String) -> UInt32? {
+        UInt32(typed).flatMap { (1 ... maxRetryFeeRate).contains($0) ? $0 : nil }
+    }
+
     /// The rate a retry is offered at. The wallet builds it only above every earlier transaction of the payment, and
     /// names the rate when that is not enough. A send of everything is retried at its own rate, which the user cannot change.
-    static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?) -> UInt32 {
+    /// A dropped transaction is offered at its own rate, at which it is sent again as it is.
+    static func retryFeeRate(_ attempt: OnchainSendAttempt?, refusedMinimum: UInt64?, openPayments: [OnchainOpenPayment]) -> UInt32 {
         guard let attempt, let recovery = attempt.recoveryContext else { return 1 }
         guard !attempt.isMaxAmount else { return recovery.satsPerVbyte }
+        if let open = openPayments.first(where: { !attempt.candidateTxids.isDisjoint(with: $0.txids) }), open.state == .dropped,
+           let ownRate = recovery.feeRate(for: open.txid)
+        {
+            return UInt32(min(max(UInt64(ownRate), refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
+        }
         let highest = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)
         return UInt32(min(max(UInt64(highest) + 1, refusedMinimum ?? 0), UInt64(maxRetryFeeRate)))
     }
@@ -674,7 +673,9 @@ struct SendPendingScreen: View {
         }
         ordinarySendResolved = true
         app.prepareResolvedOnchainContactContext(resolution, isHardware: pendingHardwareWalletId != nil)
-        navigationPath.append(.recoveredSuccess(paymentId: resolution.transactionId, walletId: resolution.walletId))
+        navigationPath.append(.recoveredSuccess(
+            paymentId: resolution.transactionId, walletId: resolution.walletId, requestId: resolution.requestId
+        ))
         Task {
             await proofService.consumeOnchainPaymentResolution(resolution, activeIdentity: pubkyProfile.publicKey)
         }
@@ -689,9 +690,6 @@ struct SendPendingScreen: View {
         }
         if pendingHardwareWalletId != nil {
             return t("wallet__onchain_hardware_pending")
-        }
-        if ordinarySendResolved {
-            return t("wallet__onchain_earlier_restored")
         }
         switch onchainAttempt?.status {
         case .rejected:
@@ -764,6 +762,15 @@ struct SendPendingScreen: View {
             if SparkFundingRecovery.pendingScreenGoesHome(confirmScreenOpen: SparkFundingRecovery.confirmScreenOpen) {
                 navigation.reset()
             }
+        } else if onchainAttempt?.orderId != nil {
+            // A transfer goes on by itself. It is no payment to somebody, so no Sent screen follows
+            sheets.hideSheet(reason: "Recovered transfer to spending")
+            navigation.reset()
+        } else {
+            navigationPath.append(.recoveredSuccess(
+                paymentId: resolution.activity.txId, walletId: resolution.activity.walletId, requestId: nil,
+                isOwnPayment: ordinaryPendingContext?.isOwnPayment == true
+            ))
         }
     }
 

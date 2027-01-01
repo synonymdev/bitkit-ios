@@ -1043,6 +1043,10 @@
 "settings__adv__addr_type_failed_title" = "Errore";
 "settings__adv__addr_type_change_failed_desc" = "Impossibile cambiare il tipo di indirizzo. Riprova.";
 "settings__adv__addr_type_node_starting" = "Il nodo Lightning si sta avviando. Riprova tra un momento.";
+"settings__adv__addr_type_in_use" = "Un pagamento non confermato usa monete di questo tipo. Disattivalo dopo la conferma del pagamento o dopo averne speso le monete.";
+"settings__adv__addr_type_unverified" = "Non è stato possibile verificare un pagamento non confermato, quindi questo tipo di indirizzo resta attivo per ora. Riprova più tardi.";
+"settings__adv__addr_type_returned_desc" = "Gli indirizzi {type} sono di nuovo attivi, perché un pagamento scartato vi ha restituito delle monete.";
+"settings__adv__addr_types_on_look" = "Gli indirizzi {types} sono di nuovo attivi, perché questo portafoglio vi ha delle monete o un pagamento non confermato.";
 "settings__adv__addr_type_applying" = "Applicazione delle modifiche…";
 "settings__adv__addr_type_changed_title" = "Tipo di Indirizzo Cambiato";
 "settings__adv__addr_type_changed_desc" = "Ora vengono usati indirizzi {type}.";
@@ -1844,7 +1848,6 @@
 "wallet__onchain_hardware_pending" = "Questa transazione dell'hardware wallet è in attesa della verifica del pagamento. Non inviare di nuovo questo pagamento.";
 "wallet__onchain_rejected_pending" = "Il backend ha rifiutato questa transazione. Potrebbe comunque aver raggiunto la rete. Non avviare un pagamento separato. {reason}";
 "wallet__onchain_unknown_pending" = "Questa transazione potrebbe essere stata inviata. Il suo esito è sconosciuto. Non avviare un pagamento separato.";
-"wallet__onchain_earlier_restored" = "I dettagli locali del pagamento precedente sono stati ripristinati. Nessun nuovo pagamento è stato inviato.";
 "wallet__onchain_pending_followup_failed" = "Questo pagamento è stato inviato, ma non è stato possibile ripristinarne i dettagli locali. Non inviare di nuovo questo pagamento.";
 "wallet__onchain_pending_followup" = "Questo pagamento è stato inviato. La verifica locale è ancora in sospeso. Non inviare di nuovo questo pagamento.";
 "wallet__onchain_broadcast_rejected" = "Trasmissione rifiutata";

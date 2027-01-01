@@ -359,7 +359,8 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(wallet.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") }, ["sync", "fullScan(1000)"])
         let floors = try record()
-        XCTAssertEqual(floors.scanned, [nativeSegwit.floorKey, taproot.floorKey])
+        // Legacy is off, and is looked at because addresses of it were handed out
+        XCTAssertEqual(floors.scanned, [nativeSegwit.floorKey, taproot.floorKey, legacy.floorKey])
         XCTAssertEqual(floors.floors, [nativeSegwit.floorKey: 12, taproot.floorKey: 3, legacy.floorKey: 30], "the floors outlive the store")
         // The next address is the one after the floor, not one handed out before
         let address = try await service.newAddress(account: nil)
@@ -1208,7 +1209,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
         try await service.stop()
-        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+        XCTAssertEqual(try record().scanned, Set(OnchainLdkIndexImport.mainAccounts.map(\.floorKey)))
 
         core.storeExists = false
         let wallet = core.willOpen()
@@ -3007,6 +3008,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var scanSyncsOnly: [OnchainWalletAccount] = []
     var revealHold: Hold?
     var setServerError: Error?
+    /// What adding an address type fails with, and what removing one does.
+    var addTypeErrors: [String: Error] = [:]
+    var removeTypeError: Error?
     /// What the server's estimate for a boost answers instead of a rate.
     var cpfpRateError: OnchainWalletError?
     var cpfpTargetError: OnchainWalletError?
@@ -3200,13 +3204,20 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func sync() async throws -> OnchainSyncResult {
+        let planned = lock.withLock { loadedAccounts(state) }
         await syncHold?.wait()
         // What a sync finds is stored with its events, also when the sync fails after that
         addEvents(syncEvents)
         syncEvents = []
         let result = try answerSync()
+        // As bitkit-core does when an account was unloaded meanwhile, after it stored what it found for the others
+        guard lock.withLock({ planned.isSubset(of: loadedAccounts(state)) }) else { throw OnchainWalletError.SyncSuperseded }
         await onSyncAnswered?()
         return result
+    }
+
+    private func loadedAccounts(_ state: State) -> Set<OnchainWalletAccount> {
+        Set(([state.primary] + state.monitored).map { OnchainWalletAccount(addressType: $0, accountIndex: 0) } + state.accounts)
     }
 
     private func answerSync() throws -> OnchainSyncResult {
@@ -3371,6 +3382,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func addAddressTypeToMonitor(addressType: OnchainAddressType) async throws {
         try call("addAddressType \(Self.label(addressType, 0).dropLast(2))") { state in
+            if let error = addTypeErrors[Bitkit.AddressType(core: addressType).stringValue] {
+                throw error
+            }
             guard state.primary != addressType else { throw OnchainWalletError.AddressTypeIsPrimary }
             guard !state.monitored.contains(addressType) else { throw OnchainWalletError.AddressTypeAlreadyMonitored }
             state.monitored.append(addressType)
@@ -3379,6 +3393,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func removeAddressTypeFromMonitor(addressType: OnchainAddressType) async throws {
         try call("removeAddressType") { state in
+            if let removeTypeError {
+                throw removeTypeError
+            }
             guard state.monitored.contains(addressType) else { throw OnchainWalletError.AddressTypeNotMonitored }
             state.monitored.removeAll { $0 == addressType }
         }
@@ -3447,6 +3464,14 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var spendableCoins: [OnchainWalletUtxo]?
     var broadcastRecords: [OnchainPendingBroadcast] = []
     var listBroadcastsError: Error?
+    /// What a rebroadcast answers or throws. A dropped record is `unknown` from an answer on, as in bitkit-core.
+    var onRebroadcast: (String) throws -> OnchainRebroadcastResult = { .accepted(txid: $0) }
+    private var storedRebroadcasts: [String] = []
+
+    var rebroadcasts: [String] {
+        lock.withLock { storedRebroadcasts }
+    }
+
     /// What a prepare call returns or throws, by its label.
     var onPrepare: (String) throws -> FakePreparedSend = { _ in FakePreparedSend() }
     private var storedPrepares: [String] = []
@@ -3488,6 +3513,24 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         }
         await onListRead?(.records)
         return records
+    }
+
+    func rebroadcastTransaction(txid: String) async throws -> OnchainRebroadcastResult {
+        try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            storedRebroadcasts.append(txid)
+        }
+        let result = try onRebroadcast(txid)
+        lock.withLock {
+            guard let index = broadcastRecords.firstIndex(where: { $0.txid == txid }) else { return }
+            if broadcastRecords[index].state == .dropped {
+                broadcastRecords[index].state = .unknown
+            }
+            if case .accepted = result {
+                broadcastRecords[index].state = .accepted
+            }
+        }
+        return result
     }
 
     func preparedSend(

@@ -43,7 +43,7 @@ extension OnchainWalletService: OnchainStarterWallet {}
 /// Everything here is on the main actor and only starts work: nothing of the wallet runs there.
 @MainActor
 final class OnchainWalletStarter: ObservableObject {
-    static let shared = OnchainWalletStarter(wallet: OnchainWalletService.shared, environment: .live)
+    static let shared: OnchainWalletStarter = .init(wallet: OnchainWalletService.shared, environment: .live)
 
     /// The screens that hold an owed scan back.
     enum Hold: Hashable {
@@ -564,12 +564,20 @@ final class OnchainWalletStarter: ObservableObject {
             }
         }
         do {
-            try await wallet.sync()
+            do {
+                try await wallet.sync()
+            } catch OnchainWalletError.SyncSuperseded where session == self.session && isInFront && environment.allowsWork() {
+                // An account was unloaded or the server changed meanwhile, as at the end of the look at the types that are off
+                try await wallet.sync()
+            }
         } catch {
             guard session == self.session else { return false }
             if error is OnchainWalletNotOpen {
                 closeSession()
                 startOpeningTimer()
+            } else if case OnchainWalletError.SyncSuperseded = error {
+                // No failure, and not synced either: the timer brings the next one
+                Logger.info("On-chain sync ended by a change of the accounts or the server", context: Self.context)
             } else if !(error is OnchainScanRunning) {
                 readiness.lastSyncFailed = true
                 Logger.warn("On-chain sync failed: \(OnchainWalletService.redacted(error))", context: Self.context)
@@ -674,6 +682,9 @@ final class OnchainWalletStarter: ObservableObject {
                     // It looked everywhere and still does not count, as for an account that cannot be revealed to its floor
                     delayNextScan()
                 }
+            } else if let facts, facts.syncOwed, !facts.scanOwed {
+                // It loaded an address type that had its scan before the app ended
+                didEnd = true
             }
         } catch {
             guard session == self.session else { return }

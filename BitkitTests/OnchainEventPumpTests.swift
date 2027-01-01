@@ -2017,6 +2017,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     }
 
     func testALookOwedAfterTheOneOfTheRestoreSilencesNothing() async throws {
+        // ldk-node never used Taproot, so the look at the types that are off leaves it out
+        settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 2, unidentifiedIndex: nil)]
         let wallet = try await restore()
         try await service.syncAndScan()
         XCTAssertTrue(try floorRecord().unlistedHidden)
@@ -2029,6 +2031,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     /// The type comes with the settings of the backup, after the scan has begun.
     func testATypeLoadedDuringTheLookOfTheRestoreKeepsItOwed() async throws {
+        // ldk-node never used Taproot, so the look at the types that are off leaves it out
+        settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 2, unidentifiedIndex: nil)]
         let wallet = try await restore()
         try await service.sync()
         let hold = Hold()
@@ -2341,7 +2345,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
     }
 
-    func testNothingIsHiddenWhileAnAddressTypeThatWasUsedIsSwitchedOff() async throws {
+    /// The type is loaded for its look, so its payments are in the list.
+    func testAPaymentThatIsGoneIsHiddenWhileAnAddressTypeThatWasUsedIsSwitchedOff() async throws {
         for isReserved in [false, true] {
             try setUpWithError()
             let wallet = try await openUsedSeed()
@@ -2351,17 +2356,24 @@ final class OnchainEventPumpServiceTests: XCTestCase {
             } else {
                 settings.ldkIndexes.append(OnchainLdkRevealIndex(storageSuffix: "taproot", receiveIndex: 2, unidentifiedIndex: nil))
             }
-            try await service.syncAndScan()
-            XCTAssertEqual(activities.activity(2)?.doesExist, true, "\(isReserved)")
+            wallet.addTypeErrors = ["taproot": OnchainWalletError.Persistence(reason: "broken")]
+            for _ in 0 ... OnchainWalletService.maxTypeLoads {
+                try await service.syncAndScan()
+            }
+            XCTAssertEqual(activities.activity(2)?.doesExist, true, "\(isReserved): the type did not load")
             XCTAssertEqual(try floorRecord().unlistedHidden, false)
             XCTAssertFalse(wallet.eventCalls.contains("transactions"))
 
-            // Switched on again: its payments are listed after its scan
-            try await service.addMonitoredAddressType(.taproot)
-            try await service.syncAndScan()
+            // Tried again at the next open
+            try await service.stop()
+            let reopened = core.willOpen()
+            reopened.listedTxids = wallet.listedTxids
+            _ = try await service.open(walletIndex: 0)
             try await service.syncAndScan()
             XCTAssertEqual(activities.activity(2)?.doesExist, false, "\(isReserved)")
+            XCTAssertEqual(activities.activity(1)?.doesExist, true)
             XCTAssertEqual(try floorRecord().unlistedHidden, true)
+            XCTAssertEqual(try floorRecord().offTypesLooked, false, "it runs before the look is decided")
         }
     }
 

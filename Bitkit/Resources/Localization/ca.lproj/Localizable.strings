@@ -1009,6 +1009,10 @@
 "settings__adv__addr_type_failed_title" = "Error";
 "settings__adv__addr_type_change_failed_desc" = "No s'ha pogut canviar el tipus d'adreça. Torna-ho a provar.";
 "settings__adv__addr_type_node_starting" = "El node Lightning s'està iniciant. Torna-ho a provar d'aquí a un moment.";
+"settings__adv__addr_type_in_use" = "Un pagament sense confirmar utilitza monedes d'aquest tipus. Desactiva'l quan el pagament es confirmi o quan n'hagis gastat les monedes.";
+"settings__adv__addr_type_unverified" = "No s'ha pogut comprovar un pagament sense confirmar, així que aquest tipus d'adreça continua activat de moment. Torna-ho a provar més tard.";
+"settings__adv__addr_type_returned_desc" = "Les adreces {type} tornen a estar activades, perquè un pagament descartat hi ha retornat monedes.";
+"settings__adv__addr_types_on_look" = "Les adreces {types} tornen a estar activades, perquè aquesta cartera hi té monedes o un pagament sense confirmar.";
 "settings__adv__addr_type_applying" = "Aplicant els canvis…";
 "settings__adv__addr_type_changed_title" = "Tipus d'adreça canviat";
 "settings__adv__addr_type_changed_desc" = "Ara s'utilitzen adreces {type}.";
@@ -1746,7 +1750,6 @@
 "wallet__onchain_hardware_pending" = "Aquesta transacció de la cartera de maquinari està pendent del seguiment verificat del pagament. No tornis a enviar aquest pagament.";
 "wallet__onchain_rejected_pending" = "El servidor ha rebutjat aquesta transacció. És possible que hagi arribat igualment a la xarxa. No iniciïs un pagament separat. {reason}";
 "wallet__onchain_unknown_pending" = "És possible que aquesta transacció s'hagi enviat. El resultat és desconegut. No iniciïs un pagament separat.";
-"wallet__onchain_earlier_restored" = "S'han restaurat els detalls locals del pagament anterior. No s'ha enviat cap pagament nou.";
 "wallet__onchain_pending_followup_failed" = "Aquest pagament s'ha enviat, però no s'han pogut restaurar els seus detalls locals. No tornis a enviar aquest pagament.";
 "wallet__onchain_pending_followup" = "Aquest pagament s'ha enviat. El seguiment local encara està pendent. No tornis a enviar aquest pagament.";
 "wallet__onchain_broadcast_rejected" = "Difusió rebutjada";

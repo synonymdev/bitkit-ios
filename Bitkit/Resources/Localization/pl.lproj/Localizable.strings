@@ -1060,6 +1060,10 @@
 "settings__adv__addr_type_failed_title" = "Niepowodzenie";
 "settings__adv__addr_type_change_failed_desc" = "Nie udało się zmienić typu adresu. Spróbuj ponownie.";
 "settings__adv__addr_type_node_starting" = "Węzeł Lightning się uruchamia. Spróbuj ponownie za chwilę.";
+"settings__adv__addr_type_in_use" = "Niepotwierdzona płatność używa monet tego typu. Wyłącz go, gdy płatność zostanie potwierdzona lub gdy wydasz jej monety.";
+"settings__adv__addr_type_unverified" = "Nie udało się sprawdzić niepotwierdzonej płatności, więc ten typ adresu pozostaje na razie włączony. Spróbuj ponownie później.";
+"settings__adv__addr_type_returned_desc" = "Adresy {type} są znowu włączone, ponieważ odrzucona płatność zwróciła tam monety.";
+"settings__adv__addr_types_on_look" = "Adresy {types} są znowu włączone, ponieważ ten portfel ma tam monety lub niepotwierdzoną płatność.";
 "settings__adv__addr_type_applying" = "Stosowanie zmian…";
 "settings__adv__addr_type_changed_title" = "Zmieniono typ adresu";
 "settings__adv__addr_type_changed_desc" = "Teraz używane są adresy {type}.";
@@ -1882,7 +1886,6 @@
 "wallet__onchain_hardware_pending" = "Ta transakcja z portfela sprzętowego oczekuje na zweryfikowane dokończenie płatności. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_rejected_pending" = "Serwer odrzucił tę transakcję. Mogła ona jednak dotrzeć do sieci. Nie rozpoczynaj osobnej płatności. {reason}";
 "wallet__onchain_unknown_pending" = "Ta transakcja mogła zostać wysłana. Jej wynik jest nieznany. Nie rozpoczynaj osobnej płatności.";
-"wallet__onchain_earlier_restored" = "Przywrócono lokalne dane wcześniejszej płatności. Nie wysłano nowej płatności.";
 "wallet__onchain_pending_followup_failed" = "Ta płatność została wysłana, ale nie udało się przywrócić jej lokalnych danych. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_pending_followup" = "Ta płatność została wysłana. Lokalne dokończenie wciąż trwa. Nie wysyłaj tej płatności ponownie.";
 "wallet__onchain_broadcast_rejected" = "Rozgłoszenie odrzucone";

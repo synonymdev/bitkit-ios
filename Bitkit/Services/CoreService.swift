@@ -249,6 +249,26 @@ class ActivityService {
         }
     }
 
+    /// Undoes `linkCpfpChild` for a child that the network dropped. The mark goes with the last child.
+    func unlinkCpfpChild(_ childTxid: String, parents: Set<String>) async {
+        for parent in parents {
+            do {
+                guard var activity = try await getOnchainActivityByTxId(txid: parent), activity.txType == .received,
+                      activity.boostTxIds.contains(childTxid)
+                else { continue }
+                activity.boostTxIds.removeAll { $0 == childTxid }
+                activity.isBoosted = !activity.boostTxIds.isEmpty
+                try await update(id: activity.id, activity: .onchain(activity))
+                // An update only adds to it
+                boostTxIdsCache.invalidate(walletId: activity.walletId)
+            } catch {
+                // The error can name the activity, which has the transaction's id
+                Logger.warn("Could not take a dropped child from its parent", context: "ActivityService")
+                Logger.debug("Could not take a dropped child from its parent: \(error)", context: "ActivityService")
+            }
+        }
+    }
+
     /// Whether `txId` is the child that boosts another payment, which names it. A replacement names what it replaced in the
     /// same list, also when that one is mined after all. A replacement of a sent payment that lost is never confirmed, so it
     /// does not count even before it is marked as gone. The React Native app also boosted sent payments with a child.

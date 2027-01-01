@@ -81,7 +81,9 @@ enum SendRoute: Hashable {
     case onchainOperationPending(OnchainSendPendingContext, requestId: PaykitPaymentRequest.ID?)
     case hardwarePending(requestId: PaykitPaymentRequest.ID, walletId: String, transactionId: String, paymentIdentity: String?)
     case success(paymentId: String, walletId: String = WalletScope.default)
-    case recoveredSuccess(paymentId: String, walletId: String)
+    /// Can be an earlier payment, which has kept the sheet's own from being sent. `requestId` is the one it paid. Without
+    /// one only `isOwnPayment` tells.
+    case recoveredSuccess(paymentId: String, walletId: String, requestId: PaykitPaymentRequest.ID?, isOwnPayment: Bool = false)
     case failure(SendFailureContext)
     case lnurlPayAmount
     case lnurlPayConfirm
@@ -1500,6 +1502,11 @@ struct SendSheet: View {
         return true
     }
 
+    /// Whether the payment of `requestId` is the one the sheet was opened for, so that it can take that one's state.
+    static func isPayment(of requestId: PaykitPaymentRequest.ID?, for context: ContactPaymentContext?) -> Bool {
+        requestId != nil && context?.incomingPaymentRequest?.id == requestId
+    }
+
     static func acceptedOrdinaryStartupRoute(attempt: OnchainSendAttempt) -> SendRoute {
         .onchainPending(OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid))
     }
@@ -2089,12 +2096,14 @@ struct SendSheet: View {
                 walletId: walletId,
                 isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true
             )
-        case let .recoveredSuccess(paymentId, walletId):
+        case let .recoveredSuccess(paymentId, walletId, requestId, isOwnPayment):
+            let isOwnRequest = Self.isPayment(of: requestId, for: app.contactPaymentContext)
             SendSuccess(
                 paymentId: paymentId,
                 walletId: walletId,
-                isInitialSubscriptionPayment: app.contactPaymentContext?.isInitialSubscriptionPayment == true,
-                isRecoveredPayment: true
+                isInitialSubscriptionPayment: isOwnRequest && app.contactPaymentContext?.isInitialSubscriptionPayment == true,
+                isRecoveredPayment: true,
+                isEarlierPayment: requestId == nil ? !isOwnPayment : !isOwnRequest && app.contactPaymentContext != nil
             )
         case let .failure(context):
             SendFailure(

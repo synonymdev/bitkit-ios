@@ -1060,6 +1060,10 @@
 "settings__adv__addr_type_failed_title" = "Nezdařilo se";
 "settings__adv__addr_type_change_failed_desc" = "Typ adresy se nepodařilo změnit. Zkuste to prosím znovu.";
 "settings__adv__addr_type_node_starting" = "Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.";
+"settings__adv__addr_type_in_use" = "Nepotvrzená platba používá mince tohoto typu. Vypněte ho, až se platba potvrdí, nebo až její mince utratíte.";
+"settings__adv__addr_type_unverified" = "Nepotvrzenou platbu se nepodařilo ověřit, proto tento typ adresy zatím zůstává zapnutý. Zkuste to prosím později.";
+"settings__adv__addr_type_returned_desc" = "Adresy {type} jsou znovu zapnuté, protože se na ně vrátily mince ze zahozené platby.";
+"settings__adv__addr_types_on_look" = "Adresy {types} jsou znovu zapnuté, protože na nich má tato peněženka mince nebo nepotvrzenou platbu.";
 "settings__adv__addr_type_applying" = "Použití změn…";
 "settings__adv__addr_type_changed_title" = "Typ adresy změněn";
 "settings__adv__addr_type_changed_desc" = "Nyní se používají adresy {type}.";
@@ -1872,7 +1876,6 @@
 "wallet__onchain_hardware_pending" = "Tato transakce z hardwarové peněženky čeká na ověřené dokončení platby. Tuto platbu neposílejte znovu.";
 "wallet__onchain_rejected_pending" = "Backend tuto transakci odmítl. Přesto se mohla dostat do sítě. Nezahajujte samostatnou platbu. {reason}";
 "wallet__onchain_unknown_pending" = "Tato transakce mohla být odeslána. Její výsledek není znám. Nezahajujte samostatnou platbu.";
-"wallet__onchain_earlier_restored" = "Místní údaje dřívější platby byly obnoveny. Žádná nová platba nebyla odeslána.";
 "wallet__onchain_pending_followup_failed" = "Tato platba byla odeslána, ale její místní údaje se nepodařilo obnovit. Tuto platbu neposílejte znovu.";
 "wallet__onchain_pending_followup" = "Tato platba byla odeslána. Místní dokončení stále probíhá. Tuto platbu neposílejte znovu.";
 "wallet__onchain_broadcast_rejected" = "Odeslání do sítě odmítnuto";

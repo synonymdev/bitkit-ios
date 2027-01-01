@@ -1058,6 +1058,10 @@
 "settings__adv__addr_type_failed_title" = "Mislukt";
 "settings__adv__addr_type_change_failed_desc" = "Kon adrestype niet wijzigen. Probeer het opnieuw.";
 "settings__adv__addr_type_node_starting" = "De Lightning-node wordt gestart. Probeer het zo opnieuw.";
+"settings__adv__addr_type_in_use" = "Een onbevestigde betaling gebruikt munten van dit type. Schakel het uit nadat de betaling is bevestigd of nadat je de munten ervan hebt uitgegeven.";
+"settings__adv__addr_type_unverified" = "Een onbevestigde betaling kon niet worden gecontroleerd, dus dit adrestype blijft voorlopig aan. Probeer het later opnieuw.";
+"settings__adv__addr_type_returned_desc" = "{type}-adressen staan weer aan, omdat een vervallen betaling daar munten heeft teruggegeven.";
+"settings__adv__addr_types_on_look" = "{types}-adressen staan weer aan, omdat deze wallet daar munten of een onbevestigde betaling heeft.";
 "settings__adv__addr_type_applying" = "Wijzigingen toepassen…";
 "settings__adv__addr_type_changed_title" = "Adrestype gewijzigd";
 "settings__adv__addr_type_changed_desc" = "Nu worden {type}-adressen gebruikt.";
@@ -1877,7 +1881,6 @@
 "wallet__onchain_hardware_pending" = "Deze hardwarewallet-transactie wacht op geverifieerde verwerking van de betaling. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_rejected_pending" = "De backend heeft deze transactie geweigerd. Mogelijk heeft deze het netwerk toch bereikt. Start geen aparte betaling. {reason}";
 "wallet__onchain_unknown_pending" = "Deze transactie is mogelijk verzonden. De uitkomst is onbekend. Start geen aparte betaling.";
-"wallet__onchain_earlier_restored" = "De lokale gegevens van de eerdere betaling zijn hersteld. Er is geen nieuwe betaling verzonden.";
 "wallet__onchain_pending_followup_failed" = "Deze betaling is verzonden, maar de lokale gegevens konden niet worden hersteld. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_pending_followup" = "Deze betaling is verzonden. De lokale verwerking is nog bezig. Verstuur deze betaling niet opnieuw.";
 "wallet__onchain_broadcast_rejected" = "Verzending geweigerd";

@@ -1031,6 +1031,10 @@
 "settings__adv__addr_type_failed_title" = "Failed";
 "settings__adv__addr_type_change_failed_desc" = "Could not change address type. Please try again.";
 "settings__adv__addr_type_node_starting" = "The Lightning node is starting. Please try again in a moment.";
+"settings__adv__addr_type_in_use" = "An unconfirmed payment uses coins of this type. Turn it off after the payment confirms, or after you spend its coins.";
+"settings__adv__addr_type_unverified" = "An unconfirmed payment could not be checked, so this address type stays on for now. Please try again later.";
+"settings__adv__addr_type_returned_desc" = "{type} addresses are on again, because a dropped payment returned coins there.";
+"settings__adv__addr_types_on_look" = "{types} addresses are on again, because this wallet has coins or an unconfirmed payment there.";
 "settings__adv__addr_type_applying" = "Applying changes…";
 "settings__adv__addr_type_changed_title" = "Address Type Changed";
 "settings__adv__addr_type_changed_desc" = "Now using {type} addresses.";
@@ -1943,7 +1947,6 @@
 "wallet__onchain_hardware_pending" = "This hardware-wallet transaction is awaiting verified payment follow-up. Do not send this payment again.";
 "wallet__onchain_rejected_pending" = "The backend rejected this transaction. It may still have reached the network. Do not start a separate payment. {reason}";
 "wallet__onchain_unknown_pending" = "This transaction may have been sent. Its outcome is unknown. Do not start a separate payment.";
-"wallet__onchain_earlier_restored" = "The earlier payment's local details were restored. No new payment was sent.";
 "wallet__onchain_pending_followup_failed" = "This payment was sent, but its local details could not be restored. Do not send this payment again.";
 "wallet__onchain_pending_followup" = "This payment was sent. Local follow-up is still pending. Do not send this payment again.";
 "wallet__onchain_broadcast_rejected" = "Broadcast rejected";

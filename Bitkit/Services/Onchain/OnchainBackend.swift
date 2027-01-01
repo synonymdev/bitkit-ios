@@ -41,6 +41,12 @@ protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
     /// that brings both to `satsPerVByte`.
     func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome
 
+    /// The wallet's own transactions that are in no block yet, with what the server last said of each.
+    func pendingBroadcasts() async throws -> [OnchainBroadcastEntry]
+    /// Hands the same signed transaction to the server again. An error means that it was not handed over, unless the
+    /// entry is no longer `dropped`. Only for a tap: nothing sends a payment again by itself.
+    func rebroadcast(txid: String) async throws -> OnchainRebroadcastOutcome
+
     func sync() async throws
 }
 
@@ -161,6 +167,41 @@ enum OnchainSendOutcome: Equatable, Sendable {
     case accepted(txid: String)
     case rejected(txid: String, reason: String)
     case unknown(txid: String)
+}
+
+/// One of the wallet's own transactions that is in no block yet. It names no address and no amount.
+struct OnchainBroadcastEntry: Equatable, Sendable {
+    enum State: Sendable {
+        /// Handed over, and no server has listed it yet.
+        case unknown
+        case accepted
+        /// The server no longer has it. Its coins can be spent again, and another node may still hold it.
+        case dropped
+    }
+
+    enum Kind: Sendable {
+        case send
+        case sendAll
+        case feeBump
+        case cpfp
+    }
+
+    /// In lower case, as `replacesTxid`.
+    let txid: String
+    let state: State
+    let kind: Kind
+    let feeSats: UInt64
+    var replacesTxid: String?
+    /// Unix time in seconds.
+    let createdAt: UInt64
+}
+
+/// What the server said of a transaction it was given again. The transaction counts as pending from then on.
+enum OnchainRebroadcastOutcome: Equatable, Sendable {
+    case accepted
+    case unknown
+    /// This server does not take it. Another node may have it, so it does not say that nothing was sent.
+    case refused(reason: String)
 }
 
 /// What the wallet knows about the transactions of one payment.

@@ -24,6 +24,8 @@ struct OnchainLdkRevealIndex: Equatable, Sendable {
     /// The account as ldk-node names its storage, see `OnchainAccount.ldkStorageSuffix`.
     let storageSuffix: String
     let state: OnchainLdkIndexState
+    /// It revealed a change address.
+    var hasChangeIndex = false
 
     init(storageSuffix: String, state: OnchainLdkIndexState) {
         self.storageSuffix = storageSuffix
@@ -38,6 +40,11 @@ struct OnchainLdkRevealIndex: Equatable, Sendable {
     /// the lowest change address no transaction pays, and a scan finds the paid ones.
     var revealIndex: UInt32? {
         storedIndexes?.max()
+    }
+
+    /// The account revealed no address of either keychain.
+    var isUnused: Bool {
+        storedIndexes?.isEmpty == true && !hasChangeIndex
     }
 
     /// The indexes that count as receive indexes. Empty when the account revealed nothing or is absent, and `nil`
@@ -134,7 +141,8 @@ enum OnchainLdkIndexImport {
     }
 
     /// The client's answer in the app's own type, one to one. The client answers one record for each suffix; whether
-    /// it did is checked by `bySuffix`. The change index is not taken over, see `OnchainLdkRevealIndex.revealIndex`.
+    /// it did is checked by `bySuffix`. Of the change index only its presence is taken over, see
+    /// `OnchainLdkRevealIndex.revealIndex`.
     static func entries(_ answer: [LdkOnchainRevealIndex]) -> [OnchainLdkRevealIndex] {
         answer.map { record in
             let state: OnchainLdkIndexState = switch record.state {
@@ -142,7 +150,11 @@ enum OnchainLdkIndexImport {
             case .absent: .absent
             case let .unreadable(reason): .unreadable(reason: reason)
             }
-            return OnchainLdkRevealIndex(storageSuffix: record.storageSuffix, state: state)
+            var entry = OnchainLdkRevealIndex(storageSuffix: record.storageSuffix, state: state)
+            if case .read(_, .some, _) = record.state {
+                entry.hasChangeIndex = true
+            }
+            return entry
         }
     }
 

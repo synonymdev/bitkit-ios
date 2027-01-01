@@ -400,7 +400,8 @@ struct SendConfirmationView: View {
         txid: String? = nil, requestId: PaykitPaymentRequest.ID?,
         using attempts: OnchainSendAttemptService = .shared
     ) async -> SendRoute {
-        if let context = try? await attempts.pendingContext(requestId: requestId, txid: txid) {
+        if var context = try? await attempts.pendingContext(requestId: requestId, txid: txid) {
+            context.isOwnPayment = txid != nil
             return requestId == nil ? .onchainPending(context) : .onchainOperationPending(context, requestId: requestId)
         }
         if let retained = try? await attempts.blockingAttempt() {
@@ -589,8 +590,14 @@ struct SendConfirmationView: View {
                 if prepareRequestCoinsIfNeeded() {
                     return
                 }
-                await selectCoinsForDirectOnchainSendIfNeeded()
-                await calculateTransactionFee()
+                // Back from the PIN pad the swiped payment goes on, and may hold the coins already
+                if Self.needsFeeOnAppear(
+                    isSendApproved: Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+                    spendsSavings: app.selectedWalletToPayFrom == .onchain && !hwSend.isActive
+                ) {
+                    await selectCoinsForDirectOnchainSendIfNeeded()
+                    await calculateTransactionFee()
+                }
                 await calculateRoutingFee()
                 guard !Task.isCancelled else { return }
                 // PIN navigation can cancel the view task while authorization is awaiting its result.
@@ -1708,6 +1715,11 @@ struct SendConfirmationView: View {
         isSwipeRunning || route.map(SendSheet.isPastReview) == true
     }
 
+    /// Whether Confirm works out the fee when it shows. An approved payment from Savings keeps the one it was approved with.
+    static func needsFeeOnAppear(isSendApproved: Bool, spendsSavings: Bool) -> Bool {
+        !(isSendApproved && spendsSavings)
+    }
+
     /// The hardware wallet with the largest balance, when it covers the amount, used only when Savings is short of it, so
     /// any other coin-selection failure is reported instead. The wallet's fee preview decides whether it can pay; a smaller
     /// wallet cannot pay what the largest cannot.
@@ -2525,7 +2537,7 @@ struct SendConfirmationView: View {
             if let attemptError = error as? OnchainSendAttemptError {
                 switch attemptError {
                 case .unresolved, .blocked, .duplicate, .outcomeNotSaved, .localFollowupNotSaved, .retryConstruction, .retryUnavailable,
-                     .retryFeeTooLow, .preDispatchCleanupFailed:
+                     .retryFeeTooLow, .retryRefused, .preDispatchCleanupFailed:
                     let unsentRequest = Self.isUnsentBlockedRequest(
                         incomingPaymentRequest?.id, onchainPaymentStarted: onchainPaymentStarted, error: attemptError
                     )

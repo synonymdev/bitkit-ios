@@ -11432,6 +11432,264 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertEqual(attemptsStore.snapshot().first, attempt)
     }
 
+    // MARK: - Sending a payment again
+
+    private let sendAgainPayer = "pubky" + String(repeating: "z", count: 52)
+    private let sendAgainPayee = "pubky" + String(repeating: "y", count: 52)
+    private let sendAgainTxids = [String(repeating: "a1", count: 32), String(repeating: "b2", count: 32)]
+    private let sendAgainEndpoint = PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue
+
+    private func sendAgain(
+        isClosed: Bool, orderId: String? = nil, requestId: PaykitPaymentRequest.ID? = nil, amountSats: UInt64 = 100_000
+    ) -> OnchainSendAgain {
+        let closed = OnchainSendAgain(
+            closedTo: "bcrt1qoriginal", amountSats: amountSats, txids: sendAgainTxids, orderId: orderId, requestId: requestId, payer: sendAgainPayer,
+            walletIndex: 0
+        )
+        guard !isClosed else { return closed }
+        var attempt = OnchainSendAttempt(
+            id: UUID(), walletId: closed.attempt.walletId, requestId: requestId, orderId: orderId, address: "bcrt1qoriginal", amountSats: amountSats,
+            isMaxAmount: false, status: .unknown, txid: sendAgainTxids.last
+        )
+        attempt.recoveryContext = closed.attempt.recoveryContext
+        return OnchainSendAgain(open: attempt)
+    }
+
+    /// Runs the checks for a request with this record, stored proofs and payee. Nil when they refuse.
+    private func authorizeSendAgain(
+        isClosed: Bool, record: PaymentRequestRecord?, stored: [PendingPaykitPaymentProof], active: String? = nil, isBlocked: Bool = false,
+        failsStore: Bool = false, attempt: OnchainSendAttempt? = nil
+    ) async throws -> PaykitPreciseInstant?? {
+        let attempts = MemoryAttemptStore()
+        try attempts.save([attempt].compactMap { $0 })
+        let store = PaymentProofMemoryStore()
+        await store.seed(stored)
+        if failsStore {
+            await store.failNextLoad()
+        }
+        let records = [record].compactMap { $0 }
+        let proofs = PaykitPaymentProofService(
+            sdk: PaymentProofSdkMock(identity: active ?? sendAgainPayer, records: records), store: store,
+            attemptService: OnchainSendAttemptService(store: attempts), logInfo: { _ in }, logWarning: { _ in }
+        )
+        let sdk = PaymentRequestSdkMock(records: records)
+        if isBlocked {
+            await sdk.configureRecipients(peers: [linkedPeer(counterparty: sendAgainPayee, state: .blocked)], requestCapabilitiesByPublicKey: [:])
+        }
+        let manager = PaykitPaymentRequestManager(service: PaykitPaymentRequestService(sdk: sdk))
+        manager.activate(identity: active ?? sendAgainPayer)
+        let id = PaykitPaymentRequest.ID(paymentRequestId: "550e8400-e29b-41d4-a716-446655440000", counterparty: sendAgainPayee)
+        let result: PaykitPreciseInstant??
+        do {
+            result = try await .some(sendAgain(isClosed: isClosed, requestId: id).authorize(requests: manager, proofs: proofs, exit: { _ in }))
+        } catch {
+            result = nil
+        }
+        if !failsStore {
+            let after = await store.snapshot()
+            XCTAssertEqual(after, stored, "the checks change no proof")
+        }
+        return result
+    }
+
+    private func sendAgainProof(_ txid: String?, proofData: String? = nil) -> PendingPaykitPaymentProof {
+        PendingPaykitPaymentProof(
+            identity: sendAgainPayer,
+            requestId: PaykitPaymentRequest.ID(paymentRequestId: "550e8400-e29b-41d4-a716-446655440000", counterparty: sendAgainPayee),
+            paymentAppId: "bitkit", paymentEndpointIdentifier: sendAgainEndpoint, kind: .onchain, paymentStarted: true, paymentIdentifier: txid,
+            proofData: proofData, onchainAddress: "bcrt1qoriginal", onchainAmountSats: 100_000
+        )
+    }
+
+    private func sendAgainRecord(
+        state: PaymentRequestLifecycleState = .accepted, deadline: Date? = nil, delivered: [String] = []
+    ) throws -> PaymentRequestRecord {
+        try paymentRequestRecord(
+            counterparty: sendAgainPayee, state: state,
+            paymentDeadline: deadline.map { .at(timestamp: ISO8601DateFormatter().string(from: $0)) }, endpoints: [sendAgainEndpoint],
+            paymentProofs: delivered.map {
+                try PaymentProofRecord(
+                    eventId: "750e8400-e29b-41d4-a716-446655440000", outboundMessageId: nil, outboundStatus: nil, streamItemId: 2,
+                    paymentReference: PaymentReference(text: "invoice-123"), billingPeriod: nil, paymentAppId: "bitkit",
+                    paymentEndpointIdentifier: sendAgainEndpoint, allowanceId: nil, conversionQuoteId: nil,
+                    proof: PrivateJsonObject(text: "{\"data\":\"\($0)\",\"type\":\"\(PaykitPaymentProofKind.onchain.rawValue)\"}"),
+                    recordedAt: "2027-01-15T08:01:00Z"
+                )
+            }
+        )
+    }
+
+    func testAnOrderAndAnExitThatNoLongerAsksRefuseToSendAPaymentAgain() async throws {
+        let manager = PaykitPaymentRequestManager(service: PaykitPaymentRequestService(sdk: PaymentRequestSdkMock(records: [])))
+        let proofs = PaykitPaymentProofService(
+            sdk: PaymentProofSdkMock(identity: sendAgainPayer, records: []), store: PaymentProofMemoryStore(),
+            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+        )
+        for isClosed in [false, true] {
+            let order = sendAgain(isClosed: isClosed, orderId: "order")
+            XCTAssertThrowsError(try order.checkOrder()) { XCTAssertTrue($0 is OnchainSendAgain.TransferUnavailable) }
+            do {
+                _ = try await order.authorize(requests: manager, proofs: proofs, exit: { _ in XCTFail("the order is refused first") })
+                XCTFail("paid an order again")
+            } catch is OnchainSendAgain.TransferUnavailable {}
+
+            // The check of an exit throws when the exit no longer asks and when it cannot be read
+            var asked: OnchainSendAttempt?
+            do {
+                _ = try await sendAgain(isClosed: isClosed).authorize(requests: manager, proofs: proofs, exit: {
+                    asked = $0
+                    throw CancellationError()
+                })
+                XCTFail("paid an exit that no longer asks")
+            } catch is CancellationError {}
+            XCTAssertEqual(asked?.address, "bcrt1qoriginal")
+            XCTAssertEqual(asked?.mayFundSparkExit, true)
+            XCTAssertEqual(asked?.candidateTxids, Set(sendAgainTxids))
+
+            let deadline = try await sendAgain(isClosed: isClosed).authorize(requests: manager, proofs: proofs, exit: { _ in })
+            XCTAssertNil(deadline, "an ordinary payment passes")
+        }
+    }
+
+    func testARetryIsCheckedBeforeTheApprovalAndAgainRightBeforeTheBroadcast() async {
+        struct Refused: Error {}
+        let attempt = sendAgain(isClosed: false).attempt
+        let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(3600))
+        // Runs a retry whose checks give these answers, one after the other, and returns what happened.
+        func run(_ answers: [Result<PaykitPreciseInstant?, Error>]) async -> [String] {
+            var steps: [String] = []
+            var answers = answers
+            do {
+                try await OnchainSendAgain.retry(
+                    attempt,
+                    check: { payment, isApproved in
+                        XCTAssertEqual(payment.attempt, attempt)
+                        steps.append("check \(isApproved)")
+                        return try answers.removeFirst().get()
+                    },
+                    authenticate: { steps.append("PIN") },
+                    send: { given, authorize in
+                        XCTAssertEqual(given, deadline)
+                        steps.append("approval")
+                        try await authorize(attempt)
+                        steps.append("broadcast")
+                    }
+                )
+            } catch {
+                steps.append("refused")
+            }
+            return steps
+        }
+        let sent = await run([.success(deadline), .success(deadline)])
+        XCTAssertEqual(sent, ["check false", "approval", "PIN", "check true", "broadcast"])
+        let early = await run([.failure(Refused())])
+        XCTAssertEqual(early, ["check false", "refused"], "nobody is asked for a retry that is refused")
+        for late in [.failure(Refused()), .success(nil)] as [Result<PaykitPreciseInstant?, Error>] {
+            let steps = await run([.success(deadline), late])
+            XCTAssertEqual(steps, ["check false", "approval", "PIN", "check true", "refused"])
+        }
+    }
+
+    func testTheCheckBeforeTheApprovalChangesNoProof() async throws {
+        var proof = sendAgainProof(sendAgainTxids[0])
+        proof.paymentStarted = false
+        let record = try sendAgainRecord()
+        let store = PaymentProofMemoryStore()
+        await store.seed([proof])
+        let proofs = PaykitPaymentProofService(
+            sdk: PaymentProofSdkMock(identity: sendAgainPayer, records: [record]), store: store,
+            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
+        )
+        let manager = PaykitPaymentRequestManager(service: PaykitPaymentRequestService(sdk: PaymentRequestSdkMock(records: [record])))
+        manager.activate(identity: sendAgainPayer)
+        let payment = sendAgain(isClosed: false, requestId: proof.requestId)
+        _ = try await payment.authorize(isApproved: false, requests: manager, proofs: proofs, exit: { _ in })
+        let before = await store.snapshot()
+        XCTAssertEqual(before, [proof])
+        _ = try await payment.authorize(requests: manager, proofs: proofs, exit: { _ in })
+        let after = await store.snapshot()
+        XCTAssertEqual(after.map(\.paymentStarted), [true])
+    }
+
+    func testARequestThatIsGoneBlockedExpiredOrOfAnotherPayerRefusesToSendItsPaymentAgain() async throws {
+        let proof = sendAgainProof(sendAgainTxids[0])
+        let later = Date().addingTimeInterval(3600)
+        for isClosed in [false, true] {
+            let allowed = try await authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(deadline: later), stored: [proof])
+            XCTAssertNotNil(allowed ?? nil, "closed: \(isClosed), with the request's deadline")
+
+            let refused: [(String, PaykitPreciseInstant??)] = try await [
+                ("gone", authorizeSendAgain(isClosed: isClosed, record: nil, stored: [proof])),
+                ("canceled", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(state: .canceled), stored: [proof])),
+                ("rejected", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(state: .rejected), stored: [proof])),
+                ("another payer", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(), stored: [proof], active: sendAgainPayee)),
+                ("blocked", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(), stored: [proof], isBlocked: true)),
+                ("expired", authorizeSendAgain(
+                    isClosed: isClosed, record: sendAgainRecord(deadline: Date().addingTimeInterval(-60)), stored: [proof]
+                )),
+                ("unreadable proofs", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(), stored: [proof], failsStore: true)),
+                ("no proof", authorizeSendAgain(isClosed: isClosed, record: sendAgainRecord(), stored: [])),
+                ("a proof of another payment", authorizeSendAgain(
+                    isClosed: isClosed, record: sendAgainRecord(), stored: [sendAgainProof(String(repeating: "c3", count: 32))]
+                )),
+            ]
+            for (name, result) in refused {
+                XCTAssertTrue(result == nil, "\(name), closed: \(isClosed)")
+            }
+        }
+    }
+
+    func testAClosedPaymentPassesWithAProofOfOneOfItsTransactionsWrittenOrDelivered() async throws {
+        let (first, second, foreign) = (sendAgainTxids[0], sendAgainTxids[1], String(repeating: "c3", count: 32))
+        let written = sendAgainProof(first, proofData: first.uppercased())
+        var unstarted = sendAgainProof(nil)
+        unstarted.paymentStarted = false
+        var unstartedForAnother = sendAgainProof(foreign)
+        unstartedForAnother.paymentStarted = false
+        var signedElsewhere = unstarted
+        signedElsewhere.hardwareSignedTransaction = "00"
+        let cases: [(String, [PendingPaykitPaymentProof], [String], Bool)] = [
+            ("written", [written], [], true),
+            ("written and delivered", [written], [second], true),
+            ("delivered", [], [first], true),
+            ("delivered for another payment", [], [foreign], false),
+            ("written for this one and delivered for another", [written], [foreign], false),
+            ("delivered for both", [], [first, foreign], false),
+            ("a proof that names nothing yet", [sendAgainProof(nil)], [], false),
+            ("a proof that names nothing yet beside a delivered one", [sendAgainProof(nil)], [first], false),
+            ("a proof that was only prepared beside a delivered one", [unstarted], [first], true),
+            ("a proof that was only prepared beside a written one", [written, unstarted], [], true),
+            ("only a proof that was prepared", [unstarted], [], false),
+            ("a proof that names another payment and is not marked as started", [unstartedForAnother], [first], false),
+            ("a proof that a hardware wallet signed", [signedElsewhere], [first], false),
+        ]
+        for (name, stored, delivered, passes) in cases {
+            let record = try sendAgainRecord(state: delivered.isEmpty ? .accepted : .proofSubmitted, delivered: delivered)
+            let closed = try await authorizeSendAgain(isClosed: true, record: record, stored: stored)
+            XCTAssertEqual(closed != nil, passes, name)
+            if !stored.contains(where: { $0.proofData == nil }) {
+                let open = try await authorizeSendAgain(isClosed: false, record: record, stored: stored)
+                XCTAssertTrue(open == nil, "\(name): an open attempt is refused as before")
+            }
+        }
+    }
+
+    /// The app ended after it noted an attempt and before it marked the proof as started.
+    func testAClosedPaymentIsRefusedWhileAnotherAttemptPaysItsRequest() async throws {
+        var unstarted = sendAgainProof(nil)
+        unstarted.paymentStarted = false
+        let record = try sendAgainRecord(state: .proofSubmitted, delivered: [sendAgainTxids[0]])
+        for (txid, passes) in [(String(repeating: "c3", count: 32), false), (sendAgainTxids[1], true)] {
+            var attempt = OnchainSendAttempt(
+                id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: unstarted.requestId, orderId: nil,
+                address: "bcrt1qoriginal", amountSats: 100_000, isMaxAmount: false, status: .unknown, txid: txid
+            )
+            attempt.recoveryContext = sendAgain(isClosed: false).attempt.recoveryContext
+            let closed = try await authorizeSendAgain(isClosed: true, record: record, stored: [unstarted], attempt: attempt)
+            XCTAssertEqual(closed != nil, passes, txid)
+        }
+    }
+
     private func paymentRequestManager(
         sdk: PaymentRequestSdkMock,
         scheduleAcceptedRequestDelivery: @escaping @MainActor (String) async -> Void = { _ in },

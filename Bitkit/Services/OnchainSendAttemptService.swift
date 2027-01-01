@@ -18,6 +18,21 @@ struct OnchainSendRecoveryContext: Codable, Equatable {
     }
 }
 
+/// The attempt cannot be backed up while it is being sent or its retry waits for the user. The backup is tried again.
+struct OnchainSendInProgress: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_send_unresolved")
+    }
+}
+
+/// The payment proofs cannot be backed up between the end of an attempt and the cleanup of its proof. The backup is tried
+/// again, less and less often, as the cleanup may take long.
+struct PaymentProofsUnsettled: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_send_unresolved")
+    }
+}
+
 enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case unresolved
     case blocked(OnchainSendAttempt?)
@@ -28,6 +43,8 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case retryUnavailable
     /// The wallet builds the retry only at this rate or above.
     case retryFeeTooLow(minSatsPerVByte: UInt64)
+    /// The server did not take a transaction of the payment that it was given again. Another node may have it.
+    case retryRefused(reason: String)
     case preDispatch(Error)
     case preDispatchCleanupFailed
 
@@ -47,7 +64,7 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
             t("wallet__onchain_followup_failed")
         case .retryConstruction:
             t("wallet__onchain_retry_construction")
-        case .retryUnavailable, .retryFeeTooLow:
+        case .retryUnavailable, .retryFeeTooLow, .retryRefused:
             t("wallet__onchain_retry_unavailable")
         case let .preDispatch(error):
             error.localizedDescription
@@ -394,6 +411,8 @@ struct OnchainSendPendingContext: Hashable {
     let attemptId: UUID
     let walletId: String
     let txid: String?
+    /// The sheet that shows it has just sent it. Otherwise it is an earlier payment.
+    var isOwnPayment = false
 }
 
 actor OnchainSendAttemptService {
@@ -475,7 +494,7 @@ actor OnchainSendAttemptService {
     func backupSnapshot(wallet: PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet,
                         proofs: [PendingPaykitPaymentProof]) throws -> PaykitPaymentStateBackup.ActiveOnchainAttempt?
     {
-        guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.unresolved }
+        guard nativeDispatchInProgress == nil else { throw OnchainSendInProgress() }
         guard let attempt = try currentAttempt(), attempt.blocksNewSend else { return nil }
         if attempt.status == .pending, attempt.txid == nil,
            attempt.recoveryContext?.inputs.isEmpty != false,
@@ -916,6 +935,7 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendOutcome
+        var refusal: Error?
         // Nothing of this retry was sent: only the transaction it added goes. One that was stored before stays, also
         // when it has the same ID, and so does the attempt.
         do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
@@ -932,6 +952,9 @@ actor OnchainSendAttemptService {
             throw OnchainSendAttemptError.preDispatch(failure.underlying)
         } catch {
             result = .unknown(txid: prepared.txid)
+            if case OnchainSendAttemptError.retryRefused = error {
+                refusal = error
+            }
         }
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }
@@ -939,7 +962,13 @@ actor OnchainSendAttemptService {
             // What the wallet learned while the broadcast was under way was not written then: read it once now.
             _ = try? await settleNow(using: sender, flight: original.id)
         }
-        return (try? winningResult(attemptId: original.id)) ?? result
+        if let winner = try? winningResult(attemptId: original.id) {
+            return winner
+        }
+        if let refusal {
+            throw refusal
+        }
+        return result
     }
 
     private func discardUnsubmittedRetryCandidate(_ txid: String, attemptId: UUID, wasAdded: Bool) throws {

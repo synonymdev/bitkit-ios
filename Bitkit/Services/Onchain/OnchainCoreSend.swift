@@ -14,6 +14,8 @@ struct OnchainCoreSend: Sendable {
     let storedDetails: @Sendable (_ txid: String) async -> BitkitCore.TransactionDetails?
     /// What earlier searches for a confirmed spender already read.
     let spenderMemory: OnchainSpenderMemory
+    /// Asks for a sync, without waiting for it.
+    let requestSync: @Sendable () -> Void
 
     // MARK: - Prepare
 
@@ -46,11 +48,24 @@ struct OnchainCoreSend: Sendable {
     /// newest of those: the replacement spends its coins. When it tracks none (made by ldk-node, restored, or the app
     /// died before the hand-over), it builds the payment again from the original coins, which bitkit-core spends
     /// exactly when they are named. Either way at most one transaction of the payment confirms.
+    ///
+    /// At its own rate a dropped one is handed over again as it is, and nothing is built: bitkit-core counts it when
+    /// it asks what a replacement pays, and a payment of everything has no coin left to pay more with.
     func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend {
         try PaykitPaymentRequest.checkPaymentDeadline(deadline)
         let view = try await WalletView(wallet)
         let rate = OnchainWalletService.feeRate(satsPerVByte: satsPerVByte)
         if let tracked = view.candidates(of: attempt.orderedCandidates).last(where: { view.row($0) != nil || view.transaction($0) != nil }) {
+            if let row = view.row(tracked), row.state == .dropped, let recovery = attempt.recoveryContext,
+               let ownRate = recovery.feeRate(for: tracked).map({ UInt64($0) }), satsPerVByte <= ownRate
+            {
+                guard satsPerVByte == ownRate else { throw OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: ownRate) }
+                let once = OnchainBroadcastOnce()
+                return PreparedOnchainSend(
+                    txid: tracked, inputs: recovery.inputs, recipientAmountSats: attempt.amountSats, miningFeeSats: row.feeSats,
+                    broadcast: { try await once.run { try await broadcastAgain(tracked, deadline: deadline) } }
+                )
+            }
             return try await prepared(wallet.preparedBump(txid: tracked, feeRate: rate), deadline: deadline)
         }
         guard let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
@@ -209,6 +224,56 @@ struct OnchainCoreSend: Sendable {
         }
     }
 
+    // MARK: - Rebroadcast
+
+    func pendingBroadcasts() async throws -> [OnchainBroadcastEntry] {
+        try await wallet.listPendingBroadcasts().map(OnchainBroadcastEntry.init(core:))
+    }
+
+    func rebroadcast(txid: String) async throws -> OnchainRebroadcastOutcome {
+        defer { requestSync() }
+        switch try await wallet.rebroadcastTransaction(txid: txid) {
+        case .accepted: return .accepted
+        case .unknown: return .unknown
+        case let .refused(_, reason): return .refused(reason: String(describing: reason))
+        }
+    }
+
+    /// Hands the dropped version `txid` of a payment over again.
+    ///
+    /// `PreparedOnchainSendNotSubmitted` means that this call handed nothing over, and says nothing about the earlier
+    /// times: bitkit-core marks the entry `Unknown` before it hands the transaction over, so an entry that a read still
+    /// finds `Dropped` after an error is as it was. A refusal is no such case: another node may have the transaction.
+    private func broadcastAgain(_ txid: String, deadline: PaykitPreciseInstant?) async throws -> OnchainSendOutcome {
+        do {
+            guard await isOpen() else { throw OnchainWalletNotOpen() }
+            // A sync may have found it again while the retry was approved
+            guard try await isDropped(txid) else {
+                requestSync()
+                throw OnchainSendAttemptError.retryUnavailable
+            }
+            try PaykitPaymentRequest.checkPaymentDeadline(deadline)
+        } catch {
+            throw PreparedOnchainSendNotSubmitted(underlying: error)
+        }
+        let outcome: OnchainRebroadcastOutcome
+        do {
+            outcome = try await rebroadcast(txid: txid)
+        } catch {
+            guard await isOpen(), await (try? isDropped(txid)) == true, await isOpen() else { throw error }
+            throw PreparedOnchainSendNotSubmitted(underlying: error)
+        }
+        switch outcome {
+        case .accepted: return .accepted(txid: txid)
+        case .unknown: return .unknown(txid: txid)
+        case let .refused(reason): throw OnchainSendAttemptError.retryRefused(reason: reason)
+        }
+    }
+
+    private func isDropped(_ txid: String) async throws -> Bool {
+        try await WalletView(wallet).row(txid)?.state == .dropped
+    }
+
     private func walletKnowsNothing(of txid: String) async -> Bool {
         guard let view = try? await WalletView(wallet) else { return false }
         return view.row(txid) == nil && view.transaction(txid) == nil
@@ -308,18 +373,38 @@ struct OnchainCoreSend: Sendable {
 
     /// The children among the wallet's broadcast records with the transactions their inputs spend, for the link from
     /// a boosted transaction to its child. A child without stored details is left for a later call, and one
-    /// that the network dropped is none any more.
-    func cpfpChildren() async throws -> [(child: String, parents: Set<String>)] {
-        var children: [(child: String, parents: Set<String>)] = []
-        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp && row.state != .dropped {
+    /// that the network dropped boosts nothing any more.
+    func cpfpChildren() async throws -> [(child: String, parents: Set<String>, isDropped: Bool)] {
+        var children: [(child: String, parents: Set<String>, isDropped: Bool)] = []
+        for row in try await wallet.listPendingBroadcasts() where row.kind == .cpfp {
             guard let details = await storedDetails(row.txid) else { continue }
             // bitkit-core builds a child from the outputs of its one parent and nothing else. A child whose inputs
             // name several transactions is not one it built that way, and is linked to none of them.
             let parents = Set(details.inputs.map { $0.txid.lowercased() })
             guard parents.count == 1 else { continue }
-            children.append((row.txid, parents))
+            children.append((row.txid, parents, row.state == .dropped))
         }
         return children
+    }
+}
+
+extension OnchainBroadcastEntry {
+    init(core row: OnchainPendingBroadcast) {
+        let state: State = switch row.state {
+        case .unknown: .unknown
+        case .accepted: .accepted
+        case .dropped: .dropped
+        }
+        let kind: Kind = switch row.kind {
+        case .send: .send
+        case .sendAll: .sendAll
+        case .feeBump: .feeBump
+        case .cpfp: .cpfp
+        }
+        self.init(
+            txid: row.txid.lowercased(), state: state, kind: kind, feeSats: row.feeSats, replacesTxid: row.replacesTxid?.lowercased(),
+            createdAt: row.createdAt
+        )
     }
 }
 

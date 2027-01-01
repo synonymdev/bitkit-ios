@@ -1060,6 +1060,10 @@
 "settings__adv__addr_type_failed_title" = "Falhou";
 "settings__adv__addr_type_change_failed_desc" = "Não foi possível alterar o tipo de endereço. Tente novamente.";
 "settings__adv__addr_type_node_starting" = "O nó Lightning está iniciando. Tente novamente em instantes.";
+"settings__adv__addr_type_in_use" = "Um pagamento não confirmado usa moedas deste tipo. Desative-o depois que o pagamento for confirmado ou depois de gastar as moedas dele.";
+"settings__adv__addr_type_unverified" = "Não foi possível verificar um pagamento não confirmado, então este tipo de endereço continua ativado por enquanto. Tente novamente mais tarde.";
+"settings__adv__addr_type_returned_desc" = "Os endereços {type} estão ativados novamente, porque um pagamento descartado devolveu moedas a eles.";
+"settings__adv__addr_types_on_look" = "Os endereços {types} estão ativados novamente, porque esta carteira tem moedas ou um pagamento não confirmado neles.";
 "settings__adv__addr_type_applying" = "Aplicando alterações…";
 "settings__adv__addr_type_changed_title" = "Tipo de Endereço Alterado";
 "settings__adv__addr_type_changed_desc" = "Agora usando endereços {type}.";
@@ -1883,7 +1887,6 @@
 "wallet__onchain_hardware_pending" = "Esta transação da carteira de hardware está aguardando a verificação do pagamento. Não envie este pagamento novamente.";
 "wallet__onchain_rejected_pending" = "O backend rejeitou esta transação. Ela ainda pode ter chegado à rede. Não inicie um pagamento separado. {reason}";
 "wallet__onchain_unknown_pending" = "Esta transação pode ter sido enviada. O resultado é desconhecido. Não inicie um pagamento separado.";
-"wallet__onchain_earlier_restored" = "Os detalhes locais do pagamento anterior foram restaurados. Nenhum novo pagamento foi enviado.";
 "wallet__onchain_pending_followup_failed" = "Este pagamento foi enviado, mas seus detalhes locais não puderam ser restaurados. Não envie este pagamento novamente.";
 "wallet__onchain_pending_followup" = "Este pagamento foi enviado. O acompanhamento local ainda está pendente. Não envie este pagamento novamente.";
 "wallet__onchain_broadcast_rejected" = "Transmissão rejeitada";

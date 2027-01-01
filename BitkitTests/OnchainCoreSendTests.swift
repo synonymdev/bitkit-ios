@@ -17,6 +17,8 @@ final class OnchainCoreSendTests: XCTestCase {
     private var memory: OnchainSpenderMemory!
     /// The transactions whose stored details were read, in order.
     private var reads: LinkLog!
+    /// One entry per sync asked for after a rebroadcast.
+    private var syncs: LinkLog!
 
     override func setUp() async throws {
         wallet = FakeOnchainWallet(name: "wallet", log: CallLog())
@@ -24,19 +26,22 @@ final class OnchainCoreSendTests: XCTestCase {
         details = [:]
         memory = OnchainSpenderMemory()
         reads = LinkLog()
+        syncs = LinkLog()
     }
 
     private var send: OnchainCoreSend {
         let open = open!
         let details = details
         let reads = reads!
+        let syncs = syncs!
         return OnchainCoreSend(
             wallet: wallet, isOpen: { open.value }, cancelAddress: { _ in "bcrt1qown" },
             storedDetails: { txid in
                 reads.add(txid, [])
                 return details[txid.lowercased()]
             },
-            spenderMemory: memory
+            spenderMemory: memory,
+            requestSync: { syncs.add("sync", []) }
         )
     }
 
@@ -55,12 +60,12 @@ final class OnchainCoreSendTests: XCTestCase {
     }
 
     private func attempt(
-        candidates: [String]? = nil, rates: [UInt32] = [2], fees: [UInt64] = [500], amount: UInt64 = 1234
+        candidates: [String]? = nil, rates: [UInt32] = [2], fees: [UInt64] = [500], amount: UInt64 = 1234, isMaxAmount: Bool = false
     ) -> OnchainSendAttempt {
         let candidates = candidates ?? [original]
         var attempt = OnchainSendAttempt(
             id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: address,
-            amountSats: amount, isMaxAmount: false, status: .unknown, txid: candidates.last
+            amountSats: amount, isMaxAmount: isMaxAmount, status: .unknown, txid: candidates.last
         )
         attempt.recoveryContext = OnchainSendRecoveryContext(
             inputs: [coin], satsPerVbyte: rates[0], paymentIdentity: nil, candidateTxids: candidates,
@@ -376,6 +381,57 @@ final class OnchainCoreSendTests: XCTestCase {
         } catch {}
     }
 
+    // MARK: - Rebroadcast
+
+    func testTheEntriesAreReadInLowerCaseWithTheirStateAndKind() async throws {
+        wallet.broadcastRecords = [
+            row(original.uppercased(), .dropped, kind: .sendAll, fee: 300, createdAt: 7),
+            row(second, .unknown, kind: .feeBump, replaces: original.uppercased(), fee: 600, createdAt: 8),
+            row(third, .accepted, kind: .cpfp, createdAt: 9),
+        ]
+        let entries = try await send.pendingBroadcasts()
+        XCTAssertEqual(entries, [
+            OnchainBroadcastEntry(txid: original, state: .dropped, kind: .sendAll, feeSats: 300, createdAt: 7),
+            OnchainBroadcastEntry(txid: second, state: .unknown, kind: .feeBump, feeSats: 600, replacesTxid: original, createdAt: 8),
+            OnchainBroadcastEntry(txid: third, state: .accepted, kind: .cpfp, feeSats: 500, createdAt: 9),
+        ])
+    }
+
+    func testEachAnswerOfARebroadcastReachesTheCallerAndASyncFollows() async throws {
+        let answers: [(OnchainRebroadcastResult, OnchainRebroadcastOutcome)] = [
+            (.accepted(txid: original), .accepted),
+            (.unknown(txid: original), .unknown),
+            (.refused(txid: original, reason: .missingInputs), .refused(reason: "missingInputs")),
+        ]
+        for (index, (answer, expected)) in answers.enumerated() {
+            wallet.onRebroadcast = { _ in answer }
+            let outcome = try await send.rebroadcast(txid: original)
+            XCTAssertEqual(outcome, expected)
+            XCTAssertEqual(syncs.all.count, index + 1, "\(expected)")
+        }
+        XCTAssertEqual(wallet.rebroadcasts, [original, original, original])
+        XCTAssertTrue(wallet.prepares.isEmpty)
+    }
+
+    func testAnErrorOfARebroadcastReachesTheCallerUnchanged() async {
+        let errors: [OnchainWalletError] = [
+            .TransactionNotFound, .TransactionAlreadyConfirmed, .InputsAlreadySpent, .ParentTransactionDropped(parentTxid: parent),
+            .Connection(reason: "refused"),
+        ]
+        for (index, error) in errors.enumerated() {
+            wallet.onRebroadcast = { _ in throw error }
+            do {
+                let outcome = try await send.rebroadcast(txid: original)
+                XCTFail("\(outcome)")
+            } catch let thrown as OnchainWalletError {
+                XCTAssertEqual(thrown, error)
+            } catch {
+                XCTFail("\(error)")
+            }
+            XCTAssertEqual(syncs.all.count, index + 1, "\(error)")
+        }
+    }
+
     // MARK: - Retry
 
     func testARetryRaisesTheNewestTransactionTheWalletTracks() async throws {
@@ -383,6 +439,122 @@ final class OnchainCoreSendTests: XCTestCase {
         wallet.broadcastRecords = [row(second, .dropped)]
         _ = try await send.prepareRetry(attempt(candidates: [original, second, third]), satsPerVByte: 6, deadline: nil)
         XCTAssertEqual(wallet.prepares, ["bump \(second) @1500"], "the third has neither a record nor a listing")
+    }
+
+    func testARetryOfADroppedPaymentAtItsOwnRateHandsTheSameTransactionOverAgain() async throws {
+        for isMaxAmount in [false, true] {
+            wallet.listedTransactions = []
+            wallet.broadcastRecords = [row(original, .dropped, kind: isMaxAmount ? .sendAll : .send, fee: 500)]
+            let retry = try await send.prepareRetry(attempt(isMaxAmount: isMaxAmount), satsPerVByte: 2, deadline: nil)
+            XCTAssertEqual(retry.txid, original)
+            XCTAssertEqual(retry.inputs, [coin])
+            XCTAssertEqual(retry.recipientAmountSats, 1234)
+            XCTAssertEqual(retry.miningFeeSats, 500)
+            await retry.release()
+            XCTAssertEqual(wallet.broadcastRecords.first?.state, .dropped, "releasing it changes nothing")
+
+            let outcome = try await retry.broadcast()
+            let again = try await retry.broadcast()
+            XCTAssertEqual(outcome, .accepted(txid: original))
+            XCTAssertEqual(again, outcome)
+        }
+        XCTAssertEqual(wallet.rebroadcasts, [original, original], "once for each payment")
+        XCTAssertEqual(syncs.all.count, 2)
+        XCTAssertTrue(wallet.prepares.isEmpty)
+    }
+
+    func testTheRateOfTheNewestTrackedVersionDecidesHowADroppedPaymentIsRetried() async throws {
+        wallet.listedTransactions = []
+        wallet.broadcastRecords = [row(original, .dropped), row(second, .dropped, kind: .feeBump, replaces: original, fee: 1500, createdAt: 2)]
+        let attempt = attempt(candidates: [original, second], rates: [2, 6], fees: [500, 1500])
+
+        let same = try await send.prepareRetry(attempt, satsPerVByte: 6, deadline: nil)
+        XCTAssertEqual(same.txid, second)
+        XCTAssertEqual(same.miningFeeSats, 1500)
+        XCTAssertTrue(wallet.prepares.isEmpty)
+
+        do {
+            _ = try await send.prepareRetry(attempt, satsPerVByte: 5, deadline: nil)
+            XCTFail("a lower rate was taken")
+        } catch let OnchainSendAttemptError.retryFeeTooLow(minimum) {
+            XCTAssertEqual(minimum, 6)
+        }
+        XCTAssertTrue(wallet.prepares.isEmpty)
+
+        _ = try await send.prepareRetry(attempt, satsPerVByte: 7, deadline: nil)
+        XCTAssertEqual(wallet.prepares, ["bump \(second) @1750"])
+        XCTAssertTrue(wallet.rebroadcasts.isEmpty)
+    }
+
+    func testOnlyADroppedPaymentWithAKnownRateIsHandedOverAgain() async throws {
+        wallet.listedTransactions = []
+        for state in [OnchainBroadcastState.unknown, .accepted] {
+            wallet.broadcastRecords = [row(original, state)]
+            _ = try await send.prepareRetry(attempt(), satsPerVByte: 2, deadline: nil)
+        }
+        // A replacement the journal did not get to store: its rate is not known
+        wallet.broadcastRecords = [row(original, .dropped), row(second, .dropped, kind: .feeBump, replaces: original, createdAt: 2)]
+        _ = try await send.prepareRetry(attempt(), satsPerVByte: 2, deadline: nil)
+        XCTAssertEqual(wallet.prepares, ["bump \(original) @500", "bump \(original) @500", "bump \(second) @500"])
+        XCTAssertTrue(wallet.rebroadcasts.isEmpty)
+    }
+
+    private func droppedRetry(deadline: PaykitPreciseInstant? = nil) async throws -> Bitkit.PreparedOnchainSend {
+        wallet.listedTransactions = []
+        wallet.broadcastRecords = [row(original, .dropped)]
+        return try await send.prepareRetry(attempt(), satsPerVByte: 2, deadline: deadline)
+    }
+
+    func testARefusedRetryOfADroppedPaymentDoesNotSayThatNothingWasSent() async throws {
+        let retry = try await droppedRetry()
+        wallet.onRebroadcast = { .refused(txid: $0, reason: .feeTooLow) }
+        do {
+            let outcome = try await retry.broadcast()
+            XCTFail("\(outcome)")
+        } catch let OnchainSendAttemptError.retryRefused(reason) {
+            XCTAssertEqual(reason, "feeTooLow")
+        }
+    }
+
+    func testAnErrorBeforeADroppedPaymentIsHandedOverLeavesItAsItWas() async throws {
+        let retry = try await droppedRetry()
+        wallet.onRebroadcast = { _ in throw OnchainWalletError.Connection(reason: "refused") }
+        await assertNotSent({ try await retry.broadcast() }) {
+            XCTAssertEqual($0 as? OnchainWalletError, .Connection(reason: "refused"))
+        }
+    }
+
+    func testAnErrorAfterADroppedPaymentWasMarkedAsHandedOverIsNotKnown() async throws {
+        let retry = try await droppedRetry()
+        let records = [row(original, .unknown)]
+        wallet.onRebroadcast = { [wallet] _ in
+            wallet?.broadcastRecords = records
+            throw OnchainWalletError.Internal(reason: "store")
+        }
+        await assertNotKnown { try await retry.broadcast() }
+
+        let closing = try await droppedRetry()
+        wallet.onRebroadcast = { [open] _ in
+            open?.value = false
+            throw OnchainWalletError.Internal(reason: "store")
+        }
+        await assertNotKnown { try await closing.broadcast() }
+    }
+
+    func testADroppedPaymentIsNotHandedOverWhenThingsChangedDuringTheApproval() async throws {
+        let foundAgain = try await droppedRetry()
+        wallet.broadcastRecords = [row(original, .unknown)]
+        await assertNotSent { try await foundAgain.broadcast() }
+        XCTAssertEqual(syncs.all.count, 1, "the sync that settles the attempt")
+
+        let late = try await droppedRetry(deadline: PaykitPreciseInstant(date: Date().addingTimeInterval(0.2)))
+        try await Task.sleep(for: .milliseconds(400))
+        await assertNotSent { try await late.broadcast() }
+
+        let closed = try await droppedRetry()
+        open.value = false
+        await assertNotSent { try await closed.broadcast() }
+        XCTAssertTrue(wallet.rebroadcasts.isEmpty)
     }
 
     func testARetryOfAnUntrackedPaymentSpendsTheSameCoinsToTheSameAddress() async throws {
@@ -824,6 +996,12 @@ final class OnchainCoreSendTests: XCTestCase {
         let children = try await send.cpfpChildren()
         XCTAssertEqual(children.map(\.child), [second], "a child without stored details waits for a later call")
         XCTAssertEqual(children.first?.parents, [parent])
+        XCTAssertEqual(children.first?.isDropped, false)
+
+        wallet.broadcastRecords[0].state = .dropped
+        let dropped = try await send.cpfpChildren()
+        XCTAssertEqual(dropped.map(\.child), [second])
+        XCTAssertEqual(dropped.first?.isDropped, true)
     }
 
     // MARK: - Errors
@@ -869,6 +1047,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
     private var settings: FakeSettings!
     private var floorStore: OnchainRevealFloorStore!
     private var links: LinkLog!
+    private let unlinks = LinkLog()
     private var service: OnchainWalletService!
 
     private let txid = String(repeating: "a1", count: 32)
@@ -892,6 +1071,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
             )
         }
         environment.linkCpfpChild = { [links] child, parents in links?.add(child, parents) }
+        environment.unlinkCpfpChild = { [unlinks] child, parents in unlinks.add(child, parents) }
         service = OnchainWalletService(core: core.seam, environment: environment, floorStore: floorStore, createdMark: settings.createdMark)
     }
 
@@ -899,10 +1079,10 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func attempt() -> OnchainSendAttempt {
+    private func attempt(isMaxAmount: Bool = false) -> OnchainSendAttempt {
         var attempt = OnchainSendAttempt(
             id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qto",
-            amountSats: 1234, isMaxAmount: false, status: .unknown, txid: txid
+            amountSats: 1234, isMaxAmount: isMaxAmount, status: .unknown, txid: txid
         )
         attempt.recoveryContext = OnchainSendRecoveryContext(
             inputs: [OnchainOutpoint(txid: parent, vout: 0)], satsPerVbyte: 2, paymentIdentity: nil, candidateTxids: [txid],
@@ -964,6 +1144,138 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         hold.release()
         let outcome = try await sending.value
         XCTAssertEqual(outcome, .accepted(txid: prepared.txid))
+    }
+
+    /// The open wallet with the attempt's payment dropped, and the journal that holds the attempt.
+    private func droppedPayment(isMaxAmount: Bool = false) async throws
+        -> (wallet: FakeOnchainWallet, store: MemoryAttemptStore, journal: OnchainSendAttemptService, attempt: OnchainSendAttempt)
+    {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        wallet.listedTransactions = []
+        wallet.broadcastRecords = [OnchainPendingBroadcast(
+            txid: txid, state: .dropped, kind: isMaxAmount ? .sendAll : .send, feeSats: 300, replacesTxid: nil, createdAt: 1, lastAttemptAt: 1,
+            attempts: 1
+        )]
+        let attempt = attempt(isMaxAmount: isMaxAmount)
+        let store = MemoryAttemptStore()
+        try store.save([attempt])
+        let journal = OnchainSendAttemptService(
+            store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil }, isWalletComplete: { true }, applyEvents: {}
+        )
+        return (wallet, store, journal, attempt)
+    }
+
+    private func retry(
+        _ journal: OnchainSendAttemptService, _ attempt: OnchainSendAttempt, rate: UInt32 = 2,
+        approve: (Bitkit.PreparedOnchainSend) async throws -> Void = { _ in }, authorize: () async throws -> Void = {}
+    ) async throws -> OnchainSendOutcome {
+        try await journal.retrySamePayment(
+            using: service, context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
+            satsPerVbyte: rate, approvePrepared: approve, authorize: { _, _ in try await authorize() }
+        )
+    }
+
+    func testADroppedPaymentThatIsTakenAgainClosesItsAttemptAndTheNextSendGoesOut() async throws {
+        for isMaxAmount in [false, true] {
+            let (wallet, store, journal, attempt) = try await droppedPayment(isMaxAmount: isMaxAmount)
+            var approvedFee: UInt64?
+            let outcome = try await retry(journal, attempt, approve: { approvedFee = $0.miningFeeSats })
+            XCTAssertEqual(outcome, .accepted(txid: txid))
+            XCTAssertEqual(approvedFee, 300)
+            XCTAssertEqual(wallet.rebroadcasts, [txid])
+            XCTAssertTrue(wallet.prepares.isEmpty)
+            let closed = try XCTUnwrap(store.snapshot().first)
+            XCTAssertEqual(closed.status, .accepted)
+            XCTAssertEqual(closed.recoveryContext, attempt.recoveryContext, "no new version, rate or fee")
+            XCTAssertEqual(closed.amountSats, attempt.amountSats)
+
+            try await journal.acknowledgeLocalFollowup(txid: txid)
+            let next = try await journal.send(
+                using: service, address: "bcrt1qto", amountSats: 1234, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false
+            )
+            XCTAssertEqual(next, .accepted(txid: FakePreparedSend().id))
+            try await service.stop()
+        }
+    }
+
+    func testARefusedRetryOfADroppedPaymentKeepsTheAttemptAndItsVersion() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        wallet.onRebroadcast = { .refused(txid: $0, reason: .missingInputs) }
+        do {
+            let outcome = try await retry(journal, attempt)
+            XCTFail("\(outcome)")
+        } catch let OnchainSendAttemptError.retryRefused(reason) {
+            XCTAssertEqual(reason, "missingInputs")
+        }
+        XCTAssertEqual(store.snapshot(), [attempt])
+    }
+
+    func testARetryOfADroppedPaymentWithoutAConnectionChangesNothing() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        wallet.onRebroadcast = { _ in throw OnchainWalletError.Connection(reason: "refused") }
+        do {
+            let outcome = try await retry(journal, attempt)
+            XCTFail("\(outcome)")
+        } catch OnchainSendAttemptError.preDispatch {}
+        XCTAssertEqual(store.snapshot(), [attempt])
+        XCTAssertEqual(wallet.broadcastRecords.first?.state, .dropped)
+    }
+
+    /// Nothing of the app holds a sync back between the last read of the record and the call. bitkit-core then hands the
+    /// same transaction over once more, and the next sync settles the attempt.
+    func testAPaymentFoundAgainRightBeforeItIsHandedOverIsSettledByTheNextSync() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        let found = OnchainPendingBroadcast(
+            txid: txid, state: .accepted, kind: .send, feeSats: 300, replacesTxid: nil, createdAt: 1, lastAttemptAt: 1, attempts: 1
+        )
+        wallet.onRebroadcast = { .unknown(txid: $0) }
+        let outcome = try await retry(journal, attempt, authorize: {
+            var reads = 0
+            // The journal settles once before the hand-over, and the second read is the last look at the record
+            wallet.onListRead = { [weak wallet] read in
+                guard read == .records else { return }
+                reads += 1
+                if reads == 2 {
+                    wallet?.onListRead = nil
+                    wallet?.broadcastRecords = [found]
+                }
+            }
+        })
+        XCTAssertEqual(wallet.rebroadcasts, [txid])
+        XCTAssertTrue(wallet.prepares.isEmpty)
+        // The settle after an unknown answer reads what the sync found
+        XCTAssertEqual(outcome, .accepted(txid: txid))
+        XCTAssertEqual(store.snapshot().first?.status, .accepted)
+        XCTAssertEqual(store.snapshot().first?.recoveryContext, attempt.recoveryContext)
+    }
+
+    func testAPaymentHandedOverAgainWithoutAnAnswerIsSettledByTheSyncThatFindsIt() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        wallet.onRebroadcast = { .unknown(txid: $0) }
+        let outcome = try await retry(journal, attempt)
+        XCTAssertEqual(outcome, .unknown(txid: txid))
+        XCTAssertEqual(wallet.broadcastRecords.first?.state, .unknown)
+        XCTAssertEqual(store.snapshot(), [attempt])
+
+        wallet.broadcastRecords[0].state = .accepted
+        let settled = try await journal.settle(using: service)
+        XCTAssertEqual(settled, txid)
+        XCTAssertEqual(store.snapshot().first?.status, .accepted)
+    }
+
+    func testADroppedPaymentIsNotSentAgainWithoutApprovalOrPin() async throws {
+        let (wallet, store, journal, attempt) = try await droppedPayment()
+        do {
+            _ = try await retry(journal, attempt, approve: { _ in throw CancellationError() })
+            XCTFail("sent without approval")
+        } catch is CancellationError {}
+        do {
+            _ = try await retry(journal, attempt, authorize: { throw CancellationError() })
+            XCTFail("sent without the PIN")
+        } catch is CancellationError {}
+        XCTAssertTrue(wallet.rebroadcasts.isEmpty)
+        XCTAssertEqual(store.snapshot(), [attempt])
     }
 
     func testAnAttemptStaysUnknownWithItsCoinsWhenTheWalletStopsDuringEitherReadAfterAFailedBroadcast() async throws {
@@ -1272,7 +1584,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(links.all.last?.parents, [parent])
     }
 
-    func testAChildThatWasDroppedIsNotLinkedAgain() async throws {
+    func testAChildThatWasDroppedIsTakenFromTheTransactionItSpends() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
         wallet.broadcastRecords = [OnchainPendingBroadcast(
@@ -1280,6 +1592,8 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         )]
         await service.repairCpfpLinks()
         XCTAssertEqual(links.children, [])
+        XCTAssertEqual(Set(unlinks.children), [txid], "also asked after the open")
+        XCTAssertEqual(unlinks.all.first?.parents, [parent])
     }
 }
 
