@@ -281,15 +281,16 @@ final class ConnectionRecoveryService: ObservableObject {
         onReady()
     }
 
-    /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start. One that
-    /// cannot be read, such as one of a later version, undoes nothing and stays.
+    /// The user chose a server on the Electrum screen. A record that is left would undo that at the next start. One that this
+    /// version cannot read goes too: a version that can read it would undo the choice, and it blocks a restore and the
+    /// connection settings of the recovery screen until then.
     func serverWasChosen() {
         do {
-            guard try load() != nil else { return }
-            _ = try read(for: owner())
-            try clear()
+            if try load() != nil {
+                try clear()
+            }
         } catch {
-            Logger.error(error, context: "Kept the saved connection recovery")
+            Logger.error(error, context: "Failed to delete the saved connection recovery")
         }
     }
 
