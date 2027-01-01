@@ -82,7 +82,7 @@ struct VssDebugScreen: View {
                 }
             },
             message: {
-                Text("This will remove the app's backups from VSS. LDK keys, USDT recovery records and set-aside Spark exits stay.")
+                Text("This will remove the app's backups from VSS. LDK keys, USDT recovery records and Spark exits stay.")
             }
         )
         .task(id: selectedTab) {
