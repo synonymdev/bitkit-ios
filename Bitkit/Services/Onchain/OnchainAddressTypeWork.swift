@@ -7,7 +7,7 @@ import LDKNode
 struct OnchainAddressTypeWork {
     var wallet: () -> any OnchainBackend = { OnchainWallets.sending }
     /// ldk-node, which follows the on-chain wallet: it pays closed channels to its own addresses.
-    var node: any OnchainBackend = LdkOnchainBackend.shared
+    var node: any OnchainAddressTypeWallet = LdkAddressTypes.shared
     var hasNode: @MainActor () -> Bool = { LightningService.shared.hasNode }
     /// The node pays a closed channel to an address of the type that was selected when the channel was opened, and a restore
     /// does not tell which one that was. True when it has no channel and no money of a closed one on its way.

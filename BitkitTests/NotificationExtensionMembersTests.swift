@@ -15,7 +15,7 @@ final class NotificationExtensionMembersTests: XCTestCase {
         files += try FileManager.default.contentsOfDirectory(at: own, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         let forbidden = [
             "OnchainWallets", "OnchainWalletService", "OnchainWalletStarter", "OnchainWalletWiring", "OnchainReadiness", "OnchainWalletStorage",
-            "OnchainBackend", "OnchainReader", "CoreOnchainReader", "LdkOnchainReader", "openOnchainWallet",
+            "OnchainBackend", "OnchainReader", "CoreOnchainReader", "openOnchainWallet",
         ]
         for file in files {
             for line in try String(contentsOf: file, encoding: .utf8).components(separatedBy: .newlines) {

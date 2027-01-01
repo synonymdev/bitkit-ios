@@ -90,4 +90,58 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         app.showWalletNotice(.removed(txid: "txid"))
         XCTAssertNil(sheets.activeSheetConfiguration)
     }
+
+    func testEachNoticeShowsItsToast() {
+        snapshotAppDefaults(ToastWindowManager.disableAllToastsKey)
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let app = makeApp()
+        let cases: [(OnchainEventNotice, String, String, String)] = [
+            (.receivedReplaced(txid: "txid"), "ReceivedTransactionReplacedToast",
+             "wallet__toast_received_transaction_replaced_title", "wallet__toast_received_transaction_replaced_description"),
+            (.sentReplaced(txid: "txid"), "TransactionReplacedToast",
+             "wallet__toast_transaction_replaced_title", "wallet__toast_transaction_replaced_description"),
+            (.unconfirmed(txid: "txid"), "TransactionUnconfirmedToast",
+             "wallet__toast_transaction_unconfirmed_title", "wallet__toast_transaction_unconfirmed_description"),
+            (.removed(txid: "txid"), "TransactionRemovedToast",
+             "wallet__toast_transaction_removed_title", "wallet__toast_transaction_removed_description"),
+        ]
+        for (notice, identifier, title, description) in cases {
+            ToastWindowManager.shared.currentToast = nil
+            app.showWalletNotice(notice)
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.accessibilityIdentifier, identifier)
+            XCTAssertEqual(toast?.title, t(title))
+            XCTAssertEqual(toast?.description, t(description))
+        }
+        ToastWindowManager.shared.currentToast = nil
+        app.showWalletNotice(.received(txid: "txid", sats: 0))
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    /// The on-chain wallet announces its own transactions, and nobody is told twice.
+    func testTheAppTellsNothingForAnOnchainEventOfTheNode() {
+        snapshotAppDefaults(ToastWindowManager.disableAllToastsKey)
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let app = makeApp()
+        ToastWindowManager.shared.currentToast = nil
+
+        app.handleNodeEvent(Bitkit.NodeEvent(ldk: .onchainTransactionReorged(txid: "txid")))
+        app.handleNodeEvent(Bitkit.NodeEvent(ldk: .onchainTransactionConfirmed(
+            txid: "txid", blockHash: "hash", blockHeight: 900, confirmationTime: UInt64(Date().timeIntervalSince1970),
+            details: .init(amountSats: 1000, inputs: [], outputs: [])
+        )))
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        XCTAssertNil(sheets.activeSheetConfiguration)
+    }
+
+    func testAnOnchainChangeIsPublishedWithoutTheNode() async {
+        snapshotAppDefaultsDomain()
+        let reader = FakeOnchainReader()
+        let wallet = WalletViewModel.reading(from: reader)
+        reader.reading = OnchainBalanceReading(node: nil, onchain: OnchainBalance(totalSats: 7000, spendableSats: 6000))
+        await wallet.onchainRouterActions(notice: { _ in }).refreshBalance()
+        XCTAssertEqual(wallet.totalOnchainSats, 7000)
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 6000)
+    }
 }

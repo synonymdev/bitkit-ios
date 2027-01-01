@@ -666,7 +666,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// before. The on-chain wallet has an added type already, so the node takes that one at its next start and nobody waits.
     /// A type goes from the node first: that waits for the start to end, and is refused when it takes too long.
     private func nodeFollows(
-        enabled: Bool, _ isSameWallet: @Sendable () -> Bool, _ change: (any OnchainBackend) async throws -> Void
+        enabled: Bool, _ isSameWallet: @Sendable () -> Bool, _ change: (any OnchainAddressTypeWallet) async throws -> Void
     ) async throws {
         let deadline = ContinuousClock.now + addressTypeWork.nodeStartLimit
         while addressTypeWork.isNodeStarting() {
@@ -723,36 +723,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     var pendingRestoreAddressTypePrune: Bool {
         get { UserDefaults.standard.bool(forKey: Self.pendingRestoreAddressTypePruneKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.pendingRestoreAddressTypePruneKey) }
-    }
-
-    private static let pendingRestoreActivitySeenSinceKey = "pendingRestoreActivitySeenSince"
-
-    /// When a seed restore began, or 0 when no restore is being suppressed.
-    ///
-    /// Set as the restore starts, before the node is started, so the replayed historical txs cannot
-    /// slip a "Received" sheet through ahead of the flag. Doubles as the cutoff for the sweep that
-    /// marks those txs seen, so a payment arriving mid-restore is not swept up with them. Cleared in
-    /// AppViewModel's syncCompleted(.onchainWallet) handler once that sweep succeeds. #588
-    var pendingRestoreActivitySeenSince: UInt64 {
-        get { UInt64(UserDefaults.standard.double(forKey: Self.pendingRestoreActivitySeenSinceKey)) }
-        set { UserDefaults.standard.set(Double(newValue), forKey: Self.pendingRestoreActivitySeenSinceKey) }
-    }
-
-    /// Whether replayed restore activity is still being suppressed.
-    var pendingRestoreActivitySeen: Bool {
-        pendingRestoreActivitySeenSince > 0
-    }
-
-    private static let restoreSyncedBlockHeightKey = "restoreSyncedBlockHeight"
-
-    /// Chain tip of the first on-chain sync after the latest seed restore, or 0 when none completed.
-    ///
-    /// Everything confirmed at or below it was already on chain when the restore scanned the wallet, so
-    /// it outlives the restore hold: a later rescan replays confirmations for those txs, and they must
-    /// stay silent however long after the hold their events are handled. #588
-    var restoreSyncedBlockHeight: UInt32 {
-        get { UInt32(clamping: UserDefaults.standard.integer(forKey: Self.restoreSyncedBlockHeightKey)) }
-        set { UserDefaults.standard.set(Int(newValue), forKey: Self.restoreSyncedBlockHeightKey) }
     }
 
     /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and

@@ -184,8 +184,7 @@ jobs:
           # skips itself unless this is set. This lane runs on a throwaway CI simulator; the unit
           # lane does not, and must not run it.
           #
-          # TEST_RUNNER_E2E=true points the wallet's electrum at the local stack (Env.electrumServerUrl),
-          # the chain LocalRegtest funds and mines on.
+          # TEST_RUNNER_E2E=true points the wallet's electrum at the local stack (Env.electrumServerUrl).
           #
           # The TEST_RUNNER_ prefix is required: xcodebuild does not pass the invoking shell's
           # environment to the simulator-hosted runner, only variables named TEST_RUNNER_<VAR>,
@@ -213,7 +212,6 @@ jobs:
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 600 \
             -maximum-test-execution-time-allowance 600 \
-            -only-testing:BitkitTests/UtxoSelectionTests \
             -only-testing:BitkitTests/AddressTypeIntegrationTests \
             -only-testing:BitkitTests/RNMigrationCleanupTests \
             | xcbeautify --report junit

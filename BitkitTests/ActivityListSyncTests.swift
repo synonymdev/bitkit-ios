@@ -26,7 +26,7 @@ final class ActivityListSyncTests: XCTestCase {
     @MainActor
     func testWipeDrainsPaymentEnumerationBeforeClearingTheOriginalWallet() async throws {
         let admission = ProfileOperationAdmission(store: ProfileRemovalStore(url: database.appendingPathComponent("pending.json")))
-        let activity = Bitkit.ActivityService(coreService: .shared)
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: nil,
                                                   receiptOperation: { try await admission.withReceiptAttribution($0) })
         let originalActivity = Bitkit.CoreService.shared.activity

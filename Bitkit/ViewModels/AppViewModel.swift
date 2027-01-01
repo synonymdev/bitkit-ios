@@ -344,22 +344,6 @@ class AppViewModel: ObservableObject {
     private(set) var isQuickPayActive = false
     private var quickPayPaymentHash: String?
 
-    /// Txids for which a received-sheet presentation has already been started this session.
-    /// The received and confirmed LDK events for the same tx each call the presenter, so this
-    /// reserves the txid synchronously on the MainActor (before any await) to guarantee the sheet
-    /// is presented at most once and avoid a double-notification race. See issue #455.
-    private var receivedSheetInFlightTxids: Set<String> = []
-
-    /// On-chain receives that arrived while the restore sweep ran, in arrival order, to present once
-    /// the hold lifts. Whatever the first restore sync emitted is dropped instead: it cannot tell a
-    /// payment arriving mid-scan from an unconfirmed one the scan replays. #588
-    private(set) var restoreHeldReceives: [RestoreHeldReceive] = []
-
-    /// Whether the post-restore sweep is running, so a later sync cannot start a second one.
-    private var isCompletingRestoreHold = false
-    /// The height of the wallet's own first pass after the restore, once it dropped the receives it
-    /// replayed. Held confirmations above it arrived after the restore scan.
-    private var restoreScanTip: UInt32?
     private(set) var restorePruneTask: Task<Void, Never>?
 
     /// When a payment that was shown on the pending screen succeeds or fails, this is set so SendPendingScreen can navigate.
@@ -1995,152 +1979,13 @@ extension AppViewModel {
 
 // MARK: LDK Node Events
 
-/// An on-chain receive held by the restore hold. `blockHeight` and `confirmationTime` are nil for a
-/// mempool receive.
-struct RestoreHeldReceive: Equatable {
-    let txid: String
-    let amountSats: Int64
-    let blockHeight: UInt32?
-    let confirmationTime: UInt64?
-}
-
 extension AppViewModel {
-    /// Lifts the post-restore received-sheet suppression, once the activities the first post-restore
-    /// on-chain sync replayed have actually been marked seen.
-    ///
-    /// The flag must outlive the marking pass: clearing it up front reopens
-    /// `presentReceivedSheetForOnchainTransaction` while the pass is still running, and leaves it open
-    /// for good if the pass fails, so a historical tx can pop a "Received" sheet. #588
-    ///
-    /// Records `syncedBlockHeight` as the restore's chain tip, so confirmations the restore already
-    /// scanned stay silent after the hold too, then presents the receives held during the sweep.
-    /// Call `beginCompletingPendingRestoreActivitySeen` first, synchronously in the event handler.
-    @MainActor
-    func completePendingRestoreActivitySeen(
-        syncedBlockHeight: UInt32,
-        markAllSeen: (UInt64) async -> Bool = { cutoff in
-            await CoreService.shared.activity.markAllUnseenActivitiesAsSeen(startedBefore: cutoff)
-        },
-        presentReceive: ((String, Int64) -> Void)? = nil
-    ) async {
-        defer { isCompletingRestoreHold = false }
-        let restoreStartedAt = SettingsViewModel.shared.pendingRestoreActivitySeenSince
-        guard restoreStartedAt > 0, await markAllSeen(restoreStartedAt) else { return }
-        SettingsViewModel.shared.restoreSyncedBlockHeight = syncedBlockHeight
-        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
-        // Every block above the wallet's own first pass came after the restore, whatever the extra wallets reached.
-        let heldTip = restoreScanTip ?? syncedBlockHeight
-        restoreScanTip = nil
-
-        let held = restoreHeldReceives
-        restoreHeldReceives.removeAll()
-        let present = presentReceive ?? { [weak self] txid, amountSats in
-            self?.presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: amountSats)
-        }
-        for receive in held {
-            if let blockHeight = receive.blockHeight, let confirmationTime = receive.confirmationTime {
-                guard Self.shouldPresentConfirmedOnlyReceive(
-                    confirmationTime: confirmationTime,
-                    blockHeight: blockHeight,
-                    restoreSyncedBlockHeight: heldTip
-                ) else { continue }
-            }
-            present(receive.txid, receive.amountSats)
-        }
-    }
-
-    /// Starts lifting the restore hold on an on-chain `syncCompleted`, returning whether the caller
-    /// should run `completePendingRestoreActivitySeen`. Runs synchronously in the event handler: unless
-    /// the wallet's own pass already dropped them, the receives held so far came from the restore scan
-    /// and are dropped as history, and only one sweep runs, so a later sync cannot raise the recorded
-    /// restore tip. #588
-    /// `walletSyncedHeight` stands in for the wallet's own pass when the extra wallets' event is handled
-    /// before it: the tracker records both passes as ldk-node reports them, ahead of the handlers.
-    func beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: UInt32? = nil) -> Bool {
-        guard SettingsViewModel.shared.pendingRestoreActivitySeen, !isCompletingRestoreHold else { return false }
-        if restoreScanTip == nil {
-            restoreHeldReceives.removeAll()
-            restoreScanTip = walletSyncedHeight
-        }
-        isCompletingRestoreHold = true
-        return true
-    }
-
-    /// Drops the receives the wallet's own first pass after a restore replayed. The extra wallets scan
-    /// in their own pass, so a payment the wallet sees before that pass ends is kept and presented.
-    /// An extra wallet's replayed unconfirmed receive is kept too: the event names no wallet.
-    func dropRestoreScanReceivesIfNeeded(syncType: SyncType, syncedBlockHeight: UInt32) {
-        guard syncType == .onchainWallet, SettingsViewModel.shared.pendingRestoreActivitySeen,
-              !isCompletingRestoreHold, restoreScanTip == nil
-        else { return }
-        restoreHeldReceives.removeAll()
-        restoreScanTip = syncedBlockHeight
-    }
-
-    /// Holds an on-chain receive while the restore hold is up, returning whether it was held.
-    /// `blockHeight` and `confirmationTime` are set for a confirmed event, nil for a mempool one.
-    @discardableResult
-    func holdReceiveDuringRestore(
-        txid: String,
-        amountSats: Int64,
-        blockHeight: UInt32? = nil,
-        confirmationTime: UInt64? = nil
-    ) -> Bool {
-        guard SettingsViewModel.shared.pendingRestoreActivitySeen else { return false }
-        guard amountSats > 0 else { return true }
-        Logger.debug("Skipping received sheet for tx \(txid) until the restore sweep finishes")
-        if !restoreHeldReceives.contains(where: { $0.txid == txid }) {
-            restoreHeldReceives.append(
-                RestoreHeldReceive(txid: txid, amountSats: amountSats, blockHeight: blockHeight, confirmationTime: confirmationTime)
-            )
-        }
-        return true
-    }
-
-    /// What the app tells the user when the on-chain wallet's transactions change. Only `notice` is set here; the
-    /// wallet view model has `listed` and `unlisted`.
-    var onchainEventEffects: OnchainEventEffects {
-        OnchainEventEffects(notice: { [weak self] notice in
-            onMainActorNowOrSoon { [weak self] in self?.showOnchainNotice(notice) }
-        })
-    }
-
-    /// The checks ldk-node's on-chain events pass before `onchainEventEffects` is called.
-    var ldkOnchainEventChecks: LdkOnchainEventAdapter.Checks {
-        LdkOnchainEventAdapter.Checks(
-            holdsReceive: { [weak self] txid, amountSats, blockHeight, confirmationTime in
-                self?.holdReceiveDuringRestore(
-                    txid: txid, amountSats: amountSats, blockHeight: blockHeight, confirmationTime: confirmationTime
-                ) ?? true
-            },
-            isNewConfirmedReceive: { Self.shouldPresentConfirmedOnlyReceive(confirmationTime: $0, blockHeight: $1) },
-            isReceived: { await CoreService.shared.activity.isReceivedTransaction(txid: $0) },
-            wasReplaced: { await CoreService.shared.activity.wasTransactionReplaced(txid: $0) }
-        )
-    }
-
     /// A notice of the bitkit-core wallet. The event pump decided that the payment is news and stored that it was told,
     /// so nothing is asked here again.
     func showWalletNotice(_ notice: OnchainEventNotice) {
-        if case let .received(txid, sats) = notice {
-            presentOnchainReceived(txid: txid, sats: sats)
-        } else {
-            showOnchainNotice(notice)
-        }
-    }
-
-    /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
-    /// sheet is there when it returns. Of several payments the last one shows, see `SheetViewModel.showSheet`.
-    /// Without a txid for money at the shown address that the wallet does not list yet.
-    func presentOnchainReceived(txid: String?, sats: UInt64) {
-        guard sats > 0 else { return }
-        sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
-    }
-
-    func showOnchainNotice(_ notice: OnchainEventNotice) {
         switch notice {
         case let .received(txid, sats):
-            presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: Int64(clamping: sats))
+            presentOnchainReceived(txid: txid, sats: sats)
         case .receivedReplaced:
             toast(
                 type: .info,
@@ -2172,67 +2017,12 @@ extension AppViewModel {
         }
     }
 
-    /// Shows the "received" sheet for an incoming on-chain tx, unless it was already shown.
-    /// Used by both the received (mempool) and confirmed (straight-to-confirmed) LDK events so a
-    /// tx that skips the mempool still notifies the user. See issue #455.
-    /// Max distance between a confirmed-only tx's block time and the device clock for it to count as a new
-    /// receive. A full wallet scan, as after a migration or when an address type starts being monitored,
-    /// replays confirmed events for old txs, and those stay silent. Absolute because block timestamps and
-    /// device clocks can each run ahead of the other. Matches `MAX_CONFIRMED_ONLY_AGE` on Android.
-    static let maxConfirmedOnlyReceiveAge: TimeInterval = 60 * 60
-
-    /// Whether a confirmed event is a new receive. Also skips any block at or below the tip the latest
-    /// seed restore scanned, since a later rescan replays those with block times that can still fall
-    /// inside the window. #588
-    static func shouldPresentConfirmedOnlyReceive(
-        confirmationTime: UInt64,
-        blockHeight: UInt32,
-        now: Date = Date(),
-        isMigrating: Bool = MigrationsService.shared.isShowingMigrationLoading || MigrationsService.shared.needsPostMigrationSync,
-        restoreSyncedBlockHeight: UInt32? = nil
-    ) -> Bool {
-        guard !isMigrating, blockHeight > (restoreSyncedBlockHeight ?? SettingsViewModel.shared.restoreSyncedBlockHeight) else { return false }
-        let age = abs(now.timeIntervalSince1970 - TimeInterval(confirmationTime))
-        return age <= maxConfirmedOnlyReceiveAge
-    }
-
-    private func presentReceivedSheetForOnchainTransaction(txid: String, amountSats: Int64) {
-        guard amountSats > 0 else { return }
-
-        // Reserve the txid synchronously on the MainActor (no await between check and insert) so the
-        // received and confirmed events for the same tx can't both pass the seen-check and present the
-        // sheet twice. The persisted seenAt still handles cross-launch dedup; this closes the in-session
-        // concurrency race.
-        guard receivedSheetInFlightTxids.insert(txid).inserted else { return }
-
-        let sats = UInt64(amountSats)
-
-        Task {
-            // 500ms delay so the activity is written to the DB before the dedup/filter checks read it.
-            try? await Task.sleep(nanoseconds: 500_000_000)
-
-            if await CoreService.shared.activity.isOnchainActivitySeen(txid: txid) {
-                return
-            }
-
-            // Spark's withdrawal to Savings is a transfer from Spending, not a payment received.
-            if SparkManager.shared.isWithdrawal(txid: txid) {
-                await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: txid)
-                return
-            }
-
-            let shouldShow = await CoreService.shared.activity.shouldShowReceivedSheet(txid: txid, value: sats)
-            guard shouldShow else { return }
-
-            await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
-
-            await MainActor.run {
-                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
-            }
-            if PaykitFeatureFlags.isUIEnabled {
-                await PaykitReceiptService.shared.reconcile()
-            }
-        }
+    /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
+    /// sheet is there when it returns. Of several payments the last one shows, see `SheetViewModel.showSheet`.
+    /// Without a txid for money at the shown address that the wallet does not list yet.
+    func presentOnchainReceived(txid: String?, sats: UInt64) {
+        guard sats > 0 else { return }
+        sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
     }
 
     /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until

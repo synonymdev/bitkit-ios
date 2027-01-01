@@ -258,19 +258,18 @@ final class OnchainActivitySyncTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
     }
 
-    func testSyncPreservesContactRemovalDuringLookup() async throws {
+    func testAContactRemovedDuringTheLookupStaysRemoved() async throws {
         let txid = String(repeating: "12", count: 32)
         let address = "bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd"
         let contact = "pubky" + String(repeating: "y", count: 52)
         let lookupStarted = expectation(description: "Contact lookup started")
         let gate = LookupGate()
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: { _, _ in
             lookupStarted.fulfill()
             await gate.wait()
             return contact
         })
-        UserDefaults.standard.set(address, forKey: "onchainAddress")
         let timestamp = UInt64(Date().timeIntervalSince1970) + 10
         try await activity.insert(.onchain(OnchainActivity(
             walletId: WalletScope.default, id: txid, txType: .received, txId: txid, value: 5000,
@@ -278,103 +277,74 @@ final class OnchainActivitySyncTests: XCTestCase {
             isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: nil,
             channelId: nil, transferTxId: nil, contact: nil, createdAt: timestamp, updatedAt: timestamp, seenAt: nil
         )))
-        let details = BitkitCore.TransactionDetails(
-            walletId: WalletScope.default, txId: txid, amountSats: 5000, inputs: [],
-            outputs: [BitkitCore.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 5000, n: 0)]
-        )
-        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-        let payment = LDKNode.PaymentDetails(
-            id: String(repeating: "34", count: 32), kind: .onchain(txid: txid, status: .unconfirmed),
-            amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
-            latestUpdateTimestamp: timestamp
-        )
-        let syncing = Task { try await activity.syncPaymentsAsReleased([payment]) }
+        let attributing = Task {
+            await activity.attributeOnchainReceiptContact(txid: txid, address: address, outputAddresses: [address])
+        }
         await fulfillment(of: [lookupStarted], timeout: 5)
         do {
             try await activity.setContact(contact, forActivity: txid)
             try await activity.setContact(nil, forActivity: txid)
         } catch {
             await gate.release()
-            _ = try? await syncing.value
+            await attributing.value
             throw error
         }
         await gate.release()
-        try await syncing.value
+        await attributing.value
 
         let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
         XCTAssertEqual(rows.count, 1)
         guard case let .onchain(row) = try XCTUnwrap(rows.first) else { return XCTFail("Expected onchain activity") }
-        XCTAssertEqual(row.id, txid)
-        XCTAssertEqual(row.txId, txid)
         XCTAssertNil(row.contact)
         XCTAssertTrue(activity.isContactDetached(activityId: txid, walletId: WalletScope.default))
     }
 
-    func testSyncOverlappingSendKeepsOneAttributedActivityThroughConfirmation() async throws {
-        let txid = String(repeating: "ab", count: 32)
+    /// The wallet's event can be applied before the send has stored its activity, or after.
+    func testAnOwnPaymentIsOneActivityWithItsContactInEitherOrder() async throws {
+        let activity = Bitkit.CoreService.shared.activity
         let contact = "pubky" + String(repeating: "y", count: 52)
-        let lookupStarted = expectation(description: "Channel lookup started")
-        let gate = LookupGate()
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in
-            if await gate.shouldWait() {
-                lookupStarted.fulfill()
-                await gate.wait()
+        let transaction = OnchainEventTransaction(
+            amountSats: -5209, feeSats: 209, feeRate: nil, address: "bcrt1qrecipient", firstSeen: UInt64(Date().timeIntervalSince1970),
+            inputs: [], outputs: [
+                BitkitCore.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: "bcrt1qrecipient", value: 5000, n: 0),
+            ]
+        )
+        for (index, isEventFirst) in [true, false].enumerated() {
+            let txid = String(repeating: isEventFirst ? "ab" : "cd", count: 32)
+            func apply(_ step: Int, _ kind: OnchainWalletEventKind) async throws {
+                try await activity.applyOnchainWalletEvents([
+                    OnchainWalletEvent(id: UInt64(index * 2 + step), txid: txid, own: true, history: false, kind: kind),
+                ])
             }
-            return nil
-        })
-        let timestamp = UInt64(Date().timeIntervalSince1970) + 10
-        var payment = LDKNode.PaymentDetails(
-            id: String(repeating: "cd", count: 32),
-            kind: .onchain(txid: txid, status: .unconfirmed),
-            amountMsat: 5_000_000,
-            feePaidMsat: 209_000,
-            direction: .outbound,
-            status: .succeeded,
-            latestUpdateTimestamp: timestamp
-        )
-        let syncing = Task { try await activity.syncPaymentsAsReleased([payment]) }
-        await fulfillment(of: [lookupStarted], timeout: 5)
-        let created = await activity.createSentOnchainActivityFromSendResult(
-            txid: txid, address: "bcrt1qrecipient", amount: 5000, fee: 209,
-            feeRate: 2, contact: contact
-        )
-        XCTAssertTrue(created)
-        await gate.release()
-        try await syncing.value
+            if isEventFirst {
+                try await apply(1, .received(transaction: transaction))
+            }
+            let created = await activity.createSentOnchainActivityFromSendResult(
+                txid: txid, address: "bcrt1qrecipient", amount: 5000, fee: 209, feeRate: 2, contact: contact, feeIsExact: true
+            )
+            XCTAssertTrue(created)
+            if !isEventFirst {
+                try await apply(1, .received(transaction: transaction))
+            }
+            try await apply(2, .confirmed(
+                transaction: transaction, blockHash: String(repeating: "ef", count: 32), blockHeight: 100, blockTime: 1_700_000_000
+            ))
 
-        for confirmed in [false, true] {
-            if confirmed {
-                payment.kind = .onchain(
-                    txid: txid,
-                    status: .confirmed(blockHash: String(repeating: "ef", count: 32), height: 100, timestamp: timestamp)
-                )
-                payment.latestUpdateTimestamp = timestamp + 1
-                try await activity.syncPaymentsAsReleased([payment])
-            }
             let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
-            XCTAssertEqual(rows.count, 1)
-            guard case let .onchain(row) = try XCTUnwrap(rows.first) else { return XCTFail("Expected onchain activity") }
-            XCTAssertEqual(row.id, txid)
-            XCTAssertEqual(row.txId, txid)
+            XCTAssertEqual(rows.count, index + 1)
+            let stored = try await activity.getOnchainActivityByTxId(txid: txid)
+            let row = try XCTUnwrap(stored)
             XCTAssertEqual(row.contact, contact)
-            XCTAssertEqual(row.value, 5000)
-            XCTAssertEqual(row.fee, 209)
-            XCTAssertEqual(row.feeRate, 2)
+            XCTAssertEqual([row.value, row.fee, row.feeRate], [5000, 209, 2])
             XCTAssertEqual(row.address, "bcrt1qrecipient")
-            XCTAssertEqual(row.confirmed, confirmed)
+            XCTAssertTrue(row.confirmed)
         }
     }
 }
 
 private actor LookupGate {
-    private var started = false
     private var released = false
     private var continuation: CheckedContinuation<Void, Never>?
-
-    func shouldWait() -> Bool {
-        defer { started = true }
-        return !started
-    }
 
     func wait() async {
         if !released {

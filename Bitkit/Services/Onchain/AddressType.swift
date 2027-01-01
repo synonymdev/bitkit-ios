@@ -13,15 +13,6 @@ extension AddressType {
 
     static let allAddressTypes: [AddressType] = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
 
-    /// All address types with `selected` first, remaining in standard order.
-    static func prioritized(selected: AddressType) -> [AddressType] {
-        var types = [selected]
-        for type in allAddressTypes where type != selected {
-            types.append(type)
-        }
-        return types
-    }
-
     // MARK: - Storage string (UserDefaults / BitkitCore APIs)
 
     /// String value used in UserDefaults and BitkitCore APIs.

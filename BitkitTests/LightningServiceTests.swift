@@ -53,32 +53,6 @@ final class LightningServiceTests: XCTestCase {
         XCTAssertTrue(didStop.withLock { $0 })
     }
 
-    func testASendWaitsForAWalletSyncInProgress() async throws {
-        let releaseSync = DispatchSemaphore(value: 0)
-        defer { releaseSync.signal() }
-        let syncStarted = expectation(description: "sync started")
-        let sync = Task {
-            try await Bitkit.ServiceQueue.background(.ldkSync) {
-                syncStarted.fulfill()
-                releaseSync.wait()
-            }
-        }
-        await fulfillment(of: [syncStarted], timeout: 5)
-
-        let didWait = OSAllocatedUnfairLock(initialState: false)
-        let send = Task {
-            try await Bitkit.LightningService.waitForWalletSync()
-            didWait.withLock { $0 = true }
-        }
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertFalse(didWait.withLock { $0 })
-
-        releaseSync.signal()
-        try await sync.value
-        try await send.value
-        XCTAssertTrue(didWait.withLock { $0 })
-    }
-
     func testAnAddressTypeChangeWaitsForAWalletSyncInProgress() async throws {
         let releaseSync = DispatchSemaphore(value: 0)
         defer { releaseSync.signal() }
@@ -120,7 +94,7 @@ final class LightningServiceTests: XCTestCase {
     }
 
     func testStopWithoutANodeLeavesTheLightningLockToItsHolder() async throws {
-        try XCTSkipIf(Bitkit.LightningService.shared.onchainDispatchNode != nil, "a node is configured in the test host")
+        try XCTSkipIf(Bitkit.LightningService.shared.hasNode, "a node is configured in the test host")
         try await StateLocker.lock(.lightning, wait: 1)
         defer { try? StateLocker.unlock(.lightning) }
         try await Bitkit.LightningService.shared.stop()

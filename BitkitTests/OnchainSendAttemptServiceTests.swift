@@ -893,47 +893,6 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(restored.snapshot().first?.blocksNewSend, true, "Failed activity persistence must remain guarded")
     }
 
-    func testWinningFeeCalculationUsesExactPreviousOutputAndRejectsMissingOrInvalidDetails() throws {
-        let parentId = String(repeating: "ef", count: 32)
-        let details = LDKNode.TransactionDetails(amountSats: -1000,
-                                                 inputs: [.init(txid: parentId, vout: 1, scriptsig: "", witness: [], sequence: UInt32.max - 2)],
-                                                 outputs: [
-                                                     .init(
-                                                         scriptpubkey: "recipient",
-                                                         scriptpubkeyType: nil,
-                                                         scriptpubkeyAddress: nil,
-                                                         value: 1000,
-                                                         n: 0
-                                                     ),
-                                                     .init(
-                                                         scriptpubkey: "change",
-                                                         scriptpubkeyType: nil,
-                                                         scriptpubkeyAddress: nil,
-                                                         value: 18719,
-                                                         n: 1
-                                                     ),
-                                                 ])
-        let parent = LDKNode.TransactionDetails(amountSats: 20000, inputs: [],
-                                                outputs: [.init(
-                                                    scriptpubkey: "wallet",
-                                                    scriptpubkeyType: nil,
-                                                    scriptpubkeyAddress: nil,
-                                                    value: 20000,
-                                                    n: 1
-                                                )])
-        XCTAssertEqual(try LdkOnchainBackend.exactFee(details: details) { id in
-            XCTAssertEqual(id, parentId)
-            return parent
-        }, 281)
-        XCTAssertNil(try LdkOnchainBackend.exactFee(details: details, previous: { _ in nil }))
-        var wrong = parent
-        wrong.outputs[0].n = 0
-        XCTAssertThrowsError(try LdkOnchainBackend.exactFee(details: details, previous: { _ in wrong }))
-        wrong = parent
-        wrong.outputs[0].value = 100
-        XCTAssertThrowsError(try LdkOnchainBackend.exactFee(details: details, previous: { _ in wrong }))
-    }
-
     func testReceivedOriginalCannotWinWhileReplacementIsUnresolved() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store)
@@ -2164,6 +2123,13 @@ extension TestSendWallet {
 
 /// The node's wallet after it saw transactions: it knows `known`, of which `confirmed` are in a block.
 struct ObservingWallet: TestSendWallet {
+    /// The payment is a confirmed one of `txids`, or the only one once the wallet knows it.
+    static func status(of txids: [String], known: Set<String>, confirmed: Set<String> = []) -> OnchainBroadcastStatus {
+        let asked = txids.map { $0.lowercased() }
+        let winner = asked.first(where: confirmed.contains) ?? (asked.count == 1 ? asked.first(where: known.contains) : nil)
+        return winner.map { .accepted(txid: $0, feeSats: nil) } ?? .unlisted
+    }
+
     var currentWalletIndex = 0
     var known: Set<String> = []
     var confirmed: Set<String> = []
@@ -2172,8 +2138,7 @@ struct ObservingWallet: TestSendWallet {
     }
 
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
-        LdkOnchainBackend.winner(of: txids, confirmed: confirmed, isKnown: known.contains)
-            .map { .accepted(txid: $0, feeSats: nil) } ?? .unlisted
+        Self.status(of: txids, known: known, confirmed: confirmed)
     }
 }
 

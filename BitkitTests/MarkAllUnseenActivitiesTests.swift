@@ -2,16 +2,10 @@
 import BitkitCore
 import XCTest
 
-/// Regression cover for #588: the post-restore sweep marks the replayed historical activity as seen,
-/// and must leave alone a payment that genuinely arrives while the restore is still running.
-///
-/// Without the cutoff, such a payment was suppressed by `pendingRestoreActivitySeen` on arrival and
-/// then marked seen by the sweep, so it never notified the user at all.
-final class MarkAllUnseenActivitiesCutoffTests: XCTestCase {
+/// After a migration, the activities that were brought along count as seen.
+final class MarkAllUnseenActivitiesTests: XCTestCase {
     private let testDbPath = NSTemporaryDirectory()
     private let service = CoreService.shared.activity
-
-    private let restoreStartedAt: UInt64 = 1_700_000_000
 
     override func setUp() async throws {
         try await super.setUp()
@@ -29,38 +23,16 @@ final class MarkAllUnseenActivitiesCutoffTests: XCTestCase {
         }
     }
 
-    func testSweepMarksReplayedHistoryButSparesNewerActivity() async throws {
-        let replayed = "restore-replayed-history"
-        let arrivedDuringRestore = "arrived-mid-restore"
-
-        try await service.insert(onchainActivity(id: replayed, txId: "old", timestamp: restoreStartedAt - 3600))
-        try await service.insert(
-            onchainActivity(id: arrivedDuringRestore, txId: "new", timestamp: restoreStartedAt + 30)
-        )
-
-        let completed = await service.markAllUnseenActivitiesAsSeen(startedBefore: restoreStartedAt)
-
-        let replayedSeenAt = try await seenAt(of: replayed)
-        let newerSeenAt = try await seenAt(of: arrivedDuringRestore)
-
-        XCTAssertTrue(completed)
-        XCTAssertNotNil(replayedSeenAt, "replayed history should be marked seen by the sweep")
-        XCTAssertNil(
-            newerSeenAt,
-            "a payment that arrived during the restore must stay unseen, or it never notifies"
-        )
-    }
-
-    func testSweepWithoutACutoffStillMarksEverything() async throws {
-        let id = "no-cutoff"
-        try await service.insert(onchainActivity(id: id, txId: "any", timestamp: restoreStartedAt + 30))
+    func testTheSweepMarksEverything() async throws {
+        let id = "unseen"
+        try await service.insert(onchainActivity(id: id, txId: "any", timestamp: 1_700_000_030))
 
         let completed = await service.markAllUnseenActivitiesAsSeen()
 
         let markedSeenAt = try await seenAt(of: id)
 
         XCTAssertTrue(completed)
-        XCTAssertNotNil(markedSeenAt, "the post-migration caller passes no cutoff and expects a full sweep")
+        XCTAssertNotNil(markedSeenAt, "the post-migration caller expects a full sweep")
     }
 
     // MARK: - Helpers

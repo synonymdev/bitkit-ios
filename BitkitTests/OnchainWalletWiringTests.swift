@@ -67,7 +67,7 @@ final class OnchainWalletWiringTests: XCTestCase {
         XCTAssertEqual(source.current, wiring.starter.readiness)
         XCTAssertNil(source.current.sendRefusal)
         XCTAssertEqual(wallet.calls.first, "effects", "The first open applies what an earlier run left")
-        XCTAssertEqual(CoreOnchainReader(defaults: defaults).lastSyncTime, 1_700_000_000)
+        XCTAssertEqual(defaults.integer(forKey: "onchainLastSyncTime"), 1_700_000_000)
         await waitForCall("new settle")
         await waitForCall("new balance")
         let seen = calls.withLock { $0 }
@@ -109,7 +109,7 @@ extension OnchainWalletWiringTests {
         let seen = calls.withLock { $0 }
         XCTAssertTrue(seen.contains("new balance") && seen.contains("new settle"), "\(seen)")
         XCTAssertNil(source.current.sendRefusal)
-        XCTAssertNil(CoreOnchainReader(defaults: defaults).lastSyncTime, "No sync ended")
+        XCTAssertNil(defaults.object(forKey: "onchainLastSyncTime"), "No sync ended")
         await wiring.starter.stop()
     }
 }

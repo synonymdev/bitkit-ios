@@ -7,7 +7,7 @@ final class BalanceManagerSweepTests: XCTestCase {
 
     /// A coin as the balance derivation gets it: ldk-node's, in the app's type.
     private func output(txid: String, vout: UInt32 = 0, sats: UInt64 = 389) -> OnchainUtxo {
-        OnchainUtxo(ldk: SpendableUtxo(outpoint: OutPoint(txid: txid, vout: vout), valueSats: sats))
+        OnchainUtxo(outpoint: OnchainOutpoint(txid: txid, vout: vout), valueSats: sats)
     }
 
     private func broadcastSweep(channel: String, txid: String) -> PendingSweepBalance {

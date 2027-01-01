@@ -6,9 +6,8 @@ import XCTest
 final class RNMigrationSyncLifecycleTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        // Keep the event caller from scheduling the host wallet's unrelated restore sweep/prune.
-        snapshotAppDefaults("pendingRestoreActivitySeenSince", "pendingRestoreAddressTypePrune")
-        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        // Keep the event caller from scheduling the host wallet's unrelated restore prune.
+        snapshotAppDefaults("pendingRestoreAddressTypePrune")
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
         // The sync after an import waits for Savings and for the node
         savings.current.syncedOnce = true
@@ -251,11 +250,6 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         XCTAssertFalse(migrations.isShowingMigrationLoading)
         XCTAssertFalse(migrations.isRestoringFromRNRemoteBackup)
         XCTAssertTrue(migrations.hasPendingMigrationRetries)
-        XCTAssertTrue(AppViewModel.shouldPresentConfirmedOnlyReceive(
-            confirmationTime: UInt64(Date().timeIntervalSince1970), blockHeight: 2,
-            isMigrating: migrations.isShowingMigrationLoading || migrations.needsPostMigrationSync,
-            restoreSyncedBlockHeight: 0
-        ))
 
         seen["new-receive"] = false
         app.handleNodeEvent(event)

@@ -323,7 +323,7 @@ class ActivityListViewModel: ObservableObject {
     ) async throws -> OnchainSendOutcome {
         let sent = OnchainBoostOutcome()
         do {
-            try await activities.boostOnchainTransaction(activityId: activityId, feeRate: feeRate) { txid, isCpfp in
+            try await activities.boostOnchainTransaction(activityId: activityId) { txid, isCpfp in
                 // A transaction of the payment that has no outcome yet is raised from Send Pending only.
                 guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
                 let outcome = if isCpfp {
@@ -331,7 +331,7 @@ class ActivityListViewModel: ObservableObject {
                 } else {
                     try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
                 }
-                let txidToRecord = try Self.boostToRecord(outcome, isCpfp: isCpfp, replacementsComeAsEvents: wallet.replacementsComeAsEvents)
+                let txidToRecord = try Self.boostToRecord(outcome, isCpfp: isCpfp)
                 sent.set(outcome)
                 return txidToRecord
             }
@@ -345,10 +345,10 @@ class ActivityListViewModel: ObservableObject {
     }
 
     /// The txid the app records on the boosted activity itself. Nil leaves the activities to the wallet's events: for
-    /// a boost that may be out, and for a replacement on a wallet whose events link it. A refused boost throws.
-    nonisolated static func boostToRecord(_ outcome: OnchainSendOutcome, isCpfp: Bool, replacementsComeAsEvents: Bool) throws -> String? {
+    /// a boost that may be out, and for a replacement, which they link. A refused boost throws.
+    nonisolated static func boostToRecord(_ outcome: OnchainSendOutcome, isCpfp: Bool) throws -> String? {
         switch outcome {
-        case let .accepted(txid): !isCpfp && replacementsComeAsEvents ? nil : txid
+        case let .accepted(txid): isCpfp ? txid : nil
         case .unknown: nil
         case let .rejected(_, reason):
             throw AppError(message: "wallet__boost_error_msg", debugMessage: "The boost was refused: \(reason)")

@@ -63,12 +63,23 @@ protocol WatchOnlyAccountTracker: AnyObject {
     #endif
 }
 
-protocol WatchOnlyAccountNodeHandling: WatchOnlyAccountTracker {
+protocol WatchOnlyAccountNodeHandling {
     var currentWalletIndex: Int { get }
     func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: AddressType) async throws -> String
 }
 
 extension LightningService: WatchOnlyAccountNodeHandling {}
+
+/// Until the app sets the wallet, an account is only stored.
+private final class NoWatchOnlyAccountTracker: WatchOnlyAccountTracker {
+    func setWatchOnlyAccountTracking(accountIndex _: UInt32, addressType _: AddressType, xpub _: String, enabled _: Bool) async throws {}
+
+    #if !BITKIT_NOTIFICATION_EXTENSION
+        func reconcileWatchOnlyAccountTracking(records _: [WatchOnlyAccountRecord], managedRecords _: [WatchOnlyAccountRecord]) async throws {
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+    #endif
+}
 
 struct WatchOnlyAccountAllocationState: Codable, Equatable {
     var highestAccountIndexByWallet: [String: UInt32] = [:]
@@ -555,8 +566,7 @@ final class WatchOnlyAccountManager {
     private let defaults: UserDefaults
     private let lifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator
     private let node: WatchOnlyAccountNodeHandling
-    /// ldk-node as long as nobody sets another one.
-    @ObservationIgnored var tracker: WatchOnlyAccountTracker
+    @ObservationIgnored var tracker: WatchOnlyAccountTracker = NoWatchOnlyAccountTracker()
     private var activeAuthorizationAttempt: WatchOnlyAccountAuthorizationAttempt?
     private var preservesAuthorizingStateOnFailure = false
 
@@ -568,7 +578,6 @@ final class WatchOnlyAccountManager {
         self.defaults = defaults
         self.lifecycleCoordinator = lifecycleCoordinator
         self.node = node
-        tracker = node
         do {
             accounts = try WatchOnlyAccountStore.load(defaults: defaults)
         } catch {

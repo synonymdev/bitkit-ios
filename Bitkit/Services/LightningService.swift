@@ -120,8 +120,6 @@ protocol NodeLifecycleService: AnyObject {
 }
 
 class LightningService: NodeLifecycleService {
-    private static let watchOnlyAccountHighestPreRevealedAddressIndex: UInt32 = 999
-
     private var configuredNode: (node: Node, electrumServerUrl: String)? {
         didSet {
             if configuredNode?.node !== oldValue?.node {
@@ -139,27 +137,6 @@ class LightningService: NodeLifecycleService {
 
     /// Paykit Server accounts and other extra wallets sync on their own, less often than the wallet.
     private static let additionalWalletSyncIntervalSecs: UInt64 = 60
-
-    private let onchainSyncLock = NSLock()
-    private var onchainSyncTracker = OnchainSyncTracker()
-
-    /// The lowest height every on-chain wallet has synced to since the node started, once each has.
-    var allOnchainWalletsSyncedHeight: UInt32? {
-        onchainSyncLock.withLock { onchainSyncTracker.allWalletsSyncedHeight }
-    }
-
-    /// The height of the wallet's own latest on-chain pass since the node started.
-    var walletOnchainSyncedHeight: UInt32? {
-        onchainSyncLock.withLock { onchainSyncTracker.walletSyncedHeight }
-    }
-
-    func recordOnchainSync(_ syncType: SyncType, height: UInt32, hasAdditionalWallets: Bool) {
-        onchainSyncLock.withLock { onchainSyncTracker.record(syncType, height: height, hasAdditionalWallets: hasAdditionalWallets) }
-    }
-
-    func resetOnchainSyncs() {
-        onchainSyncLock.withLock { onchainSyncTracker.reset() }
-    }
 
     var activeElectrumServerUrl: String? {
         setupLock.withLock { configuredNode?.electrumServerUrl }
@@ -215,29 +192,7 @@ class LightningService: NodeLifecycleService {
     /// Bounds the wait for the loop's last iteration, as `eventHandled()` can block on a stuck VSS write.
     private static let eventLoopStopTimeout: Duration = .seconds(5)
 
-    private let beforeNodeStopLock = NSLock()
-    private var beforeNodeStopAction: (() async -> Void)?
-    /// Runs before the node stops, while its wallet can still release what was prepared on it.
-    var beforeNodeStop: (() async -> Void)? {
-        get { beforeNodeStopLock.withLock { beforeNodeStopAction } }
-        set { beforeNodeStopLock.withLock { beforeNodeStopAction = newValue } }
-    }
-
-    var onchainDispatchNode: AnyObject? {
-        node
-    }
-
     var currentWalletIndex: Int = 0
-
-    func getTransactionDetails(txid: String, walletIndex: Int) async -> LDKNode.TransactionDetails? {
-        guard currentWalletIndex == walletIndex, let node else { return nil }
-        let details = try? await ServiceQueue.background(.ldk) { () -> LDKNode.TransactionDetails? in
-            guard self.currentWalletIndex == walletIndex, self.node === node else { return nil }
-            return node.getTransactionDetails(txid: txid)
-        }
-        guard currentWalletIndex == walletIndex, self.node === node else { return nil }
-        return details
-    }
 
     private let syncStatusChangedSubject = PassthroughSubject<UInt64, Never>()
 
@@ -630,11 +585,6 @@ class LightningService: NodeLifecycleService {
             setEventCallback(onEvent)
         }
 
-        // A node already running keeps what it synced.
-        if !node.status().isRunning {
-            resetOnchainSyncs()
-        }
-
         guard let startedLoop = listenForEvents(for: node) else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -715,7 +665,6 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.debug("Stopping node...")
-        await beforeNodeStop?()
         // A node whose native stop fails stays configured and keeps the lightning lock; a restart releases it after its loop ends.
         try await ServiceQueue.background(.ldk) { [self] in
             // A node the app stops is not one that stopped itself. Unmarked on the queue, after a start still running there.
@@ -756,16 +705,6 @@ class LightningService: NodeLifecycleService {
         await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
-    }
-
-    /// Wallet syncs run on their own queue, so a send waits for every sync requested before it to spend from the synced wallet.
-    /// Like a sync, it queues there from the LDK queue, so the LDK queue's order is the sync queue's order.
-    static func waitForWalletSync() async throws {
-        await withCheckedContinuation { continuation in
-            ServiceQueue.ServiceTypes.ldk.queue.async {
-                ServiceQueue.ServiceTypes.ldkSync.queue.async { continuation.resume() }
-            }
-        }
     }
 
     /// Runs `body` on the LDK queue once every wallet sync requested before it has ended, with no sync running alongside it.
@@ -1044,309 +983,6 @@ class LightningService: NodeLifecycleService {
         return try WatchOnlyAccountClaimCodec.accountXpub(fromDescriptor: descriptor, network: Env.network)
     }
 
-    func setWatchOnlyAccountTracking(
-        accountIndex: UInt32,
-        addressType appAddressType: AddressType,
-        xpub: String,
-        enabled: Bool
-    ) async throws {
-        let addressType = appAddressType.ldk
-        // Without a node (not built yet, or stopped) only the caller's store changes: the accounts load from the store
-        // after the next start.
-        guard let node else {
-            // Journeys read this line to prove an approval finished before the node was built.
-            Logger.info("Paykit Server account \(accountIndex) tracking stored without a node; it loads when the node starts")
-            return
-        }
-
-        try await ServiceQueue.background(.ldk) {
-            let isTracked = node.listOnchainWalletAccounts().contains {
-                $0.addressType == addressType && $0.accountIndex == accountIndex
-            }
-
-            if enabled {
-                var didAddAccount = false
-                do {
-                    if !isTracked {
-                        try node.addOnchainWalletAccount(addressType: addressType, accountIndex: accountIndex, xpub: xpub)
-                        didAddAccount = true
-                    }
-                    try node.onchainPayment().revealReceiveAddressesToAccount(
-                        addressType: addressType,
-                        accountIndex: accountIndex,
-                        index: Self.watchOnlyAccountHighestPreRevealedAddressIndex
-                    )
-                    // Registration and address revelation establish tracking locally. LDK's
-                    // periodic sync fetches history without making authorization depend on
-                    // the network availability of every wallet account.
-                } catch {
-                    if didAddAccount {
-                        do {
-                            try node.removeOnchainWalletAccount(addressType: addressType, accountIndex: accountIndex)
-                        } catch let cleanupError {
-                            Logger.error(cleanupError, context: "Failed to roll back Paykit Server account tracking")
-                        }
-                    }
-                    throw error
-                }
-            } else if !enabled, isTracked {
-                try node.removeOnchainWalletAccount(addressType: addressType, accountIndex: accountIndex)
-            }
-        }
-    }
-
-    #if !BITKIT_NOTIFICATION_EXTENSION
-        static let watchOnlyAccountsLoadRetryDelay: Duration = .seconds(15)
-
-        static func loadWatchOnlyAccounts(
-            isCurrent: () -> Bool,
-            reconcile: () async throws -> Void,
-            sync: () async throws -> Void,
-            retryDelay: Duration = watchOnlyAccountsLoadRetryDelay
-        ) async {
-            while isCurrent() {
-                let isDone = await BackgroundTime.during("load Paykit Server accounts") { () async -> Bool in
-                    // `reconcileWatchOnlyAccountTracking` logs each failure.
-                    var isLoaded = false
-                    do {
-                        try await reconcile()
-                        isLoaded = true
-                    } catch {
-                        guard isRejectedPaykitServerAccount(error) else {
-                            guard isCurrent() else { return true }
-                            Logger.info("Retrying Paykit Server accounts that failed to load")
-                            return false
-                        }
-                        Logger.info("Skipped Paykit Server accounts the node rejects")
-                    }
-                    // The node may have been stopped or replaced while the accounts loaded.
-                    guard isCurrent() else {
-                        Logger.info("Skipped loading Paykit Server accounts: node stopped")
-                        return true
-                    }
-                    if isLoaded {
-                        Logger.info("Loaded Paykit Server accounts")
-                    }
-                    do {
-                        try await sync()
-                    } catch {
-                        Logger.warn("Failed to sync wallet after loading Paykit Server accounts: \(error)")
-                    }
-                    return true
-                }
-                if isDone {
-                    return
-                }
-                try? await Task.sleep(for: retryDelay)
-            }
-        }
-
-        /// Whether ldk-node rejected a Paykit Server account's xpub for this seed, which no retry can fix.
-        static func isRejectedPaykitServerAccount(_ error: Error) -> Bool {
-            let underlying = (error as? AppError)?.underlyingError ?? error
-            if case NodeError.InvalidSeedBytes = underlying {
-                return true
-            }
-            if case WatchOnlyAccountError.invalidExtendedPublicKey = underlying {
-                return true
-            }
-            return false
-        }
-
-        func reconcileWatchOnlyAccountTracking(
-            records: [WatchOnlyAccountRecord],
-            managedRecords: [WatchOnlyAccountRecord]
-        ) async throws {
-            guard let node else {
-                throw AppError(serviceError: .nodeNotSetup)
-            }
-            let walletRecords = records.filter { $0.walletIndex == currentWalletIndex }
-            let managedWalletRecords = managedRecords.filter { $0.walletIndex == currentWalletIndex }
-            let desiredConfigs = try Self.watchOnlyAccountConfigs(records: walletRecords)
-
-            let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
-            let desiredKeys = Set(desiredConfigs.map { "\(AddressType(ldk: $0.addressType).stringValue):\($0.accountIndex)" })
-            // The node may be stopped or replaced between hops; nothing more loads into it then, and the throw keeps the
-            // pending unloads for the next node.
-            do {
-                try await ServiceQueue.background(.ldk) {
-                    guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
-                    for trackedAccount in node.listOnchainWalletAccounts() {
-                        let key = "\(AddressType(ldk: trackedAccount.addressType).stringValue):\(trackedAccount.accountIndex)"
-                        if managedKeys.contains(key), !desiredKeys.contains(key) {
-                            try node.removeOnchainWalletAccount(
-                                addressType: trackedAccount.addressType,
-                                accountIndex: trackedAccount.accountIndex
-                            )
-                        }
-                    }
-                }
-            } catch {
-                Logger.error(error, context: "Failed to unload Paykit Server accounts")
-                throw error
-            }
-
-            // Each account loads in its own LDK queue hop: one takes about 2 s, and sends must not wait behind all of them.
-            // One account the node rejects must not keep the others from loading; a transient failure is rethrown ahead
-            // of a rejected xpub so the caller retries it.
-            var failures: [Error] = []
-            for config in desiredConfigs {
-                guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
-                do {
-                    try await ServiceQueue.background(.ldk) {
-                        guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
-                        let isTracked = node.listOnchainWalletAccounts().contains {
-                            $0.addressType == config.addressType && $0.accountIndex == config.accountIndex
-                        }
-                        if !isTracked {
-                            try node.addOnchainWalletAccount(
-                                addressType: config.addressType,
-                                accountIndex: config.accountIndex,
-                                xpub: config.xpub
-                            )
-                        }
-                        try node.onchainPayment().revealReceiveAddressesToAccount(
-                            addressType: config.addressType,
-                            accountIndex: config.accountIndex,
-                            index: Self.watchOnlyAccountHighestPreRevealedAddressIndex
-                        )
-                    }
-                } catch {
-                    guard self.node === node else { throw error }
-                    Logger.error(error, context: "Failed to load Paykit Server account \(config.accountIndex)")
-                    failures.append(error)
-                }
-            }
-            if let failure = Self.watchOnlyAccountLoadFailure(failures) {
-                throw failure
-            }
-        }
-
-        /// The failure to report for an account load: a transient one ahead of a rejected xpub, so the caller retries it.
-        static func watchOnlyAccountLoadFailure(_ failures: [Error]) -> Error? {
-            failures.first(where: { !isRejectedPaykitServerAccount($0) }) ?? failures.first
-        }
-
-        private static func watchOnlyAccountConfigs(records: [WatchOnlyAccountRecord]) throws -> [LDKNode.OnchainWalletAccountConfig] {
-            try records.filter {
-                ($0.setupState == .active || $0.setupState == .authorizing) && $0.isTrackingEnabled
-            }.map { record in
-                guard let addressType = AddressType.from(string: record.addressType)?.ldk else {
-                    throw WatchOnlyAccountError.invalidExtendedPublicKey
-                }
-                return LDKNode.OnchainWalletAccountConfig(
-                    addressType: addressType,
-                    accountIndex: record.accountIndex,
-                    xpub: record.xpub
-                )
-            }
-        }
-    #endif
-
-    func newAddress() async throws -> String {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment().newAddress()
-        }
-    }
-
-    /// `newAddress()` with the address's index; ldk-node builds both from the same call.
-    func newAddressInfo() async throws -> AddressDerivationInfo {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            let addressInfo = try node.onchainPayment().newAddressInfo()
-            return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
-        }
-    }
-
-    func newAddressForType(_ addressType: LDKNode.AddressType) async throws -> String {
-        let addressInfo = try await newAddressInfoForType(addressType)
-        return addressInfo.address
-    }
-
-    struct AddressDerivationInfo {
-        let address: String
-        let index: UInt32
-    }
-
-    func newAddressInfoForType(
-        _ addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> AddressDerivationInfo {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            guard isCurrent() else { throw CancellationError() }
-            let addressInfo = try node.onchainPayment().newAddressInfoForType(addressType: addressType)
-            return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
-        }
-    }
-
-    func addressInfoForType(
-        _ addressType: LDKNode.AddressType,
-        keychain: LDKNode.KeychainKind = .external,
-        atIndex index: UInt32
-    ) async throws -> AddressDerivationInfo {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            let addressInfo = try node.onchainPayment().addressInfoForTypeAtIndex(addressType: addressType, keychain: keychain, index: index)
-            return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
-        }
-    }
-
-    func listOnchainWalletAccounts() async throws -> [LDKNode.OnchainWalletAccount] {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            node.listOnchainWalletAccounts()
-        }
-    }
-
-    func addressInfosForType(
-        _ addressType: LDKNode.AddressType,
-        keychain: LDKNode.KeychainKind,
-        startIndex: UInt32,
-        count: UInt32,
-        accountIndex: UInt32 = 0
-    ) async throws -> [AddressDerivationInfo] {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment()
-                .addressInfosForAccount(
-                    addressType: addressType, accountIndex: accountIndex, keychain: keychain, startIndex: startIndex, count: count
-                )
-                .map { AddressDerivationInfo(address: $0.address, index: $0.index) }
-        }
-    }
-
-    func revealReceiveAddresses(
-        to receiveIndex: UInt32, forType addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        try await ServiceQueue.background(.ldk) {
-            guard isCurrent() else { throw CancellationError() }
-            try node.onchainPayment().revealReceiveAddressesTo(addressType: addressType, index: receiveIndex)
-        }
-    }
-
     /// `isPaykitEndpoint` marks the amountless invoice published as a Paykit Lightning endpoint, which contacts pay any
     /// amount: it goes to the channel-free rail unless the channels' inbound covers `paykitEndpointNodeInboundSats`.
     func receive(amountSats: UInt64? = nil, description: String, expirySecs: UInt32 = 3600, isPaykitEndpoint: Bool = false) async throws -> String {
@@ -1512,59 +1148,6 @@ class LightningService: NodeLifecycleService {
 
     private nonisolated static func usableOutboundSats(_ channels: [ChannelDetails]) -> UInt64 {
         channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
-    }
-
-    static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
-        // 1 vbyte = 4 weight units, so 1 sats/vbyte = 250 sats/kwu
-        let satPerKwu = UInt64(satsPerVByte) * 250
-        // Ensure we're above the minimum relay fee
-        return .fromSatPerKwu(satKwu: max(satPerKwu, 253)) // FEERATE_FLOOR_SATS_PER_KW is 253 in LDK
-    }
-
-    func send(
-        address: String,
-        sats: UInt64,
-        satsPerVbyte: UInt32,
-        utxosToSpend: [SpendableUtxo]? = nil,
-        isMaxAmount: Bool = false,
-        expectedWalletIndex: Int? = nil,
-        expectedNode: AnyObject? = nil,
-        beforeSubmission: @escaping () throws -> Void = {}
-    ) async throws -> LDKNode.OnchainSendResult {
-        guard let node else {
-            throw NodeError.NotRunning(message: "Node not set up")
-        }
-
-        Logger.info("Sending \(sats) sats with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
-        try await Self.waitForWalletSync()
-
-        do {
-            return try await ServiceQueue.background(.ldk, wrapErrors: false) {
-                if let expectedWalletIndex {
-                    guard self.currentWalletIndex == expectedWalletIndex, self.node === node, expectedNode === node else {
-                        throw NodeError.NotRunning(message: "Wallet or node changed before on-chain dispatch")
-                    }
-                }
-                try beforeSubmission()
-                if isMaxAmount {
-                    return try node.onchainPayment().sendAllToAddressWithBroadcastResult(
-                        address: address,
-                        retainReserves: true,
-                        feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVbyte)
-                    )
-                } else {
-                    return try node.onchainPayment().sendToAddressWithBroadcastResult(
-                        address: address,
-                        amountSats: sats,
-                        feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVbyte),
-                        utxosToSpend: utxosToSpend
-                    )
-                }
-            }
-        } catch {
-            dumpLdkLogs()
-            throw error
-        }
     }
 
     func send(
@@ -2747,27 +2330,6 @@ extension LightningService {
         cachedChannels
     }
 
-    /// The wallet's balances with its spendable outputs, read until the outputs before and after the balances agree, so
-    /// the outputs match what the balances include. Both come from the wallet's current view, which drops a transaction
-    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used.
-    func balancesAndOutputs() async -> (balances: BalanceDetails, outputs: [SpendableUtxo])? {
-        try? await ServiceQueue.background(.ldk) { [self] in
-            guard let node else { return nil }
-            let outpoints: ([SpendableUtxo]) -> Set<String> = { Set($0.map { "\($0.outpoint.txid):\($0.outpoint.vout)" }) }
-            var outputs = try node.onchainPayment().listSpendableOutputs()
-            var balances = node.listBalances()
-            for _ in 0 ..< 3 {
-                let outputsAfter = try node.onchainPayment().listSpendableOutputs()
-                if outpoints(outputsAfter) == outpoints(outputs) {
-                    break
-                }
-                outputs = outputsAfter
-                balances = node.listBalances()
-            }
-            return (balances, outputs)
-        }
-    }
-
     func listPayments() async -> [PaymentDetails]? {
         try? await ServiceQueue.background(.ldk) { [self] in
             node?.listPayments()
@@ -2821,30 +2383,6 @@ extension LightningService {
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
         cachedBalances = balances
-    }
-
-    /// Get balance for a specific address in satoshis
-    /// - Parameter address: The Bitcoin address to check
-    /// - Returns: The current balance in satoshis
-    /// - Throws: AppError if node is not setup
-    func getAddressBalance(address: String) async throws -> UInt64 {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.getAddressBalance(addressStr: address)
-        }
-    }
-
-    func getBalanceForAddressType(_ addressType: LDKNode.AddressType) async throws -> AddressTypeBalance {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await Self.afterWalletSyncs {
-            try node.getBalanceForAddressType(addressType: addressType)
-        }
     }
 
     func addAddressTypeToMonitor(_ addressType: LDKNode.AddressType) async throws {
@@ -3147,11 +2685,6 @@ extension LightningService {
                     continue
                 }
 
-                // Recorded before the app handles the event, which reads it.
-                if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {
-                    self.recordOnchainSync(syncType, height: syncedBlockHeight, hasAdditionalWallets: node.listOnchainWalletAccounts().count > 1)
-                }
-
                 // Read per event, so a callback set or cleared after the loop started applies to the next event.
                 await self.eventCallbackLock.withLock { self.storedEventCallback }?(NodeEvent(ldk: event))
 
@@ -3399,136 +2932,9 @@ extension LightningService {
     }
 }
 
-// MARK: UTXO selection
-
-extension LightningService {
-    func listSpendableOutputs() async throws -> [SpendableUtxo] {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment().listSpendableOutputs()
-        }
-    }
-
-    func selectUtxosWithAlgorithm(
-        targetAmountSats: UInt64, satsPerVbyte: UInt32, coinSelectionAlgorythm: CoinSelectionAlgorithm, utxos: [SpendableUtxo]?
-    ) async throws -> [SpendableUtxo] {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment()
-                .selectUtxosWithAlgorithm(
-                    targetAmountSats: targetAmountSats,
-                    feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVbyte),
-                    algorithm: coinSelectionAlgorythm,
-                    utxos: utxos
-                )
-        }
-    }
-}
-
-// MARK: Boost txs
-
-extension LightningService {
-    func bumpFeeByRbf(txid: String, satsPerVbyte: UInt32) async throws -> Txid {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-        try await Self.waitForWalletSync()
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment()
-                .bumpFeeByRbf(
-                    txid: txid,
-                    feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVbyte)
-                )
-        }
-    }
-
-    func accelerateByCpfp(txid: String, satsPerVbyte: UInt32? = nil, destinationAddress: String? = nil) async throws -> Txid {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-        try await Self.waitForWalletSync()
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment()
-                .accelerateByCpfp(
-                    txid: txid,
-                    feeRate: satsPerVbyte != nil ? Self.convertVByteToKwu(satsPerVByte: satsPerVbyte!) : nil,
-                    destinationAddress: destinationAddress
-                )
-        }
-    }
-
-    func calculateCpfpFeeRate(parentTxid: String, urgent: Bool) async throws -> FeeRate {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment()
-                .calculateCpfpFeeRate(
-                    parentTxid: parentTxid,
-                    urgent: urgent
-                )
-        }
-    }
-}
-
 // MARK: Fees
 
 extension LightningService {
-    /// Calculates the total fee for a transaction
-    /// - Parameters:
-    ///   - address: The destination address
-    ///   - amountSats: The amount to send in satoshis
-    ///   - satsPerVByte: The fee rate in satoshis per virtual byte
-    ///   - utxosToSpend: Optional specific UTXOs to spend
-    /// - Returns: The total fee in satoshis
-    /// - Throws: ServiceError if node is not setup or calculation fails
-    func calculateTotalFee(
-        address: String,
-        amountSats: UInt64,
-        satsPerVByte: UInt32,
-        utxosToSpend: [SpendableUtxo]? = nil
-    ) async throws -> UInt64 {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            return try node.onchainPayment().calculateTotalFee(
-                address: address,
-                amountSats: amountSats,
-                feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVByte),
-                utxosToSpend: utxosToSpend
-            )
-        }
-    }
-
-    /// Estimates the mining fee for a send-all (drain) transaction.
-    func estimateSendAllFee(
-        address: String,
-        satsPerVByte: UInt32
-    ) async throws -> UInt64 {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.onchainPayment().calculateSendAllFee(
-                address: address,
-                retainReserves: true,
-                feeRate: Self.convertVByteToKwu(satsPerVByte: satsPerVByte)
-            )
-        }
-    }
-
     func estimateRoutingFees(bolt11: String, amountSats: UInt64? = nil) async throws -> UInt64 {
         if let rail = channelFreeRail, await shouldPayWithRail(rail, bolt11: bolt11, sats: amountSats) {
             return try await rail.estimateRoutingFees(bolt11: bolt11, amountSats: amountSats)

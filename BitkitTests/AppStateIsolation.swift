@@ -175,18 +175,3 @@ final class OfflineCurrencyService: CurrencyService {
         throw Offline()
     }
 }
-
-extension Bitkit.ActivityService {
-    /// Writes payments as the versions with an on-chain wallet in ldk-node did, on-chain ones included.
-    func syncPaymentsAsReleased(_ payments: [LDKNode.PaymentDetails]) async throws {
-        for payment in payments {
-            guard case .onchain = payment.kind else {
-                try await syncLdkNodePayments([payment])
-                continue
-            }
-            try await withPaymentSync {
-                try await Bitkit.ServiceQueue.background(.core) { try await self.processOnchainPayment(payment) }
-            }
-        }
-    }
-}

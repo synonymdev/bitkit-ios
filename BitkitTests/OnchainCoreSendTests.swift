@@ -1261,10 +1261,6 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("newAddress") })
     }
 
-    func testAFeeBumpIsLinkedByTheWalletsOwnEvents() {
-        XCTAssertTrue(service.replacementsComeAsEvents)
-    }
-
     func testAChildWithoutALinkIsLinkedToTheTransactionItSpends() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)

@@ -1130,16 +1130,11 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// The transactions that withdraw this wallet's Spark balance to Savings, as far as they are known now.
     var withdrawalTxids: Set<String> {
-        sentWithdrawalTxIds.union(withdrawals.map(\.txid))
+        Self.withdrawalTxids(sent: sentWithdrawalTxIds, withdrawals: withdrawals)
     }
 
-    /// Whether `txid` is a withdrawal of this wallet's Spark balance to Savings, so its receipt is a transfer.
-    func isWithdrawal(txid: String) -> Bool {
-        Self.isWithdrawal(txid: txid, sent: sentWithdrawalTxIds, withdrawals: withdrawals)
-    }
-
-    nonisolated static func isWithdrawal(txid: String, sent: Set<String>, withdrawals: [SparkWithdrawal]) -> Bool {
-        sent.contains(txid) || withdrawals.contains { $0.txid == txid }
+    nonisolated static func withdrawalTxids(sent: Set<String>, withdrawals: [SparkWithdrawal]) -> Set<String> {
+        sent.union(withdrawals.map(\.txid))
     }
 
     /// Whether `txid` is a Spark withdrawal, which LDK never held and so can't boost: one this app sent, to Savings or a

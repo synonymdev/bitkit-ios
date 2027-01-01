@@ -1621,10 +1621,8 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     }
 
     func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
-        LdkOnchainBackend.winner(of: txids, confirmed: [], isKnown: known.contains).map { .accepted(txid: $0, feeSats: nil) } ?? .unlisted
+        ObservingWallet.status(of: txids, known: known)
     }
-
-    let replacementsComeAsEvents = false
 
     /// The balance of each address type. One that is missing cannot be read.
     var typeBalances: [Bitkit.AddressType: UInt64] = [:]
