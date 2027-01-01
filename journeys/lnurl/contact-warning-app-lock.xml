@@ -1,0 +1,23 @@
+<journey name="locking during a contact LNURL payment warning">
+  <description>
+    Use a disposable regtest wallet with Paykit enabled, a fresh USD rate, Quick Pay off,
+    app lock and payment PIN enabled, and biometrics off. Use a saved test contact whose
+    only payment method is a variable LNURL (btc-lightning-lnurl) from the local LNURL
+    server. Its maximum and the wallet's Spending balance must cover an amount worth
+    more than $100. A pasted LNURL does not exercise the contact warning.
+    Never approve the warning or enter a payment PIN.
+  </description>
+  <actions>
+    <action>Open Settings, Security and verify Warn when sending over $100 (id "SendAmountWarning") is on</action>
+    <action>Return home, tap Send (id "Send"), choose Contact (id "RecipientContact") and select the test contact</action>
+    <action>Enter an amount worth more than $100 and tap Continue (id "ContinueAmount")</action>
+    <action>Verify the LNURL review shows the chosen amount (id "ReviewAmount-primary") and the contact's LNURL</action>
+    <action>Swipe to pay and verify the warning about sending over $100 appears</action>
+    <action>Leave the warning unanswered, background Bitkit and reopen it without terminating it</action>
+    <action>Verify the app lock is visible and unlock Bitkit with the app PIN</action>
+    <action>Verify the same review shows Back and an idle swipe control with no warning, spinner or payment PIN prompt</action>
+    <action>Swipe again, verify the amount warning appears again and tap Cancel</action>
+    <action>Tap Back and verify the amount screen (id "SendNumberField") returns</action>
+    <action>Close Send and verify Activity has no new outgoing payment</action>
+  </actions>
+</journey>
