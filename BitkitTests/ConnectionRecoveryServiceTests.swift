@@ -145,6 +145,22 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         }
     }
 
+    func testARecordWithAServerAndTheNetworkGraphKeepsItsServer() async throws {
+        let revision = UUID()
+        let record: [String: Any] = [
+            "version": 1, "owner": ["walletIndex": 0, "network": "regtest", "binding": "original"] as [String: Any],
+            "revision": revision.uuidString, "electrum": ["host": "localhost", "port": 50001, "protocolType": "tcp"] as [String: Any],
+            "rgs": "https://rgs.example",
+        ]
+        data = try JSONSerialization.data(withJSONObject: record)
+        let editor = try service.editor()
+        XCTAssertEqual(editor.revision, revision)
+        XCTAssertEqual(editor.electrum, server)
+        try await service.save(editor: editor, electrum: otherServer)
+        XCTAssertEqual(try service.editor().electrum, otherServer)
+        XCTAssertFalse(try String(decoding: XCTUnwrap(data), as: UTF8.self).contains("rgs"))
+    }
+
     func testAServerChosenOnTheElectrumScreenDropsTheRecordThatWasLeft() async throws {
         try await service.save(editor: service.editor(), electrum: server)
         ElectrumConfigService(defaults: defaults).saveServerConfig(otherServer)
