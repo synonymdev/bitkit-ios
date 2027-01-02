@@ -606,7 +606,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         enqueueNoticeWork(epoch: epoch, onRelease: true) { [weak self] in
             guard let self else { return }
             lock.withLock {
-                if self.noticeEpoch == epoch { self.postedCheckQueued = false }
+                if self.noticeEpoch == epoch {
+                    self.postedCheckQueued = false
+                }
             }
             guard isCurrentNoticeEpoch(epoch), let wallet = await wallet() else { return }
             await evaluateNotices(wallet: wallet, epoch: epoch, failedInsufficient: [], withdrawOnly: true)
