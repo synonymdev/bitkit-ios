@@ -736,7 +736,9 @@ final class UsdtWalletManager {
                     failure = error
                 }
             }
-            if let failure { throw failure }
+            if let failure {
+                throw failure
+            }
         }
     }
 
