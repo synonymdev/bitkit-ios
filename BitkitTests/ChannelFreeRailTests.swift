@@ -10,7 +10,13 @@ final class ChannelFreeRailTests: XCTestCase {
     nonisolated static let invoice =
         "lnbcrt200n1p5hn4c8dqqnp4qwrgh4a03djj2sl34465uwnxhva0gtpjm4u8kvzgc5jergrkm9syypp55lwcgfpkdwuknmekjgted72n0ddl5qtaha7knk7c9n7yrjr4auassp5jgqw0a9w33e2ta4j7gyjrvsvu0lv844w895305nd8spnknq3f2hq9qyysgqcqzp2xqyz5vqrzjq29gjy9sqjrrp48tz7hj2e5vm4l2dukc4csf2mn6qm32u3hted5leapyqqqqqqqtcsqqqqlgqqqqqqgq2qd2gk64eg2kfxtdaryrlh98hvu97jdaxz2ma7aeyuy2uy9vkn9x5qft47p9taju297xnrehva20xcfml7wacuv737xv3xjjzyrtplcxqpfpu9dt"
 
+    /// One without an amount.
+    private static let otherInvoice =
+        "lnbcrt1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqedvrtd"
+
     private var rail: FakeRail!
+    /// How many sends the node was given.
+    private var nodeSends = 0
     private var previousRail: Bitkit.ChannelFreeLightningRail?
     private var previousAttemptsStore: UserDefaults!
     private var previousRailSupported: (@Sendable () async -> Bool)!
@@ -47,6 +53,7 @@ final class ChannelFreeRailTests: XCTestCase {
         service.channelFreeRailSupported = previousRailSupported
         service.now = previousNow
         service.nodePayments = previousNodePayments
+        service.nodeSend = nil
         service.clearEventCallback()
         service.channelFreeRail = previousRail
         rail = nil
@@ -243,11 +250,14 @@ extension ChannelFreeRailTests {
         // The HTLC in flight leaves the channel too little outbound, so the retry falls to Spark.
         rail.balanceSats = 100_000
 
-        do {
-            _ = try await service.send(bolt11: Self.invoice)
-            XCTFail("Expected the pending node payment to refuse the retry")
-        } catch {
-            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
+        for listError in [nil, NSError(domain: "spark", code: 3)] {
+            rail.listError = listError
+            do {
+                _ = try await service.send(bolt11: Self.invoice)
+                XCTFail("Expected the pending node payment to refuse the retry")
+            } catch {
+                XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
+            }
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -908,6 +918,235 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(listed.pending, [hash])
     }
 
+    func testPayingAgainWhatTheNodeMayStillPayShowsAsPending() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        service.nodePayments = { [Self.nodePayment(hash, status: .pending)] }
+        rail.balanceSats = 100_000
+
+        for listError in [nil, NSError(domain: "spark", code: 1)] {
+            rail.listError = listError
+
+            let again = await payFromASendScreen()
+
+            XCTAssertEqual(again.pending, [hash])
+            XCTAssertThrowsError(try again.result.get()) { XCTAssertTrue($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+        }
+        XCTAssertNil(rail.sentBolt11)
+    }
+
+    /// An attempt Spark failed before, and its amount, tell nothing of the send the node may have out.
+    func testWhatTheNodeMayHaveSentShowsAsPendingUntilItIsClear() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        try failAnAttempt(of: hash, over: .channelFree)
+        SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
+
+        // The send that leaves it unclear, then others over Spark and over the node.
+        leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+        for balanceSats: UInt64 in [0, 100_000, 0] {
+            rail.balanceSats = balanceSats
+            let unclear = await payFromASendScreen()
+            XCTAssertEqual(unclear.pending, [hash])
+            XCTAssertThrowsError(try unclear.result.get()) { XCTAssertTrue($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+        }
+        XCTAssertNil(rail.sentBolt11)
+        XCTAssertEqual(nodeSends, 1)
+
+        service.nodePayments = { [Self.nodePayment(hash, status: .pending)] }
+        await service.listNodePaymentsKeepingAttempts()
+        service.nodePayments = { [Self.nodePayment(hash, status: .failed)] }
+        leaveToTheNode(throwing: .PaymentSendingFailed(message: "route"))
+        let failed = await payFromASendScreen()
+        XCTAssertEqual(failed.pending, [])
+        XCTAssertThrowsError(try failed.result.get()) { XCTAssertFalse($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+        XCTAssertEqual(nodeSends, 2)
+    }
+
+    /// The node's earlier payment can be of any amount, also where Spark failed one of this amount before.
+    func testPayingAgainWithAnAmountDoesNotShowWhatTheNodeMayStillPay() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        for isListed in [true, false] {
+            try failAnAttempt(of: hash, over: .channelFree)
+            SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 2000, expiresAt: 2, now: 1)
+            if isListed {
+                service.nodePayments = { [Self.nodePayment(hash, status: .pending)] }
+            } else {
+                try keepAnUnclearNodeSend(of: hash)
+            }
+
+            let again = await payFromASendScreen(sats: 2000)
+
+            XCTAssertEqual(again.pending, [], "listed: \(isListed)")
+            XCTAssertThrowsError(try again.result.get(), "listed: \(isListed)") {
+                XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment($0), "\($0)")
+            }
+            XCTAssertNil(rail.sentBolt11, "listed: \(isListed)")
+            // The send that left it unclear is of the amount asked for.
+            let own = LDKNode.NodeError.PersistenceFailed(message: "io")
+            for error in [own, Bitkit.AppError(error: own)] as [Error] {
+                XCTAssertFalse(WalletViewModel().mayHaveAnotherAmount(than: 1000, paymentHash: hash, leftBy: error, isAdmitted: true), "\(error)")
+            }
+        }
+    }
+
+    /// As after a restore, when Spark still has a payment whose amount isn't kept here.
+    func testAPaymentOfAnUnknownAmountIsThisSendsOwnOnlyIfItWentOut() {
+        let hash = Self.otherHash(7003)
+        let error = LDKNode.NodeError.DuplicatePayment(message: "duplicate")
+        for isAdmitted in [false, true] {
+            XCTAssertEqual(
+                WalletViewModel().mayHaveAnotherAmount(than: 1000, paymentHash: hash, leftBy: error, isAdmitted: isAdmitted), !isAdmitted
+            )
+        }
+    }
+
+    /// As after a relaunch, when which of the two sent it last isn't known.
+    func testAnEarlierSparkFailureDoesNotEndTheWaitForTheNodesPayment() async throws {
+        // Of its own, as no other test may have sent it in this run.
+        let hash = Self.otherHash(7001)
+        let service = Bitkit.LightningService.shared
+        try failAnAttempt(of: hash, over: .channelFree)
+        XCTAssertNil(service.attemptRail(paymentHash: hash))
+
+        for status in [LDKNode.PaymentStatus.pending, .succeeded, .failed] {
+            service.nodePayments = { [Self.nodePayment(hash, status: status)] }
+            if status == .pending {
+                await service.listNodePaymentsKeepingAttempts()
+                service.nodePayments = { nil }
+                let unlisted = await waitOnce(for: hash)
+                XCTAssertEqual(unlisted, [hash], "The node can't list it")
+                service.nodePayments = { [Self.nodePayment(hash, status: status)] }
+            }
+            var pending: [String] = []
+            do {
+                let settled = try await WalletViewModel().waitForLightningPayment(hash: hash, timeoutSeconds: 0.5) { pending.append($0) }
+                XCTAssertEqual(status, .succeeded, "\(settled)")
+            } catch {
+                XCTAssertEqual(error is Bitkit.PaymentTimeoutError, status == .pending, "\(status): \(error)")
+                XCTAssertNotEqual(status, .succeeded, "\(error)")
+            }
+            XCTAssertEqual(pending, status == .pending ? [hash] : [], "\(status)")
+        }
+
+        // It lists no end of the one kept for it.
+        service.nodePayments = { [] }
+        let unknown = await waitOnce(for: hash)
+        XCTAssertEqual(unknown, [hash])
+    }
+
+    /// Without a running node its list isn't asked once Spark sent the invoice.
+    func testASparkFailureDoesNotEndTheWaitForWhatIsKeptForTheNode() async throws {
+        let hash = Self.otherHash(7002)
+        let service = Bitkit.LightningService.shared
+        try failAnAttempt(of: hash, over: .channelFree)
+        service.noteAttempt(on: .channelFree, paymentHash: hash)
+        let failed = await waitOnce(for: hash)
+        XCTAssertEqual(failed, [])
+
+        try service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(Self.invoiceExpiresAt()))
+        let kept = await waitOnce(for: hash)
+        XCTAssertEqual(kept, [hash])
+    }
+
+    func testAFailureTheNodeReportedBeforeTheWaitBeganEndsIt() async {
+        let hash = Self.otherHash(7004)
+        let service = Bitkit.LightningService.shared
+        service.noteAttempt(on: .ldk, paymentHash: hash)
+        defer { service.noteAttempt(on: .ldk, paymentHash: hash) }
+        service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
+        let rows: [LDKNode.PaymentStatus: [String]] = [.pending: [hash], .failed: []]
+        let reported = Bitkit.AppError(paymentFailureReason: .routeNotFound).message
+        for (status, shown) in rows {
+            service.nodePayments = { [Self.nodePayment(hash, status: status)] }
+            var pending: [String] = []
+            do {
+                let settled = try await WalletViewModel().waitForLightningPayment(hash: hash, timeoutSeconds: 0.5) { pending.append($0) }
+                XCTFail("\(status): \(settled)")
+            } catch {
+                XCTAssertEqual((error as? Bitkit.AppError)?.message, status == .failed ? reported : nil, "\(status): \(error)")
+            }
+            XCTAssertEqual(pending, shown, "\(status)")
+        }
+        service.nodePayments = { nil }
+        let unlisted = await waitOnce(for: hash)
+        XCTAssertEqual(unlisted, [hash], "The node can't list it")
+    }
+
+    func testAFailureTheNodeListsEndsTheWaitWithoutAReasonAndAfterARestart() async {
+        let service = Bitkit.LightningService.shared
+        // The node gives no reason, and a restart forgets which rail the send went out on.
+        let (sent, restarted) = (Self.otherHash(7007), Self.otherHash(7008))
+        service.noteAttempt(on: .ldk, paymentHash: sent)
+        for hash in [sent, restarted] {
+            service.nodePayments = { [Self.nodePayment(hash, status: .failed)] }
+            let pending = await waitOnce(for: hash)
+            XCTAssertEqual(pending, [], "restarted: \(hash == restarted)")
+        }
+
+        // Spark can have sent the invoice since, also from another phone.
+        for hash in [sent, restarted] {
+            service.nodePayments = { [Self.nodePayment(hash, status: .failed)] }
+            let outcomes: [(status: LDKNode.PaymentStatus, shown: [String])] = [(.pending, [hash]), (.succeeded, ["paid"]), (.failed, [])]
+            for (status, shown) in outcomes {
+                rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: status, preimage: nil)]
+                let outcome = await waitOnce(for: hash)
+                XCTAssertEqual(outcome, shown, "restarted: \(hash == restarted), \(status)")
+            }
+            rail.payments = []
+            rail.listError = NSError(domain: "spark", code: 1)
+            let unlisted = await waitOnce(for: hash)
+            XCTAssertEqual(unlisted, [hash], "restarted: \(hash == restarted)")
+            rail.listError = nil
+        }
+
+        // One kept for Spark that it doesn't list may still go through.
+        service.recordRailAttempt(paymentHash: restarted, expiresAt: .max)
+        let kept = await waitOnce(for: restarted)
+        XCTAssertEqual(kept, [restarted])
+    }
+
+    /// What the wait for a payment shows: the payment as pending, "paid", or nothing where it failed.
+    private func waitOnce(for hash: String) async -> [String] {
+        var shown: [String] = []
+        let settled = try? await WalletViewModel().waitForLightningPayment(hash: hash, timeoutSeconds: 0.5) { shown.append($0) }
+        return settled == nil ? shown : shown + ["paid"]
+    }
+
+    /// The node may have paid another amount than the one Spark failed.
+    func testPayingAgainWithAnAmountTellsThatTheNodePaidIt() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let expiresAt = try Self.invoiceExpiresAt()
+        // Once it listed its payments, the node can stop.
+        let cases: [(isExpired: Bool, listings: Int)] = [(false, .max), (true, .max), (false, 1)]
+        for (isExpired, listings) in cases {
+            let label = "expired: \(isExpired), listings: \(listings)"
+            try failAnAttempt(of: hash, over: .channelFree)
+            SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 2000, expiresAt: 2, now: 1)
+            var listingsLeft = listings
+            service.nodePayments = {
+                listingsLeft -= 1
+                return listingsLeft < 0 ? nil : [Self.nodePayment(hash, status: .succeeded)]
+            }
+            if isExpired {
+                // The look for it then ends what is kept of the node's payment.
+                service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(expiresAt))
+                service.now = { Date(timeIntervalSince1970: expiresAt + 600) }
+            }
+
+            let again = await payFromASendScreen(sats: 2000)
+
+            XCTAssertEqual(again.pending, [], label)
+            XCTAssertThrowsError(try again.result.get(), label) {
+                XCTAssertTrue($0 is Bitkit.InvoiceAlreadyPaidError, "\($0)")
+            }
+            XCTAssertNil(rail.sentBolt11, label)
+            XCTAssertEqual(service.hasLdkAttempt(paymentHash: hash), !isExpired, label)
+        }
+    }
+
     func testPayingAgainWithAnotherAmountDoesNotShowTheEarlierPayment() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         try await sendInDoubtAfterALeafFailure()
@@ -920,7 +1159,7 @@ extension ChannelFreeRailTests {
         for isMade in [false, true] {
             rail.onSend = { [rail] in
                 rail?.payments = isMade
-                    ? [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)] : []
+                    ? [Self.paid(hash, sats: 1000)] : []
             }
             rail.payments = []
             let other = await payFromASendScreen(sats: 2000)
@@ -938,20 +1177,27 @@ extension ChannelFreeRailTests {
     func testPayingAPaidInvoiceAgainShowsAsSentOnlyWithTheAmountThatWasPaid() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         rail.balanceSats = 100_000
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)]
-        SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
+        rail.payments = [Self.paid(hash, sats: 1000)]
 
-        let same = await payFromASendScreen(sats: 1000, timeoutSeconds: 5)
-        XCTAssertEqual(try same.result.get().paymentHash, hash)
-
-        // Another amount, and then one that isn't known, as when another phone paid the invoice.
-        for amountSats: UInt64 in [2000, 1000] {
-            let other = await payFromASendScreen(sats: amountSats, timeoutSeconds: 5)
-            XCTAssertThrowsError(try other.result.get()) { XCTAssertTrue($0 is Bitkit.InvoiceAlreadyPaidError, "\($0)") }
-            XCTAssertEqual(other.pending, [])
+        // Also where this phone last tried another amount, or none, as when another phone paid the invoice.
+        for lastTried: UInt64? in [1000, 2000, nil] {
             SparkSendAttempts.clear()
+            if let lastTried {
+                SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: lastTried, expiresAt: 2, now: 1)
+            }
+            let label = "last tried: \(String(describing: lastTried))"
+            let same = await payFromASendScreen(sats: 1000, timeoutSeconds: 5)
+            XCTAssertEqual(try same.result.get().paymentHash, hash, label)
+
+            let other = await payFromASendScreen(sats: 2000, timeoutSeconds: 5)
+            XCTAssertThrowsError(try other.result.get(), label) { XCTAssertTrue($0 is Bitkit.InvoiceAlreadyPaidError, "\($0)") }
+            XCTAssertEqual(other.pending, [], label)
         }
         XCTAssertEqual(rail.sends, 0)
+    }
+
+    private static func paid(_ hash: String, sats: UInt64) -> Bitkit.ChannelFreeRailPayment {
+        .init(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil, amountSats: sats)
     }
 
     func testAPaymentSparkMadeDespiteItsErrorShowsAsSent() async throws {
@@ -1643,11 +1889,12 @@ extension ChannelFreeRailTests {
     }
 
     /// Keeps only what the service stores across launches: the rail's kept keys survive, everything in memory goes.
-    private func simulateRelaunch() throws {
+    private func simulateRelaunch(sentOver sentRail: Bitkit.LightningPaymentRail = .channelFree) throws {
         let service = Bitkit.LightningService.shared
-        let kept = service.railAttemptsStore.dictionaryRepresentation().filter { $0.key.hasPrefix("channelFreeRail") }
-        XCTAssertNotNil(kept[Self.railAttemptsKey], "the send left no kept hash to survive the relaunch")
-        service.forgetRailAttempts()
+        let (prefix, key) = sentRail == .ldk ? ("ldk", Self.ldkAttemptsKey) : ("channelFreeRail", Self.railAttemptsKey)
+        let kept = service.railAttemptsStore.dictionaryRepresentation().filter { $0.key.hasPrefix(prefix) }
+        XCTAssertNotNil(kept[key], "the send left no kept hash to survive the relaunch")
+        sentRail == .ldk ? service.forgetLdkAttempts() : service.forgetRailAttempts()
         kept.forEach { service.railAttemptsStore.set($0.value, forKey: $0.key) }
     }
 
@@ -1678,10 +1925,12 @@ extension ChannelFreeRailTests {
     private static let railAttemptsKey = "channelFreeRailAttemptedPaymentHashes"
     private static let uncertainRailSendsKey = "channelFreeRailUncertainSendFailedAt"
 
-    private static func nodePayment(_ hash: String, status: LDKNode.PaymentStatus) -> LDKNode.PaymentDetails {
+    private static func nodePayment(
+        _ hash: String, status: LDKNode.PaymentStatus, direction: LDKNode.PaymentDirection = .outbound
+    ) -> LDKNode.PaymentDetails {
         LDKNode.PaymentDetails(
             id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: ""),
-            amountMsat: 1000, feePaidMsat: nil, direction: .outbound, status: status, latestUpdateTimestamp: 0
+            amountMsat: 1000, feePaidMsat: nil, direction: direction, status: status, latestUpdateTimestamp: 0
         )
     }
 
@@ -1748,6 +1997,345 @@ extension ChannelFreeRailTests {
         }
     }
 
+    /// An attempt of the invoice that the node or Spark lists as failed, before the node is given the next one. Without a rail there
+    /// was none, and neither lists any payment.
+    private func failAnAttempt(of hash: String, over failedRail: Bitkit.LightningPaymentRail?) throws {
+        let service = Bitkit.LightningService.shared
+        let expiresAt = try Self.invoiceExpiresAt()
+        let failed = Self.nodePayment(hash, status: .failed)
+        service.forgetRailAttempts()
+        service.forgetLdkAttempts()
+        service.now = { Date(timeIntervalSince1970: expiresAt - 600) }
+        service.nodePayments = { failedRail == .ldk ? [failed] : [] }
+        rail.payments = failedRail == .channelFree
+            ? [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)] : []
+        rail.balanceSats = 100_000
+        rail.sentBolt11 = nil
+    }
+
+    /// From here on Spark covers no send, and the node answers each one it is given with `error`, or takes it. Counted in
+    /// `nodeSends`.
+    private func leaveToTheNode(throwing error: LDKNode.NodeError? = nil) {
+        rail.balanceSats = 0
+        Bitkit.LightningService.shared.nodeSend = { [weak self] bolt11, _, _ in
+            self?.nodeSends += 1
+            if let error {
+                throw error
+            }
+            return try String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash())
+        }
+    }
+
+    /// What is kept of a send the node couldn't save.
+    private func keepAnUnclearNodeSend(of hash: String) throws {
+        let service = Bitkit.LightningService.shared
+        try service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(Self.invoiceExpiresAt()))
+        service.railAttemptsStore.set([hash], forKey: "ldkUncertainPaymentHashes")
+        XCTAssertEqual(service.unsavedLdkSends, [hash])
+    }
+
+    /// Pays the invoice with QuickPay.
+    private func quickPay(in store: QuickPaySpendStore) async -> (coordinator: QuickPayPaymentCoordinator, route: SendRoute?) {
+        let coordinator = QuickPayPaymentCoordinator(store: store)
+        let app = AppViewModel()
+        app.scannedLightningInvoice = BitkitCore.LightningInvoice(
+            bolt11: Self.invoice, paymentHash: Data(), amountSatoshis: 1000, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        var routes: [SendRoute] = []
+        coordinator.pay(
+            app: app, wallet: WalletViewModel(), settings: SettingsViewModel.shared,
+            currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            presentation: QuickPayPaymentCoordinator.Presentation(
+                appendRoute: { routes.append($0) }, replaceQuickPay: { routes.append($0) },
+                addPendingPaymentHash: { _ in }, routingCacheResetAttempted: false
+            )
+        )
+        await eventually("QuickPay opens its next screen") { !routes.isEmpty }
+        return (coordinator, routes.first)
+    }
+
+    private func enableQuickPay() throws {
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        snapshotAppDefaults("primaryDisplay", "cached_fx_rates", "enableQuickpay", "quickpayAmount", "quickpayDailyLimitMultiplier")
+        SettingsViewModel.shared.storeQuickpaySettings(enabled: true, amount: 5, dailyLimitMultiplier: 5)
+        let usd = FxRate(
+            symbol: "BTCUSD", lastPrice: "100000", base: "BTC", baseName: "Bitcoin", quote: "USD", quoteName: "US Dollar",
+            currencySymbol: "$", currencyFlag: "🇺🇸", lastUpdatedAt: 0
+        )
+        try UserDefaults.standard.set(JSONEncoder().encode([usd]), forKey: "cached_fx_rates")
+    }
+
+    /// The node saves a send only after handing it out, so the failure it or Spark lists is the one's before.
+    func testASendTheNodeCouldNotSaveHoldsItsAmountAndBothRailsUntilItIsClear() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        try enableQuickPay()
+        let longExpired = try Date(timeIntervalSince1970: Self.invoiceExpiresAt() + 14 * 24 * 60 * 60)
+        let (pending, failed) = (Self.nodePayment(hash, status: .pending), Self.nodePayment(hash, status: .failed))
+        let ends: [(name: String, end: (QuickPayPaymentCoordinator) async -> Void)] = [
+            ("the node listed it, then its failure", { coordinator in
+                service.nodePayments = { [pending] }
+                await coordinator.reconcileAgainstLdk().value
+                service.nodePayments = { [failed] }
+            }),
+            // The look that finds it expired still shows it as pending.
+            ("it expired long ago", { coordinator in
+                service.now = { longExpired }
+                await coordinator.reconcileAgainstLdk().value
+            }),
+        ]
+        for failedBefore in [Bitkit.LightningPaymentRail.ldk, .channelFree, nil] {
+            for (name, end) in ends {
+                let label = "\(name), failed before over \(failedBefore.map { "\($0)" } ?? "none")"
+                try failAnAttempt(of: hash, over: failedBefore)
+                nodeSends = 0
+                leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+                let (coordinator, route) = await quickPay(in: store)
+                guard case .pending = route else {
+                    return XCTFail("\(label): \(String(describing: route))")
+                }
+
+                for balanceSats: UInt64 in [0, 100_000] {
+                    rail.balanceSats = balanceSats
+                    await assertRefusedAsDuplicate()
+                }
+                XCTAssertEqual(nodeSends, 1, label)
+                do {
+                    _ = try await service.earlierSend(bolt11: Self.invoice, over: .ldk, asksNode: true)
+                    XCTFail("\(label): Spark could pay it too")
+                } catch {
+                    XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(label): \(error)")
+                }
+                await coordinator.reconcileAgainstLdk().value
+                XCTAssertNotNil(store.record(matching: hash), label)
+
+                await end(coordinator)
+                await coordinator.reconcileAgainstLdk().value
+                XCTAssertNil(store.record(matching: hash), "\(label), its amount stays held")
+                XCTAssertEqual(service.unsavedLdkSends, [], label)
+                _ = try await service.send(bolt11: Self.invoice)
+                XCTAssertEqual(rail.sentBolt11, Self.invoice, "\(label), Spark stays held")
+            }
+        }
+
+        try failAnAttempt(of: hash, over: nil)
+        leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+        _ = try? await service.send(bolt11: Self.invoice)
+        XCTAssertEqual(service.unsavedLdkSends, [hash])
+        service.forgetLdkAttempts()
+        XCTAssertEqual(service.unsavedLdkSends, [], "The next wallet got it")
+    }
+
+    /// Whatever the node lists of it, also with an amount given and after a relaunch.
+    func testAnUnclearNodeSendIsTheOnlyOneTheNodeIsGiven() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let lists: [(status: LDKNode.PaymentStatus?, isListed: Bool)] = [
+            (nil, true), (nil, false), (.failed, true), (.pending, true), (.succeeded, true),
+        ]
+        for (status, isListed) in lists {
+            for (sats, isRelaunched) in [(nil, false), (1000, false), (nil, true)] as [(UInt64?, Bool)] {
+                let label = "\(status.map { "\($0)" } ?? "none"), listed: \(isListed), sats: \(sats ?? 0), relaunched: \(isRelaunched)"
+                try failAnAttempt(of: hash, over: nil)
+                nodeSends = 0
+                leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+                _ = try? await service.send(bolt11: Self.invoice, sats: sats)
+                XCTAssertEqual(nodeSends, 1, label)
+                service.nodePayments = { isListed ? status.map { [Self.nodePayment(hash, status: $0)] } ?? [] : nil }
+                if isRelaunched {
+                    try simulateRelaunch(sentOver: .ldk)
+                }
+                leaveToTheNode()
+
+                do {
+                    let paid = try await service.send(bolt11: Self.invoice, sats: sats)
+                    XCTAssertEqual(status, .succeeded, label)
+                    XCTAssertEqual(paid, hash, label)
+                } catch {
+                    XCTAssertNotEqual(status, .succeeded, label)
+                    XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(label): \(error)")
+                }
+
+                XCTAssertEqual(nodeSends, 1, label)
+                XCTAssertEqual(service.unsavedLdkSends, status == .pending || status == .succeeded ? [] : [hash], label)
+            }
+        }
+    }
+
+    /// The checks of a send can be done by then. Another invoice goes its own way.
+    func testASendIsRefusedOnceAnotherOneOfItsInvoiceTurnsUnclear() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        try failAnAttempt(of: hash, over: nil)
+        leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+
+        do {
+            _ = try await service.send(bolt11: Self.invoice, recheckBeforeSubmission: { _ = try? await service.send(bolt11: Self.invoice) })
+            XCTFail("Expected the later send to be refused")
+        } catch {
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
+        }
+        XCTAssertEqual(nodeSends, 1)
+
+        let other = try String(Bolt11Invoice.fromStr(invoiceStr: Self.otherInvoice).paymentHash())
+        service.nodePayments = { [Self.nodePayment(other, status: .failed)] }
+        leaveToTheNode(throwing: .PaymentSendingFailed(message: "route"))
+        _ = try? await service.send(bolt11: Self.otherInvoice, sats: 1000)
+        await service.listNodePaymentsKeepingAttempts()
+        XCTAssertEqual(nodeSends, 2)
+        XCTAssertFalse(service.hasLdkAttempt(paymentHash: other))
+        XCTAssertEqual(service.unsavedLdkSends, [hash])
+    }
+
+    func testAnUnclearNodeSendStaysHeldAfterARelaunch() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        try enableQuickPay()
+        try failAnAttempt(of: hash, over: nil)
+        leaveToTheNode(throwing: .PersistenceFailed(message: "io"))
+        _ = await quickPay(in: store)
+        let heldCents = store.spentCentsToday()
+        XCTAssertGreaterThan(heldCents, 0)
+        service.nodePayments = { [Self.nodePayment(hash, status: .failed)] }
+        try simulateRelaunch(sentOver: .ldk)
+
+        for balanceSats: UInt64 in [0, 100_000] {
+            rail.balanceSats = balanceSats
+            let again = await payFromASendScreen()
+            XCTAssertEqual(again.pending, [hash])
+            XCTAssertThrowsError(try again.result.get()) { XCTAssertTrue($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+        }
+        await QuickPayPaymentCoordinator(store: store).reconcileAgainstLdk().value
+
+        XCTAssertNil(rail.sentBolt11)
+        XCTAssertEqual(nodeSends, 1)
+        XCTAssertNotNil(store.record(matching: hash))
+        XCTAssertEqual(store.spentCentsToday(), heldCents)
+    }
+
+    func testAnOrdinaryFailedNodeSendEndsAtOnce() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        try enableQuickPay()
+        // The node saves a failure only for one it found no way to send.
+        let cases: [(error: LDKNode.NodeError, failed: Bitkit.LightningPaymentRail?)] = [
+            (.PaymentSendingFailed(message: "route"), .ldk), (.NotRunning(message: "stopped"), .ldk), (.NotRunning(message: "stopped"), nil),
+            (.InvalidInvoice(message: "invoice"), nil), (.InvalidAmount(message: "amount"), nil),
+        ]
+        for (error, failedRail) in cases {
+            let label = "\(error), failed before over \(failedRail.map { "\($0)" } ?? "none")"
+            try failAnAttempt(of: hash, over: failedRail)
+            leaveToTheNode(throwing: error)
+
+            let (_, route) = await quickPay(in: store)
+
+            guard case .failure = route else {
+                return XCTFail("\(label): \(String(describing: route))")
+            }
+            XCTAssertFalse(service.hasLdkAttempt(paymentHash: hash), label)
+            XCTAssertNil(store.record(matching: hash), "\(label), its amount stays held")
+            XCTAssertEqual(store.spentCentsToday(), 0, label)
+            rail.balanceSats = 100_000
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTAssertEqual(rail.sentBolt11, Self.invoice, "\(label), Spark stays held")
+        }
+    }
+
+    /// As one the app was killed during.
+    func testASendTheNodeNeverMadeLeavesAnEarlierOneAsItWas() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        try enableQuickPay()
+        for error in [LDKNode.NodeError.NotRunning(message: "stopped"), .InvalidInvoice(message: "invoice"), .InvalidAmount(message: "amount")] {
+            try failAnAttempt(of: hash, over: nil)
+            try service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(Self.invoiceExpiresAt()))
+            leaveToTheNode(throwing: error)
+
+            _ = try? await service.send(bolt11: Self.invoice)
+
+            XCTAssertTrue(service.hasLdkAttempt(paymentHash: hash), "\(error)")
+        }
+        leaveToTheNode(throwing: .NotRunning(message: "stopped"))
+        let (_, route) = await quickPay(in: store)
+        guard case .pending = route else {
+            return XCTFail(String(describing: route))
+        }
+        XCTAssertNotNil(store.record(matching: hash))
+    }
+
+    /// The node refuses both as duplicates.
+    func testThisWalletsOwnInvoiceIsRefusedWhileAnEarlierPaymentShowsAsPending() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        try enableQuickPay()
+        let received = Self.nodePayment(hash, status: .pending, direction: .inbound)
+        let cases: [(name: String, rows: [LDKNode.PaymentDetails], isKept: Bool, isPending: Bool)] = [
+            ("its own", [received], false, false),
+            ("its own, with a send kept", [received], true, true),
+            ("an earlier payment", [Self.nodePayment(hash, status: .pending)], false, true),
+            ("one the node doesn't list", [], false, true),
+        ]
+        for (name, rows, isKept, isPending) in cases {
+            try failAnAttempt(of: hash, over: nil)
+            service.nodePayments = { rows }
+            if isKept {
+                try service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(Self.invoiceExpiresAt()))
+            }
+            leaveToTheNode(throwing: .DuplicatePayment(message: "duplicate"))
+
+            // The second one finds what the first one left.
+            for _ in 0 ..< 2 {
+                let shown = await payFromASendScreen()
+                XCTAssertEqual(shown.pending, isPending ? [hash] : [], name)
+                XCTAssertThrowsError(try shown.result.get(), name) {
+                    XCTAssertEqual($0 is Bitkit.PaymentTimeoutError, isPending, "\(name): \($0)")
+                }
+            }
+            let (_, route) = await quickPay(in: store)
+            if case .pending = route {
+                XCTAssertTrue(isPending, name)
+            } else if case .failure = route {
+                XCTAssertFalse(isPending, name)
+            } else {
+                XCTFail("\(name): \(String(describing: route))")
+            }
+            XCTAssertEqual(store.record(matching: hash) != nil, isPending, name)
+            XCTAssertEqual(service.hasLdkAttempt(paymentHash: hash), isPending, name)
+            store.releaseBound(paymentHash: hash)
+        }
+    }
+
+    /// The list can be older than what is known of a send by the time it is read.
+    func testANodeSendUnclearBeforeOrAfterTheListIsReadIsPending() async throws {
+        let (hash, service) = (Self.otherHash(7), Bitkit.LightningService.shared)
+        for isUnclearBefore in [true, false] {
+            service.forgetLdkAttempts()
+            if isUnclearBefore {
+                try keepAnUnclearNodeSend(of: hash)
+            }
+
+            let rows = try await QuickPayPaymentCoordinator.reconcileRows(railPayments: { [] }, nodePayments: {
+                if isUnclearBefore {
+                    // A later list shows it, which ends the doubt.
+                    service.nodePayments = { [Self.nodePayment(hash, status: .pending)] }
+                    await service.listNodePaymentsKeepingAttempts()
+                    XCTAssertEqual(service.unsavedLdkSends, [])
+                } else {
+                    try? self.keepAnUnclearNodeSend(of: hash)
+                }
+                return [Self.nodePayment(hash, status: .failed)]
+            })
+
+            XCTAssertEqual(rows?.map(\.status), [.pending], "unclear before: \(isUnclearBefore)")
+        }
+    }
+
     /// Of a rail whose sends aren't all known, any invoice may have one.
     func testAFailedQuickPayIsHeldOnlyForARailThatCantListAndMayHaveASendOfIt() async throws {
         let (hash, service) = (Self.otherHash(7), Bitkit.LightningService.shared)
@@ -1794,6 +2382,57 @@ extension ChannelFreeRailTests {
                 store.releaseBound(paymentHash: hash)
             }
         }
+    }
+
+    /// The rail that paid can be unreadable once QuickPay looks, while the other one still lists its failure.
+    func testAPaidSendOfAnExpiredInvoiceIsKeptUntilQuickPaySettledIt() async throws {
+        let service = Bitkit.LightningService.shared
+        let cases: [(paidRail: Bitkit.LightningPaymentRail, hash: String, key: String)] = [
+            (.ldk, Self.otherHash(7005), Self.ldkAttemptsKey), (.channelFree, Self.otherHash(7006), Self.railAttemptsKey),
+        ]
+        snapshotAppDefaults(QuickPaySpendStore.ledgerDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: QuickPaySpendStore.ledgerDefaultsKey)
+        _ = WalletViewModel()
+        let openInTheApp = service.openQuickPayHashes
+        defer { service.openQuickPayHashes = openInTheApp }
+        try reserveQuickPay(cases[0].hash, in: .shared)
+        XCTAssertEqual(openInTheApp(), [cases[0].hash])
+
+        let store = try quickPayStore()
+        service.openQuickPayHashes = { store.openInvoiceHashes }
+        service.now = { Date(timeIntervalSince1970: 1000) }
+        func lookAtBothRails() async throws {
+            await service.listNodePaymentsKeepingAttempts()
+            _ = try await service.earlierSend(bolt11: Self.invoice, over: .channelFree, asksNode: true)
+        }
+        for (paidRail, hash, key) in cases {
+            let label = "paid over \(paidRail)"
+            let isNodes = paidRail == .ldk
+            let node = [Self.nodePayment(hash, status: isNodes ? .succeeded : .failed)]
+            service.nodePayments = { node }
+            rail.payments = [
+                Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: isNodes ? .failed : .succeeded, preimage: nil),
+            ]
+            service.recordLdkAttempt(paymentHash: hash, expiresAt: 1000)
+            service.recordRailAttempt(paymentHash: hash, expiresAt: 1000)
+            try reserveQuickPay(hash, in: store)
+            store.markSubmitted(invoicePaymentHash: hash, paymentId: hash)
+            try await lookAtBothRails()
+
+            service.nodePayments = { isNodes ? nil : node }
+            rail.listError = isNodes ? nil : NSError(domain: "spark", code: 1)
+            let coordinator = QuickPayPaymentCoordinator(store: store)
+            await coordinator.reconcileAgainstLdk().value
+            XCTAssertNotNil(store.record(matching: hash), "\(label), its amount was given back")
+
+            service.nodePayments = { node }
+            rail.listError = nil
+            await coordinator.reconcileAgainstLdk().value
+            XCTAssertNil(store.record(matching: hash), label)
+            try await lookAtBothRails()
+            XCTAssertEqual(service.railAttemptsStore.stringArray(forKey: key), [], label)
+        }
+        XCTAssertEqual(store.spentCentsToday(), 1000)
     }
 
     func testQuickPayWaitsWhileTheNodeCantListItsPayments() async throws {
@@ -2264,6 +2903,60 @@ extension ChannelFreeRailTests {
         rail.balanceSats = 100_000
 
         await assertRefusedAsUnverifiedPreRestoreInvoice()
+    }
+
+    func testAPreRestoreInvoiceTheNodeMayStillBePayingIsRefusedAsPending() async throws {
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let hash = String(invoice.paymentHash())
+        let createdAt = TimeInterval(invoice.secondsSinceEpoch())
+        let service = Bitkit.LightningService.shared
+        try restore(secondsAfterTheInvoice: 60)
+        service.nodePayments = { [Self.nodePayment(hash, status: .pending)] }
+        service.now = { Date(timeIntervalSince1970: createdAt + 120) }
+        rail.syncedAfter = { _ in true }
+        await service.listRailSendsIfUnseeded()
+        rail.balanceSats = 100_000
+
+        // Spark's operators can't tell of the invoice. Its own list lacks it, then can't be read at all.
+        for listError in [nil, NSError(domain: "spark", code: 1)] {
+            rail.listError = listError
+            do {
+                _ = try await service.send(bolt11: Self.invoice)
+                XCTFail("Expected the pending node payment to refuse the retry")
+            } catch {
+                XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
+            }
+        }
+        XCTAssertNil(rail.sentBolt11)
+    }
+
+    /// Spark has no balance for it, so it goes to the node, which would refuse the repeat.
+    func testAPreRestoreInvoiceTheNodeMayStillBePayingIsRefusedAsPendingOnItsWayToTheNode() async throws {
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let hash = String(invoice.paymentHash())
+        let service = Bitkit.LightningService.shared
+        try restore(secondsAfterTheInvoice: 60)
+        try pinTheClockWhileTheInvoiceIsValid()
+        rail.syncedAfter = { _ in true }
+        await service.listRailSendsIfUnseeded()
+        rail.balanceSats = 0
+        rail.listError = NSError(domain: "spark", code: 1)
+        await assertRefusedAsUnverifiedPreRestoreInvoice()
+
+        for isListed in [true, false] {
+            service.forgetLdkAttempts()
+            service.nodePayments = { isListed ? [Self.nodePayment(hash, status: .pending)] : [] }
+            if !isListed {
+                try keepAnUnclearNodeSend(of: hash)
+            }
+            do {
+                _ = try await service.send(bolt11: Self.invoice)
+                XCTFail("Expected the node's payment to refuse the retry, listed: \(isListed)")
+            } catch {
+                XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "listed: \(isListed): \(error)")
+            }
+        }
+        XCTAssertNil(rail.sentBolt11)
     }
 
     func testAPreRestoreInvoiceTheNodeAlreadyPaidReadsAsPaidInsteadOfRefused() async throws {

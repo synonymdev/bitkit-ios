@@ -1949,17 +1949,25 @@ class LightningService: NodeLifecycleService {
                 throw error
             }
         }
-        if let paid = try await settledEarlierAttempt(
-            paymentHash: paymentHash,
-            on: [.channelFree],
-            bolt11: bolt11,
-            sats: sats,
-            invoiceCreatedAt: invoice?.secondsSinceEpoch(),
-            invoiceExpiresAt: expiresAt
-        ) {
-            return paid
+        // The node's list is read first where an earlier send over it is unclear, as it can show that one by now.
+        let isUnclear = paymentHash.map { unsavedLdkSends.contains($0.lowercased()) } == true
+        do {
+            if let paid = try await settledEarlierAttempt(
+                paymentHash: paymentHash,
+                on: isUnclear ? [.ldk, .channelFree] : [.channelFree],
+                bolt11: bolt11,
+                sats: sats,
+                invoiceCreatedAt: invoice?.secondsSinceEpoch(),
+                invoiceExpiresAt: expiresAt
+            ) {
+                return paid
+            }
+        } catch let refusal as ChannelFreeRailSendRefused where refusal.isRestoredInvoiceUnverified {
+            // The node would refuse a repeat of a send of its own that may still be paid.
+            guard let paymentHash, await nodeMayStillPay(paymentHash: paymentHash) else { throw refusal }
+            throw Self.pendingDuplicate(paymentHash: paymentHash)
         }
-        guard let node else {
+        guard let nodeSend else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
@@ -1968,6 +1976,8 @@ class LightningService: NodeLifecycleService {
         let sendKey = paymentHash?.lowercased()
         // Only an admitted send is counted in flight, so a refused one must not end another's.
         var isAdmitted = false
+        // Whether no earlier send of the invoice over the node was kept.
+        var isFirst = false
         defer {
             if isAdmitted {
                 endLdkSend(paymentHash: sendKey)
@@ -1983,22 +1993,46 @@ class LightningService: NodeLifecycleService {
                 isAdmitted = true
                 try onAdmitted(.ldk)
                 noteAttempt(on: .ldk, bolt11: bolt11)
-                recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
-            }) {
-                if let sats {
-                    try node.bolt11Payment().sendUsingAmount(
-                        invoice: .fromStr(invoiceStr: bolt11), amountMsat: sats * 1000, routeParameters: params
-                    )
-                } else {
-                    try node.bolt11Payment().send(invoice: .fromStr(invoiceStr: bolt11), routeParameters: params)
+                if let paymentHash {
+                    isFirst = !hasLdkAttempt(paymentHash: paymentHash)
                 }
+                recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
+            }) { [self] in
+                try keepingUnclearSend(paymentHash: paymentHash, isFirst: isFirst) { try nodeSend(bolt11, sats, params) }
             }
         } catch {
             dumpLdkLogs()
             dumpNetworkGraphInfo(bolt11: bolt11)
+            // The node refuses this wallet's own invoice as a duplicate too, and sent nothing of it.
+            if isFirst, let paymentHash, case .DuplicatePayment = ((error as? AppError)?.underlyingError ?? error) as? NodeError,
+               await isListedOnlyAsReceived(paymentHash: paymentHash)
+            {
+                dropLdkAttempt(paymentHash: paymentHash)
+            }
             throw error
         }
     }
+
+    /// The node's own send of an invoice, nil without a node; tests replace it, as they run without one.
+    var nodeSend: NodeSend? {
+        get {
+            replacedNodeSend.withLockUnchecked { $0 } ?? node.map { node in
+                { bolt11, sats, params in
+                    if let sats {
+                        try node.bolt11Payment().sendUsingAmount(
+                            invoice: .fromStr(invoiceStr: bolt11), amountMsat: sats * 1000, routeParameters: params
+                        )
+                    } else {
+                        try node.bolt11Payment().send(invoice: .fromStr(invoiceStr: bolt11), routeParameters: params)
+                    }
+                }
+            }
+        }
+        set { replacedNodeSend.withLockUnchecked { $0 = newValue } }
+    }
+
+    typealias NodeSend = (_ bolt11: String, _ sats: UInt64?, _ params: RouteParametersConfig?) throws -> PaymentHash
+    private let replacedNodeSend = OSAllocatedUnfairLock<NodeSend?>(uncheckedState: nil)
 
     /// The node's payment list; tests replace it, as they run without a node.
     var nodePayments: () async -> [PaymentDetails]? {
@@ -2016,6 +2050,10 @@ class LightningService: NodeLifecycleService {
     /// when the send was cancelled meanwhile. The app sets it, as what tells isn't part of the other targets that have this
     /// class.
     @LockedHook var sparkPaysWithoutNode: @MainActor @Sendable (_ bolt11: String, _ sats: UInt64?) async throws -> Bool = { _, _ in false }
+
+    /// The lowercased payment hashes of the invoices QuickPay has yet to settle. The app sets it, as QuickPay isn't part of the
+    /// other targets that have this class. Never asked under `eventCallbackLock`, as QuickPay asks this class under its own lock.
+    @LockedHook var openQuickPayHashes: @Sendable () -> Set<String> = { [] }
 
     /// Payment hashes sent over the rail, kept across launches: while the rail can't list its payments, only these may
     /// have an attempt there that a node payment would repeat.
@@ -2052,6 +2090,9 @@ class LightningService: NodeLifecycleService {
     /// When, in seconds, the last node listing was read, which left every pending and paid send of the node kept; no value
     /// before one was.
     static let ldkAttemptsListedAtKey = "ldkAttemptedPaymentHashesListedAt"
+    /// The hashes in `ldkAttemptsKey` with a send the node may have handed out without saving it, so a failure it lists can be
+    /// another send's.
+    private static let unsavedLdkSendsKey = "ldkUncertainPaymentHashes"
     /// How far before the last listing a send may have changed and still be added by the next one.
     private static let ldkAttemptsListingOverlapSeconds = 86400
     /// When the wallet was restored, in seconds since 1970, until Spark lists its sends after a sync since. No backup
@@ -2159,14 +2200,18 @@ class LightningService: NodeLifecycleService {
     /// Drops the hashes a listing showed as `failed` only, or as `paid` with an expired invoice, and ones it didn't show
     /// (`listed` is every hash it shows) whose invoice expired past `unlistedAttemptSettleSeconds`. A hash whose payment
     /// may still be pending (`live`) keeps holding the other rail, as does one whose invoice can still be paid, or whose
-    /// expiry isn't known (kept before expiries were, or whose invoice can't be parsed). Callers hold `eventCallbackLock`.
-    private func trimSettledAttempts(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>, key: String) {
+    /// expiry isn't known (kept before expiries were, or whose invoice can't be parsed). A paid one also stays until QuickPay
+    /// has settled its invoice (`openQuickPays`). Callers hold `eventCallbackLock`.
+    private func trimSettledAttempts(
+        paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>, openQuickPays: Set<String>, key: String
+    ) {
         guard let hashes = railAttemptsStore.stringArray(forKey: key) else { return }
         let expiries = attemptExpiries(key: key)
         let nowSeconds = Int(now().timeIntervalSince1970)
         // Against now minus the window, as an invoice that never expires is kept at Int.max.
         let isExpired = { (hash: String, settleSeconds: Int) in expiries[hash].map { $0 <= nowSeconds - settleSeconds } == true }
         let live = key == Self.railAttemptsKey ? live.union(uncertainRailSendFailedAt().keys) : live
+        let paid = paid.subtracting(openQuickPays)
         let kept = hashes.filter { hash in
             live.contains(hash) || !(failed.contains(hash) || paid.contains(hash) && isExpired(hash, 0)
                 || !listed.contains(hash) && isExpired(hash, Self.unlistedAttemptSettleSeconds))
@@ -2275,6 +2320,7 @@ class LightningService: NodeLifecycleService {
     func forgetLdkAttempts() {
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsKey)
+            railAttemptsStore.removeObject(forKey: Self.unsavedLdkSendsKey)
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
             reportedPaidFees = [:]
@@ -2284,10 +2330,78 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// The hashes with a send that may be out although the node doesn't list it.
+    var unsavedLdkSends: Set<String> {
+        eventCallbackLock.withLock { lockedUnsavedLdkSends() }
+    }
+
+    /// Callers hold `eventCallbackLock`.
+    private func lockedUnsavedLdkSends() -> Set<String> {
+        Set(railAttemptsStore.stringArray(forKey: Self.unsavedLdkSendsKey) ?? [])
+    }
+
+    /// Keeps those of `hashes` that are kept as attempts, and writes only a change. Callers hold `eventCallbackLock`.
+    private func lockedKeepUnsavedLdkSends(_ hashes: Set<String>) {
+        let unsaved = hashes.intersection(railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? [])
+        guard unsaved != lockedUnsavedLdkSends() else { return }
+        railAttemptsStore.set(unsaved.sorted(), forKey: Self.unsavedLdkSendsKey)
+    }
+
+    /// Runs the node's own send of a recorded attempt. The node saves a send only after handing it out, so one it couldn't save may
+    /// be out. It stays unclear until the node lists it, and no other send of the invoice starts meanwhile (`admitSend`). One the
+    /// node refused before it handed anything out isn't kept where it `isFirst`, as then no earlier one is.
+    private func keepingUnclearSend(paymentHash: String?, isFirst: Bool, send: () throws -> PaymentHash) throws -> PaymentHash {
+        do {
+            return try send()
+        } catch let error as NodeError {
+            switch error {
+            case .PersistenceFailed:
+                guard let hash = paymentHash?.lowercased() else { break }
+                eventCallbackLock.withLock { lockedKeepUnsavedLdkSends(lockedUnsavedLdkSends().union([hash])) }
+            case .NotRunning, .InvalidInvoice, .InvalidAmount:
+                guard isFirst, let paymentHash else { break }
+                dropLdkAttempt(paymentHash: paymentHash)
+            default:
+                break
+            }
+            throw error
+        }
+    }
+
+    /// Takes back the record of a send that left nothing.
+    private func dropLdkAttempt(paymentHash: String) {
+        eventCallbackLock.withLock { removeAttempt(paymentHash: paymentHash.lowercased(), key: Self.ldkAttemptsKey) }
+    }
+
+    /// Whether the node lists the invoice, and only as received: this wallet made it.
+    private func isListedOnlyAsReceived(paymentHash: String) async -> Bool {
+        let rows = await nodePayments()?.filter { $0.id.caseInsensitiveCompare(paymentHash) == .orderedSame } ?? []
+        return !rows.isEmpty && rows.allSatisfy { $0.direction == .inbound }
+    }
+
+    /// Whether the node refused to send the invoice as it is this wallet's own, with no send of it kept on either rail. Asks the
+    /// node only where the latest send went to it.
+    func isRefusedAsOwnInvoice(paymentHash: String) async -> Bool {
+        let hash = paymentHash.lowercased()
+        guard attemptRail(paymentHash: hash) == .ldk, !hasLdkAttempt(paymentHash: hash), !hasRailAttempt(paymentHash: hash),
+              railSendHolds[hash] == nil
+        else { return false }
+        return await isListedOnlyAsReceived(paymentHash: hash)
+    }
+
+    /// Whether a send over the node, listed or not, may still pay the invoice.
+    private func nodeMayStillPay(paymentHash: String) async -> Bool {
+        let hash = paymentHash.lowercased()
+        if unsavedLdkSends.contains(hash) {
+            return true
+        }
+        return await listNodePaymentsKeepingAttempts()?.live.contains(hash) ?? false
+    }
+
     /// The node's payments, after keeping its attempts from them, with the hashes still holding Spark (`live`); nil
     /// while the node can't list them.
     @discardableResult
-    private func listNodePaymentsKeepingAttempts() async -> (payments: [PaymentDetails], live: Set<String>, mark: AttemptMark)? {
+    func listNodePaymentsKeepingAttempts() async -> (payments: [PaymentDetails], live: Set<String>, mark: AttemptMark)? {
         let mark = attemptMark
         let readAt = Int(now().timeIntervalSince1970)
         guard let payments = await nodePayments() else { return nil }
@@ -2297,7 +2411,8 @@ class LightningService: NodeLifecycleService {
 
     /// Keeps the hashes of the node's pending and paid outbound payments (`addListedSends`), so those made before hashes
     /// were kept, or by the same wallet elsewhere, hold Spark while the node can't list them. Then drops the ones listed
-    /// only as failed that were recorded before the listing was read (`mark`), and paid ones whose invoice expired.
+    /// only as failed that were recorded before the listing was read (`mark`), and paid ones whose invoice expired. One
+    /// the node may have sent unsaved counts as not listed while it shows as failed, until it shows as pending or paid.
     /// Returns the hashes still live. On-chain sends have no invoice to hold.
     private func keepLdkAttempts(from payments: [PaymentDetails], since mark: AttemptMark, readAt: Int) -> Set<String> {
         let outbound = payments.filter { payment in
@@ -2310,18 +2425,23 @@ class LightningService: NodeLifecycleService {
             .filter { $0.status != .failed }
             .sorted { $0.latestUpdateTimestamp < $1.latestUpdateTimestamp }
         let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.id.lowercased() }) }
+        let openQuickPays = openQuickPayHashes()
         return eventCallbackLock.withLock {
             // A listing read before a wipe is the old wallet's.
             guard mark.wipes == ldkWipes else { return hashes(.pending) }
             addListedSends(sends)
             railAttemptsStore.set(readAt, forKey: Self.ldkAttemptsListedAtKey)
-            let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.ldkAttemptsKey))
+            let recorded = attemptsLive(since: mark, key: Self.ldkAttemptsKey)
+            let live = hashes(.pending).union(recorded)
             let paid = hashes(.succeeded).subtracting(live)
-            let listed = Set(outbound.map { $0.id.lowercased() })
+            let unsaved = lockedUnsavedLdkSends().subtracting(hashes(.pending).union(paid).subtracting(recorded))
+            let failed = hashes(.failed).subtracting(paid).subtracting(live).subtracting(unsaved)
+            let listed = Set(outbound.map { $0.id.lowercased() }).subtracting(unsaved)
             trimSettledAttempts(
-                paid: paid, failed: hashes(.failed).subtracting(paid).subtracting(live), listed: listed, live: live, key: Self.ldkAttemptsKey
+                paid: paid, failed: failed, listed: listed, live: live, openQuickPays: openQuickPays, key: Self.ldkAttemptsKey
             )
-            return live
+            lockedKeepUnsavedLdkSends(unsaved)
+            return live.union(lockedUnsavedLdkSends())
         }
     }
 
@@ -2360,6 +2480,7 @@ class LightningService: NodeLifecycleService {
     private func keepRailAttempts(from payments: [ChannelFreeRailPayment], since mark: AttemptMark) -> Set<String> {
         let outbound = payments.filter { $0.direction == .outbound }
         let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.paymentHash.lowercased() }) }
+        let openQuickPays = openQuickPayHashes()
         return eventCallbackLock.withLock {
             // A send Spark hasn't settled keeps its record and expiry, whatever its earlier attempts show.
             let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.railAttemptsKey))
@@ -2368,7 +2489,9 @@ class LightningService: NodeLifecycleService {
             // The list can still show only an earlier attempt of an invoice reported paid.
             let failed = hashes(.failed).subtracting(paid).subtracting(live).subtracting(reportedPaidFees.keys)
             let listed = Set(outbound.map { $0.paymentHash.lowercased() })
-            trimSettledAttempts(paid: paid, failed: failed, listed: listed, live: live, key: Self.railAttemptsKey)
+            trimSettledAttempts(
+                paid: paid, failed: failed, listed: listed, live: live, openQuickPays: openQuickPays, key: Self.railAttemptsKey
+            )
             return live
         }
     }
@@ -2563,7 +2686,8 @@ class LightningService: NodeLifecycleService {
                     } else {
                         // A retry recorded while Spark synced keeps its attempt.
                         releaseRailAttempt(paymentHash: paymentHash, since: mark)
-                        if !isPaidOverTheNode {
+                        // An invoice the node may still be paying is refused as a repeat below.
+                        if !isPaidOverTheNode, !statuses.contains(.pending) {
                             try await refuseUnverifiedRestoredInvoice(
                                 paymentHash: paymentHash, bolt11: bolt11, sats: sats,
                                 invoiceCreatedAt: invoiceCreatedAt, invoiceExpiresAt: invoiceExpiresAt
@@ -2579,6 +2703,8 @@ class LightningService: NodeLifecycleService {
                 throw Self.pendingDuplicate(paymentHash: paymentHash)
             } else if isPaidOverTheNode {
                 Logger.info("Skipped Spark's restore checks of '\(paymentHash)', the node already paid it", context: "LightningService")
+            } else if statuses.contains(.pending) {
+                Logger.info("Skipped Spark's restore checks of '\(paymentHash)', the node may still be paying it", context: "LightningService")
             } else {
                 let restoredSends = try await refuseUnverifiedRestoredInvoice(
                     paymentHash: paymentHash, bolt11: bolt11, sats: sats,
@@ -2766,12 +2892,16 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { uncertainRailSendFailedAt() }
     }
 
-    /// The payment hash of `bolt11` when Spark may still pay it, or paid it meanwhile, although sending it threw. Nil when
-    /// that error is the payment's end.
-    func unsettledRailSend(bolt11: String) async -> PaymentHash? {
+    /// The payment hash of `bolt11` when Spark or the node may still pay it, or Spark paid it meanwhile, although sending it
+    /// threw. Nil when that error is the payment's end. A send refused as a repeat leaves the one before it unsettled, which this
+    /// wallet's own invoice doesn't have.
+    func unsettledRailSend(bolt11: String, isRepeat: Bool = false) async -> PaymentHash? {
         guard let hash = try? String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash()) else { return nil }
+        if isRepeat, await isRefusedAsOwnInvoice(paymentHash: hash) {
+            return nil
+        }
         // Known without Spark's list, which can't be read while Spark isn't connected.
-        if railSendHolds[hash.lowercased()] != nil {
+        if isRepeat || railSendHolds[hash.lowercased()] != nil || unsavedLdkSends.contains(hash.lowercased()) {
             return hash
         }
         let payments = await (try? channelFreeRailPayments()) ?? []
@@ -3043,9 +3173,9 @@ class LightningService: NodeLifecycleService {
     /// so of two sends of one invoice only the first admitted goes out. Refuses while the other rail has one in flight,
     /// or recorded one since `mark`, and a Spark send also once Spark recorded one since `mark`, as Spark doesn't refuse
     /// a repeat. A Spark send goes by the kept hashes again, as a node list may have added the invoice since: where they
-    /// hold it, and for one that didn't ask the node also while they aren't all of its sends. Stops one from before a wipe, so
-    /// nothing of it is kept for the next wallet. An admitted node send stays in flight until `endLdkSend`; a Spark send already
-    /// is.
+    /// hold it, and for one that didn't ask the node also while they aren't all of its sends. A node send is refused while an
+    /// earlier one is unclear (`unsavedLdkSends`). Stops one from before a wipe, so nothing of it is kept for the next wallet. An
+    /// admitted node send stays in flight until `endLdkSend`; a Spark send already is.
     func admitSend(paymentHash: String?, on rail: LightningPaymentRail, since mark: AttemptMark, asksNode: Bool = true) throws {
         guard let hash = paymentHash?.lowercased() else { return }
         try eventCallbackLock.withLock {
@@ -3067,6 +3197,10 @@ class LightningService: NodeLifecycleService {
                 try lockedRefuseKeptLdkAttempt(paymentHash: hash, asksNode: asksNode)
             }
             if rail == .ldk {
+                guard !lockedUnsavedLdkSends().contains(hash) else {
+                    Logger.warn("Refused paying '\(hash)', an earlier send over the node is unclear", context: "LightningService")
+                    throw Self.pendingDuplicate(paymentHash: hash)
+                }
                 ldkSendsInFlight[hash, default: 0] += 1
             }
         }
