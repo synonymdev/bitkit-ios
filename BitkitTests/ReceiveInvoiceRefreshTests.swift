@@ -14,21 +14,6 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         restoreSharedCallbacks()
     }
 
-    /// A wallet made here takes over the callbacks the app's own wallet set.
-    private func restoreSharedCallbacks() {
-        let (node, spark) = (LightningService.shared, SparkManager.shared)
-        let (received, confirmed, activity) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
-        let (started, urls, supported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
-        let (sparkAlone, stateChanged) = (node.sparkPaysWithoutNode, spark.onStateChanged)
-        addTeardownBlock { @MainActor in
-            (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, activity)
-            (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, supported)
-            (node.sparkPaysWithoutNode, spark.onStateChanged) = (sparkAlone, stateChanged)
-            // As the app's wallet set it, which can't be read back.
-            CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
-        }
-    }
-
     override func tearDown() {
         for (key, value) in stored {
             UserDefaults.standard.set(value, forKey: key)
