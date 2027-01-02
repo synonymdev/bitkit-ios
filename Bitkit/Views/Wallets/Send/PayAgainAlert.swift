@@ -58,16 +58,20 @@ struct PayAgainAlert: ViewModifier {
                 Text(t("wallet__contact_pay_again_text"))
             }
             .task(id: prompt?.id) { await present() }
-            .onReceive(PaykitWalletRequests.shared.paymentEnds.receive(on: DispatchQueue.main)) { _ in
-                if canLeave() {
-                    app.leavePayingAgain()
-                }
-            }
+            .onReceive(PaykitWalletRequests.shared.paymentEnds.receive(on: DispatchQueue.main)) { _ in leaveIfPaid() }
+            // The earlier payment can go through while the sheet it was asked on makes way for this one, before this one listens.
+            .task { leaveIfPaid() }
             .onDisappear {
                 if let prompt {
                     app.answerPayAgain(false, for: prompt.id)
                 }
             }
+    }
+
+    private func leaveIfPaid() {
+        if canLeave() {
+            app.leavePayingAgain()
+        }
     }
 
     /// iOS drops an alert that opens while another sheet or alert is still shown, such as one that closes.

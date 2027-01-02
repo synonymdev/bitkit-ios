@@ -1091,6 +1091,43 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testASendThatOpensAfterTheEarlierPaymentWentThroughClosesUnlessItCantLeave() async throws {
+        defer { try? PaykitMethodJournalFile.live.save([]) }
+        // No news of its end comes any more.
+        try keepAttempt(.paid)
+        for canLeave in [true, false] {
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            var context = ContactPaymentContext(publicKey: "payee", destinations: [])
+            context.payAgain = PaykitPayAgainConsent(
+                again: PaykitPayAgain(payer: Data([1]), payee: Data([2]), attemptIds: ["a1"], isAgreed: true), isBeforeLock: app.lockCheck()
+            )
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            sheets.showSheet(.send, data: SendConfig(view: .confirm))
+            var isAsked = false
+            let send = Color.clear
+                .modifier(PayAgainAlert(canLeave: {
+                    isAsked = true
+                    return canLeave
+                }))
+                .environmentObject(ActivityListViewModel())
+                .environmentObject(app)
+                .environmentObject(NavigationViewModel())
+                .environmentObject(sheets)
+            let window = UIWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = UIHostingController(rootView: send)
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            await eventually("Send looks whether it can leave") { isAsked }
+
+            XCTAssertEqual(sheets.activeSheetConfiguration == nil, canLeave)
+        }
+    }
+
     /// What `screen` shows once `known` is there.
     private func shownText(of screen: some View, with known: String, app: AppViewModel, wallet: WalletViewModel) async -> String {
         let window = UIWindow(frame: UIScreen.main.bounds)
