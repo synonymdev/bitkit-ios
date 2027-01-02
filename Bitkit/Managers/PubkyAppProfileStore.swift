@@ -212,13 +212,16 @@ actor PubkyAppProfileStore {
 
     /// A load starts over when the new profile's note changed while it ran, a copy it found none of is there after all, or
     /// the copy it is about to refresh changed. Out of restarts, it returns the tags as not read.
-    private func load(publicKey: String, restarts: Int) async throws -> PubkyProfile {
+    private func load(publicKey: String, restarts: Int, seenRevisions: Set<String>? = nil) async throws -> PubkyProfile {
         let key = Self.normalized(publicKey)
+        // Taken before the first read, as an overlapping load can remember a revision meanwhile.
+        let seen = seenRevisions ?? Set(profilesByRevision[key, default: [:]].keys)
         let generation = writeGate.generation(key)
         let copyEpoch = writeGate.copyEpoch(key)
         let note = writingNewCopy[key]
-        let copy: PubkyProfileData?
+        var copy: PubkyProfileData?
         var copyReadError: Error?
+        var isReadAgain = false
         do {
             copy = try await profileIO.fetchBitkitProfile(key)
             tagsUnavailable.remove(key)
@@ -235,6 +238,22 @@ actor PubkyAppProfileStore {
         let snapshot: PubkyProfileSnapshot
         if let current = try await profileIO.fetchPubkyProfile(key) {
             Self.pubkyAppProfileOwners.insert(key)
+            // Another device can have saved a newer profile, and its copy, after the read that found none. A revision this
+            // one already loaded or wrote needs no second look.
+            if copy == nil, copyReadError == nil, note == nil, !seen.contains(current.revision) {
+                isReadAgain = true
+                do {
+                    copy = try await profileIO.fetchBitkitProfile(key)
+                    noteTags(copy?.tags ?? [], in: key)
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+                    copyReadError = error
+                    tagsUnavailable.insert(key)
+                    tagsReadEpochs[key, default: 0] += 1
+                }
+            }
             if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil, await isSignedIn(key) {
                 snapshot = await movePendingAvatar(copy?.image, onto: current, publicKey: key, generation: generation) ?? current
             } else {
@@ -265,7 +284,7 @@ actor PubkyAppProfileStore {
         }
         let isStale = writingNewCopy[key] != note || isLookedForAgain && !isMissingNewCopy
         if isStale, restarts > 0 {
-            return try await load(publicKey: publicKey, restarts: restarts - 1)
+            return try await load(publicKey: publicKey, restarts: restarts - 1, seenRevisions: seen)
         }
         var isNewProfile = note != nil
         if note == true, copy != nil || copyReadError != nil {
@@ -281,7 +300,7 @@ actor PubkyAppProfileStore {
         }
         // While the new copy is being written, another device's may be there, or appear after this load's read, with tags an edit
         // must keep.
-        profile.tagsUnread = note == false || copyReadError != nil
+        profile.tagsUnread = note == false || copyReadError != nil || isReadAgain && copy == nil
         if isStale {
             profile = Self.withUnreadTags(profile)
         }
@@ -290,7 +309,8 @@ actor PubkyAppProfileStore {
         // The copy keeps an avatar still to move, so it is left as is until the move, and one held back for a photo goes first.
         // A new profile's copy is written only where this load found none after a failed write: one there may be another device's.
         // The gate is checked last, after the await, so no save starts between the check and the refresh being tracked.
-        let isOutdatedCopy = !isNewProfile && copy != nil && copy != PubkyProfileData.from(profile: profile)
+        // A copy only the second look found can be newer than the profile, so this load leaves it as it is.
+        let isOutdatedCopy = !isReadAgain && !isNewProfile && copy != nil && copy != PubkyProfileData.from(profile: profile)
         if isMissingNewCopy || isOutdatedCopy, !Self.pubkyAppAvatarPending.contains(key), heldCopies[key] == nil,
            await isSignedIn(key)
         {
@@ -303,11 +323,13 @@ actor PubkyAppProfileStore {
                     throw error
                 } catch {
                     Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
-                    return profile
+                    let unread = Self.withUnreadTags(profile)
+                    remember(unread, for: key)
+                    return unread
                 }
                 if stored != copy {
                     if restarts > 0 {
-                        return try await load(publicKey: publicKey, restarts: restarts - 1)
+                        return try await load(publicKey: publicKey, restarts: restarts - 1, seenRevisions: seen)
                     }
                     let unread = Self.withUnreadTags(profile)
                     remember(unread, for: key)
@@ -400,6 +422,9 @@ actor PubkyAppProfileStore {
             Self.pubkyAppAvatarPending.insert(key)
         }
         let previousTags = base?.tags ?? []
+        // A load after the form opened couldn't read the tags, so the remembered ones don't tell what the form changed.
+        // Those of a new profile whose copy is held back are known.
+        let areBaseTagsUnread = base?.tagsUnread == true && !data.baseTagsUnread && heldCopies[key] == nil
         // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
         if copyUnread {
             for refresh in copyRefreshes[key, default: [:]].values {
@@ -461,12 +486,14 @@ actor PubkyAppProfileStore {
         // retry is reported again.
         var storedProfile = tags != nil && copyError == nil ? profile : profile.withTags(previousTags)
         // While a copy is held back, another device's may be there by the save that follows, with tags that one must keep.
-        storedProfile.tagsUnread = copyUnread && (tags == nil || copyError != nil) || heldCopies[key] != nil
+        storedProfile.tagsUnread = (copyUnread || areBaseTagsUnread) && (tags == nil || copyError != nil) || heldCopies[key] != nil
         remember(storedProfile, for: key)
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile
         }
-        if tags == nil || copyError != nil, data.tags != previousTags {
+        // The tags the form opened with tell whether it changed them: a load since then can have read others or none. A save
+        // without them goes by the remembered ones, unless those are unread.
+        if tags == nil || copyError != nil, data.tags != (data.baseTags ?? (areBaseTagsUnread ? nil : previousTags)) {
             throw PubkyAppProfileError.tagsNotSaved(revision: revision)
         }
     }
