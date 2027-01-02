@@ -169,13 +169,15 @@ enum PubkySwapsRouteService {
     }
 
     static func commit(quoteId: String) async throws -> PubkySwapRoutePayment {
-        let (mnemonic, passphrase) = try secrets()
-        return try await pubkySwapsCommitRoute(
-            quoteId: quoteId,
-            electrumUrl: Env.electrumServerUrl,
-            mnemonic: mnemonic,
-            bip39Passphrase: passphrase
-        )
+        try await registered {
+            let (mnemonic, passphrase) = try secrets()
+            return try await pubkySwapsCommitRoute(
+                quoteId: quoteId,
+                electrumUrl: Env.electrumServerUrl,
+                mnemonic: mnemonic,
+                bip39Passphrase: passphrase
+            )
+        }
     }
 
     /// Advance the swap until bitkit-core broadcasts the claim to the payee, returning the claim txid. The provider
@@ -203,6 +205,10 @@ enum PubkySwapsRouteService {
     /// The claim txid once bitkit-core broadcast it, after advancing the swap once; nil while it isn't claimed yet.
     /// Throws `PubkySwapClaimError.failed` for a swap bitkit-core failed.
     static func claimTxid(swapId: String) async throws -> String? {
+        try await registered { try await advancedClaimTxid(swapId: swapId) }
+    }
+
+    private static func advancedClaimTxid(swapId: String) async throws -> String? {
         let (mnemonic, passphrase) = try secrets()
         // The wallet these secrets are of, so a wallet restored while the advance runs stops the background polling.
         let wallet = fingerprint(mnemonic, passphrase)
@@ -238,8 +244,8 @@ enum PubkySwapsRouteService {
         dropped.withLock { $0.contains(swapId) }
     }
 
-    /// Swap work polling in the background, which a wipe or sign-out cancels and waits for, and the stops under way, during
-    /// which no new work starts.
+    /// Swap work polling in the background, which a wipe or sign-out cancels and waits for, the `registered` calls it waits for, and
+    /// the stops under way, during which no new work starts.
     private struct BackgroundWork {
         var tasks: [UUID: Task<Void, Never>] = [:]
         var stops = 0
@@ -248,18 +254,32 @@ enum PubkySwapsRouteService {
     private static let backgroundWork = OSAllocatedUnfairLock(initialState: BackgroundWork())
 
     /// Runs `body` in the background until it ends or `stopBackgroundWork` cancels it; refused, returning false, while a
-    /// stop is under way.
+    /// stop is under way or `allowsWork` says no.
     @discardableResult
-    static func inBackground(_ body: @escaping @Sendable () async -> Void) -> Bool {
+    static func inBackground(allowsWork: @escaping @Sendable () -> Bool = { true }, _ body: @escaping @Sendable () async -> Void) -> Bool {
         let id = UUID()
         return backgroundWork.withLock { work in
-            guard work.stops == 0 else { return false }
+            guard work.stops == 0, allowsWork() else { return false }
             work.tasks[id] = Task.detached {
                 await body()
                 backgroundWork.withLock { _ = $0.tasks.removeValue(forKey: id) }
             }
             return true
         }
+    }
+
+    /// Runs `call`, which reads the wallet's keys, listed with the background work, so that a wipe or sign-out that begins meanwhile
+    /// waits for it. One that began before refuses it.
+    static func registered<T>(_ call: () async throws -> T) async throws -> T {
+        let wipe = await MainActor.run { WipeCoordinator.shared }
+        let (running, end) = AsyncStream<Void>.makeStream()
+        // A task of its own, as the cancelled one wouldn't wait.
+        let isListed = inBackground(allowsWork: { wipe.allowsWalletWork }) {
+            await Task { for await _ in running {} }.value
+        }
+        guard isListed else { throw CancellationError() }
+        defer { end.finish() }
+        return try await call()
     }
 
     /// Cancels the swap work polling in the background and waits for it, also for work it started meanwhile, so none
