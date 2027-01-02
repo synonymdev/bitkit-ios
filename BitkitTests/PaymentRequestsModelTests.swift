@@ -268,13 +268,15 @@ final class PaymentRequestsModelTests: XCTestCase {
         let tap = try XCTUnwrap(pending.tap)
         let context = PaykitPushContext(identity: tap.identity, appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         let sheets = SheetViewModel()
+        var slidingOut = false
+        func canOpen() -> Bool { sheets.canPresentPaymentRequest && !slidingOut }
+
         for status in [.declined, .accepted, .proofReceived, .paid, .cancelled, .expired, .requested] as [PaykitSentRequest.Status] {
             sheets.showSheet(.receive)
             let presentation = try XCTUnwrap(sheets.receiveSheetItem?.id)
             let request = status == .expired ? sent(60, expiresAt: start) : sent(0, status: status)
             XCTAssertEqual(request.shownStatus(at: start), status)
             sheets.showingSentRequest(PaymentRequestSentView.content(for: request).isSent, in: presentation)
-            var slidingOut = false
             AppScene.dismissSentForTap(
                 pending, in: sheets, isCovered: false, sessionIdentity: tap.identity, feedIdentity: tap.identity, context: context
             ) {
@@ -283,14 +285,18 @@ final class PaymentRequestsModelTests: XCTestCase {
             }
             XCTAssertTrue(slidingOut, "\(status)")
             XCTAssertNil(sheets.receiveSheetItem)
+            XCTAssertTrue(sheets.canPresentPaymentRequest)
+            // The sheet is already gone from the stack, but its dismissal is still animating.
+            await open(pending, canOpen: canOpen)
+            await open(pending, canOpen: canOpen)
+            XCTAssertEqual(host.reads, 0)
+            XCTAssertNil(model.opening)
             XCTAssertEqual(pending.tap, tap)
+            slidingOut = false
         }
 
-        await open(pending, canOpen: { false }) // The sheet is still sliding out.
-        XCTAssertEqual(host.reads, 0)
-        XCTAssertEqual(pending.tap, tap)
-        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
-        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
+        await open(pending, canOpen: canOpen)
+        await open(pending, canOpen: canOpen)
         XCTAssertEqual(host.reads, 1)
         XCTAssertTrue(model.isOpening(received(1).id))
         XCTAssertNil(pending.tap)
