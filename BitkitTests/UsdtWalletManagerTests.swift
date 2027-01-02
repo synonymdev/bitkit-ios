@@ -562,6 +562,26 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.balanceReads, 3, "Once for each payment, besides the refresh and the one that failed")
     }
 
+    /// The refresh that is running still finds the payment pending.
+    func testAPaymentConfirmedDuringARefreshIsAskedForAfterIt() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.heldBalances = [0]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        let refresh = Task { await manager.refresh() }
+        await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
+        wallet.lookedUpTransfer = transfer("sent", incoming: false)
+        let lookup = Task { await manager.waitForTransfer("sent", upTo: .zero) }
+
+        wallet.heldBalances = []
+        await refresh.value
+        await lookup.value
+
+        XCTAssertEqual(manager.transfers.map(\.status), [.confirmed])
+    }
+
     /// A refresh reads the balance while the read after a payment is still under way.
     func testTheBalanceReadAfterAPaymentShowsUnlessALaterReadDid() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
@@ -1256,6 +1276,8 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var transfers: [UsdtTransfer] = []
     /// What the network answers, unless it is what is stored.
     var refreshedTransfers: [UsdtTransfer]?
+    /// What the network answers for a payment asked for by itself, unless it is the same.
+    var lookedUpTransfer: UsdtTransfer?
     var syncResults: [Bool] = []
     var syncCalls = 0
     var proofRequests = 0
@@ -1317,7 +1339,7 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
-        (refreshedTransfers ?? transfers).first { $0.id == id }
+        lookedUpTransfer ?? (refreshedTransfers ?? transfers).first { $0.id == id }
     }
 
     override func refreshTransfers() async throws -> [UsdtTransfer] {

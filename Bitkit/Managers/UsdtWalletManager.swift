@@ -204,12 +204,16 @@ final class UsdtWalletManager {
     /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
     /// refreshes before the usual interval. A rate limit still holds it off.
     func refreshNow() async {
-        while refreshing, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        await waitForRefresh()
         guard !Task.isCancelled else { return }
         nextRefresh = now()
         await refresh()
+    }
+
+    private func waitForRefresh() async {
+        while refreshing, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     func refresh(includeHistory: Bool = false) async {
@@ -530,17 +534,19 @@ final class UsdtWalletManager {
         return verified
     }
 
-    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case: after a
+    /// refresh that is running, which can have asked before the payment was confirmed.
     func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
-        guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        await waitForRefresh()
+        guard isConfigured, !wiping, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
         do {
             try beginOperation()
             defer { finishOperation() }
             let wallet = try await wallet()
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: limit)
             repeat {
                 try Task.checkCancellation()
                 let transfer = try await Task
