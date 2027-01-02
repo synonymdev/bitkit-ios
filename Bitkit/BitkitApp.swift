@@ -133,10 +133,27 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let userInfo = response.notification.request.content.userInfo
+        Self.handleNotificationResponse(
+            userInfo: response.notification.request.content.userInfo,
+            actionIdentifier: response.actionIdentifier
+        )
+
+        // TODO: if user tapped on an incoming tx we should open it on that tx view
+        completionHandler()
+    }
+
+    static func handleNotificationResponse(
+        userInfo: [AnyHashable: Any],
+        actionIdentifier: String,
+        onUnhandled: ([AnyHashable: Any]) -> Void = { PushNotificationManager.shared.handleNotification($0) }
+    ) {
+        if userInfo["bitkit_action"] as? String == PaykitPushContext.insufficientBalanceAction {
+            // Strictly informational notice: consume tap without logging payload or navigating to a payment prompt.
+            return
+        }
 
         if userInfo[PaykitPushContext.requestKey] != nil {
-            if Env.paykitPushRelayOrigin != nil, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+            if Env.paykitPushRelayOrigin != nil, actionIdentifier == UNNotificationDefaultActionIdentifier,
                let tap = PaykitPushTap(userInfo: userInfo)
             {
                 Task { @MainActor in PaykitPushTap.Pending.shared.tap = tap }
@@ -147,11 +164,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
             let due = PaykitSubscriptionReminders.Reminder(userInfo: userInfo)
             Task { @MainActor in PaykitSubscriptionReminders.Tap.shared.due = due }
         } else {
-            PushNotificationManager.shared.handleNotification(userInfo)
+            onUnhandled(userInfo)
         }
-
-        // TODO: if user tapped on an incoming tx we should open it on that tx view
-        completionHandler()
     }
 }
 

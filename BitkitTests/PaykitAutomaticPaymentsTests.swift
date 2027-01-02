@@ -21,6 +21,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         private var views: [AllowanceView] = []
         private var listed: [OneTimeRequest] = []
+        private var reconciledUsage: [Data: Result<AllowanceUsage?, Error>] = [:]
+        private(set) var reconcileCalls = 0
         private var added: Set<Data> = []
         private var deleted: Set<Data> = []
         private var blocked: Set<Data> = []
@@ -179,6 +181,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             views = allowances
         }
 
+        func set(reconciledUsage: Result<AllowanceUsage?, Error>, for record: Data) {
+            self.reconciledUsage[record] = reconciledUsage
+        }
+
+        func reconcileAllowance(record: Data) async throws -> AllowanceUsage? {
+            reconcileCalls += 1
+            if let result = reconciledUsage[record] {
+                return try result.get()
+            }
+            return AllowanceUsage(
+                lifetime: "0",
+                periods: [AllowancePeriodUsage(amount: "0", count: 0)],
+                reserved: 0, spent: 0, released: 0
+            )
+        }
+
         /// `isTold` as by the read of the feed that brought them.
         func set(requests: [OneTimeRequest], isTold: Bool = true) {
             listed = requests
@@ -297,6 +315,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         private let lock = NSLock()
         private var made: [Payment] = []
         private var answers: [Result<PaykitPayResult?, Error>] = []
+        private var nextJournalFailureReason: String?
         private var holdsNext = false
         private var held: CheckedContinuation<Void, Never>?
         private let store: PaykitMemoryJournalStore
@@ -311,6 +330,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         func answer(_ results: Result<PaykitPayResult?, Error>...) {
             lock.withLock { answers += results }
+        }
+
+        func setNextJournalFailureReason(_ reason: String?) {
+            lock.withLock { nextJournalFailureReason = reason }
         }
 
         private var holdingAllowance: UInt8?
@@ -364,9 +387,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 case .failed: .failed
                 case .open, .needsCheck: .submitting
                 }
-                var attempt = PaykitAutomaticPaymentsTests.attempt(attemptId, for: request.id, sats: sats, state: state)
+                let recordedId: String = if case let .failed(failedId, _) = outcome {
+                    failedId
+                } else {
+                    attemptId
+                }
+                var attempt = PaykitAutomaticPaymentsTests.attempt(recordedId, for: request.id, sats: sats, state: state)
                 if case let .failed(_, reason) = outcome {
-                    attempt.failureReason = reason
+                    let journalReason = lock.withLock {
+                        defer { nextJournalFailureReason = nil }
+                        return nextJournalFailureReason
+                    }
+                    attempt.failureReason = journalReason ?? reason
                 }
                 try store.save(store.load() + [attempt])
             }
@@ -482,7 +514,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     /// A new one on the same files is the app after a restart.
     private func service(
+        file stateFile: PaykitStateFile<PaykitAutomaticPaymentState>? = nil,
         canPay ready: (@Sendable (UInt64) async -> Bool)? = nil,
+        areSpendingRailsSettled: @escaping @Sendable () async -> Bool = { false },
+        isBalanceConfirmedShort: @escaping @Sendable (UInt64) async -> Bool = { _ in false },
+        paymentChecks: @escaping @Sendable () throws -> [PaykitPaymentCheck] = { [] },
+        insufficientBalanceNotifier: PaykitAutomaticPayments.InsufficientBalanceNotifier = .noop,
+        walletBusy: @escaping @Sendable () -> Bool = { false },
+        allowanceChecked: @escaping @Sendable () -> Void = {},
+        currentIdentity: @escaping @Sendable () -> String? = { Self.owner },
+        isOwnKeyHeldBack: @escaping @Sendable () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() },
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in },
         whileAskingForWallet: @escaping @Sendable () -> Void = {},
         isWalletOpen: Bool = true,
@@ -496,7 +537,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 whileAskingForWallet()
                 return isWalletOpen ? wallet : nil
             },
-            file: file,
+            file: stateFile ?? file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
             isAppActive: {
@@ -516,7 +557,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 await change?()
                 return canPay.withLock { $0 }
             },
+            areSpendingRailsSettled: areSpendingRailsSettled,
+            isBalanceConfirmedShort: isBalanceConfirmedShort,
+            paymentChecks: paymentChecks,
+            insufficientBalanceNotifier: insufficientBalanceNotifier,
+            walletBusy: walletBusy,
+            allowanceChecked: allowanceChecked,
+            currentIdentity: currentIdentity,
             isStoreLost: { isStoreLost.withLock { $0 } },
+            isOwnKeyHeldBack: isOwnKeyHeldBack,
             isListedDeleted: { Self.deletedContacts.contains($0, of: Self.owner) },
             wasReadToEnd: { [isReadToEnd] _ in isReadToEnd.withLock { $0 } },
             pay: { request, record, sats, isDue in
@@ -595,13 +644,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         status: OneTimeRequestStatus = .open,
         held: PaymentRefusal? = nil,
         manualOnly: Bool = false,
-        madeAt: UInt64? = nil
+        madeAt: UInt64? = nil,
+        acceptedEndpointIdentifiers: [String]? = nil
     ) throws -> OneTimeRequest {
-        try OneTimeRequest(
+        var req = try OneTimeRequest(
             id: RequestId(payee: peer(seed).bytes, requestHash: Data(repeating: hash, count: 32)), record: Data([hash]), amount: amount,
             paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, createdAtMs: madeAt ?? nowMs, status: status, held: held,
             manualOnly: manualOnly, divergent: false, receipt: nil
         )
+        req.acceptedEndpointIdentifiers = acceptedEndpointIdentifiers
+        return req
     }
 
     private func request(_ hash: UInt8 = 1, sats: UInt64) throws -> OneTimeRequest {
@@ -5850,5 +5902,1138 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(attempts.map(\.state), [.paid])
         XCTAssertNil(attempts[0].allowance)
         XCTAssertNil(attempts[0].paysFor)
+    }
+
+    // MARK: Insufficient-balance informational notifications
+
+    private final class FakeInsufficientNotifier: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _allowed = true
+        private var _allowPost = true
+        private var _posted = [String]()
+        private var _active = Set<String>()
+        private var _removed = [Set<String>]()
+        private var _removedAllCount = 0
+        private var _onIsAllowed: (@Sendable () async -> Void)?
+        private var _onPost: (@Sendable (String) async -> Void)?
+
+        var isAllowed: Bool {
+            get { lock.withLock { _allowed } }
+            set { lock.withLock { _allowed = newValue } }
+        }
+
+        var allowPost: Bool {
+            get { lock.withLock { _allowPost } }
+            set { lock.withLock { _allowPost = newValue } }
+        }
+
+        var onIsAllowed: (@Sendable () async -> Void)? {
+            get { lock.withLock { _onIsAllowed } }
+            set { lock.withLock { _onIsAllowed = newValue } }
+        }
+
+        var onPost: (@Sendable (String) async -> Void)? {
+            get { lock.withLock { _onPost } }
+            set { lock.withLock { _onPost = newValue } }
+        }
+
+        var posted: [String] {
+            lock.withLock { _posted }
+        }
+
+        var active: Set<String> {
+            lock.withLock { _active }
+        }
+
+        var removedAllCount: Int {
+            lock.withLock { _removedAllCount }
+        }
+
+        func clearActive() {
+            lock.withLock { _active.removeAll() }
+        }
+
+        func notifier() -> PaykitAutomaticPayments.InsufficientBalanceNotifier {
+            PaykitAutomaticPayments.InsufficientBalanceNotifier(
+                isAllowed: {
+                    if let hook = self.onIsAllowed {
+                        await hook()
+                    }
+                    return self.isAllowed
+                },
+                post: { key, _, _, isCurrent in
+                    guard isCurrent(), self.isAllowed, self.allowPost else { return false }
+                    self.lock.withLock {
+                        self._posted.append(key)
+                        self._active.insert(key)
+                    }
+                    await self.onPost?(key)
+                    guard isCurrent(), self.isAllowed else {
+                        _ = self.lock.withLock { self._active.remove(key) }
+                        return false
+                    }
+                    return true
+                },
+                activeKeys: { self.lock.withLock { self._active } },
+                remove: { keys in
+                    self.lock.withLock {
+                        self._active.subtract(keys)
+                        self._removed.append(keys)
+                    }
+                },
+                removeAll: {
+                    self.lock.withLock {
+                        self._active.removeAll()
+                        self._removedAllCount += 1
+                    }
+                }
+            )
+        }
+    }
+
+    private func readSettlingNotices(
+        _ requests: [OneTimeRequest],
+        by service: PaykitAutomaticPayments,
+        isReconciled: Bool = true
+    ) async {
+        await read(requests, by: service, isReconciled: isReconciled)
+        await service.waitForInsufficientBalanceNotices()
+    }
+
+    func testConfirmedInsufficientBalanceNotifiesOnceAcrossPassesAndRestartAndClearsWhenFunded() async throws {
+        let notices = FakeInsufficientNotifier()
+        let confirmedShort = OSAllocatedUnfairLock(initialState: true)
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in confirmedShort.withLock { $0 } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        let req = try request(1, sats: 1500)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(notices.active, [req.id.key])
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(told.withLock { $0 }, [], "Must not trigger manual payment prompt or limit-reached event")
+
+        // Repeated passes and a full app restart must never post a duplicate notice.
+        await readSettlingNotices([req], by: service)
+        let restarted = self.service(
+            isBalanceConfirmedShort: { _ in confirmedShort.withLock { $0 } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        await readSettlingNotices([req], by: restarted)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(notices.active, [req.id.key])
+
+        // Once funded, the notice clears and the request pays automatically.
+        confirmedShort.withLock { $0 = false }
+        canPay.withLock { $0 = true }
+        await readSettlingNotices([req], by: restarted)
+        XCTAssertEqual(notices.active, [])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testUnconfirmedPendingNonLightningOrOptOutNeverPostsInsufficientBalance() async throws {
+        let notices = FakeInsufficientNotifier()
+        let confirmedShort = OSAllocatedUnfairLock(initialState: false)
+        let checks = OSAllocatedUnfairLock(initialState: [PaykitPaymentCheck]())
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in confirmedShort.withLock { $0 } },
+            paymentChecks: { checks.withLock { $0 } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        let req = try request(1, sats: 1500)
+        // 1. !canPay alone with unconfirmed balance never notifies.
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        // 2. Open pending payment check suppresses notification even when balance is confirmed short.
+        confirmedShort.withLock { $0 = true }
+        checks.withLock {
+            $0 = [PaykitPaymentCheck(attemptId: "pending-1", requestHash: req.id.requestHash, periodStart: nil, activity: nil)]
+        }
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+        checks.withLock { $0 = [] }
+
+        // Another request's unconfirmed outgoing payment can temporarily lower Spending.
+        try store.save([Self.attempt("other", for: request(8).id, state: .submitting)])
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+        try store.save([])
+
+        // 3. Non-Lightning-only, explicit empty endpoints, and locally expired requests never notify.
+        let onchainOnly = try request(2, amount: PaykitBitcoin.amount(sats: 1500), acceptedEndpointIdentifiers: ["btc-bitcoin-p2wpkh"])
+        await readSettlingNotices([onchainOnly], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        let emptyEndpoints = try request(6, amount: PaykitBitcoin.amount(sats: 1500), acceptedEndpointIdentifiers: [])
+        await readSettlingNotices([emptyEndpoints], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        var locallyExpired = try request(7, sats: 1500)
+        locallyExpired.proposalExpiresAtMs = nowMs - 1
+        await readSettlingNotices([locallyExpired], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        // 4. Privacy/notification opt-out suppresses posting, clears notices, and runs ZERO reconcileAllowance ledger work.
+        let reconcileBeforeOptOut = await wallet.reconcileCalls
+        notices.isAllowed = false
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+        XCTAssertGreaterThan(notices.removedAllCount, 0)
+        let reconcileAfterOptOut = await wallet.reconcileCalls
+        XCTAssertEqual(reconcileAfterOptOut, reconcileBeforeOptOut, "Disabled notices must not run durable reconcileAllowance work")
+
+        // 5. Signed-out pass or missing identity never posts.
+        notices.isAllowed = true
+        isSignedIn.withLock { $0 = false }
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        isSignedIn.withLock { $0 = true }
+        let noIdentity = self.service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier(),
+            currentIdentity: { nil }
+        )
+        await readSettlingNotices([req], by: noIdentity)
+        XCTAssertEqual(notices.posted, [])
+    }
+
+    func testMonthlyCapReconciliationSuppressesOverCapAndAllowsConfirmedRoom() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        // Even when display paidSats is 0 (e.g. failed attempts consumed the cap), reconcileAllowance decides.
+        let capped = try allowance(1, perPayment: 5000, monthly: 10000, paidSats: 0)
+        try await wallet.set(allowances: [capped])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        let req = try request(1, sats: 1500)
+        // reconcileAllowance returns nil -> fail closed, no notice.
+        await wallet.set(reconciledUsage: .success(nil), for: capped.record)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        // reconcileAllowance reports 9,000 sats used in current month -> 9,000 + 1,500 > 10,000 -> no notice.
+        await wallet.set(
+            reconciledUsage: .success(
+                AllowanceUsage(
+                    lifetime: "0.00009",
+                    periods: [AllowancePeriodUsage(amount: "0.00009", count: 1)],
+                    reserved: 0, spent: 1, released: 0
+                )
+            ),
+            for: capped.record
+        )
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        let denied = await wallet.reconcileCalls
+        await readSettlingNotices([req], by: service)
+        await service.checkInsufficientBalanceNotices()
+        let repeated = await wallet.reconcileCalls
+        XCTAssertEqual(repeated, denied)
+        XCTAssertEqual(notices.posted, [])
+
+        // A change in ledger totals invalidates the refusal, even if the allowance itself is still active.
+        try await wallet.set(allowances: [allowance(1, perPayment: 5000, monthly: 10000, paidSats: 500)])
+        await readSettlingNotices([req], by: service)
+        let changed = await wallet.reconcileCalls
+        XCTAssertEqual(changed, denied + 1)
+        XCTAssertEqual(notices.posted, [])
+
+        // A new allowance month also needs a fresh read.
+        date.withLock { $0 += 32 * 86400 }
+
+        await wallet.set(
+            reconciledUsage: .success(
+                AllowanceUsage(
+                    lifetime: "0.00009",
+                    periods: [AllowancePeriodUsage(amount: "0", count: 0)],
+                    reserved: 0, spent: 1, released: 0
+                )
+            ),
+            for: capped.record
+        )
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        let callsAfterFirstPost = await wallet.reconcileCalls
+        await readSettlingNotices([req], by: service)
+        let callsAfterRepeat = await wallet.reconcileCalls
+        XCTAssertEqual(callsAfterRepeat, callsAfterFirstPost, "Already-notified request must not re-run reconcileAllowance")
+        XCTAssertEqual(notices.active, [req.id.key])
+
+        // Cached room can retain an alert, but cannot justify a new one.
+        let another = try request(79, sats: 1500)
+        await readSettlingNotices([req, another], by: service)
+        let afterNewRequest = await wallet.reconcileCalls
+        XCTAssertEqual(afterNewRequest, callsAfterRepeat + 1)
+        XCTAssertEqual(notices.active, [req.id.key, another.id.key])
+
+        // Other payments consumed this month's room. Neither request nor the short balance changed.
+        try await wallet.set(allowances: [allowance(1, perPayment: 5000, monthly: 10000, paidSats: 9500)])
+        await wallet.set(
+            reconciledUsage: .success(AllowanceUsage(
+                lifetime: "0.000095", periods: [AllowancePeriodUsage(amount: "0.00009", count: 2)],
+                reserved: 0, spent: 3, released: 0
+            )),
+            for: capped.record
+        )
+        await service.checkInsufficientBalanceNotices()
+        let afterOtherPayments = await wallet.reconcileCalls
+        XCTAssertEqual(afterOtherPayments, afterNewRequest + 1)
+        XCTAssertTrue(notices.active.isEmpty)
+        XCTAssertEqual(notices.posted, [req.id.key, another.id.key])
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testOtherAttemptConsumesMonthlyRoomOfTheFailedAllowanceWhileItsNoticeIsActive() async throws {
+        let notices = FakeInsufficientNotifier()
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        let first = try allowance(1, monthly: 5000)
+        try await wallet.set(allowances: [first, allowance(2)])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(77, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-room", reason: "failed"))))
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+        let postedCalls = await wallet.reconcileCalls
+        XCTAssertEqual(postedCalls, 1)
+
+        // A failed attempt can consume room without changing the displayed paid total.
+        try store.save(store.load() + [Self.attempt("other", for: request(78).id, sats: 4000, state: .failed)])
+        await wallet.set(
+            reconciledUsage: .success(AllowanceUsage(
+                lifetime: "0.00004", periods: [AllowancePeriodUsage(amount: "0.00004", count: 1)],
+                reserved: 0, spent: 1, released: 1
+            )),
+            for: first.record
+        )
+        await service.checkInsufficientBalanceNotices()
+        let finalCalls = await wallet.reconcileCalls
+        XCTAssertEqual(finalCalls, postedCalls + 1)
+        XCTAssertTrue(notices.active.isEmpty, "Another record's room cannot retain the first record's fee refusal")
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testOnlyTypedInsufficientFundsFailureNotifiesAfterSubmissionAndRetainsUntilFundedAboveFeeCap() async throws {
+        let notices = FakeInsufficientNotifier()
+        let sendable = OSAllocatedUnfairLock<UInt64>(initialState: 1500)
+        let railsSettled = OSAllocatedUnfairLock(initialState: true)
+        let failChecks = OSAllocatedUnfairLock(initialState: false)
+        let service = service(
+            canPay: { sats in sendable.withLock { $0 >= sats } },
+            areSpendingRailsSettled: { railsSettled.withLock { $0 } },
+            isBalanceConfirmedShort: { sats in
+                railsSettled.withLock { $0 } && sendable.withLock { $0 < sats }
+            },
+            paymentChecks: {
+                if failChecks.withLock({ $0 }) {
+                    throw NSError(domain: "test", code: 1)
+                }
+                return []
+            },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // Generic failure / refusal / unknown / mayBePaid must NEVER notify.
+        let genericReq = try request(1, sats: 1500)
+        payer.setNextJournalFailureReason("route not found")
+        payer.answer(.success(.outcome(.failed(attemptId: "f1", reason: "the payment method reported a failure"))))
+        await readSettlingNotices([genericReq], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        let refusedReq = try request(2, sats: 1500)
+        payer.answer(.success(.refused(code: "destination")))
+        await readSettlingNotices([refusedReq], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        let unknownReq = try request(3, sats: 1500)
+        payer.answer(.success(.unknown))
+        await readSettlingNotices([unknownReq], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        // Typed balanceTooLow while Spending rails are unsettled stays silent.
+        railsSettled.withLock { $0 = false }
+        let unsettledReq = try request(5, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "f5", reason: "the payment method reported a failure"))))
+        await readSettlingNotices([unsettledReq], by: service)
+        XCTAssertEqual(notices.posted, [])
+        railsSettled.withLock { $0 = true }
+
+        // Typed balanceTooLow fails closed when payment checks cannot be read (throws -> nil).
+        failChecks.withLock { $0 = true }
+        let unknownChecksReq = try request(6, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "f6", reason: "the payment method reported a failure"))))
+        await readSettlingNotices([unknownChecksReq], by: service)
+        XCTAssertEqual(notices.posted, [])
+        failChecks.withLock { $0 = false }
+
+        // Typed balanceTooLow in journal (even though PaymentOutcome.failed carries generic method failure text) notifies once.
+        let feeMarginReq = try request(4, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "f4", reason: "the payment method reported a failure"))))
+        await readSettlingNotices([feeMarginReq], by: service)
+        XCTAssertEqual(notices.posted, [feeMarginReq.id.key])
+        XCTAssertEqual(notices.active, [feeMarginReq.id.key])
+
+        // Next pass at the same 1500-sat balance retains the notice (fee cap is 15 sats -> needs 1515 sats).
+        await readSettlingNotices([feeMarginReq], by: service)
+        XCTAssertEqual(notices.posted, [feeMarginReq.id.key])
+        XCTAssertEqual(notices.active, [feeMarginReq.id.key])
+
+        // Funding above sats + 1% fee cap clears the stale notice without re-paying automatically.
+        sendable.withLock { $0 = 1520 }
+        await readSettlingNotices([feeMarginReq], by: service)
+        XCTAssertEqual(notices.active, [])
+    }
+
+    @MainActor
+    func testResolvedDisabledAndOpenRequestSheetClearInsufficientBalanceNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // 1. Resolved request clears active notice and prunes persisted key.
+        let req1 = try request(1, sats: 1500)
+        await readSettlingNotices([req1], by: service)
+        XCTAssertEqual(notices.active, [req1.id.key])
+        try await readSettlingNotices([request(1, amount: PaykitBitcoin.amount(sats: 1500), status: .paid)], by: service)
+        XCTAssertEqual(notices.active, [])
+        XCTAssertEqual(try file.load().insufficientBalanceNotified?.contains(req1.id.key), false)
+
+        // 2. Opening the request's payment sheet clears its notice immediately.
+        let req2 = try request(2, sats: 1500)
+        await readSettlingNotices([req2], by: service)
+        XCTAssertEqual(notices.active, [req2.id.key])
+        let sheets = Sheets()
+        sheets.openRequest = req2.id
+        service.requestSheetChanged(in: sheets)
+        await eventually("opening the payment sheet clears its insufficient-balance notice") { notices.active.isEmpty }
+        sheets.openRequest = nil
+
+        // 3. Disabling allowances clears active insufficient-balance notices.
+        let req3 = try request(3, sats: 1500)
+        await readSettlingNotices([req3], by: service)
+        XCTAssertEqual(notices.active, [req3.id.key])
+        isEnabled.withLock { $0 = false }
+        await readSettlingNotices([req3], by: service)
+        XCTAssertEqual(notices.active, [])
+
+        // 4. Re-enabling, restarting the allowance (two empty reads), then blocking/deleting via noteGone clears its notice.
+        isEnabled.withLock { $0 = true }
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req4 = try request(4, sats: 1500)
+        await readSettlingNotices([req4], by: service)
+        XCTAssertEqual(notices.active, [req4.id.key])
+        try service.noteGone(peer().bytes)
+        await eventually("blocking or deleting a contact clears its insufficient-balance notice") { notices.active.isEmpty }
+        withExtendedLifetime(sheets) {}
+    }
+
+    func testNoticeOnlyBalanceSettledCheckNeverStartsPaymentForFundedEligibleRequest() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = true }
+        let service = service(
+            isBalanceConfirmedShort: { _ in false },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // Stage a funded eligible request in wallet without running afterReceive / payWaiting.
+        let funded = try request(20, sats: 1500)
+        await wallet.set(requests: [funded])
+
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(payer.payments, [], "Notice-only settlement reevaluation must never trigger automatic payments")
+        XCTAssertEqual(asks.withLock { $0 }, 0, "Notice-only check must not trigger proof sends")
+        XCTAssertEqual(notices.posted, [])
+    }
+
+    func testBlockedNotificationIODoesNotStallPaymentsOrProofSends() async throws {
+        let notices = FakeInsufficientNotifier()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        canPay.withLock { $0 = true }
+        let service = service(
+            isBalanceConfirmedShort: { _ in false },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // Block notification I/O strictly for the payment pass under test, with bounded waits that always release.
+        notices.onIsAllowed = {
+            for await _ in gate {}
+        }
+        let req = try request(21, sats: 1500)
+        let done = expectation(description: "payment pass completes while notification I/O stays blocked")
+        let paymentTask = Task {
+            await self.read([req], by: service)
+            done.fulfill()
+        }
+        let paymentWait = await XCTWaiter().fulfillment(of: [done], timeout: 5)
+        if paymentWait != .completed {
+            release.finish()
+            paymentTask.cancel()
+        }
+        await paymentTask.value
+        XCTAssertEqual(paymentWait, .completed, "Payment pass must not stall behind blocked notification I/O")
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+        XCTAssertGreaterThan(asks.withLock { $0 }, 0, "sendQueued must not wait behind notification I/O")
+
+        release.finish()
+        let drained = expectation(description: "notice queue drains once notification I/O unblocks")
+        let drainTask = Task {
+            await service.waitForInsufficientBalanceNotices()
+            drained.fulfill()
+        }
+        let drainWait = await XCTWaiter().fulfillment(of: [drained], timeout: 5)
+        if drainWait != .completed {
+            service.stop()
+            drainTask.cancel()
+        }
+        await drainTask.value
+        XCTAssertEqual(drainWait, .completed, "Notice queue must drain cleanly once notification I/O unblocks")
+    }
+
+    func testAsyncDeliveryRechecksKnownChangesAndKeepsNoticeWhilePaymentIsPending() async throws {
+        let notices = FakeInsufficientNotifier()
+        let checks = OSAllocatedUnfairLock(initialState: [PaykitPaymentCheck]())
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true },
+            paymentChecks: { checks.withLock { $0 } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // 1. Request becomes held during async post -> withdrawn immediately.
+        let heldReq = try request(30, sats: 1500)
+        let heldUpdated = try request(30, amount: PaykitBitcoin.amount(sats: 1500), held: PaykitFakeRefusal(.attemptFailed))
+        notices.onPost = { [wallet] _ in
+            await wallet?.set(requests: [heldUpdated])
+        }
+        await readSettlingNotices([heldReq], by: service)
+        XCTAssertEqual(notices.active, [], "Notice must be withdrawn if request became held during async delivery")
+
+        // 2. Request becomes manual-only during async post -> withdrawn immediately.
+        let manualReq = try request(31, sats: 1500)
+        let manualUpdated = try request(31, amount: PaykitBitcoin.amount(sats: 1500), manualOnly: true)
+        notices.onPost = { [wallet] _ in
+            await wallet?.set(requests: [manualUpdated])
+        }
+        await readSettlingNotices([manualReq], by: service)
+        XCTAssertEqual(notices.active, [], "Notice must be withdrawn if request became manual-only during async delivery")
+
+        // 3. A pending check alone doesn't establish that a posted notice has ended.
+        let pendingReq = try request(32, sats: 1500)
+        notices.onPost = { _ in
+            checks.withLock {
+                $0 = [PaykitPaymentCheck(attemptId: "p-race", requestHash: pendingReq.id.requestHash, periodStart: nil, activity: nil)]
+            }
+        }
+        await readSettlingNotices([pendingReq], by: service)
+        XCTAssertEqual(notices.active, [pendingReq.id.key])
+        checks.withLock { $0 = [] }
+
+        // 4. User opts out of notifications during async post -> withdrawn immediately.
+        let optOutReq = try request(33, sats: 1500)
+        notices.onPost = { _ in
+            notices.isAllowed = false
+        }
+        await readSettlingNotices([optOutReq], by: service)
+        XCTAssertEqual(notices.active, [], "Notice must be withdrawn if notifications were opted out during async delivery")
+        notices.isAllowed = true
+
+        // 5. Contact is deleted during async post -> withdrawn immediately.
+        let goneContactReq = try request(34, sats: 1500)
+        let payeeBytes = try peer().bytes
+        notices.onPost = { [wallet] _ in
+            await wallet?.delete(peer: payeeBytes)
+        }
+        await readSettlingNotices([goneContactReq], by: service)
+        XCTAssertEqual(notices.active, [], "Notice must be withdrawn if contact was removed during async delivery")
+    }
+
+    func testPersistBeforePostFailsClosedOnWriteErrorRollsBackRefusalAndDedupesAfterCancellation() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // 1. Key is persisted to disk BEFORE post() runs, so cancellation/crash after add never repeats on restart.
+        let persistedBeforePost = OSAllocatedUnfairLock(initialState: false)
+        let req1 = try request(40, sats: 1500)
+        let stateFile = try XCTUnwrap(file)
+        notices.onPost = { key in
+            let saved = (try? stateFile.load().insufficientBalanceNotified?.contains(key)) == true
+            persistedBeforePost.withLock { $0 = saved }
+            // Simulate wallet close / task cancellation right as add runs.
+            service.stop()
+        }
+        await readSettlingNotices([req1], by: service)
+        XCTAssertTrue(persistedBeforePost.withLock { $0 }, "Dedup key must be durably persisted before post()")
+        XCTAssertEqual(notices.posted, [req1.id.key])
+
+        // Even after clearing active notifications and restarting, the cancelled/crashed delivery never duplicates.
+        notices.onPost = nil
+        notices.clearActive()
+        let restarted = self.service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        await readSettlingNotices([req1], by: restarted)
+        XCTAssertEqual(notices.posted, [req1.id.key], "Must not repeat after cancellation/restart")
+
+        // 2. If post() refuses without delivering, the persisted key rolls back cleanly.
+        let req2 = try request(41, sats: 1500)
+        notices.allowPost = false
+        await readSettlingNotices([req2], by: restarted)
+        XCTAssertEqual(try file.load().insufficientBalanceNotified?.contains(req2.id.key), false)
+        notices.allowPost = true
+        await readSettlingNotices([req2], by: restarted)
+        XCTAssertTrue(notices.posted.contains(req2.id.key))
+
+        // 3. Failed deduplication persistence fails closed (never posts an unrecorded notice), and works once writable.
+        let roDir = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-ro-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: roDir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: roDir.path)
+            try? FileManager.default.removeItem(at: roDir)
+        }
+        let roFile = PaykitStateFile<PaykitAutomaticPaymentState>(url: roDir.appendingPathComponent("automatic-payments.json"))
+        let failingService = self.service(
+            file: roFile,
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        await readSettlingNotices([], by: failingService)
+        await readSettlingNotices([], by: failingService)
+        let req3 = try request(42, sats: 1500)
+        await wallet.set(requests: [req3])
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: roDir.path)
+        let postsBefore = notices.posted.count
+        await failingService.checkInsufficientBalanceNotices()
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: roDir.path)
+        XCTAssertEqual(notices.posted.count, postsBefore, "Failed persistence must fail closed and never post")
+
+        await failingService.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.posted.contains(req3.id.key), "Once writable, the same eligible request posts cleanly")
+    }
+
+    func testNoticeYieldsToPaymentAndMarksAReconciliationForBackupEvenWithoutItsAnswer() async throws {
+        let notices = FakeInsufficientNotifier()
+        let busy = OSAllocatedUnfairLock(initialState: true)
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier(),
+            walletBusy: { busy.withLock { $0 } }, allowanceChecked: { changes.withLock { $0 += 1 } }
+        )
+        let active = try allowance()
+        await wallet.set(allowances: [active])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(90)
+        await readSettlingNotices([req], by: service)
+        let whileBusy = await wallet.reconcileCalls
+        XCTAssertEqual(whileBusy, 0)
+        XCTAssertTrue(notices.posted.isEmpty)
+        busy.withLock { $0 = false }
+        await wallet.set(reconciledUsage: .failure(WalletError.Closed), for: active.record)
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+        let after = await wallet.reconcileCalls
+        XCTAssertGreaterThan(after, 0)
+        XCTAssertEqual(changes.withLock { $0 }, after)
+        XCTAssertTrue(notices.posted.isEmpty)
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testManualAndIneligibleRequestsWithdrawNoticesButUnreadableOrPendingPaymentsWait() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let manual = try request(90)
+        let pending = try request(93)
+        try await readSettlingNotices([manual, request(91), request(92), pending], by: service)
+        XCTAssertEqual(notices.active.count, 4)
+        service.leaveToUser(manual.id)
+        store.breakStore()
+        try await wallet.set(requests: [manual, request(91, status: .held), request(92, status: .divergent), request(93, status: .mayBePaid)])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [manual.id.key, pending.id.key])
+        store.repairStore()
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [pending.id.key])
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testLaterNoticeCheckDistinguishesMissingEvidenceFromLostCoverage() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        let active = try allowance()
+        await wallet.set(allowances: [active])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(70, sats: 1500)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+
+        try await wallet.set(allowances: [allowance(paidSats: nil)])
+        await service.checkInsufficientBalanceNotices()
+        await wallet.leaveOut(allowances: [1])
+        await service.checkInsufficientBalanceNotices()
+        await wallet.leaveOut()
+        await wallet.failNextRead()
+        await service.checkInsufficientBalanceNotices()
+        try await wallet.set(allowances: [allowance(paidSats: 1)])
+        await wallet.set(reconciledUsage: .success(nil), for: active.record)
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [req.id.key], "Unread totals, a partial list or missing usage are inconclusive")
+
+        try await wallet.set(allowances: [allowance(consented: false)])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testUncertainSpendingAndContactRefreshLeaveExistingNoticeUntilFunded() async throws {
+        let notices = FakeInsufficientNotifier()
+        let settled = OSAllocatedUnfairLock(initialState: true)
+        let other = try request(72)
+        let check = PaykitPaymentCheck(attemptId: "other", requestHash: other.id.requestHash, activity: nil)
+        canPay.withLock { $0 = false }
+        let service = service(
+            areSpendingRailsSettled: { settled.withLock { $0 } },
+            isBalanceConfirmedShort: { _ in settled.withLock { $0 } },
+            paymentChecks: { [check] }, insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // A paid record still awaiting confirmation for another request cannot spend again.
+        try store.save([Self.attempt("other", for: other.id, state: .paid)])
+        let req = try request(71)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+        settled.withLock { $0 = false }
+        try await wallet.set(unclear: [peer().bytes])
+        await service.checkInsufficientBalanceNotices()
+        await wallet.set(unclear: [])
+        await wallet.set(requests: [req, other])
+        await service.checkInsufficientBalanceNotices()
+        canPay.withLock { $0 = true }
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [req.id.key], "An unconfirmed balance cannot resolve an alert")
+        settled.withLock { $0 = true }
+        try store.save(store.load() + [Self.attempt("in-flight", for: request(73).id, state: .submitting)])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [req.id.key])
+        try store.save([Self.attempt("other", for: other.id, state: .paid), Self.attempt("in-flight", for: request(73).id, state: .failed)])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testRestrictedWalletCleansUpKnownOutcomesWithoutStartingNoticesOrReconciling() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let notices = FakeInsufficientNotifier()
+        let held = OSAllocatedUnfairLock(initialState: false)
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier(),
+            isOwnKeyHeldBack: { held.withLock { $0 } }
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let requests = try [request(80), request(81), request(82)]
+        await readSettlingNotices(requests, by: service)
+        XCTAssertEqual(notices.active.count, 3)
+        let calls = await wallet.reconcileCalls
+        try await wallet.set(allowances: [allowance(paidSats: 1)])
+        let newRequest = try request(83)
+        PaykitWalletPause.shared.set(true)
+        try await wallet.set(requests: [request(80, status: .paid), requests[1], requests[2], newRequest])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [requests[1].id.key, requests[2].id.key])
+        PaykitWalletPause.shared.set(false)
+        held.withLock { $0 = true }
+        try await wallet.set(requests: [request(81, status: .cancelled), requests[2], newRequest])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [requests[2].id.key])
+        held.withLock { $0 = false }
+        service.awaitReconciliation()
+        try await wallet.set(requests: [request(82, status: .expired), newRequest])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+        XCTAssertEqual(notices.posted.count, 3)
+        let after = await wallet.reconcileCalls
+        XCTAssertEqual(after, calls)
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
+    func testOtherUsableAllowanceCannotKeepFailedRecordsNoticeAfterRestart() async throws {
+        let notices = FakeInsufficientNotifier()
+        let makeService = {
+            self.service(
+                canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+                insufficientBalanceNotifier: notices.notifier()
+            )
+        }
+        let service = makeService()
+        try await wallet.set(allowances: [allowance(1), allowance(2)])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(74, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "first-fee", reason: "failed"))))
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+
+        let restarted = makeService()
+        await readSettlingNotices([req], by: restarted)
+        XCTAssertEqual(notices.active, [req.id.key])
+        try await wallet.set(allowances: [allowance(1, status: .ended), allowance(2)])
+        await restarted.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testProofFlushDefersFeeNoticeOnceWithoutAnotherPayment() async throws {
+        let notices = FakeInsufficientNotifier()
+        let busy = OSAllocatedUnfairLock(initialState: false)
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier(), walletBusy: { busy.withLock { $0 } }
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(75, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "deferred-fee", reason: "failed"))))
+        busy.withLock { $0 = true }
+        await readSettlingNotices([req], by: service)
+        service.resumeDeferredNotices()
+        XCTAssertTrue(notices.posted.isEmpty)
+        busy.withLock { $0 = false }
+        service.resumeDeferredNotices()
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testFeeMissedOnWalletReleaseWaitsForSettledSparkWithoutPayingAgain() async throws {
+        let notices = FakeInsufficientNotifier()
+        let busy = OSAllocatedUnfairLock(initialState: false)
+        let settled = OSAllocatedUnfairLock(initialState: true)
+        let service = service(
+            canPay: { $0 <= 1500 },
+            areSpendingRailsSettled: {
+                guard settled.withLock({ $0 }) else {
+                    PaykitAutomaticPayments.deferNotice.get()?(.spark)
+                    return false
+                }
+                return true
+            },
+            isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier(), walletBusy: { busy.withLock { $0 } }
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(76, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "spark-after-flush", reason: "failed"))))
+        busy.withLock { $0 = true }
+        await readSettlingNotices([req], by: service)
+        settled.withLock { $0 = false }
+        busy.withLock { $0 = false }
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+        settled.withLock { $0 = true }
+        service.resumeDeferredNotices(channelsUpdated: true)
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertTrue(notices.posted.isEmpty)
+        service.sparkBalanceSettled()
+        service.sparkBalanceSettled()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testFeeNoticeUsesWholeSatsWithinTheAutomaticFeeCap() async throws {
+        let notices = FakeInsufficientNotifier()
+        let sendable = OSAllocatedUnfairLock<UInt64>(initialState: 171)
+        let service = service(
+            canPay: { sats in sendable.withLock { $0 >= sats } }, areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { sats in sendable.withLock { $0 < sats } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(75, sats: 171)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-171", reason: "failed"))))
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+        // Spark accepts at most 1 sat under 1710 msat. Exactly 172 clears an existing notice.
+        sendable.withLock { $0 = 172 }
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+
+        // The same funds arriving after a refusal but before evaluation also suppress a new alert.
+        sendable.withLock { $0 = 171 }
+        notices.onIsAllowed = { sendable.withLock { $0 = 172 } }
+        let next = try request(76, sats: 171)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-172", reason: "failed"))))
+        await readSettlingNotices([next], by: service)
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
+    }
+
+    func testEndedAllowanceSuppressesQueuedFeeRefusal() async throws {
+        let notices = FakeInsufficientNotifier()
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let ended = try allowance(status: .ended)
+        notices.onIsAllowed = { [wallet] in
+            await wallet?.set(allowances: [ended])
+        }
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "queued-fee", reason: "failed"))))
+        let req = try request(52, sats: 1500)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+        XCTAssertTrue(notices.posted.isEmpty)
+    }
+
+    func testAllowanceEndingDuringDeliveryWithdrawsOrdinaryAndFeeInclusiveNotices() async throws {
+        let notices = FakeInsufficientNotifier()
+        let ended = try allowance(status: .ended)
+        let service = service(
+            canPay: { [canPay] sats in canPay.withLock { $0 } && sats <= 1500 },
+            areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { [canPay] sats in !canPay.withLock { $0 } || sats > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        for fee in [false, true] {
+            try await wallet.set(allowances: [allowance()])
+            await readSettlingNotices([], by: service)
+            await readSettlingNotices([], by: service)
+            canPay.withLock { $0 = fee }
+            if fee {
+                payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+                payer.answer(.success(.outcome(.failed(attemptId: "fee-at-post", reason: "failed"))))
+            }
+            let req = try request(fee ? 54 : 53, sats: 1500)
+            notices.onPost = { [wallet] _ in await wallet?.set(allowances: [ended]) }
+            await readSettlingNotices([req], by: service)
+            XCTAssertEqual(notices.posted.last, req.id.key)
+            XCTAssertTrue(notices.active.isEmpty)
+        }
+    }
+
+    func testWalletCloseDoesNotWaitForBlockedNoticeRead() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(55, sats: 1500)
+        await wallet.set(requests: [req])
+        let entered = expectation(description: "contact read started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await wallet.setWhileAskedForContact {
+            entered.fulfill()
+            // This independent read stays blocked even if the caller is cancelled.
+            let read = Task { for await _ in gate {} }
+            await read.value
+        }
+        let check = Task { await service.checkInsufficientBalanceNotices() }
+        await fulfillment(of: [entered], timeout: 5)
+        service.identityLeaves()
+        let closed = expectation(description: "sign-out finished before contact read")
+        Task {
+            await service.ended()
+            closed.fulfill()
+        }
+        await fulfillment(of: [closed], timeout: 2)
+        service.reset()
+        release.finish()
+        await check.value
+        XCTAssertTrue(notices.posted.isEmpty)
+        XCTAssertNotEqual(try file.load().insufficientBalanceNotified?.contains(req.id.key), true)
+    }
+
+    func testFundsArrivingDuringPostWithdrawOrdinaryAndFeeInclusiveNotices() async throws {
+        // 1. Ordinary shortage: funds arrive while post() is in flight -> immediately withdrawn.
+        let notices = FakeInsufficientNotifier()
+        let confirmedShort = OSAllocatedUnfairLock(initialState: true)
+        canPay.withLock { $0 = false }
+        let service = service(
+            areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { _ in confirmedShort.withLock { $0 } },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        let ordinaryReq = try request(50, sats: 1500)
+        notices.onPost = { [canPay] _ in
+            canPay.withLock { $0 = true }
+            confirmedShort.withLock { $0 = false }
+        }
+        await readSettlingNotices([ordinaryReq], by: service)
+        XCTAssertEqual(notices.posted, [ordinaryReq.id.key])
+        XCTAssertEqual(notices.active, [], "Ordinary shortage notice must be withdrawn if funds arrived during post")
+
+        // 2. Fee-inclusive Site 3 shortage: funds above sats + fee cap arrive during post() -> immediately withdrawn.
+        let feeNotices = FakeInsufficientNotifier()
+        let sendable = OSAllocatedUnfairLock<UInt64>(initialState: 1500)
+        let feeService = self.service(
+            canPay: { sats in sendable.withLock { $0 >= sats } },
+            areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { sats in sendable.withLock { $0 < sats } },
+            insufficientBalanceNotifier: feeNotices.notifier()
+        )
+        let feeReq = try request(51, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "f-arrive", reason: "the payment method reported a failure"))))
+        feeNotices.onPost = { _ in
+            sendable.withLock { $0 = 1520 }
+        }
+        await readSettlingNotices([feeReq], by: feeService)
+        XCTAssertEqual(feeNotices.posted, [feeReq.id.key])
+        XCTAssertEqual(feeNotices.active, [], "Fee-inclusive notice must be withdrawn if funds arrived during post")
+    }
+
+    func testSparkAndOrdinaryNoticeChecksSerializeAndRecheckEpochAfterNotificationAwaits() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(
+            isBalanceConfirmedShort: { _ in true },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        // 1. Block the Spark-triggered check inside isAllowed while the wallet is initially empty; meanwhile a new
+        // covered request arrives and an ordinary pass runs. Serialization ensures the Spark check runs before the
+        // ordinary check, or refreshes after it, so an old empty snapshot can never cancel the newer alert.
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let blockedOnce = OSAllocatedUnfairLock(initialState: false)
+        let enteredIsAllowed = expectation(description: "Spark check entered isAllowed")
+        defer { release.finish() }
+        notices.onIsAllowed = {
+            let shouldBlock = blockedOnce.withLock { already in
+                guard !already else { return false }
+                already = true
+                return true
+            }
+            if shouldBlock {
+                enteredIsAllowed.fulfill()
+                for await _ in gate {}
+            }
+        }
+
+        let sparkCheckTask = Task {
+            await service.checkInsufficientBalanceNotices()
+        }
+        await fulfillment(of: [enteredIsAllowed], timeout: 5)
+
+        let req = try request(60, sats: 1500)
+        await read([req], by: service)
+        release.finish()
+        await sparkCheckTask.value
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(notices.active, [req.id.key], "Older Spark check must not cancel newer alert")
+
+        // 2. If wallet stops (epoch changes) while a notice check is suspended in isAllowed, the stale task must NOT
+        // call removeAll() against alerts after the epoch change.
+        let (epochGate, epochRelease) = AsyncStream<Void>.makeStream()
+        let epochEntered = expectation(description: "Notice check entered isAllowed before stop")
+        defer { epochRelease.finish() }
+        let removeAllBefore = notices.removedAllCount
+        notices.isAllowed = false
+        notices.onIsAllowed = {
+            epochEntered.fulfill()
+            for await _ in epochGate {}
+        }
+        let staleTask = Task {
+            await service.checkInsufficientBalanceNotices()
+        }
+        await fulfillment(of: [epochEntered], timeout: 5)
+        service.stop()
+        epochRelease.finish()
+        await staleTask.value
+        XCTAssertEqual(notices.removedAllCount, removeAllBefore, "Stale-epoch check must not remove alerts after stop")
     }
 }

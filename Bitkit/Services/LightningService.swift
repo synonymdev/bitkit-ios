@@ -303,10 +303,16 @@ class LightningService: NodeLifecycleService {
     /// When the node was read for them. The reads take turns, but each task that asked goes on by itself.
     @MainActor private var balancesReadAt = ContinuousClock.now
     @MainActor private var cachedPeers: [PeerDetails]?
+    /// The app can resume a deferred notice check. Other targets have no observer.
+    @MainActor var noticeChannelsUpdated: (@MainActor @Sendable () -> Void)?
+    @MainActor var noticeChannelsMismatch: (@MainActor @Sendable (_ cacheUpdatedDuringRead: Bool) -> Void)?
+    @MainActor private var channelCacheVersion = 0
     @MainActor private var cachedChannels: [ChannelDetails]? {
         didSet {
             let sats = Self.outboundSats((cachedChannels ?? []).filter(\.isUsable))
             usableChannelsOutbound.withLock { $0 = sats }
+            channelCacheVersion += 1
+            noticeChannelsUpdated?()
         }
     }
 
@@ -2363,6 +2369,61 @@ class LightningService: NodeLifecycleService {
             let listed = Set(outbound.map { $0.paymentHash.lowercased() })
             trimSettledAttempts(paid: paid, failed: failed, listed: listed, live: live, key: Self.railAttemptsKey)
             return live
+        }
+    }
+
+    /// The channel cache can predate a foreground return or an incoming payment. A notice needs
+    /// the live outbound limit to agree with the cached one used for the decision.
+    @MainActor
+    private func channelsCurrentForNotice(nodeRunning: Bool) async -> Bool {
+        guard let node else { return !nodeRunning }
+        let version = channelCacheVersion
+        guard let snapshot = try? await ServiceQueue.background(.ldk, {
+            (node.status().isRunning, node.listChannels())
+        }), isConfigured(node), snapshot.0 == nodeRunning else { return false }
+        guard nodeRunning else { return snapshot.1.isEmpty }
+        let current = Self.noticeCapacityMatches(cached: channels, live: snapshot.1)
+        // A cache update during the live read already supplied the wake. Recheck once the wallet is free.
+        if !current {
+            noticeChannelsMismatch?(version != channelCacheVersion)
+        }
+        return current
+    }
+
+    nonisolated static func noticeCapacityMatches(cached: [ChannelDetails]?, live: [ChannelDetails]) -> Bool {
+        guard let cached, cached.count == live.count, live.allSatisfy({ $0.isChannelReady && $0.isUsable }) else { return false }
+        return outboundSats(cached) == outboundSats(live)
+    }
+
+    /// A stopped node can't disprove an earlier send. With a live list, also exclude
+    /// sends admitted while it was being read and Spark sends still in doubt.
+    @MainActor
+    func spendingSendsSettled(nodeRunning: Bool, requireFreshChannels: Bool = false) async -> Bool {
+        let mark = attemptMark
+        let known: Set<String>
+        if nodeRunning {
+            guard let payments = await nodePayments() else { return false }
+            let outgoing = payments.filter { payment in
+                if case .onchain = payment.kind {
+                    return false
+                }
+                return payment.direction == .outbound
+            }
+            guard !outgoing.contains(where: { $0.status == .pending }) else { return false }
+            known = Set(outgoing.map { $0.id.lowercased() })
+        } else {
+            guard hasCompleteLdkAttempts else { return false }
+            known = []
+        }
+        if requireFreshChannels, await !channelsCurrentForNotice(nodeRunning: nodeRunning) {
+            return false
+        }
+        return eventCallbackLock.withLock {
+            let attempts = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
+            return attempts.allSatisfy(known.contains) && mark.wipes == ldkWipes && mark.records == attemptRecords
+                && mark.ldkInFlight.isEmpty && mark.railInFlight.isEmpty
+                && ldkSendsInFlight.isEmpty && railSendsInFlight.isEmpty && railSendsReturning.isEmpty
+                && uncertainRailSendFailedAt().isEmpty
         }
     }
 

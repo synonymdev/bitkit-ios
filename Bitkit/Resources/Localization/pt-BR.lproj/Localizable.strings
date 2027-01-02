@@ -2263,6 +2263,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Pré-aprovação Adicionada";
 "subscriptions__allowance_offer_accepted_description" = "{name} configurou uma pré-aprovação para você";
 "subscriptions__allowance_offers_accepted_description" = "{names} configuraram pré-aprovações para você";
+"subscriptions__allowance_insufficient_balance_title" = "Saldo insuficiente";
+"subscriptions__allowance_insufficient_balance_description" = "Há uma solicitação de pagamento pendente por falta de saldo.";
 "subscriptions__allowance_limit_title" = "Limite Atingido";
 "subscriptions__allowance_limit_description" = "Uma solicitação de {amount} de {name} excede sua pré-aprovação. Revise-a para pagar.";
 "subscriptions__allowance_auto_paid" = "Pago automaticamente";

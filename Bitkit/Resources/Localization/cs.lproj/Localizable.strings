@@ -2252,6 +2252,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Povolení plateb přidáno";
 "subscriptions__allowance_offer_accepted_description" = "Uživatel {name} vám nastavil povolení plateb";
 "subscriptions__allowance_offers_accepted_description" = "Uživatelé {names} vám nastavili povolení plateb";
+"subscriptions__allowance_insufficient_balance_title" = "Nedostatečný zůstatek";
+"subscriptions__allowance_insufficient_balance_description" = "Žádost o platbu čeká na dostatek prostředků.";
 "subscriptions__allowance_limit_title" = "Limit dosažen";
 "subscriptions__allowance_limit_description" = "Žádost o {amount} od {name} přesahuje vaše povolení. Zkontrolujte ji a zaplaťte.";
 "subscriptions__allowance_auto_paid" = "Zaplaceno automaticky";

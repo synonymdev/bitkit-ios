@@ -822,6 +822,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier
             // sender's failure stays its own.
+            let reason = attempt.allowance == nil && reason == Self.balanceTooLow ? "lightning send refused" : reason
             try failIfCancelled(attempt, reason: reason, with: Self.giveUpLightningPlace)
             return try markFailed(attempt, reason: reason, with: Self.giveUpLightningPlace)
         } catch {
@@ -1342,7 +1343,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Helpers
 
     private static let needsTheUser = "needs the user"
-    private static let balanceTooLow = "balance too low"
+    static let balanceTooLow = "balance too low"
     private static let nodeIsOff = "the node is off"
     private static let signedForAnother = "signed transaction pays something else"
 

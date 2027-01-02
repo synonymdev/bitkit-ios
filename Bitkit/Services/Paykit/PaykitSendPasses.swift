@@ -149,6 +149,10 @@ final class PaykitScreenReads: @unchecked Sendable {
         }
     }
 
+    var isReading: Bool {
+        lock.withLock { read.map { $0 < told } ?? false }
+    }
+
     /// The last change told of, which a read that starts now shows.
     var change: Int {
         lock.withLock { told }
@@ -191,6 +195,9 @@ final class PaykitScreenReads: @unchecked Sendable {
             return waits.values.filter { $0.change <= read ?? .max }
         }
         over.forEach { $0.end.finish() }
+        if self === Self.shared {
+            PaykitAutomaticPayments.shared.resumeDeferredNotices()
+        }
     }
 
     /// Returns once the lists show all that they were told of so far, or after `limit`.
