@@ -303,7 +303,9 @@ actor PubkyAppProfileStore {
                     throw error
                 } catch {
                     Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
-                    return profile
+                    let unread = Self.withUnreadTags(profile)
+                    remember(unread, for: key)
+                    return unread
                 }
                 if stored != copy {
                     if restarts > 0 {
@@ -400,6 +402,9 @@ actor PubkyAppProfileStore {
             Self.pubkyAppAvatarPending.insert(key)
         }
         let previousTags = base?.tags ?? []
+        // A load after the form opened couldn't read the tags, so the remembered ones don't tell what the form changed.
+        // Those of a new profile whose copy is held back are known.
+        let areBaseTagsUnread = base?.tagsUnread == true && !data.baseTagsUnread && heldCopies[key] == nil
         // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
         if copyUnread {
             for refresh in copyRefreshes[key, default: [:]].values {
@@ -461,12 +466,12 @@ actor PubkyAppProfileStore {
         // retry is reported again.
         var storedProfile = tags != nil && copyError == nil ? profile : profile.withTags(previousTags)
         // While a copy is held back, another device's may be there by the save that follows, with tags that one must keep.
-        storedProfile.tagsUnread = copyUnread && (tags == nil || copyError != nil) || heldCopies[key] != nil
+        storedProfile.tagsUnread = (copyUnread || areBaseTagsUnread) && (tags == nil || copyError != nil) || heldCopies[key] != nil
         remember(storedProfile, for: key)
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile
         }
-        if tags == nil || copyError != nil, data.tags != previousTags {
+        if tags == nil || copyError != nil, data.tags != previousTags || areBaseTagsUnread {
             throw PubkyAppProfileError.tagsNotSaved(revision: revision)
         }
     }
