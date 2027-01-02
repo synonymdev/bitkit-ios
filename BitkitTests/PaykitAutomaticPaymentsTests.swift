@@ -7093,7 +7093,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     func testFeeNoticeUsesWholeSatsWithinTheAutomaticFeeCap() async throws {
         let notices = FakeInsufficientNotifier()
-        let sendable = OSAllocatedUnfairLock<UInt64>(initialState: 171)
+        let sendable = OSAllocatedUnfairLock<UInt64>(initialState: 571)
         let service = service(
             canPay: { sats in sendable.withLock { $0 >= sats } }, areSpendingRailsSettled: { true },
             isBalanceConfirmedShort: { sats in sendable.withLock { $0 < sats } },
@@ -7102,22 +7102,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await wallet.set(allowances: [allowance()])
         await readSettlingNotices([], by: service)
         await readSettlingNotices([], by: service)
-        let req = try request(75, sats: 171)
+        let req = try request(75, sats: 571)
         payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
-        payer.answer(.success(.outcome(.failed(attemptId: "fee-171", reason: "failed"))))
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-571", reason: "failed"))))
         await readSettlingNotices([req], by: service)
         XCTAssertEqual(notices.active, [req.id.key])
-        // Spark accepts at most 1 sat under 1710 msat. Exactly 172 clears an existing notice.
-        sendable.withLock { $0 = 172 }
+        // Spark accepts at most 5 sats under 5710 msat. Exactly 576 clears an existing notice.
+        sendable.withLock { $0 = 576 }
         await service.checkInsufficientBalanceNotices()
         XCTAssertTrue(notices.active.isEmpty)
 
         // The same funds arriving after a refusal but before evaluation also suppress a new alert.
-        sendable.withLock { $0 = 171 }
-        notices.onIsAllowed = { sendable.withLock { $0 = 172 } }
-        let next = try request(76, sats: 171)
+        sendable.withLock { $0 = 571 }
+        notices.onIsAllowed = { sendable.withLock { $0 = 576 } }
+        let next = try request(76, sats: 571)
         payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
-        payer.answer(.success(.outcome(.failed(attemptId: "fee-172", reason: "failed"))))
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-576", reason: "failed"))))
         await readSettlingNotices([next], by: service)
         XCTAssertEqual(notices.posted, [req.id.key])
         XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
@@ -7180,9 +7180,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id, last.id])
     }
 
-    func testAFeeNoticeWithoutAFeeLimitStillLeavesSparksFee() async throws {
+    func testASmallPaymentsFeeNoticeStaysUntilTheBalanceHolds5SatsForTheFee() async throws {
         let notices = FakeInsufficientNotifier()
-        let balance = OSAllocatedUnfairLock<UInt64>(initialState: 100)
+        let balance = OSAllocatedUnfairLock<UInt64>(initialState: 21)
         let sendable: @Sendable () -> UInt64 = {
             Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balance.withLock { $0 })
         }
@@ -7194,19 +7194,17 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await wallet.set(allowances: [allowance()])
         await readSettlingNotices([], by: service)
         await readSettlingNotices([], by: service)
-        // The balance covers the amount alone by the time the refused payment is looked at.
-        notices.onIsAllowed = { balance.withLock { $0 = 99 } }
-        let req = try request(81, sats: 99)
+        let req = try request(81, sats: 20)
         payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
-        payer.answer(.success(.outcome(.failed(attemptId: "fee-99", reason: "failed"))))
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-20", reason: "failed"))))
         await readSettlingNotices([req], by: service)
         XCTAssertEqual(payer.payments.map(\.request), [req.id])
         XCTAssertEqual(notices.active, [req.id.key])
+        balance.withLock { $0 = 24 }
         await service.checkInsufficientBalanceNotices()
         XCTAssertEqual(notices.active, [req.id.key])
 
-        notices.onIsAllowed = nil
-        balance.withLock { $0 = 100 }
+        balance.withLock { $0 = 25 }
         await service.checkInsufficientBalanceNotices()
         XCTAssertTrue(notices.active.isEmpty)
     }

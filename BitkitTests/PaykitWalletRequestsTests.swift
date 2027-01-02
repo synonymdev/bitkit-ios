@@ -15883,6 +15883,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(afterwards.map(\.isBeingPaidAutomatically), [false], "It is listed once Paykit has answered")
     }
 
+    func testAnAutomaticPaymentOf20SatsMayPay5SatsInFees() async throws {
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+
+        _ = try await host(destinations: destinations)
+            .payAutomatically(request, allowance: Data([0xA1]), sats: 20, isDue: { true })
+
+        let calls = await wallet.allowancePayCalls
+        XCTAssertEqual(calls.map(\.stagedPlan?.lightningFeeCapMsats), [5000])
+    }
+
     func testAnAutomaticPaymentPaysTheLightningDestinationItLookedUp() async throws {
         let request = try oneTime(payee: key(5).bytes)
         await wallet.set(requests: [request])
@@ -15901,7 +15913,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(plan.rail, .lightning)
         XCTAssertEqual(plan.amountSats, 1500)
         XCTAssertEqual(plan.destination?.payload, lightning.payload)
-        XCTAssertEqual(plan.lightningFeeCapMsats, 15000, "1 % at most, as in 3.2")
+        XCTAssertEqual(plan.lightningFeeCapMsats, 15000, "1 % at most")
         XCTAssertEqual(plan.allowance, "a1")
         XCTAssertEqual(plan.paysFor, request.id.requestHash.hex)
         XCTAssertEqual(plan.reviewedReference, "Coffee")
