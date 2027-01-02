@@ -34,6 +34,8 @@ final class UsdtWalletManager {
     private(set) var receiveUri = ""
     private(set) var transfers: [UsdtTransfer] = [] {
         didSet {
+            // One whose block was replaced is pending again, and can be confirmed anew.
+            balanceReadFor.subtract(Self.pendingSends(transfers))
             if oldValue != transfers {
                 Self.backupStateChanged.send()
             }

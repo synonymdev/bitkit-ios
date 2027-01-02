@@ -582,6 +582,30 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(manager.transfers.map(\.status), [.confirmed])
     }
 
+    /// Its block can be replaced, also while the app doesn't ask.
+    func testASendWhoseBlockWasReplacedHasTheBalanceReadAgainOnceItIsConfirmedAnew() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        let (pending, confirmed) = (transfer("sent", incoming: false, status: .pending), transfer("sent", incoming: false))
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        // The refresh reads `before`, and the read after the payment, if there is one, `after`.
+        func refresh(stored: UsdtTransfer, answer: UsdtTransfer, before: UInt64, after: UInt64) async {
+            (wallet.transfers, wallet.refreshedTransfers) = ([stored], [answer])
+            wallet.balances = Array(repeating: before, count: wallet.balanceReads + 1) + [after]
+            clock.addTimeInterval(20)
+            await manager.refresh()
+            await eventually("the balance is \(after)") { manager.balance == after }
+        }
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        await refresh(stored: confirmed, answer: pending, before: 5, after: 5)
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        // Replaced while the app didn't ask, so only the history tells.
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        XCTAssertFalse(manager.balanceIsStale)
+    }
+
     /// A refresh reads the balance while the read after a payment is still under way.
     func testTheBalanceReadAfterAPaymentShowsUnlessALaterReadDid() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
