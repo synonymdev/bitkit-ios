@@ -325,9 +325,9 @@ class SheetViewModel: ObservableObject {
     /// Receive's initial route doesn't say which page its navigation stack is showing now.
     @Published private var deliveredRequestPresentation: UUID?
 
-    func showingSentRequest(_ status: PaykitSentRequest.Status?, in presentationID: UUID) {
+    func showingSentRequest(_ isSent: Bool, in presentationID: UUID) {
         guard receiveSheetItem?.id == presentationID else { return }
-        let next = status == .requested ? presentationID : nil
+        let next = isSent ? presentationID : nil
         guard deliveredRequestPresentation != next else { return }
         deliveredRequestPresentation = next
     }
@@ -335,11 +335,6 @@ class SheetViewModel: ObservableObject {
     func uncoveredSentRequest(isCovered: Bool) -> UUID? {
         guard !isCovered, !isReplacingSheet, !isProfileDeletionOpen,
               let id = deliveredRequestPresentation, receiveSheetItem?.id == id else { return nil }
-        return id
-    }
-
-    func sentRequestToClose(for tap: PaykitPushTap, isCovered: Bool, context: @autoclosure () -> PaykitPushContext?) -> UUID? {
-        guard case .request = tap.subject, let id = uncoveredSentRequest(isCovered: isCovered), tap.matches(context()) else { return nil }
         return id
     }
 

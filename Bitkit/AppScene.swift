@@ -1723,6 +1723,21 @@ struct AppScene: View {
         return true
     }
 
+    /// Close only the visible Sent result. Keep the tap for the usual identity and request checks after dismissal.
+    @MainActor
+    static func dismissSentForTap(
+        _ pending: PaykitPushTap.Pending, in sheets: SheetViewModel, isCovered: Bool,
+        sessionIdentity: String, feedIdentity: String?, context: @autoclosure () -> PaykitPushContext?, willDismiss: () -> Void
+    ) {
+        guard let tap = pending.tap, case .request = tap.subject,
+              PubkyPublicKeyFormat.matches(sessionIdentity, tap.identity),
+              PubkyPublicKeyFormat.matches(feedIdentity, tap.identity),
+              let id = sheets.uncoveredSentRequest(isCovered: isCovered), tap.matches(context())
+        else { return }
+        willDismiss()
+        sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
+    }
+
     /// A tapped alert opens the request or offer it named alone, once a payment request may be shown, or says why it can't. No other opens
     /// in its place, unless that can't be read for a while.
     private func openNotifiedRequest() async {
@@ -1735,13 +1750,10 @@ struct AppScene: View {
         guard let tap = pending.tap, isReadyForPaymentRequest, !isSheetSlidingOut, !app.showDrawer,
               let session = pubkyProfile.automaticPaykitSession else { return }
         if !sheets.canPresentPaymentRequest {
-            guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity),
-                  PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity),
-                  let id = sheets.sentRequestToClose(for: tap, isCovered: sentRequestIsCovered, context: PaykitPushContext.load())
-            else { return }
-            // Keep the tap. After the dismissal the usual path checks the session and reads the request again.
-            isSheetSlidingOut = true
-            sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
+            Self.dismissSentForTap(
+                pending, in: sheets, isCovered: sentRequestIsCovered, sessionIdentity: session.publicKey,
+                feedIdentity: PaykitWalletService.lastFeedReadIdentity, context: PaykitPushContext.load()
+            ) { isSheetSlidingOut = true }
             return
         }
         guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())

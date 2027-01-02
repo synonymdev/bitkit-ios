@@ -1067,10 +1067,10 @@ struct PaymentRequestSentView: View {
         .navigationBarHidden(true)
         .allowSwipeBack(false)
         .accessibilityIdentifier("PaymentRequestSent")
-        .onChange(of: request.shownStatus(), initial: true) { _, status in
-            sheets.showingSentRequest(status, in: presentationID)
+        .onChange(of: content.isSent, initial: true) { _, isSent in
+            sheets.showingSentRequest(isSent, in: presentationID)
         }
-        .onDisappear { sheets.showingSentRequest(nil, in: presentationID) }
+        .onDisappear { sheets.showingSentRequest(false, in: presentationID) }
     }
 
     struct Content: Equatable {
@@ -1078,6 +1078,7 @@ struct PaymentRequestSentView: View {
         let image: String
         let headline: String
         let description: String?
+        var isSent = false
     }
 
     /// What the screen says and shows of `request`. Only one that Paykit has reads as queued, and one that couldn't be delivered
@@ -1099,7 +1100,7 @@ struct PaymentRequestSentView: View {
         default:
             Content(
                 title: "wallet__payment_request_sent_title", image: "check", headline: "wallet__payment_request_sent_headline",
-                description: "wallet__payment_request_sent_description"
+                description: "wallet__payment_request_sent_description", isSent: true
             )
         }
     }
