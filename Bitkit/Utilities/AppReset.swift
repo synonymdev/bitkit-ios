@@ -188,7 +188,7 @@ final class AppReset: WipeStepExecutor {
             try await PaykitWalletService.shared.wipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
-                UserDefaults.standard.removePersistentDomain(forName: bundleID)
+                PaykitV01Endpoints.clearPreferences(domain: bundleID)
             }
             ContactPhotos.shared.clear()
             ElectrumConfigService().clearReachedServer()

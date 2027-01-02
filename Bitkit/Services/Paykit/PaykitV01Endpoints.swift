@@ -77,6 +77,19 @@ enum PaykitV01Endpoints {
         }
     }
 
+    /// For a wallet wipe: clears the preferences but for the identities whose removal was asked for, so each one's next sign-in
+    /// still does it. In one write, so a wipe cut off around it and continued keeps them, and under the lock, so a removal that
+    /// ends meanwhile isn't owed again.
+    static func clearPreferences(_ defaults: UserDefaults = .standard, domain: String) {
+        lock.withLock {
+            if let asked = defaults.stringArray(forKey: askedIdentitiesKey) {
+                defaults.setPersistentDomain([askedIdentitiesKey: asked], forName: domain)
+            } else {
+                defaults.removePersistentDomain(forName: domain)
+            }
+        }
+    }
+
     private static func oweRemoval(for identity: String, in key: String, defaults: UserDefaults) {
         guard let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
         updateIdentities(in: key, defaults) { $0.contains(identity) ? $0 : $0 + [identity] }
