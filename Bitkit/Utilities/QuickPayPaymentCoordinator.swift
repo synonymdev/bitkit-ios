@@ -735,9 +735,18 @@ final class QuickPayPaymentCoordinator {
 
     /// Whether the node sent nothing for a reason of its own, and no earlier send of the invoice is kept.
     private static func isRefusedUnsent(_ error: Error, invoiceHash: String) async -> Bool {
-        switch nodeError(from: error) {
-        case .NotRunning: !LightningService.shared.hasLdkAttempt(paymentHash: invoiceHash)
-        case .DuplicatePayment: await LightningService.shared.isRefusedAsOwnInvoice(paymentHash: invoiceHash)
+        let service = LightningService.shared
+        // The app released the node before the invoice reached it or Spark. An earlier send is ruled out only where all of them
+        // are known.
+        if case .nodeNotSetup = (error as? AppError)?.underlyingError as? CustomServiceError {
+            guard service.keptLdkAttempt(paymentHash: invoiceHash, asksNode: false) == .clear,
+                  !service.hasRailAttempt(paymentHash: invoiceHash)
+            else { return false }
+            return await !service.mayLackSparkPayments()
+        }
+        return switch nodeError(from: error) {
+        case .NotRunning: !service.hasLdkAttempt(paymentHash: invoiceHash)
+        case .DuplicatePayment: await service.isRefusedAsOwnInvoice(paymentHash: invoiceHash)
         default: false
         }
     }
