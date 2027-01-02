@@ -6834,8 +6834,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let refused = try request(81, sats: 1500)
         let service = try await refuseWhileAnotherRequestIsOpen(refused, notices: notices, sheets: sheets)
 
-        await close(sheets, of: service)
-        await close(sheets, of: service)
+        // Closing the sheet alone has to bring the notice.
+        sheets.openRequest = nil
+        service.requestSheetChanged(in: sheets)
+        await eventually("the notice is posted") { notices.posted == [refused.id.key] }
+        await service.waitForInsufficientBalanceNotices()
+
+        await service.payWaiting()?.value
+        await service.waitForInsufficientBalanceNotices()
 
         XCTAssertEqual(notices.posted, [refused.id.key])
         XCTAssertEqual(payer.payments, [Payment(request: refused.id, allowance: 1, sats: 1500)])
@@ -6920,6 +6926,103 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         answerTakes.withLock { $0 = 120 }
         await readSettlingNotices([tooLate], by: service)
         XCTAssertEqual(added.withLock { $0 }, [inTime.id.key])
+    }
+
+    /// A request whose refusal was put off for a busy wallet.
+    private func putOffRefusal(
+        _ hash: UInt8, notices: FakeInsufficientNotifier,
+        whileReadingBalance: OSAllocatedUnfairLock<(@Sendable () async -> Void)?>
+    ) async throws -> (PaykitAutomaticPayments, OneTimeRequest) {
+        let busy = OSAllocatedUnfairLock(initialState: false)
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { sats in
+                let change = whileReadingBalance.withLock { next in
+                    defer { next = nil }
+                    return next
+                }
+                await change?()
+                return sats > 1500
+            },
+            insufficientBalanceNotifier: notices.notifier(), walletBusy: { busy.withLock { $0 } }
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let refused = try request(hash, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "put-off-\(hash)", reason: "failed"))))
+        busy.withLock { $0 = true }
+        await readSettlingNotices([refused], by: service)
+        XCTAssertTrue(notices.posted.isEmpty)
+        busy.withLock { $0 = false }
+        return (service, refused)
+    }
+
+    @MainActor
+    func testRequestOpenedWhileItsPutOffCheckReadsTheBalanceGetsNoNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        let whileReadingBalance = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+        let (service, refused) = try await putOffRefusal(88, notices: notices, whileReadingBalance: whileReadingBalance)
+        let sheets = Sheets()
+        whileReadingBalance.withLock {
+            $0 = { @MainActor in
+                sheets.openRequest = refused.id
+                service.requestSheetChanged(in: sheets)
+            }
+        }
+
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertEqual(sheets.openRequest, refused.id)
+        await close(sheets, of: service)
+
+        XCTAssertTrue(notices.posted.isEmpty)
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    @MainActor
+    func testRequestOpenedAndClosedWhileItsPutOffCheckAsksForPermissionGetsNoNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        let (service, refused) = try await putOffRefusal(89, notices: notices, whileReadingBalance: .init(initialState: nil))
+        let sheets = Sheets()
+        let wasOpened = OSAllocatedUnfairLock(initialState: false)
+        notices.onIsAllowed = { @MainActor in
+            notices.onIsAllowed = nil
+            sheets.openRequest = refused.id
+            service.requestSheetChanged(in: sheets)
+            sheets.openRequest = nil
+            service.requestSheetChanged(in: sheets)
+            // The pass the closing starts is over before the check goes on.
+            await Task.yield()
+            await service.payWaiting()?.value
+            wasOpened.withLock { $0 = true }
+        }
+
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+
+        XCTAssertTrue(wasOpened.withLock { $0 })
+        XCTAssertTrue(notices.posted.isEmpty)
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testRequestWithAReceiptGetsNoNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        var paid = try request(90, sats: 1500)
+        paid.receipt = Receipt(
+            record: Data([90]), payee: paid.id.payee, requestHash: paid.id.requestHash, period: nil, attemptId: "a90", messageId: "m90",
+            acceptedAtMs: nil, paymentReference: nil, metadataJson: nil
+        )
+
+        await readSettlingNotices([paid], by: service)
+
+        XCTAssertTrue(notices.posted.isEmpty)
     }
 
     func testFeeMissedOnWalletReleaseWaitsForSettledSparkWithoutPayingAgain() async throws {
