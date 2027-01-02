@@ -14,8 +14,8 @@ struct UsdtSendView: View {
     /// Shown inside the send sheet's navigation stack: back from the amount step returns to the address step.
     var hosted = false
     var paymentContext: ContactPaymentContext?
-    /// Whether the wallet's Bitcoin node runs, which a contact's payment waits for.
-    var isNodeRunning = true
+    /// The state of the wallet's Bitcoin node, which a contact's payment waits for.
+    var nodeState = NodeLifecycleState.running
     var quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)?
     var authenticatePayment: (() async -> Bool)?
     var sendPayment: ((UsdtQuote) async throws -> Void)?
@@ -77,7 +77,7 @@ struct UsdtSendView: View {
         embedded: Bool = false,
         hosted: Bool = false,
         paymentContext: ContactPaymentContext? = nil,
-        isNodeRunning: Bool = true,
+        nodeState: NodeLifecycleState = .running,
         quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)? = nil,
         authenticatePayment: (() async -> Bool)? = nil,
         sendPayment: ((UsdtQuote) async throws -> Void)? = nil,
@@ -93,7 +93,7 @@ struct UsdtSendView: View {
         self.embedded = embedded
         self.hosted = hosted
         self.paymentContext = paymentContext
-        self.isNodeRunning = isNodeRunning
+        self.nodeState = nodeState
         self.quotePayment = quotePayment
         self.authenticatePayment = authenticatePayment
         self.sendPayment = sendPayment
@@ -165,8 +165,13 @@ struct UsdtSendView: View {
     }
 
     /// A contact's payment goes through Paykit, which sends no USDT before the node runs. One to an address needs no node.
+    /// After a failed start the swipe is offered, as the error it ends in tells more than a swipe that keeps loading.
     var awaitsNode: Bool {
-        paymentContext != nil && !isNodeRunning
+        guard paymentContext != nil else { return false }
+        if case .errorStarting = nodeState {
+            return false
+        }
+        return nodeState != .running
     }
 
     private var requestNote: String? {
