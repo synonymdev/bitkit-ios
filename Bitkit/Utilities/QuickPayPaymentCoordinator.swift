@@ -825,7 +825,7 @@ final class QuickPayPaymentCoordinator {
         switch row?.status {
         case .succeeded:
             _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
-            applyFee(op, app: app, wallet: wallet, feePaidSats: row?.feePaidSats)
+            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash) ?? row?.feePaidSats)
             emitSuccess(op)
         case .failed:
             let outcome = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: false)

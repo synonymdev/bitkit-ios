@@ -1516,6 +1516,37 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         }
     }
 
+    /// The payment can be reported right after the list was read.
+    func testAPaymentReportedWhileItIsSettledIsShownWithItsFee() async throws {
+        let invoiceHash = try Self.invoiceHash
+        for reportedFrom in 2 ... 5 {
+            try reserveSubmittedRecord(invoiceHash)
+            var reads = 0
+            let wallet = WalletViewModel()
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in throw NodeError.PersistenceFailed(message: "io") },
+                listRows: {
+                    [QuickPayReconcileRow(railPayment: Bitkit.ChannelFreeRailPayment(
+                        paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: nil, feeSats: 2
+                    ))]
+                },
+                reportedPaidFeeSats: { _ in
+                    reads += 1
+                    return reads >= reportedFrom ? 2 : nil
+                }
+            )
+
+            let route = await firstRoute(from: coordinator, wallet: wallet)
+
+            guard case .success = route else {
+                return XCTFail("Expected success, got \(String(describing: route))")
+            }
+            XCTAssertEqual(wallet.sendAmountSats, 1002, "Reported from read \(reportedFrom)")
+            XCTAssertNil(store.record(matching: invoiceHash))
+        }
+    }
+
     func testRepayOfSettledHashFailsWithoutDoubleCounting() async throws {
         let invoiceHash = try Self.invoiceHash
         var sendCount = 0
