@@ -786,6 +786,52 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertNil(created.imageUrl)
     }
 
+    func testAPictureStillToMoveIsForgottenWhenTheAnswerToItsDeletionIsLost() async throws {
+        let picture = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        for document in ["profile", "copy"] {
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: [])
+            old.image = picture
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            let moves = OSAllocatedUnfairLock<[String]>(initialState: [])
+            var profileIO = io.profileIO(signedIn: newKey)
+            profileIO.fetchAvatar = { uri in
+                moves.withLock { $0.append(uri) }
+                throw URLError(.notConnectedToInternet)
+            }
+            let store = PubkyAppProfileStore(profileIO: profileIO)
+            _ = try await store.load(publicKey: newKey)
+            XCTAssertEqual(moves.withLock { $0 }, [picture], document)
+
+            await io.loseNextDeleteAnswer(of: document, URLError(.networkConnectionLost))
+            do {
+                try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+                XCTFail("The answer is lost, \(document)")
+            } catch is URLError {}
+
+            // Another device creates a new one without a picture.
+            await io.changeElsewhere(to: renamedElsewhere())
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+            let created = try await store.load(publicKey: newKey)
+            XCTAssertNil(created.imageUrl, document)
+            XCTAssertEqual(moves.withLock { $0 }, [picture], document)
+        }
+    }
+
+    /// Another device adds a tag while the profile, of which nothing was left, is created again.
+    func testASaveOfADeletedProfileKeepsATagAddedToItsCopyMeanwhile() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["theirs"])))
+        let store = newProfileStore(io)
+        var form = newProfile()
+        form.tags = ["old"]
+        form.baseTags = []
+
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["theirs", "old"])
+    }
+
     func testASaveOfTheCopyAFailedDeletionLeftKeepsTagsAddedSinceItWasRead() async throws {
         UserDefaults.standard.set(newKey, forKey: "pubky_profile_deletion")
         let io = ProfileIOStub(copy: .success(copy(tags: ["old"])))

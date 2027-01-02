@@ -22,6 +22,9 @@ final class EditProfileForm {
     /// Whether it isn't known yet what a failed deletion left of the profile.
     private(set) var isReloadOwed = false
     private var hasFailedDeletion = false
+    private var isLoaded = false
+    /// Cleared once the user leaves the form, which a save that hasn't begun must not outlive.
+    var isShown = true
 
     var linkData: [PubkyProfileData.Link] {
         links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) }
@@ -32,8 +35,15 @@ final class EditProfileForm {
             || avatarImage != nil || selectedPhotoItem != nil
     }
 
-    func load(from pubkyProfile: PubkyProfileManager) {
+    /// Once, as the screen appears again when the user comes back from another one.
+    func open(from pubkyProfile: PubkyProfileManager) {
+        guard !isLoaded else { return }
+        load(from: pubkyProfile)
+    }
+
+    private func load(from pubkyProfile: PubkyProfileManager) {
         guard let profile = pubkyProfile.profile else { return }
+        isLoaded = true
         username = profile.name
         bio = profile.bio
         links = profile.links.map { ProfileLinkInput(label: $0.label, url: $0.url) }
@@ -47,6 +57,27 @@ final class EditProfileForm {
         isReloadOwed = hasFailedDeletion
     }
 
+    /// Looks at what a failed deletion left first, where that isn't known. False once the session ended or the user left the form.
+    func maySave(to pubkyProfile: PubkyProfileManager) async throws -> Bool {
+        guard isReloadOwed else { return true }
+        let session = pubkyProfile.currentSession
+        do {
+            try await reloadAfterFailedDeletion(from: pubkyProfile)
+        } catch {
+            guard isShown, pubkyProfile.currentSession == session else { return false }
+            throw error
+        }
+        return isShown && pubkyProfile.currentSession == session
+    }
+
+    /// The edit stays in the form after a failed deletion, so the text for a changed profile, to make it again, doesn't fit.
+    func errorDescription(for error: Error) -> String {
+        if hasFailedDeletion, case PubkyAppProfileError.changedElsewhere = error {
+            return t("other__try_again")
+        }
+        return AppViewModel.toastDescription(for: error)
+    }
+
     /// The deletion can have taken the profile on pubky.app, so a save must not start from the one the form opened with. Throws,
     /// with the form as it is, while it can't be told what is left. An edit of a profile that changed since is refused once,
     /// unless the user `knowsOfChange`.
@@ -57,13 +88,14 @@ final class EditProfileForm {
         isReloadOwed = false
         switch left {
         case let .published(revision):
-            guard revision != baseRevision, knowsOfChange || !isChanged else { return }
+            guard revision == baseRevision || knowsOfChange || !isChanged else { return }
             keepEdits(on: pubkyProfile.profile)
         case .copy:
             keepEdits(on: pubkyProfile.profile)
         case .nothing:
-            // A save creates the profile again from the form.
+            // A save creates the profile again from the form, with all of its tags.
             baseRevision = nil
+            baseTags = []
         }
     }
 
@@ -91,6 +123,12 @@ final class EditProfileForm {
         if linkData == loaded.links {
             links = profile.links.map { ProfileLinkInput(label: $0.label, url: $0.url) }
             rejectedLink = nil
+        } else {
+            // Those another device added stay, as far as there is room.
+            let added = profile.links
+                .map { PubkyProfileData.Link(label: $0.label, url: $0.url) }
+                .filter { !loaded.links.contains($0) && !linkData.contains($0) }
+            links += added.prefix(max(0, PubkyAppProfileLimits.maxLinks - links.count)).map { ProfileLinkInput(label: $0.label, url: $0.url) }
         }
         // Unread ones stay as the form has them, and a save adds its changes to the stored ones.
         if !profile.tagsUnread {
@@ -103,15 +141,34 @@ final class EditProfileForm {
         start(from: profile)
     }
 
+    /// Goes on from the fields a save stored, though its picture or tags were not. What changed since it was `sent` stays.
+    func goOn(from stored: PubkyProfile, sent: PubkyProfileData) {
+        if username == sent.name {
+            username = stored.name
+        }
+        if bio == sent.bio {
+            bio = stored.bio
+        }
+        let isSentLinks = linkData == sent.links
+        loaded = formData(of: stored)
+        if isSentLinks, linkData != loaded.links {
+            links = stored.links.map { ProfileLinkInput(label: $0.label, url: $0.url) }
+        }
+    }
+
     private func start(from profile: PubkyProfile) {
-        loaded = PubkyProfileData(
+        loaded = formData(of: profile)
+        baseRevision = profile.revision
+        baseTagsUnread = profile.tagsUnread
+    }
+
+    private func formData(of profile: PubkyProfile) -> PubkyProfileData {
+        PubkyProfileData(
             name: profile.name,
             bio: profile.bio,
             image: nil,
             links: profile.links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) },
             tags: baseTags ?? []
         )
-        baseRevision = profile.revision
-        baseTagsUnread = profile.tagsUnread
     }
 }

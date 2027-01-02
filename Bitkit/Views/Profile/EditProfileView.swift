@@ -43,7 +43,10 @@ struct EditProfileView: View {
                 deleteSectionCaption: copy.sectionCaption,
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
-                onCancel: { navigation.navigateBack() },
+                onCancel: {
+                    form.isShown = false
+                    navigation.navigateBack()
+                },
                 onDelete: { askBeforeDelete() }
             ) {
                 avatarPicker
@@ -59,7 +62,7 @@ struct EditProfileView: View {
         .navigationBarHidden(true)
         .disabled(isDeleting)
         .task {
-            form.load(from: pubkyProfile)
+            form.open(from: pubkyProfile)
         }
         .task(id: isDeletionOpen) {
             if !isDeletionOpen {
@@ -69,7 +72,11 @@ struct EditProfileView: View {
             }
             sheets.isProfileDeletionOpen = isDeletionOpen
         }
-        .onDisappear { sheets.isProfileDeletionOpen = false }
+        .onAppear { form.isShown = true }
+        .onDisappear {
+            form.isShown = false
+            sheets.isProfileDeletionOpen = false
+        }
         .onChange(of: form.username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 form.username = capped
@@ -276,21 +283,17 @@ struct EditProfileView: View {
         isSaving = true
         defer { isSaving = false }
 
-        if form.isReloadOwed {
-            let session = pubkyProfile.currentSession
-            do {
-                try await form.reloadAfterFailedDeletion(from: pubkyProfile)
-            } catch {
-                guard pubkyProfile.currentSession == session else { return }
-                app.toast(type: .error, title: t("profile__edit_error_title"), description: AppViewModel.toastDescription(for: error))
-                return
-            }
-            guard pubkyProfile.currentSession == session else { return }
+        do {
+            guard try await form.maySave(to: pubkyProfile) else { return }
+        } catch {
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: form.errorDescription(for: error))
+            return
         }
         let trimmedName = form.username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
         let savedLinks = form.linkData
         let savedTags = form.tags
+        let sent = PubkyProfileData(name: form.username, bio: form.bio, image: nil, links: savedLinks, tags: savedTags)
 
         do {
             let isSaved = try await pubkyProfile.saveProfile(
@@ -308,16 +311,19 @@ struct EditProfileView: View {
                 form.baseRevision = stored.revision
                 form.baseTagsUnread = stored.tagsUnread
                 form.baseTags = storedTags
+                form.goOn(from: stored, sent: sent)
                 form.triedTags = unsureTags
             }
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
+            // The user can have left meanwhile.
+            guard form.isShown else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")
             let rejected = PubkyAppProfileStore.rejectedLink(for: error, links: savedLinks)
             let description = rejected.map { t("profile__edit_link_error", variables: ["label": $0.label]) }
-            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? AppViewModel.toastDescription(for: error))
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? form.errorDescription(for: error))
             if form.linkData == savedLinks {
                 form.rejectedLink = rejected
             }
@@ -325,6 +331,9 @@ struct EditProfileView: View {
                 await form.reloadAfterRefusedSave(from: pubkyProfile)
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 form.avatarImage = nil
+                if let stored = pubkyProfile.profile, stored.revision == revision {
+                    form.goOn(from: stored, sent: sent)
+                }
                 form.baseRevision = revision
                 form.triedTags.formUnion(PubkyProfileData.changedTags(from: form.baseTags ?? [], to: savedTags))
             } else if case PubkyAppProfileError.tagsNotSavedBeforeDeletion = error {

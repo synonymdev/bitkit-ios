@@ -489,6 +489,7 @@ actor ProfileIOStub {
     private var nextPublishError: Error?
     private var nextCopyWriteError: Error?
     private var nextCopyAnswerError: Error?
+    private var lostDeleteAnswer: (document: String, error: Error)?
     private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
@@ -611,6 +612,15 @@ actor ProfileIOStub {
         if document == "profile" {
             pubkyProfile = nil
         }
+        if let lost = lostDeleteAnswer, lost.document == document {
+            lostDeleteAnswer = nil
+            throw lost.error
+        }
+    }
+
+    /// The server deletes the "profile" or the "copy", and its answer is lost.
+    func loseNextDeleteAnswer(of document: String, _ error: Error) {
+        lostDeleteAnswer = (document, error)
     }
 
     private func reauthenticate() throws {

@@ -455,9 +455,8 @@ actor PubkyAppProfileStore {
         var tags = stored.map { copy in
             copy.tags.map { Self.tags($0, changedBy: data, openedWith: data.baseTags ?? []) } ?? data.tags
         }
-        // A profile restored from the copy that was left of it keeps the tags another device added there meanwhile.
-        let isRestoredByForm = data.baseTags != nil && shownFromCopy[key] != nil
-        if !copyUnread, base != nil || isRestoredByForm, let openedTags {
+        // A profile created again after a deletion also keeps the tags another device added to the copy meanwhile.
+        if !copyUnread, base != nil || data.baseTags != nil, let openedTags {
             tags = await storedTags(for: key, openedWith: openedTags, changedBy: data)
         }
         // The copy keeps an avatar still to move, so a later load can move it.
@@ -687,22 +686,30 @@ actor PubkyAppProfileStore {
         let key = Self.normalized(expectedIdentity)
         writeGate.beginDeletion(key)
         defer { writeGate.endDeletion(key) }
+        // Also where the reply is lost: the avatar of a profile that is gone never goes to the next one.
+        var mayBeDeleted = false
+        defer {
+            if mayBeDeleted {
+                pendingAvatarUris[key] = nil
+            }
+        }
         if writeGate.hasWritesInFlight(key) {
             await withCheckedContinuation { writeGate.onWritesSettled(key, $0) }
         }
         try await withPubkyAppScope(key) {
             if !keepPubkyAppProfile, let revision = try await profileIO.fetchPubkyProfile(key)?.revision {
                 Self.pubkyAppProfileOwners.insert(key)
+                mayBeDeleted = true
                 try await profileIO.deletePubkyProfile(revision, key)
                 profilesByRevision[key] = nil
                 revisionOrder[key] = nil
             }
+            mayBeDeleted = true
             try await profileIO.deleteBitkitProfile(key)
             copyTags[key] = nil
             writingNewCopy[key] = nil
             shownFromCopy[key] = nil
             heldCopies[key] = nil
-            pendingAvatarUris[key] = nil
         }
     }
 
