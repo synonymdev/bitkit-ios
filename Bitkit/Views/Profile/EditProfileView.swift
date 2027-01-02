@@ -8,17 +8,7 @@ struct EditProfileView: View {
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var sheets: SheetViewModel
 
-    @State private var username: String = ""
-    @State private var bio: String = ""
-    @State private var links: [ProfileLinkInput] = []
-    @State private var storedLinks: [PubkyProfileData.Link] = []
-    @State private var rejectedLink: PubkyProfileData.Link?
-    @State private var tags: [String] = []
-    @State private var baseRevision: String?
-    @State private var baseTagsUnread = false
-    @State private var baseTags: [String]?
-    @State private var triedTags: Set<String> = []
-    @State private var loadedBio = ""
+    @State private var form = EditProfileForm()
     @State private var isSaving = false
     @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
@@ -29,8 +19,6 @@ struct EditProfileView: View {
     @State private var showActiveSubscriptions = false
     /// When the last one that keeps the profile ends, where each has an end date.
     @State private var subscriptionsEndAt: Date?
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var avatarImage: UIImage?
 
     var body: some View {
         let copy = pubkyProfile.isRingAdoptedIdentity ? RemovalCopy.unlink : RemovalCopy.delete
@@ -38,10 +26,10 @@ struct EditProfileView: View {
         ZStack {
             ProfileEditFormView(
                 navigationTitle: t("profile__edit_nav_title"),
-                name: $username,
-                bio: $bio,
-                links: $links,
-                tags: $tags,
+                name: $form.username,
+                bio: $form.bio,
+                links: $form.links,
+                tags: $form.tags,
                 publicKey: pubkyProfile.publicKey ?? "...",
                 publicKeyLabel: t("profile__create_pubky_display_label"),
                 bioPlaceholder: t("profile__create_bio_placeholder"),
@@ -55,7 +43,10 @@ struct EditProfileView: View {
                 deleteSectionCaption: copy.sectionCaption,
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
-                onCancel: { navigation.navigateBack() },
+                onCancel: {
+                    form.isShown = false
+                    navigation.navigateBack()
+                },
                 onDelete: { askBeforeDelete() }
             ) {
                 avatarPicker
@@ -71,7 +62,7 @@ struct EditProfileView: View {
         .navigationBarHidden(true)
         .disabled(isDeleting)
         .task {
-            loadProfileData()
+            form.open(from: pubkyProfile)
         }
         .task(id: isDeletionOpen) {
             if !isDeletionOpen {
@@ -81,16 +72,20 @@ struct EditProfileView: View {
             }
             sheets.isProfileDeletionOpen = isDeletionOpen
         }
-        .onDisappear { sheets.isProfileDeletionOpen = false }
-        .onChange(of: username) { _, value in
+        .onAppear { form.isShown = true }
+        .onDisappear {
+            form.isShown = false
+            sheets.isProfileDeletionOpen = false
+        }
+        .onChange(of: form.username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
-                username = capped
+                form.username = capped
             }
         }
-        .onChange(of: bio) { _, value in
+        .onChange(of: form.bio) { _, value in
             // A longer bio stored before the limit is shown in full; only an edit is cut.
-            guard value != loadedBio, let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.bioMaxLength) else { return }
-            bio = capped
+            guard value != form.loaded.bio, let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.bioMaxLength) else { return }
+            form.bio = capped
         }
         .alert(copy.title, isPresented: $showDeleteConfirmation) {
             Button(endsSubscriptions ? t("profile__delete_subscriptions_confirm") : copy.confirm, role: .destructive) {
@@ -121,32 +116,28 @@ struct EditProfileView: View {
         }
     }
 
-    private var linkData: [PubkyProfileData.Link] {
-        links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) }
-    }
-
     private var linkErrors: [Int: PubkyAppLinkError] {
-        PubkyAppProfileStore.linkErrors(links: linkData, storedLinks: storedLinks, rejectedLink: rejectedLink)
+        PubkyAppProfileStore.linkErrors(links: form.linkData, storedLinks: form.loaded.links, rejectedLink: form.rejectedLink)
     }
 
     // MARK: - Avatar Picker
 
     private var avatarPicker: some View {
-        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+        PhotosPicker(selection: $form.selectedPhotoItem, matching: .images) {
             avatarContent
         }
         .accessibilityIdentifier("EditProfileAvatar")
         .accessibilityLabel(t("profile__create_avatar_label"))
         // A newer pick cancels the load of the one before, so a slower earlier load never replaces it.
-        .task(id: selectedPhotoItem) {
-            await loadSelectedImage(selectedPhotoItem)
+        .task(id: form.selectedPhotoItem) {
+            await loadSelectedImage(form.selectedPhotoItem)
         }
         .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
     private var avatarContent: some View {
-        if let avatarImage {
+        if let avatarImage = form.avatarImage {
             Image(uiImage: avatarImage)
                 .resizable()
                 .scaledToFill()
@@ -176,30 +167,13 @@ struct EditProfileView: View {
             let data = try await item.loadTransferable(type: Data.self)
             guard !Task.isCancelled else { return }
             if let data, let uiImage = UIImage(data: data) {
-                avatarImage = uiImage
+                form.avatarImage = uiImage
             }
         } catch {
             guard !Task.isCancelled else { return }
             Logger.error("Failed to load selected image: \(error)", context: "EditProfileView")
         }
-        selectedPhotoItem = nil
-    }
-
-    // MARK: - Data Loading
-
-    private func loadProfileData() {
-        guard let profile = pubkyProfile.profile else { return }
-        username = profile.name
-        loadedBio = profile.bio
-        bio = profile.bio
-        links = profile.links.map { ProfileLinkInput(label: $0.label, url: $0.url) }
-        storedLinks = profile.links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) }
-        rejectedLink = nil
-        tags = profile.tags
-        baseRevision = profile.revision
-        baseTagsUnread = profile.tagsUnread
-        baseTags = profile.tags
-        triedTags = []
+        form.selectedPhotoItem = nil
     }
 
     // MARK: - Delete Profile
@@ -268,6 +242,8 @@ struct EditProfileView: View {
         Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
         // A retry can't help until the user goes on with this phone.
         showDeleteFailureOptions = !app.showWalletPaused(error)
+        // Where it fails, the next save tries it again.
+        Task { try? await form.reloadAfterFailedDeletion(from: pubkyProfile) }
     }
 
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
@@ -303,51 +279,64 @@ struct EditProfileView: View {
     /// The save belongs to the Pubky session Save was tapped in. Once that session ends, even while the avatar still uploads
     /// or the profile publishes, it stops quietly, with no toast and no navigation.
     private func saveProfile() async {
-        let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
-        let savedLinks = linkData
-        let savedTags = tags
-
+        guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
 
         do {
+            guard try await form.maySave(to: pubkyProfile) else { return }
+        } catch {
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: form.errorDescription(for: error))
+            return
+        }
+        let trimmedName = form.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
+        let savedLinks = form.linkData
+        let savedTags = form.tags
+        let sent = PubkyProfileData(name: form.username, bio: form.bio, image: nil, links: savedLinks, tags: savedTags)
+
+        do {
             let isSaved = try await pubkyProfile.saveProfile(
                 name: trimmedName,
-                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
-                links: links.map { PubkyProfileLink(label: $0.label, url: $0.url) },
+                bio: form.bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                links: savedLinks.map { PubkyProfileLink(label: $0.label, url: $0.url) },
                 tags: savedTags,
-                avatarImage: avatarImage,
-                baseRevision: baseRevision,
-                baseTagsUnread: baseTagsUnread,
-                baseTags: baseTags,
-                triedTags: triedTags
+                avatarImage: form.avatarImage,
+                baseRevision: form.baseRevision,
+                baseTagsUnread: form.baseTagsUnread,
+                baseTags: form.baseTags,
+                triedTags: form.triedTags
             ) { stored, storedTags, unsureTags in
                 // A profile that was only in Bitkit's own copy is stored by now, so a save after a failed picture starts from there.
-                baseRevision = stored.revision
-                baseTagsUnread = stored.tagsUnread
-                baseTags = storedTags
-                triedTags = unsureTags
+                form.baseRevision = stored.revision
+                form.baseTagsUnread = stored.tagsUnread
+                form.baseTags = storedTags
+                form.goOn(from: stored, sent: sent)
+                form.triedTags = unsureTags
             }
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
+            guard form.endSave() else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")
             let rejected = PubkyAppProfileStore.rejectedLink(for: error, links: savedLinks)
             let description = rejected.map { t("profile__edit_link_error", variables: ["label": $0.label]) }
-            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? AppViewModel.toastDescription(for: error))
-            if linkData == savedLinks {
-                rejectedLink = rejected
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? form.errorDescription(for: error))
+            if form.linkData == savedLinks {
+                form.rejectedLink = rejected
             }
             if case PubkyAppProfileError.changedElsewhere = error {
-                await pubkyProfile.loadProfile()
-                avatarImage = nil
-                loadProfileData()
+                await form.reloadAfterRefusedSave(from: pubkyProfile)
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
-                avatarImage = nil
-                baseRevision = revision
-                triedTags.formUnion(PubkyProfileData.changedTags(from: baseTags ?? [], to: savedTags))
+                form.avatarImage = nil
+                if let stored = pubkyProfile.profile, stored.revision == revision {
+                    form.goOn(from: stored, sent: sent)
+                }
+                form.baseRevision = revision
+                form.triedTags.formUnion(PubkyProfileData.changedTags(from: form.baseTags ?? [], to: savedTags))
+            } else if case PubkyAppProfileError.tagsNotSavedBeforeDeletion = error {
+                form.triedTags.formUnion(PubkyProfileData.changedTags(from: form.baseTags ?? [], to: savedTags))
             }
         }
     }

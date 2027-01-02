@@ -6,11 +6,13 @@ enum PubkyAppProfileError: LocalizedError {
     case changedElsewhere
     /// The other fields were saved at `revision`, but the tag change was not.
     case tagsNotSaved(revision: String)
+    /// The tag change was not saved, and a deletion since then may have removed what was, so there is no revision to go on from.
+    case tagsNotSavedBeforeDeletion
 
     var errorDescription: String? {
         switch self {
         case .changedElsewhere: t("profile__edit_changed_error")
-        case .tagsNotSaved: t("profile__edit_tags_error")
+        case .tagsNotSaved, .tagsNotSavedBeforeDeletion: t("profile__edit_tags_error")
         }
     }
 }
@@ -109,6 +111,9 @@ actor PubkyAppProfileStore {
         let deleteBitkitProfile: @Sendable (String) async throws -> Void
         let reauthenticate: @Sendable (String) async throws -> Void
         let admitSignIn: @Sendable () async throws -> Int
+        var fetchAvatar: @Sendable (_ uri: String) async throws -> Data = {
+            try await PubkyService.fetchFile(uri: $0, maxBytes: PubkyAppProfileStore.avatarMaxBytes)
+        }
 
         static let live = Self(
             currentPublicKey: { await PubkyService.currentPublicKey() },
@@ -168,7 +173,8 @@ actor PubkyAppProfileStore {
     private var profilesByRevision: [String: [String: PubkyProfile]] = [:]
     private var revisionOrder: [String: [String]] = [:]
     private var savedProfiles: [UUID: PubkyProfile] = [:]
-    /// The avatar still to move to pubky.app, as the last load read it from Bitkit's copy, which a save keeps there.
+    /// The avatar still to move to pubky.app, as a load last read it from Bitkit's copy, which a save keeps there. It stays
+    /// when another device writes the copy without it, as that one may not know of the move.
     private var pendingAvatarUris: [String: String] = [:]
     /// Identities whose copy the last load could not read, so a form built without a loaded profile lacks the stored tags.
     private var tagsUnavailable: Set<String> = []
@@ -236,6 +242,7 @@ actor PubkyAppProfileStore {
         }
         tagsReadEpochs[key, default: 0] += 1
         let snapshot: PubkyProfileSnapshot
+        var pendingAvatar = copy?.image
         if let current = try await profileIO.fetchPubkyProfile(key) {
             Self.pubkyAppProfileOwners.insert(key)
             // Another device can have saved a newer profile, and its copy, after the read that found none. A revision this
@@ -254,15 +261,21 @@ actor PubkyAppProfileStore {
                     tagsReadEpochs[key, default: 0] += 1
                 }
             }
-            if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil, await isSignedIn(key) {
-                snapshot = await movePendingAvatar(copy?.image, onto: current, publicKey: key, generation: generation) ?? current
-            } else {
-                snapshot = current
+            var moved: PubkyProfileSnapshot?
+            if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil {
+                let remembered = current.profile.image == nil ? pendingAvatarUris[key] : nil
+                pendingAvatar = copy.flatMap { $0.image ?? remembered }
+                if await isSignedIn(key) {
+                    moved = await movePendingAvatar(pendingAvatar, onto: current, publicKey: key, generation: generation)
+                }
             }
+            snapshot = moved ?? current
         } else {
+            // The avatar of a profile that is gone never goes to the next one.
+            pendingAvatarUris[key] = nil
             // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
             let signedIn = await isSignedIn(key)
-            let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted
+            let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted(for: key)
             guard canRetryDeletion || !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
             guard let copy else { throw copyReadError ?? PubkyServiceError.profileNotFound }
             // An interrupted deletion can leave just the copy. Keep it available for retry without publishing it.
@@ -273,8 +286,9 @@ actor PubkyAppProfileStore {
             Self.pubkyAppProfileOwners.insert(key)
             snapshot = migrated
         }
-        if copyReadError == nil {
-            pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? copy?.image : nil
+        // A deletion since this load began may have removed the avatar it read.
+        if copyReadError == nil, writeGate.generation(key) == generation {
+            pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? pendingAvatar : nil
         }
         // Looked for once more, as another device can have written one since this load's read.
         let isLookedForAgain = note == true && copy == nil && copyReadError == nil
@@ -399,7 +413,7 @@ actor PubkyAppProfileStore {
             do {
                 snapshot = try await admitted(key, generation: generation) {
                     // Checked under the write gate, which a deletion holds until it ends.
-                    if data.keepsDeletion, data.baseRevision == nil, PubkyProfileManager.isDeletionNoted {
+                    if data.keepsDeletion, data.baseRevision == nil, PubkyProfileManager.isDeletionNoted(for: key) {
                         throw PubkyServiceError.identityChanged
                     }
                     return try await withPubkyAppScope(key) {
@@ -441,14 +455,18 @@ actor PubkyAppProfileStore {
         var tags = stored.map { copy in
             copy.tags.map { Self.tags($0, changedBy: data, openedWith: data.baseTags ?? []) } ?? data.tags
         }
-        if !copyUnread, base != nil, let openedTags {
+        // A profile created again after a deletion also keeps the tags another device added to the copy meanwhile.
+        if !copyUnread, base != nil || data.baseTags != nil, let openedTags {
             tags = await storedTags(for: key, openedWith: openedTags, changedBy: data)
         }
         // The copy keeps an avatar still to move, so a later load can move it.
         let pendingAvatar = pubkyAppImage == nil && Self.pubkyAppAvatarPending.contains(key)
             ? (hasBitkitAvatar ? data.image : stored?.image.flatMap { Self.isBitkitStorage($0) ? $0 : nil })
             : nil
-        pendingAvatarUris[key] = pendingAvatar
+        // A deletion since this save began may have removed it.
+        if writeGate.generation(key) == generation {
+            pendingAvatarUris[key] = pendingAvatar
+        }
         let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
         // A new profile whose copy isn't written now keeps nothing noted for an earlier one.
@@ -593,7 +611,7 @@ actor PubkyAppProfileStore {
         guard copyUnread else { return (nil, pendingAvatarUris[key]) }
         do {
             let data = try await profileIO.fetchBitkitProfile(key)
-            return (data?.tags, data?.image)
+            return (data?.tags, data.flatMap { $0.image ?? pendingAvatarUris[key] })
         } catch {
             return nil
         }
@@ -613,7 +631,7 @@ actor PubkyAppProfileStore {
     }
 
     /// The stored tags, where those the form changed since it opened, also with a save that failed, are as it has them now.
-    private static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
+    static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
         let changed = form.triedTags.union(PubkyProfileData.changedTags(from: openedTags, to: form.tags))
         return storedTags.filter { form.tags.contains($0) || !changed.contains($0) }
             + form.tags.filter { changed.contains($0) && !storedTags.contains($0) }
@@ -668,16 +686,33 @@ actor PubkyAppProfileStore {
         let key = Self.normalized(expectedIdentity)
         writeGate.beginDeletion(key)
         defer { writeGate.endDeletion(key) }
+        // Also where the reply is lost: the avatar of a profile that is gone never goes to the next one.
+        var mayBeDeleted = false
+        defer {
+            if mayBeDeleted {
+                pendingAvatarUris[key] = nil
+            }
+        }
         if writeGate.hasWritesInFlight(key) {
             await withCheckedContinuation { writeGate.onWritesSettled(key, $0) }
         }
         try await withPubkyAppScope(key) {
             if !keepPubkyAppProfile, let revision = try await profileIO.fetchPubkyProfile(key)?.revision {
                 Self.pubkyAppProfileOwners.insert(key)
-                try await profileIO.deletePubkyProfile(revision, key)
+                mayBeDeleted = true
+                do {
+                    try await profileIO.deletePubkyProfile(revision, key)
+                } catch let error as PubkyError {
+                    // Refused, so nothing was deleted.
+                    if case .ConcurrentUpdate = error {
+                        mayBeDeleted = false
+                    }
+                    throw error
+                }
                 profilesByRevision[key] = nil
                 revisionOrder[key] = nil
             }
+            mayBeDeleted = true
             try await profileIO.deleteBitkitProfile(key)
             copyTags[key] = nil
             writingNewCopy[key] = nil
@@ -738,7 +773,7 @@ actor PubkyAppProfileStore {
     ) async -> PubkyProfileSnapshot? {
         do {
             let moved = try await admitted(publicKey, generation: generation) { try await withPubkyAppScope(publicKey) {
-                let bytes = try await PubkyService.fetchFile(uri: uri, maxBytes: Self.avatarMaxBytes)
+                let bytes = try await profileIO.fetchAvatar(uri)
                 let image = try await PubkyService.uploadPubkyAppAvatar(
                     bytes: bytes,
                     contentType: Self.contentType(for: uri),

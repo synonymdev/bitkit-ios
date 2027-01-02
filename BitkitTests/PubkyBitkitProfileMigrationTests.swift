@@ -483,11 +483,14 @@ actor ProfileIOStub {
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
     private var heldProfileRead: (reached: XCTestExpectation, answer: AsyncGate)?
+    private var heldCopyRead: (reached: XCTestExpectation, answer: AsyncGate)?
     private var signInEpoch = 0
     private var isSigningOut = false
     private var nextPublishError: Error?
     private var nextCopyWriteError: Error?
     private var nextCopyAnswerError: Error?
+    private var nextDeleteError: Error?
+    private var lostDeleteAnswer: (document: String, error: Error)?
     private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
@@ -503,7 +506,7 @@ actor ProfileIOStub {
             publishPubkyProfile: { update, revision, identity in
                 return try await self.publish(update, revision: revision, identity: identity)
             },
-            fetchBitkitProfile: { _ in try await self.readCopy() },
+            fetchBitkitProfile: { _ in try await self.answerCopyRead() },
             publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
@@ -526,11 +529,38 @@ actor ProfileIOStub {
         return gates
     }
 
+    /// As `holdNextProfileRead`, for the copy.
+    func holdNextCopyRead() -> (reached: XCTestExpectation, answer: AsyncGate) {
+        let gates = (reached: XCTestExpectation(description: "The copy is read"), answer: AsyncGate())
+        heldCopyRead = gates
+        return gates
+    }
+
+    /// What is held goes on by itself after a while, so a test that can't open its gate fails rather than hangs.
+    private func wait(for gate: AsyncGate) async {
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(10))
+            gate.open()
+        }
+        await gate.wait()
+        deadline.cancel()
+    }
+
+    private func answerCopyRead() async throws -> PubkyProfileData? {
+        if let gates = heldCopyRead {
+            heldCopyRead = nil
+            gates.reached.fulfill()
+            await wait(for: gates.answer)
+        }
+        return try readCopy()
+    }
+
     private func answerProfileRead() async -> PubkyProfileSnapshot? {
-        let gates = heldProfileRead
-        heldProfileRead = nil
-        gates?.reached.fulfill()
-        await gates?.answer.wait()
+        if let gates = heldProfileRead {
+            heldProfileRead = nil
+            gates.reached.fulfill()
+            await wait(for: gates.answer)
+        }
         return readProfile()
     }
 
@@ -575,6 +605,10 @@ actor ProfileIOStub {
 
     private func delete(_ document: String) throws {
         guard !isSessionEnded else { throw PubkyError.Identity(reason: "Pubky session rejected") }
+        if let error = nextDeleteError {
+            nextDeleteError = nil
+            throw error
+        }
         if document == "copy" {
             guard try readCopy() != nil else { return }
             copy = .success(nil)
@@ -583,6 +617,20 @@ actor ProfileIOStub {
         if document == "profile" {
             pubkyProfile = nil
         }
+        if let lost = lostDeleteAnswer, lost.document == document {
+            lostDeleteAnswer = nil
+            throw lost.error
+        }
+    }
+
+    /// Makes the store's next delete fail with `error`, with nothing deleted.
+    func failNextDelete(_ error: Error) {
+        nextDeleteError = error
+    }
+
+    /// The server deletes the "profile" or the "copy", and its answer is lost.
+    func loseNextDeleteAnswer(of document: String, _ error: Error) {
+        lostDeleteAnswer = (document, error)
     }
 
     private func reauthenticate() throws {
@@ -630,7 +678,7 @@ actor ProfileIOStub {
     private func writeCopy(_ data: PubkyProfileData, signIn: Int?) async throws {
         if let gate = heldCopyWrite {
             heldCopyWrite = nil
-            await gate.wait()
+            await wait(for: gate)
         }
         if let signIn, signIn != signInEpoch {
             throw PubkyServiceError.identityChanged

@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
 
 final class PubkyAppProfileStoreTests: XCTestCase {
@@ -664,6 +665,209 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         }
     }
 
+    /// The other device doesn't know of the move, so its copy lacks the picture.
+    func testAPictureStillToMoveStaysWhenAnotherDeviceWritesTheCopyWithoutIt() async throws {
+        let picture = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        for (isSignedIn, isUnread) in [(false, false), (true, false), (false, true)] {
+            let message = "Signed in: \(isSignedIn), its last load can't read the copy: \(isUnread)"
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: ["old"])
+            old.image = picture
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            let moves = OSAllocatedUnfairLock<[String]>(initialState: [])
+            var profileIO = io.profileIO(signedIn: isSignedIn ? newKey : nil)
+            profileIO.fetchAvatar = { uri in
+                moves.withLock { $0.append(uri) }
+                throw URLError(.notConnectedToInternet)
+            }
+            let store = PubkyAppProfileStore(profileIO: profileIO)
+            var loaded = try await store.load(publicKey: newKey)
+            XCTAssertEqual(loaded.imageUrl, picture, message)
+
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["new"]))
+            if isUnread {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+                loaded = try await store.load(publicKey: newKey)
+                XCTAssertTrue(loaded.tagsUnread, message)
+            } else {
+                for _ in 0 ..< 2 {
+                    loaded = try await store.load(publicKey: newKey)
+                    XCTAssertEqual(loaded.imageUrl, picture, message)
+                }
+            }
+            XCTAssertEqual(moves.withLock { $0 }, isSignedIn ? [picture, picture, picture] : [], message)
+            XCTAssertEqual(UserDefaults.standard.stringArray(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey), [newKey], message)
+
+            var form = openedForm(loaded)
+            form.name = "Alice B"
+            try await store.save(form, expectedIdentity: newKey)
+            let writes = await io.copyWrites
+            XCTAssertEqual(writes.map(\.image), [picture], message)
+            XCTAssertEqual(writes.map(\.tags), [["new"]], message)
+        }
+    }
+
+    func testAPictureStillToMoveIsNotKeptForTheProfileAfterADeletedOne() async throws {
+        for isDeletedHere in [true, false] {
+            let message = "Deleted here: \(isDeletedHere)"
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: [])
+            old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            // Signed out, so no load tries the move.
+            let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+            let loaded = try await store.load(publicKey: newKey)
+            XCTAssertEqual(loaded.imageUrl, old.image, message)
+
+            if isDeletedHere {
+                try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+            } else {
+                await io.changeElsewhere(to: nil)
+                do {
+                    _ = try await store.load(publicKey: newKey)
+                    XCTFail("The profile was deleted elsewhere")
+                } catch PubkyServiceError.profileNotFound {}
+            }
+
+            // Another device creates a new one without a picture.
+            await io.changeElsewhere(to: renamedElsewhere())
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+            let created = try await store.load(publicKey: newKey)
+            XCTAssertNil(created.imageUrl, message)
+        }
+    }
+
+    func testALoadFromBeforeADeletionRemembersNoPictureToMove() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        // Signed out, so no load tries the move.
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        // Another device creates a new one without a picture.
+        await io.changeElsewhere(to: renamedElsewhere())
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        profileRead.answer.open()
+        _ = try await loading.value
+
+        let created = try await store.load(publicKey: newKey)
+        XCTAssertNil(created.imageUrl)
+    }
+
+    func testASaveFromBeforeADeletionRemembersNoPictureToMove() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        var profileIO = io.profileIO(signedIn: newKey)
+        profileIO.fetchAvatar = { _ in throw URLError(.notConnectedToInternet) }
+        let store = PubkyAppProfileStore(profileIO: profileIO)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        XCTAssertEqual(form.image, old.image)
+        form.name = "Alice B"
+        let edit = form
+        let copyRead = await io.holdNextCopyRead()
+        let saving = Task { try await store.save(edit, expectedIdentity: newKey) }
+        await fulfillment(of: [copyRead.reached], timeout: 2)
+
+        try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        copyRead.answer.open()
+        try await saving.value
+
+        // Another device creates a new one without a picture.
+        await io.changeElsewhere(to: renamedElsewhere())
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        let created = try await store.load(publicKey: newKey)
+        XCTAssertNil(created.imageUrl)
+    }
+
+    func testAPictureStillToMoveIsForgottenWhenTheAnswerToItsDeletionIsLost() async throws {
+        let picture = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        for document in ["profile", "copy"] {
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: [])
+            old.image = picture
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            let moves = OSAllocatedUnfairLock<[String]>(initialState: [])
+            var profileIO = io.profileIO(signedIn: newKey)
+            profileIO.fetchAvatar = { uri in
+                moves.withLock { $0.append(uri) }
+                throw URLError(.notConnectedToInternet)
+            }
+            let store = PubkyAppProfileStore(profileIO: profileIO)
+            _ = try await store.load(publicKey: newKey)
+            XCTAssertEqual(moves.withLock { $0 }, [picture], document)
+
+            await io.loseNextDeleteAnswer(of: document, URLError(.networkConnectionLost))
+            do {
+                try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+                XCTFail("The answer is lost, \(document)")
+            } catch is URLError {}
+
+            // Another device creates a new one without a picture.
+            await io.changeElsewhere(to: renamedElsewhere())
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+            let created = try await store.load(publicKey: newKey)
+            XCTAssertNil(created.imageUrl, document)
+            XCTAssertEqual(moves.withLock { $0 }, [picture], document)
+        }
+    }
+
+    func testAPictureStillToMoveStaysWhenItsDeletionIsRefused() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        // Signed out, so no load tries the move.
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+        _ = try await store.load(publicKey: newKey)
+
+        await io.failNextDelete(PubkyError.ConcurrentUpdate(reason: "Pubky profile changed since it was read"))
+        do {
+            try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+            XCTFail("The deletion is refused")
+        } catch PubkyError.ConcurrentUpdate {}
+
+        // Another device writes the copy without the picture.
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.imageUrl, old.image)
+    }
+
+    /// Another device adds a tag while the profile, of which nothing was left, is created again.
+    func testASaveOfADeletedProfileKeepsATagAddedToItsCopyMeanwhile() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["theirs"])))
+        let store = newProfileStore(io)
+        var form = newProfile()
+        form.tags = ["old"]
+        form.baseTags = []
+
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["theirs", "old"])
+    }
+
+    func testASaveOfTheCopyAFailedDeletionLeftKeepsTagsAddedSinceItWasRead() async throws {
+        UserDefaults.standard.set(newKey, forKey: "pubky_profile_deletion")
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])))
+        let store = newProfileStore(io)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        XCTAssertNil(form.baseRevision)
+
+        await io.changeCopyElsewhere(to: copy(tags: ["old", "theirs"]))
+        form.tags = ["old", "mine"]
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["old", "theirs", "mine"])
+    }
+
     func testASaveChangesOnlyTheTagsItsFormChanged() async throws {
         let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["a", "b", "c"])), pubkyProfile: renamedElsewhere())
         let store = newProfileStore(io)
@@ -1276,31 +1480,40 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     }
 
     func testATagSaveWithoutRevisionDoesNotRecreateProfileWhileDeletionIsOpen() async throws {
-        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
-        let io = ProfileIOStub(copy: .success(newProfile()))
-        let store = newProfileStore(io)
+        // An earlier version's mark doesn't name its pubky. Another pubky's holds nothing back.
+        let otherKey = "pubky" + String(repeating: "b", count: 52)
+        let marks: [(mark: Any, isOpen: Bool)] = [(true, true), (newKey, true), (otherKey, false)]
+        for (mark, isOpen) in marks {
+            let message = "Mark: \(mark)"
+            UserDefaults.standard.set(mark, forKey: "pubky_profile_deletion")
+            let io = ProfileIOStub(copy: .success(newProfile()))
+            let store = newProfileStore(io)
 
-        var tagEdit = newProfile()
-        tagEdit.tags = ["friend"]
-        tagEdit.keepsDeletion = true
+            var tagEdit = newProfile()
+            tagEdit.tags = ["friend"]
+            tagEdit.keepsDeletion = true
 
-        do {
-            try await store.save(tagEdit, expectedIdentity: newKey)
-            XCTFail("Expected identityChanged")
-        } catch PubkyServiceError.identityChanged {}
+            do {
+                try await store.save(tagEdit, expectedIdentity: newKey)
+                XCTAssertFalse(isOpen, message)
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertTrue(isOpen, message)
+            }
 
-        let publishedAfterTag = await io.published
-        XCTAssertTrue(publishedAfterTag.isEmpty)
-        let copyWritesAfterTag = await io.copyWrites
-        XCTAssertTrue(copyWritesAfterTag.isEmpty)
+            let publishedAfterTag = await io.published
+            XCTAssertEqual(publishedAfterTag.count, isOpen ? 0 : 1, message)
+            let copyWritesAfterTag = await io.copyWrites
+            XCTAssertEqual(copyWritesAfterTag.count, isOpen ? 0 : 1, message)
+            guard isOpen else { continue }
 
-        // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
-        var explicitSave = newProfile()
-        explicitSave.tags = ["friend"]
-        try await store.save(explicitSave, expectedIdentity: newKey)
+            // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
+            var explicitSave = newProfile()
+            explicitSave.tags = ["friend"]
+            try await store.save(explicitSave, expectedIdentity: newKey)
 
-        let publishedAfterExplicitSave = await io.published
-        XCTAssertEqual(publishedAfterExplicitSave.count, 1)
+            let publishedAfterExplicitSave = await io.published
+            XCTAssertEqual(publishedAfterExplicitSave.count, 1, message)
+        }
     }
 }
 
