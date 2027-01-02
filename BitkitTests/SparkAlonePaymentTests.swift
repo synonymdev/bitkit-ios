@@ -936,6 +936,10 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// By the hashes kept of its sends, while the node runs.
     func testAHardwareWalletDoesntPayACodeWhoseSendIsKept() async throws {
         let hash = try invoiceHash
+        // The service keeps the rail of an attempt for the whole run, so the noted one has a hash of its own.
+        let toldHash = String(repeating: "7", count: 64)
+        var codeHash = hash
+        defer { service.noteAttempt(on: .ldk, paymentHash: toldHash) }
         let failedOnNode = [nodeSend(hash, at: 0, status: .failed)]
         let silence: () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
         let silenceNode = {
@@ -975,8 +979,16 @@ final class SparkAlonePaymentTests: XCTestCase {
                 silenceNode()
                 self.spark.whileListing = silence
             }),
+            ("the node told of a failure, maybe an earlier one's, and is silent", .pending, {
+                codeHash = toldHash
+                self.service.recordLdkAttempt(paymentHash: toldHash)
+                self.service.noteAttempt(on: .ldk, paymentHash: toldHash)
+                self.service.noteNodeFailure(.paymentFailed(paymentId: toldHash, paymentHash: toldHash, reason: .routeNotFound))
+                silenceNode()
+            }),
         ]
         for (name, refusal, arrange) in cases {
+            codeHash = hash
             service.forgetRailAttempts()
             service.forgetLdkAttempts()
             service.nodePayments = { [] }
@@ -987,7 +999,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
             var isAllowed = true
             do {
-                try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
+                try await app.checkHardwareCode(Self.decodedInvoice(codeHash), in: nil, isShown: { true })
             } catch {
                 isAllowed = false
             }
@@ -996,7 +1008,7 @@ final class SparkAlonePaymentTests: XCTestCase {
             guard refusal != nil else { continue }
 
             // The ordinary Send still can't tell, and keeps the code's address
-            app.scannedLightningInvoice = Self.decodedInvoice(hash)
+            app.scannedLightningInvoice = Self.decodedInvoice(codeHash)
             app.scannedOnchainInvoice = BitkitCore.OnChainInvoice(
                 address: "bcrt1qcode", amountSatoshis: 20, label: nil, message: nil, params: nil
             )
@@ -1010,20 +1022,25 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// The node answered before it began, and Spark after.
     func testAHardwareWalletDoesntPayACodeWhoseSendBeganWhileSparkWasAsked() async throws {
         let hash = try invoiceHash
+        markNeverListed()
         spark.whileListing = {
-            await self.eventually("The node was asked") { self.nodeAsked > 0 }
-            try? await Task.sleep(for: .milliseconds(100))
+            // Set as the node's listing is taken in, so the send comes after it
+            await self.eventually("The node's list was taken in") { self.service.hasCompleteLdkAttempts }
             self.service.recordLdkAttempt(paymentHash: hash)
         }
+        var looks: [EarlierLightningPayment?] = []
         var operations = ScanPaymentOperations.live(lightningService: service)
         operations.earlierPayment = { [service] bolt11, paymentHash in
-            await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+            let answer = await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+            looks.append(answer)
+            return answer
         }
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
 
         await assertThrowsAsync {
             try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
         }
+        XCTAssertEqual(looks, [.unsent], "The look began before the send")
         XCTAssertEqual(app.hardwareCodeRefusal?.earlier, .pending)
     }
 

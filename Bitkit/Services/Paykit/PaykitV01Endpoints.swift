@@ -90,6 +90,18 @@ enum PaykitV01Endpoints {
         }
     }
 
+    /// Whether the preferences in `domain` reached the disk as they are, read under the lock, so a removal that ends meanwhile
+    /// doesn't change them in between.
+    static func arePreferencesSaved(_ defaults: UserDefaults = .standard, domain: String) -> Bool {
+        lock.withLock {
+            guard let expected = defaults.persistentDomain(forName: domain),
+                  defaults.synchronize(),
+                  let saved = defaults.persistentDomain(forName: domain)
+            else { return false }
+            return NSDictionary(dictionary: expected).isEqual(to: saved)
+        }
+    }
+
     private static func oweRemoval(for identity: String, in key: String, defaults: UserDefaults) {
         guard let identity = PubkyPublicKeyFormat.normalized(identity) else { return }
         updateIdentities(in: key, defaults) { $0.contains(identity) ? $0 : $0 + [identity] }
