@@ -2459,7 +2459,13 @@ extension AppViewModel {
     }
 
     func normalizeManualEntry(_ value: String) -> String {
-        value.filter { !$0.isWhitespace }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = value.filter { !$0.isWhitespace }
+        // A key cut short and the word after it can join into another person's key, so a key is taken only as it was written.
+        if joined != trimmed, Self.pubkyManualEntryResult(joined.removingLightningSchemes()) != nil {
+            return trimmed
+        }
+        return joined
     }
 
     func invalidateManualEntryValidation() {
@@ -2519,7 +2525,7 @@ extension AppViewModel {
 
     /// A Pubky key or contact link typed into Send, which routes to contacts while Paykit's UI is on; nil for other input.
     static func pubkyManualEntryResult(_ input: String, isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled) -> ManualEntryValidationResult? {
-        let isPubky = PubkyPublicKeyFormat.normalized(input) != nil || URL(string: input).flatMap(PubkyContactLink.publicKey(from:)) != nil
+        let isPubky = PubkyPublicKeyFormat.normalizedInput(input) != nil || URL(string: input).flatMap(PubkyContactLink.publicKey(from:)) != nil
         guard isPubky else { return nil }
         return isPaykitUIEnabled ? .valid : .invalid
     }

@@ -200,7 +200,7 @@ func resolvePubkyRoute(
 ) -> Route? {
     // A scanned or pasted contact link carries the key as well as a bare key does.
     let contactLinkKey = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(PubkyContactLink.publicKey)
-    guard isEnabled, let normalizedKey = contactLinkKey ?? PubkyPublicKeyFormat.normalized(input) else {
+    guard isEnabled, let normalizedKey = contactLinkKey ?? PubkyPublicKeyFormat.normalizedInput(input) else {
         return nil
     }
 
@@ -208,8 +208,9 @@ func resolvePubkyRoute(
         return .profile
     }
 
-    if contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, normalizedKey) }) {
-        return .contactDetail(publicKey: normalizedKey)
+    // The contact's page finds it by the key as it is saved, which can be written in another way.
+    if let contact = contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, normalizedKey) }) {
+        return .contactDetail(publicKey: contact.publicKey)
     }
 
     return .addContact(publicKey: normalizedKey)

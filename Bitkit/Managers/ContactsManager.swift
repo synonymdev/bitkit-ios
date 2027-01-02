@@ -6,7 +6,7 @@ import enum Paykit.WalletError
 private let pubkyPrefix = "pubky"
 
 private func ensurePubkyPrefix(_ key: String) -> String {
-    key.hasPrefix(pubkyPrefix) ? key : "\(pubkyPrefix)\(key)"
+    "\(pubkyPrefix)\(PubkyPublicKeyFormat.bare(key))"
 }
 
 enum AddContactValidationResult: Equatable {
@@ -41,12 +41,12 @@ func resolveAddContactValidation(
         return .empty
     }
 
-    if PubkyPublicKeyFormat.matches(trimmedInput, ownPublicKey) {
-        return .ownKey
+    guard let normalizedKey = PubkyPublicKeyFormat.normalizedInput(trimmedInput) else {
+        return .invalidKey
     }
 
-    guard let normalizedKey = PubkyPublicKeyFormat.normalized(trimmedInput) else {
-        return .invalidKey
+    if PubkyPublicKeyFormat.matches(normalizedKey, ownPublicKey) {
+        return .ownKey
     }
 
     if existingContacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, normalizedKey) }) {

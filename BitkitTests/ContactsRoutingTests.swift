@@ -237,12 +237,27 @@ final class ContactsRoutingTests: XCTestCase {
         }
     }
 
+    func testManualEntryNeverJoinsACutKeyAndAWordIntoAKey() {
+        let app = AppViewModel()
+        let cut = String(contactKey.dropLast(5))
+        XCTAssertNotNil(PubkyPublicKeyFormat.normalized("\(cut)today"), "Joined, they read as a key")
+
+        for input in ["\(cut) today", "\(cut)\ntoday", "lightning:\(cut) today", "bitkit://contact?pubky=\(cut) today"] {
+            let entry = app.normalizeManualEntry(input).removingLightningSchemes()
+            XCTAssertNil(AppViewModel.pubkyManualEntryResult(entry), input)
+            XCTAssertNil(resolvePubkyRoute(input: entry, ownPublicKey: nil, contacts: [], isEnabled: true), input)
+        }
+        XCTAssertEqual(app.normalizeManualEntry(" \(contactKey)\n"), contactKey)
+        XCTAssertEqual(app.normalizeManualEntry("\n bcrt1qabc\ndef ghi \n"), "bcrt1qabcdefghi")
+    }
+
     func testPastedOwnKeyOpensProfile() {
         XCTAssertEqual(resolvePastedPubkyRoute(input: ownKey, ownPublicKey: ownKey, contacts: [], isEnabled: true), .profile)
     }
 
     func testPastedSavedContactOpensItsDetail() {
-        for input in [contactKey, "  \(contactKey)\n"] {
+        // The last one names the same key, with other unused bits.
+        for input in [contactKey, "  \(contactKey)\n", "\(contactKey.dropLast())y"] {
             XCTAssertEqual(
                 resolvePastedPubkyRoute(input: input, ownPublicKey: ownKey, contacts: [makeContact(contactKey)], isEnabled: true),
                 .contactDetail(publicKey: contactKey)
