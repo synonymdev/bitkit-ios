@@ -401,6 +401,7 @@ final class ProfileDestinationViewTests: XCTestCase {
     /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
     func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: {
@@ -423,15 +424,19 @@ final class ProfileDestinationViewTests: XCTestCase {
         await eventually("the name field is there") { textField(in: window) != nil }
 
         try await requireAccessibilityTree(in: window)
-        // Save reads the profile again instead of creating one, also without a name.
-        for reads in 2 ... 3 {
+        // Save reads the profile again instead of creating one, without a name and with one.
+        for (reads, name) in [(2, ""), (3, "Alice")] {
+            if !name.isEmpty {
+                await eventually("the name field is back") { textField(in: window) != nil }
+                let field = try XCTUnwrap(textField(in: window))
+                field.becomeFirstResponder()
+                field.insertText(name)
+                XCTAssertEqual(field.text, name)
+            }
             ToastWindowManager.shared.hideToast()
             // Refused while Save is disabled, so until it takes the press.
             await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
-            // The read says again that it failed, which ends what this Save does.
-            await eventually("Save read the profile again") {
-                await lookups.keys.count == reads && ToastWindowManager.shared.currentToast != nil
-            }
+            await eventually("Save ended with a read that failed") { await lookups.keys.count == reads && hasSaveEndedOffline(in: window) }
         }
         XCTAssertEqual(manager.creations, 0)
         XCTAssertEqual(looks, 1)
@@ -439,6 +444,7 @@ final class ProfileDestinationViewTests: XCTestCase {
 
     func testCreateProfileReadsAProfileThatTurnedUpAtSaveWithoutAnotherLook() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: {
@@ -467,19 +473,21 @@ final class ProfileDestinationViewTests: XCTestCase {
         name.insertText("Alice")
 
         try await requireAccessibilityTree(in: window)
-        // Save reads the profile again instead of creating one.
+        // The first Save finds that a profile turned up, and reads it. The next one reads it again instead of creating one.
         for reads in 2 ... 3 {
+            ToastWindowManager.shared.hideToast()
             // Refused while Save is disabled, so until it takes the press.
             await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
-            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+            await eventually("Save ended with a read that failed") { await lookups.keys.count == reads && hasSaveEndedOffline(in: window) }
+            XCTAssertEqual(manager.creations, 1)
         }
 
-        XCTAssertEqual(manager.creations, 1)
         XCTAssertEqual(looks, 1)
     }
 
     func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let retry = ProfileOperationGate(name: "Profile read of Save")
@@ -622,6 +630,15 @@ final class ProfileDestinationViewTests: XCTestCase {
         }
         let children = node.accessibilityElements as? [NSObject] ?? (node as? UIView)?.subviews ?? []
         return children.lazy.compactMap { self.element(identifier, in: $0) }.first
+    }
+
+    /// Whether the page told that the profile's read failed offline, and Save takes a press again.
+    private func hasSaveEndedOffline(in window: UIWindow) -> Bool {
+        let failure = AppViewModel.toastDescription(for: URLError(.notConnectedToInternet))
+        guard ToastWindowManager.shared.currentToast?.description == failure, let save = element("CreateProfileSave", in: window) else {
+            return false
+        }
+        return !save.accessibilityTraits.contains(.notEnabled)
     }
 
     private func textField(in view: UIView) -> UITextField? {
