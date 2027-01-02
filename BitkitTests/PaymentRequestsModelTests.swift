@@ -304,12 +304,21 @@ final class PaymentRequestsModelTests: XCTestCase {
             XCTAssertEqual(pending.tap, tap)
         }
 
+        slidingOut = false
+        var hasSlidOut = false
         var opening: Task<Void, Never>?
-        await AppScene.finishSheetDismissal(in: sheets, setSlidingOut: { slidingOut = $0 }) {
+        await AppScene.finishSheetDismissal(in: sheets, setSlidingOut: { slidingOut = $0 }, slideOut: {
+            await self.open(pending, canOpen: canOpen)
+            XCTAssertEqual(host.reads, 0)
+            XCTAssertEqual(pending.tap, tap)
+            hasSlidOut = true
+        }, presentIfReady: {
+            XCTAssertTrue(hasSlidOut)
             XCTAssertTrue(canOpen())
             XCTAssertNil(opening)
             opening = Task { await self.open(pending, canOpen: canOpen) }
-        }
+        })
+        XCTAssertTrue(hasSlidOut)
         await opening?.value
         XCTAssertEqual(host.reads, 1)
         await open(pending, canOpen: canOpen)

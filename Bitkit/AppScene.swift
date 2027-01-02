@@ -1661,13 +1661,18 @@ struct AppScene: View {
         !network.isConnected || trezorManager.showPairingCode || HwQrSigner.shared.request != nil
     }
 
-    static func finishSheetDismissal(in sheets: SheetViewModel, setSlidingOut: (Bool) -> Void, presentIfReady: () -> Void) async {
+    static func finishSheetDismissal(
+        in sheets: SheetViewModel,
+        setSlidingOut: (Bool) -> Void,
+        slideOut: () async -> Void = { try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds)) },
+        presentIfReady: () -> Void
+    ) async {
         guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
             setSlidingOut(false)
             return
         }
         setSlidingOut(true)
-        try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+        await slideOut()
         guard !Task.isCancelled else { return }
         setSlidingOut(false)
         presentIfReady()
