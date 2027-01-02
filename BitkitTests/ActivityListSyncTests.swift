@@ -119,7 +119,9 @@ final class ActivityListSyncTests: XCTestCase {
             guard case let .lightning(row)? = try await activity.get(walletId: WalletScope.default).first else { return nil }
             return row
         }
-        let again = [hash: Bitkit.ActivityService.PaymentMadeAgain(earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500)]
+        let again = [hash: Bitkit.ActivityService.PaymentMadeAgain(
+            earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500, contact: nil
+        )]
 
         let alone = try await sync(.failed, at: 200, paidAgain: [:])
         XCTAssertEqual(alone?.status, .failed)
@@ -135,6 +137,38 @@ final class ActivityListSyncTests: XCTestCase {
         XCTAssertEqual(paid?.status, .succeeded)
         let afterwards = try await sync(.failed, at: 200, paidAgain: again)
         XCTAssertEqual(afterwards?.status, .succeeded, "Nothing changes a success")
+    }
+
+    /// The failed payment of the invoice was made without the contact that the later one pays.
+    func testAnOpenPaymentOfAnEarlierFailuresInvoiceShowsWithItsContactUnlessTheUserRemovedIt() async throws {
+        snapshotAppDefaults("activityDetachedContacts")
+        let previous = Bitkit.ActivityService.paymentsMadeAgain
+        defer { Bitkit.ActivityService.paymentsMadeAgain = previous }
+        let activity = Bitkit.ActivityService(coreService: .shared)
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        for isRemoved in [false, true] {
+            let hash = String(repeating: isRemoved ? "b" : "a", count: 64)
+            let failed = LDKNode.PaymentDetails(
+                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+                amountMsat: 5_000_000, feePaidMsat: 0, direction: .outbound, status: .failed, latestUpdateTimestamp: 200
+            )
+            Bitkit.ActivityService.paymentsMadeAgain = { [:] }
+            try await activity.syncLdkNodePayments([failed])
+            if isRemoved {
+                try await activity.setContact(nil, forActivity: hash)
+            }
+
+            Bitkit.ActivityService.paymentsMadeAgain = { [hash: Bitkit.ActivityService.PaymentMadeAgain(
+                earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500, contact: contact
+            )] }
+            try await activity.syncLdkNodePayments([failed])
+
+            guard case let .lightning(row)? = try await activity.getActivity(id: hash) else { return XCTFail("No payment") }
+            XCTAssertEqual(row.status, .pending)
+            XCTAssertEqual(row.contact, isRemoved ? nil : contact)
+            let ofContact = try await activity.get(contact: contact).map(ActivityScope.id(of:))
+            XCTAssertEqual(ofContact.contains(hash), !isRemoved)
+        }
     }
 
     @MainActor

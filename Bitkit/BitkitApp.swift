@@ -193,7 +193,10 @@ struct BitkitApp: App {
         ActivityService.paymentsMadeAgain = {
             PaykitMethodJournal.live.paymentsMadeAgain().compactMapValues { attempt in
                 attempt.nodeRecordMsBefore.map {
-                    ActivityService.PaymentMadeAgain(earlierRecordMs: $0, msats: attempt.msats, createdAtMs: attempt.createdAtMs)
+                    ActivityService.PaymentMadeAgain(
+                        earlierRecordMs: $0, msats: attempt.msats, createdAtMs: attempt.createdAtMs,
+                        contact: attempt.payee.flatMap { try? PaykitWalletContacts.publicKey($0) }
+                    )
                 }
             }
         }
