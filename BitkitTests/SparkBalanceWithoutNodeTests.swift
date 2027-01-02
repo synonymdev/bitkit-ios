@@ -1174,7 +1174,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfers = held
         let wallet = try openWallet()
         let read = SetUpNode(isRunning: true, savings: 50000)
-        read.outputs = [LDKNode.SpendableUtxo(outpoint: OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
+        read.outputs = [LDKNode.SpendableUtxo(outpoint: LDKNode.OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
         node.setNodeForTesting(read)
         defer { node.setNodeForTesting(nil) }
         await wallet.updateBalanceState()
