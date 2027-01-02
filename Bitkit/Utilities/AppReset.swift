@@ -188,7 +188,7 @@ final class AppReset: WipeStepExecutor {
             try await PaykitWalletService.shared.wipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
-                UserDefaults.standard.removePersistentDomain(forName: bundleID)
+                Self.clearPreferences(domain: bundleID)
             }
             ContactPhotos.shared.clear()
             ElectrumConfigService().clearReachedServer()
@@ -267,6 +267,17 @@ final class AppReset: WipeStepExecutor {
     static func wipeKeychainAndResetVssClient() async throws {
         try wipeKeychain()
         await VssBackupClient.shared.reset()
+    }
+
+    /// Clears the preferences but for the identities whose removal of the addresses an earlier version published was asked for,
+    /// so each one's next sign-in still does it. In one write, so a wipe cut off around it and continued keeps them.
+    static func clearPreferences(_ defaults: UserDefaults = .standard, domain: String) {
+        let key = PaykitV01Endpoints.askedIdentitiesKey
+        if let asked = defaults.stringArray(forKey: key) {
+            defaults.setPersistentDomain([key: asked], forName: domain)
+        } else {
+            defaults.removePersistentDomain(forName: domain)
+        }
     }
 
     /// The reset preferences are on the disk, so the app can't be killed into those of the wiped wallet.
