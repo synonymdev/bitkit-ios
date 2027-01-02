@@ -4624,6 +4624,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertEqual(manager.profile?.tags, ["friend"])
             let copy = try await io.currentCopy()
             XCTAssertEqual(copy?.tags, ["friend"])
+            let published = await io.published
+            XCTAssertNotNil(published.last?.update.image)
         }
     }
 

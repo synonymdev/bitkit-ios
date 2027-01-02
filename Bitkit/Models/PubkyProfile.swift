@@ -15,6 +15,8 @@ struct PubkyProfileData: Codable, Equatable {
     var baseTagsUnread = false
     /// The tags that profile showed, for a save to tell whether the edit changed them; never published.
     var baseTags: [String]?
+    /// The tags of the edit's last save, which failed but can be stored all the same; never published.
+    var triedTags: [String]?
     /// Identifies the save, so its caller can read back the profile it stored; never part of the published copy.
     var saveId: UUID?
     /// Whether a new profile gets its photo with a save that follows, which writes the copy; never published.

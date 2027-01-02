@@ -355,6 +355,7 @@ struct ProfileView: View {
                     tags: tags,
                     baseRevision: profile.revision,
                     baseTagsUnread: profile.tagsUnread,
+                    baseTags: profile.tags,
                     keepsDeletion: true
                 )
             } catch {
