@@ -393,9 +393,12 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         let wallet = GatedReceiveWallet()
         var feedReads = 0
         wallet.readPaykitFeed = { feedReads += 1 }
+        var feedReadsAtRefresh: [Int] = []
+        wallet.onStateRefresh = { feedReadsAtRefresh.append(feedReads) }
 
         await wallet.refreshAfterPaymentReceived(paymentHash: "paid")
 
+        XCTAssertEqual(feedReadsAtRefresh, [1], "A slow refresh doesn't hold up the read")
         XCTAssertEqual(feedReads, 1)
     }
 
@@ -403,16 +406,18 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         let wallet = GatedReceiveWallet()
         var feedReads = 0
         wallet.readPaykitFeed = { feedReads += 1 }
+        var feedReadsAtRefresh: [Int] = []
+        wallet.onStateRefresh = { feedReadsAtRefresh.append(feedReads) }
 
         await wallet.refreshAfterOnchainTransaction(isConfirmed: false)
 
         XCTAssertEqual(feedReads, 0)
-        XCTAssertEqual(wallet.stateRefreshCount, 1)
+        XCTAssertEqual(feedReadsAtRefresh, [0])
 
         await wallet.refreshAfterOnchainTransaction(isConfirmed: true)
 
         XCTAssertEqual(feedReads, 1)
-        XCTAssertEqual(wallet.stateRefreshCount, 2)
+        XCTAssertEqual(feedReadsAtRefresh, [0, 1], "A slow refresh doesn't hold up the read")
     }
 
     func testThePublicInvoiceIsPublishedOnlyOnceTheNextQrShows() async throws {
@@ -553,9 +558,10 @@ private final class GatedReceiveWallet: WalletViewModel {
     var reusableInvoice: Bool?
     var invoiceCreation: (() async throws -> String)?
 
-    private(set) var stateRefreshCount = 0
+    /// Called as each state refresh starts.
+    var onStateRefresh: () -> Void = {}
     override func refreshAndSyncState() async {
-        stateRefreshCount += 1
+        onStateRefresh()
     }
 
     override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {

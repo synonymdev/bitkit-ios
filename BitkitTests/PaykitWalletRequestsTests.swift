@@ -8174,8 +8174,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let stops = wallet.firstTryStopTimes.withLock { $0 }
             for (number, stop) in stops.enumerated() {
                 XCTAssertGreaterThanOrEqual(stop - start, answerLimit * (number + 1), "Asked too early")
+                XCTAssertLessThanOrEqual(stop, end, "Asked after the answer")
             }
-            XCTAssertLessThanOrEqual(stops.count, Int((end - start) / answerLimit), "Asked after the answer")
+            XCTAssertLessThanOrEqual(stops.count, Int((end - start) / answerLimit), "Asked too often")
         }
     }
 
