@@ -1092,7 +1092,7 @@ final class PaykitSendTests: XCTestCase {
     }
 
     func testASendThatOpensAfterTheEarlierPaymentWentThroughClosesUnlessItCantLeave() async throws {
-        defer { try? PaykitMethodJournalFile.live.save([]) }
+        try isolatePaykitStorage()
         // No news of its end comes any more.
         try keepAttempt(.paid)
         for canLeave in [true, false] {
