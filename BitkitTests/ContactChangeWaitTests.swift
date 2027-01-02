@@ -211,15 +211,25 @@ final class ContactChangeWaitTests: XCTestCase {
             let variant = isSignedOut ? "signed out" : "signed in"
             leaving = []
             let wallet = StepWallet()
-            let (manager, _) = makeManager(wallet)
+            let (manager, host) = makeManager(wallet)
             try await manager.loadContacts(for: owner)
             await wallet.hold(.keep)
-            addTeardownBlock { await wallet.release() }
             let save = Task { try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice")) }
+            // Also when the test ends early: nothing begun here may call back during a later test.
+            addTeardownBlock { @MainActor in
+                save.cancel()
+                await wallet.release()
+                let ended: Void? = await withDeadline(.seconds(30)) {
+                    _ = await save.result
+                    while self.leaving.last == true, !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    await host.changesEnded()
+                }
+                XCTAssertNotNil(ended, "\(variant), at the end: a change was still under way after 30 seconds")
+            }
             // The screen can be told before the addition got as far as its save, which the rest of this takes for granted.
             guard try await wallet.holdsACall(within: .seconds(30)) else {
-                await wallet.release()
-                _ = await save.result
                 return XCTFail("\(variant), addition: its save was not begun after 30 seconds")
             }
             await assertUnconfirmed(toldInTime { try await save.value }, "\(variant), addition")

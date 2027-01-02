@@ -8,10 +8,10 @@ import XCTest
 private struct NodeFailure: Error {}
 
 /// Blocks the calling thread the way a VSS library call does, with no suspension point and no cancellation, until the test
-/// releases it, for at most ten seconds. A release that never came fails the test.
+/// releases it. The limit of a minute only ends a test that hangs, and reaching it fails the test.
 private func blockCurrentThread(until released: DispatchSemaphore) {
-    if released.wait(timeout: .now() + 10) == .timedOut {
-        XCTFail("The blocked call was never released")
+    if released.wait(timeout: .now() + 60) == .timedOut {
+        XCTFail("A blocked thread was never released")
     }
 }
 
@@ -1309,8 +1309,8 @@ final class WalletViewModelWipeTests: XCTestCase {
     func testAVssCallThatBlocksItsThreadDoesNotHoldTheStartPastTheTimeout() async throws {
         let node = FakeNodeLifecycle()
         var localDeletes = 0
-        var enteredAt: ContinuousClock.Instant?
         var setUpAt: ContinuousClock.Instant?
+        let enteredAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
         let hasReturned = OSAllocatedUnfairLock(initialState: false)
         let vssCallReturned = expectation(description: "The blocked VSS call returned")
         let released = DispatchSemaphore(value: 0)
@@ -1321,9 +1321,9 @@ final class WalletViewModelWipeTests: XCTestCase {
         node.duringSetup = { setUpAt = .now }
         let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
             vssNetworkGraph: {
-                enteredAt = .now
                 // The VSS library blocks the thread it is called on and cannot be cancelled.
                 await Task.detached {
+                    enteredAt.withLock { $0 = .now }
                     blockCurrentThread(until: released)
                     hasReturned.withLock { $0 = true }
                 }.value
@@ -1338,9 +1338,11 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertFalse(hasReturned.withLock { $0 }, "The start must not wait for the blocked call")
         // Only what lies between the call and the node's setup is the cleanup's to hold up; the rest of a start takes what it takes.
-        let entered = try XCTUnwrap(enteredAt, "The cleanup never made the VSS call")
+        let entry = enteredAt.withLock { $0 }
+        let began = try XCTUnwrap(entry, "The cleanup never made the VSS call")
         let setUp = try XCTUnwrap(setUpAt, "The node was never set up")
-        XCTAssertLessThan(setUp - entered, .seconds(2), "The blocked call must not hold the start past the timeout")
+        XCTAssertLessThan(began, setUp, "The call must have been blocking before the start went on")
+        XCTAssertLessThan(setUp - began, .seconds(2), "The blocked call must not hold the start past the timeout")
         XCTAssertEqual(node.events, ["setup", "start"])
         XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
