@@ -123,7 +123,7 @@ final class AppResetTests: XCTestCase {
 
         // Twice, as a wipe that is cut off after this step runs it again.
         for _ in 0 ..< 2 {
-            AppReset.clearPreferences(defaults, domain: domain)
+            PaykitV01Endpoints.clearPreferences(defaults, domain: domain)
 
             XCTAssertEqual(defaults.persistentDomain(forName: domain)?.keys.sorted(), [PaykitV01Endpoints.askedIdentitiesKey])
             XCTAssertEqual(defaults.stringArray(forKey: PaykitV01Endpoints.askedIdentitiesKey), [asked])
@@ -131,7 +131,7 @@ final class AppResetTests: XCTestCase {
 
         PaykitV01Endpoints.settleOwedRemoval(removedFor: asked, defaults: defaults)
         defaults.set("setting", forKey: "setting")
-        AppReset.clearPreferences(defaults, domain: domain)
+        PaykitV01Endpoints.clearPreferences(defaults, domain: domain)
 
         XCTAssertNil(defaults.object(forKey: "setting"))
     }
