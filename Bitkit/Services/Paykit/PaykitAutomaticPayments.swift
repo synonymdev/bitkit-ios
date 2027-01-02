@@ -2186,7 +2186,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if isAfterFailure {
             guard await areSpendingRailsSettled() else { return false }
         }
-        let covers = isAfterFailure ? canPayWithFee : canPay
+        // Under 100 sats the fee limit is 0, so Spark's own fee has to be left beside the amount.
+        let covers = isAfterFailure && Self.feeCapSats(for: requiredSats) > 0 ? canPayWithFee : canPay
         // Asked again last, as the balance can rise meanwhile and the check in between leaves out the fee limit.
         guard await !covers(requiredSats),
               await isBalanceConfirmedShort(requiredSats),
@@ -2261,7 +2262,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
         }
         let required = failed ? sats.saturatingAdd(Self.feeCapSats(for: sats)) : sats
-        let covers = failed ? canPayWithFee : canPay
+        let covers = failed && Self.feeCapSats(for: sats) > 0 ? canPayWithFee : canPay
         if await covers(required), await areSpendingRailsSettled(), await covers(required), spendingIsClear(for: request.id) {
             return true
         }
