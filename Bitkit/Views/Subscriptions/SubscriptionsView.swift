@@ -508,7 +508,7 @@ func subscriptionMonthlyCosts(subscriptions: [PaykitSubscription], now: Date) ->
         case .year: 1
         }
     }
-    let active = subscriptions.filter { $0.isPayer && $0.runsUntilPaidThrough(at: now) }
+    let active = subscriptions.filter { $0.isPayer && !$0.isListedEnded && $0.runsUntilPaidThrough(at: now) }
     let assets = Set(active.map(\.price.asset))
     return (assets.isEmpty ? [.btc] : PaykitAsset.allCases.filter { assets.contains($0) }).map { asset in
         var total: UInt64 = 0

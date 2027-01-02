@@ -666,6 +666,16 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertEqual(subscriptionMonthlyCosts(subscriptions: lowCostYearlySubscriptions, now: now).first?.atomic, 3)
     }
 
+    func testMonthlySubscriptionCostLeavesOutOneThatPaykitListsAsEnded() throws {
+        let now = try date("2027-01-15T08:00:00Z")
+        // The phone's clock isn't at the end date yet.
+        let endsLater = try recurrence(endsAt: "2027-03-01T08:00:00Z")
+        let running = try paid(.subscribed, recurrence: endsLater)
+        let ended = try paid(.ended, hash: 2, recurrence: endsLater)
+
+        XCTAssertEqual(subscriptionMonthlyCosts(subscriptions: [running, ended], now: now).first?.atomic, 1200)
+    }
+
     func testMonthlySubscriptionCostIncludesPaidActiveSubscriptionsOnly() throws {
         let subscriptions = try [
             paid(.subscribed, paid: [period(january, february)]),
