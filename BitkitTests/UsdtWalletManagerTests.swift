@@ -589,6 +589,30 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(manager.transfers.map(\.status), [.confirmed])
     }
 
+    /// The send screen waits for it, and the refresh can take much longer with a bad connection.
+    func testAPaymentIsNotWaitedForLongerThanItsLimitDuringARefresh() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.heldBalances = [0]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        let refresh = Task { await manager.refresh() }
+        await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
+        let isBack = OSAllocatedUnfairLock(initialState: false)
+        let lookup = Task {
+            await manager.waitForTransfer("sent", upTo: .milliseconds(200))
+            isBack.withLock { $0 = true }
+        }
+
+        await eventually("the wait ended") { isBack.withLock { $0 } }
+        XCTAssertTrue(manager.refreshing)
+
+        wallet.heldBalances = []
+        await refresh.value
+        await lookup.value
+    }
+
     /// Its block can be replaced, also while the app doesn't ask.
     func testASendWhoseBlockWasReplacedHasTheBalanceReadAgainOnceItIsConfirmedAnew() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)

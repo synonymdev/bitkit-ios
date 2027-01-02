@@ -212,8 +212,8 @@ final class UsdtWalletManager {
         await refresh()
     }
 
-    private func waitForRefresh() async {
-        while refreshing, !Task.isCancelled {
+    private func waitForRefresh(until deadline: ContinuousClock.Instant? = nil) async {
+        while refreshing, !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? true {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
@@ -536,13 +536,14 @@ final class UsdtWalletManager {
         return verified
     }
 
-    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case: after a
-    /// refresh that is running, which can have asked before the payment was confirmed.
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and after a refresh that is running,
+    /// which can have asked before the payment was confirmed. A refresh that outlasts `limit` asks itself. `.zero` asks once and
+    /// waits for the whole refresh, as its caller has a limit of its own.
     func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: limit)
-        await waitForRefresh()
-        guard isConfigured, !wiping, !Task.isCancelled, now() >= rateLimitedUntil else { return }
+        await waitForRefresh(until: limit > .zero ? deadline : nil)
+        guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
         do {
