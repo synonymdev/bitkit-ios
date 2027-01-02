@@ -802,6 +802,7 @@ final class SparkManager: ChannelFreeLightningRail {
         withdrawalFailedAt = nil
         withdrewAllAt = nil
         pendingDepositSats = 0
+        hasUnreadDeposit = false
         recoverableFundsSats = 0
         deposits = []
         withdrawals = []
@@ -2955,6 +2956,7 @@ final class SparkManager: ChannelFreeLightningRail {
         case let .unclaimedDeposits(deposits):
             noteDeposit()
             Logger.warn("Found '\(deposits.count)' unclaimed Spark deposits", context: "SparkManager")
+            await refreshState()
         case let .paymentSucceeded(payment), let .paymentFailed(payment):
             await Self.handleSettledPayment(
                 payment,

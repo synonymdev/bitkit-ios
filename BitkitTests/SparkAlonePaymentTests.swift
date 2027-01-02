@@ -683,15 +683,27 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(settledDuringRead.withLock { $0 }, [false], "The read the deposit asked for hasn't succeeded yet")
         XCTAssertTrue(manager.isBalanceSettled)
 
-        // A read that began before the event says nothing of the deposit.
+        // A read that began before the event says nothing of the deposit, so the event asks for one more.
+        let settledAtReads = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let event = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
         info.whileListingPayments = {
-            info.whileListingPayments = nil
-            await manager.onSdkEvent(.unclaimedDeposits(unclaimedDeposits: []))
+            let isSettled = manager.isBalanceSettled
+            let isFirstRead = settledAtReads.withLock { reads in
+                reads.append(isSettled)
+                return reads.count == 1
+            }
+            guard isFirstRead else { return }
+            // The event waits for the running read, so the read must not wait for the event.
+            let told = Task { await manager.onSdkEvent(.unclaimedDeposits(unclaimedDeposits: [])) }
+            event.withLock { $0 = told }
+            for _ in 0 ..< 1000 where manager.isBalanceSettled {
+                await Task.yield()
+            }
         }
         await manager.refreshState()
-        XCTAssertFalse(manager.isBalanceSettled)
-        XCTAssertFalse(manager.isSpendingSettledForNotice)
-        await manager.refreshState()
+        await event.withLock { $0 }?.value
+        info.whileListingPayments = nil
+        XCTAssertEqual(settledAtReads.withLock { $0 }, [true, false], "One more read, not yet settled while it runs")
         XCTAssertTrue(manager.isBalanceSettled)
     }
 
