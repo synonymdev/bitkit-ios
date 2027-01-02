@@ -103,6 +103,46 @@ final class ActivityListSyncTests: XCTestCase {
         XCTAssertEqual(replacementRows.count, 1, "Fresh replacement sync must be admitted after wipe releases")
     }
 
+    /// The failed payment of the invoice was made without the contact that the later one pays.
+    func testAnOpenPaymentOfAnEarlierFailuresInvoiceShowsWithItsContactUnlessTheUserRemovedIt() async throws {
+        let previous = Bitkit.ActivityService.openPaymentContact
+        defer { Bitkit.ActivityService.openPaymentContact = previous }
+        let activity = Bitkit.ActivityService(coreService: .shared)
+        let contact = try PaykitWalletContacts.publicKey(PaykitTestIdentity.payee)
+        for isRemoved in [false, true] {
+            let hash = String(repeating: isRemoved ? "b" : "a", count: 64)
+            func payment(_ status: LDKNode.PaymentStatus, at time: UInt64) -> LDKNode.PaymentDetails {
+                LDKNode.PaymentDetails(
+                    id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+                    amountMsat: 5_000_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: time
+                )
+            }
+            var attempt = PaykitMethodAttempt(
+                attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00005", rail: .lightning,
+                createdAtMs: 300_000
+            )
+            attempt.payee = PaykitTestIdentity.payee
+            let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([attempt]))
+            Bitkit.ActivityService.openPaymentContact = { journal.openContact(forPaymentHash: $0) }
+            try await activity.syncLdkNodePayments([payment(.failed, at: 200)])
+            if isRemoved {
+                try await activity.setContact(nil, forActivity: hash)
+            }
+
+            // What a payment that the node took leaves in the journal.
+            try journal.beginLightningSend("a1", bolt11: "lnbcrt1", paymentHash: hash, sparkAttemptsBefore: nil, sparkNumberBefore: nil)
+            try journal.admitLightningSend("a1", on: .ldk, nodeRecordMsBefore: 200_000)
+            try journal.update("a1") { $0.nodeRecordMsBefore = 0 }
+            try await activity.syncLdkNodePayments([payment(.pending, at: 300)])
+
+            guard case let .lightning(row)? = try await activity.getActivity(id: hash) else { return XCTFail("No payment") }
+            XCTAssertEqual(row.status, .pending)
+            XCTAssertEqual(row.contact, isRemoved ? nil : contact)
+            let ofContact = try await activity.get(contact: contact).map(ActivityScope.id(of:))
+            XCTAssertEqual(ofContact.contains(hash), !isRemoved)
+        }
+    }
+
     func testAnEarlierFailureShowsAsTheLaterPaymentOfItsInvoiceOnlyWhileThatIsOpen() async throws {
         let previous = Bitkit.ActivityService.paymentsMadeAgain
         defer { Bitkit.ActivityService.paymentsMadeAgain = previous }

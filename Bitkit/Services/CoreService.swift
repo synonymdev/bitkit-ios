@@ -1185,6 +1185,9 @@ class ActivityService {
     /// nil for others. Set at launch.
     nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
 
+    /// Who the open Paykit payment of the invoice of a payment hash pays; nil for others. Set at launch.
+    nonisolated(unsafe) static var openPaymentContact: (String) -> String? = { _ in nil }
+
     /// An open Paykit payment of an invoice whose earlier failure the node recorded at `earlierRecordMs`.
     struct PaymentMadeAgain {
         let earlierRecordMs: UInt64
@@ -1343,6 +1346,9 @@ class ActivityService {
             existingContact
         } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPayment: payment.id) {
             sentContact
+        } else if payment.direction == .outbound, payment.status == .pending, let openContact = Self.openPaymentContact(payment.id) {
+            // The row of an earlier failure can have none, and the payment's end, which gives it one, is still to come.
+            openContact
         } else {
             await privatePaykitContactPublicKey(
                 forReceivedInvoicePaymentHash: payment.id,

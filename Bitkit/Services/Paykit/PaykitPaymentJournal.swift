@@ -205,6 +205,14 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Who an open payment that left with the invoice of `paymentHash` pays; nil for none, or one an older version began.
+    func openContact(forPaymentHash paymentHash: String) -> String? {
+        let open = (try? attempts())?.last {
+            $0.state == .submitting && $0.lightningSentOn != nil && Self.isSameHash($0.paymentHash, paymentHash)
+        }
+        return open?.payee.flatMap { try? PaykitWalletContacts.publicKey($0) }
+    }
+
     /// The open payments that left on the node, without those still being sent: the node can refuse one, and then tells how it ended.
     func openNodePayments() throws -> [PaykitMethodAttempt] {
         try attempts().filter { $0.state == .submitting && $0.lightningSentOn == .ldk && !pays(of: $0.attemptId).isRunning }

@@ -959,6 +959,46 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.feeRateSpeeds, [defaultSpeed, defaultSpeed])
     }
 
+    /// Its fee is fixed by the signature, so no rate is missing. Confirm finds the signed payment only after it is on screen.
+    func testAFailedFeeRateIsToldOnlyOnceAHardwareWalletHoldsNoSignedPayment() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let walletId = "trezor:test-wallet"
+        for isSigned in [true, false] {
+            let wallet = ControlledSendWallet(operation: .selection)
+            try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .zero, fetch: { _ in throw URLError(.notConnectedToInternet) })
+            XCTAssertTrue(wallet.feeRateLoadFailed)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            wallet.sendAmountSats = 6007
+            let retainedSends = HwRetainedSendService.inMemory()
+            if isSigned {
+                _ = try await retainedSends.retain(HwRetainedSend(
+                    walletId: walletId, address: invoice.address, sats: 6007, serializedTx: "aabb", miningFeeSats: 141, feeRate: 2.5,
+                    totalSpent: 6148
+                ))
+            }
+            let hwSend = HwSendCoordinator(walletId: walletId, retainedSends: retainedSends)
+            ToastWindowManager.shared.hideToast()
+            var shownToasts: [Bitkit.Toast] = []
+            let subscription = ToastWindowManager.shared.$currentToast.compactMap { $0 }.sink { shownToasts.append($0) }
+            let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]), hwSend: hwSend)
+            defer {
+                close(window)
+                subscription.cancel()
+                ToastWindowManager.shared.hideToast()
+            }
+
+            await waitUntil { isSigned ? hwSend.previewFeeSats == 141 : !shownToasts.isEmpty }
+
+            XCTAssertEqual(hwSend.previewFeeSats, isSigned ? 141 : 0)
+            XCTAssertEqual(shownToasts.map(\.title), isSigned ? [] : [t("wallet__send_fee_rate_unavailable_title")])
+        }
+    }
+
     func testRetiringConfirmationDoesNotPrepareAReplacementPresentation() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")

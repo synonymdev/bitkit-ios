@@ -14,7 +14,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     private let sdk = BalanceSdk()
     private let defaults = UserDefaults.standard
     private var isExiting = false
-    private var transfers: HeldTransferService?
+    private var transfers: Bitkit.TransferService?
 
     override func setUp() async throws {
         try await super.setUp()
@@ -1084,6 +1084,140 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
         XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
     }
+
+    /// A funding of Spark updates the balance before the wallet's state syncs, so what could be sent before it is still stored.
+    func testAPaymentFromSavingsIsComparedWithOneReadOfTheNode() async throws {
+        let wallet = try openWallet()
+        nodeReports(savings: 50000)
+        wallet.syncState()
+        await wallet.updateBalanceState()
+        XCTAssertFalse(asks(wallet, sats: 25000, fromSavings: true), "Half of Savings before the funding")
+
+        WalletViewModel.forgetSatsWithoutSpark()
+        await readNode(isRunning: true, savings: 10000, syncedAt: 1)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 50000, "What was stored before the funding")
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
+    }
+
+    /// Updates run beside each other, and one that read the node first can end last.
+    func testAnUpdateOfAnEarlierReadThatEndsLastLeavesTheLaterOne() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        transfers = held
+        let wallet = try openWallet()
+        nodeReports(savings: 50000)
+        held.holdNext()
+        let earlier = Task { await wallet.updateBalanceState() }
+        await fulfillment(of: [held.isHeld], timeout: 5)
+
+        nodeReports(savings: 10000)
+        await wallet.updateBalanceState()
+        held.release.signal()
+        await earlier.value
+
+        XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "More than half of Savings")
+        XCTAssertEqual(wallet.totalOnchainSats, 10000)
+
+        nodeReports(savings: 20000)
+        await wallet.updateBalanceState()
+        XCTAssertFalse(asks(wallet, sats: 6000, fromSavings: true), "A later read counts")
+    }
+
+    /// With a sweep on its way the balances are read anew with the outputs, so an update that began first can have the latest ones.
+    func testAnUpdateThatBeganFirstCountsWhenItReadTheBalancesAgainAfterTheOther() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        held.sweep = sweep(sats: 0)
+        transfers = held
+        let wallet = try openWallet()
+        let read = SetUpNode(isRunning: true, savings: 50000)
+        node.setNodeForTesting(read)
+        defer { node.setNodeForTesting(nil) }
+        held.holdNext()
+        let first = Task { await wallet.updateBalanceState() }
+        await fulfillment(of: [held.isHeld], timeout: 5)
+
+        await wallet.updateBalanceState()
+        XCTAssertFalse(asks(wallet, sats: 6000, fromSavings: true), "Less than half of Savings")
+        read.savings = 10000
+        held.release.signal()
+        await first.value
+
+        XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "More than half of Savings")
+
+        node.setNodeForTesting(nil)
+        await wallet.updateBalanceState()
+        XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "Nothing goes back to an earlier read once the node is gone")
+    }
+
+    /// What is stored of the last run can be of another read than what the node reports now.
+    func testAPaymentFromSavingsBeforeAnUpdateIsComparedWithWhatTheWalletCanSend() throws {
+        let wallet = try openWallet()
+        wallet.totalOnchainSats = 50000
+        wallet.spendableOnchainBalanceSats = 10000
+
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
+    }
+
+    /// Without the node an update counts the last balances read with the outputs, and a landed sweep in them only once.
+    func testAnUpdateAfterTheNodeIsGoneCountsBesideASweep() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        held.sweep = sweep(sats: 1000)
+        transfers = held
+        let wallet = try openWallet()
+        let read = SetUpNode(isRunning: true, savings: 50000)
+        read.outputs = [LDKNode.SpendableUtxo(outpoint: LDKNode.OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
+        node.setNodeForTesting(read)
+        defer { node.setNodeForTesting(nil) }
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+        XCTAssertEqual(wallet.balanceInTransferToSavings, 1000)
+
+        node.setNodeForTesting(nil)
+        held.sweep = sweep(sats: 3000)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+        XCTAssertEqual(wallet.balanceInTransferToSavings, 3000)
+    }
+
+    /// Savings would be too low by a sweep they don't hold any more.
+    func testASweepThatIsGoneIsNotTakenOffSavingsWithoutTheNode() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        held.sweep = sweep(sats: 1000)
+        transfers = held
+        let wallet = try openWallet()
+        let read = SetUpNode(isRunning: true, savings: 50000)
+        read.outputs = [LDKNode.SpendableUtxo(outpoint: LDKNode.OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
+        node.setNodeForTesting(read)
+        defer { node.setNodeForTesting(nil) }
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+
+        (read.savings, read.outputs) = (49000, [])
+        await node.refreshCache()
+        node.setNodeForTesting(nil)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+    }
+
+    private func sweep(sats: UInt64) -> Bitkit.Transfer {
+        Bitkit.Transfer(
+            id: "sweep", type: .coopClose, amountSats: sats, channelId: "swept channel", createdAt: 1,
+            sweepShares: ["sweep": Bitkit.SweepShare(channelSats: sats, totalSats: sats)]
+        )
+    }
 }
 
 /// What the app's preferences hold after each write of one of the keys, as an app that stopped there would find them.
@@ -1138,10 +1272,55 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
     }
 }
 
+/// Holds one balance update right after it read the node's balances, until `release`.
+private final class TransferServiceHoldingAnUpdate: Bitkit.TransferService, @unchecked Sendable {
+    let isHeld = XCTestExpectation(description: "balances read")
+    let release = DispatchSemaphore(value: 0)
+    private let holds = OSAllocatedUnfairLock(initialState: false)
+    /// The transfer under way besides the stored ones, which nothing settles.
+    var sweep: Bitkit.Transfer?
+
+    func holdNext() {
+        holds.withLock { $0 = true }
+    }
+
+    override func getActiveTransfers() throws -> [Bitkit.Transfer] {
+        let isNext = holds.withLock { holds in
+            defer { holds = false }
+            return holds
+        }
+        if isNext {
+            isHeld.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        return try super.getActiveTransfers() + [sweep].compactMap { $0 }
+    }
+}
+
+/// The on-chain wallet of a node with its outputs.
+private final class HeldOutputs: LDKNode.OnchainPayment, @unchecked Sendable {
+    private let outputs: [LDKNode.SpendableUtxo]
+
+    init(_ outputs: [LDKNode.SpendableUtxo]) {
+        self.outputs = outputs
+        super.init(noPointer: NoPointer())
+    }
+
+    @available(*, unavailable)
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("init(unsafeFromRawPointer:) has not been implemented")
+    }
+
+    override func listSpendableOutputs() throws -> [LDKNode.SpendableUtxo] {
+        outputs
+    }
+}
+
 /// Answers what a refresh of the cached values reads.
 private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
     var savings: UInt64
+    var outputs: [LDKNode.SpendableUtxo] = []
     var claims: [LightningBalance] = []
     var syncedAt: UInt64?
     /// Whether the next refresh waits for `release` with what it read.
@@ -1178,6 +1357,10 @@ private final class SetUpNode: Node, @unchecked Sendable {
             totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
             totalLightningBalanceSats: 0, lightningBalances: claims, pendingBalancesFromChannelClosures: []
         )
+    }
+
+    override func onchainPayment() -> LDKNode.OnchainPayment {
+        HeldOutputs(outputs)
     }
 
     /// The wallet model's own refresh can read what channels can be funded with while the node is set.

@@ -190,6 +190,7 @@ struct BitkitApp: App {
         ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
         ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
         ActivityService.paidRequestNote = { PaykitMethodJournal.live.note(forPaymentHash: $0) }
+        ActivityService.openPaymentContact = { PaykitMethodJournal.live.openContact(forPaymentHash: $0) }
         ActivityService.paymentsMadeAgain = {
             PaykitMethodJournal.live.paymentsMadeAgain().compactMapValues { attempt in
                 attempt.nodeRecordMsBefore.map {

@@ -30,7 +30,9 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        let (balances, sparkMove) = await MainActor.run { (lightningService.balances, lightningService.sparkMoveBeforeBalances) }
+        var (balances, outputs, sparkMove, balancesReadAt) = await MainActor.run {
+            (lightningService.balances, lightningService.cachedOutputs, lightningService.sparkMoveBeforeBalances, lightningService.balancesReadAt)
+        }
         guard var balanceDetails = balances else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
         }
@@ -39,12 +41,10 @@ class BalanceManager {
 
         // A sweep, current or saved on its transfer, is matched against the wallet's spendable outputs, read together
         // with the balances.
-        var outputs: [SpendableUtxo] = []
         let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
         if hasSweepTxid, let snapshot = await lightningService.balancesAndOutputs() {
-            balanceDetails = snapshot.balances
-            outputs = snapshot.outputs
+            (balanceDetails, outputs, balancesReadAt) = (snapshot.balances, snapshot.outputs, snapshot.readAt)
         }
 
         let pendingChannelsSats = await getPendingChannelsSats(
@@ -82,6 +82,7 @@ class BalanceManager {
 
         let balanceState = BalanceState(
             totalOnchainSats: totalOnchainSats,
+            spendableOnchainSats: balanceDetails.spendableOnchainBalanceSats,
             totalLightningSats: totalLightningSats,
             maxSendLightningSats: maxSendLightningSats,
             balanceInTransferToSavings: toSavingsAmount,
@@ -89,7 +90,8 @@ class BalanceManager {
             countsSparkExit: activeTransfers.contains {
                 $0.type == .sparkExit && Self.sparkExitInTransferSats($0, exitInTransfer: exitInTransfer) > 0
             },
-            sparkMove: sparkMove
+            sparkMove: sparkMove,
+            balancesReadAt: balancesReadAt
         )
 
         Logger.debug(

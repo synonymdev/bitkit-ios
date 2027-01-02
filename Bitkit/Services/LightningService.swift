@@ -301,7 +301,9 @@ class LightningService: NodeLifecycleService {
     @MainActor private(set) var wipeCount = 0
     @MainActor private var cachedBalances: BalanceDetails?
     /// When the node was read for them. The reads take turns, but each task that asked goes on by itself.
-    @MainActor private var balancesReadAt = ContinuousClock.now
+    @MainActor private(set) var balancesReadAt = ContinuousClock.now
+    /// The wallet's spendable outputs as last read together with its balances, which a sweep is found in without the node too.
+    @MainActor private(set) var cachedOutputs: [SpendableUtxo] = []
     @MainActor private var cachedPeers: [PeerDetails]?
     /// The app can resume a deferred notice check. Other targets have no observer.
     @MainActor var noticeChannelsUpdated: (@MainActor @Sendable (_ mayBeFunded: Bool) -> Void)?
@@ -3570,22 +3572,30 @@ extension LightningService {
 
     /// The wallet's balances with its spendable outputs, read until the outputs before and after the balances agree, so
     /// the outputs match what the balances include. Both come from the wallet's current view, which drops a transaction
-    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used.
-    func balancesAndOutputs() async -> (balances: BalanceDetails, outputs: [SpendableUtxo])? {
-        try? await ServiceQueue.background(.ldk) { [self] in
-            guard let node else { return nil }
+    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used. Both
+    /// are kept as the cached ones, so nothing goes back to an earlier read. `readAt` is as `balancesReadAt`.
+    func balancesAndOutputs() async -> (readAt: ContinuousClock.Instant, balances: BalanceDetails, outputs: [SpendableUtxo])? {
+        let wipes = await MainActor.run { wipeCount }
+        guard let node else { return nil }
+        let read = try? await ServiceQueue.background(.ldk) {
             let outpoints: ([SpendableUtxo]) -> Set<String> = { Set($0.map { "\($0.outpoint.txid):\($0.outpoint.vout)" }) }
             var outputs = try node.onchainPayment().listSpendableOutputs()
-            var balances = node.listBalances()
+            var (readAt, balances) = (ContinuousClock.now, node.listBalances())
             for _ in 0 ..< 3 {
                 let outputsAfter = try node.onchainPayment().listSpendableOutputs()
                 if outpoints(outputsAfter) == outpoints(outputs) {
                     break
                 }
                 outputs = outputsAfter
-                balances = node.listBalances()
+                (readAt, balances) = (ContinuousClock.now, node.listBalances())
             }
-            return (balances, outputs)
+            return (readAt: readAt, balances: balances, outputs: outputs)
+        }
+        return await MainActor.run {
+            if let read, wipes == wipeCount, read.readAt >= balancesReadAt {
+                (cachedBalances, cachedOutputs, balancesReadAt) = (read.balances, read.outputs, read.readAt)
+            }
+            return read
         }
     }
 
@@ -3644,6 +3654,10 @@ extension LightningService {
                 // One from before or during a move can get here after a later one, which then stays
                 let isLatest = readAt >= balancesReadAt
                 if isLatest {
+                    // Outputs of another balance can hold one that is gone.
+                    if newBalances.totalOnchainBalanceSats != cachedBalances?.totalOnchainBalanceSats {
+                        cachedOutputs = []
+                    }
                     (cachedBalances, balancesReadAt) = (newBalances, readAt)
                 }
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
@@ -3669,6 +3683,7 @@ extension LightningService {
         wipeCount += 1
         cachedStatus = nil
         cachedBalances = nil
+        cachedOutputs = []
         cachedPeers = nil
         cachedChannels = nil
     }
