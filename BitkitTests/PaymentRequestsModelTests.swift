@@ -269,7 +269,9 @@ final class PaymentRequestsModelTests: XCTestCase {
         let context = PaykitPushContext(identity: tap.identity, appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         let sheets = SheetViewModel()
         var slidingOut = false
-        func canOpen() -> Bool { sheets.canPresentPaymentRequest && !slidingOut }
+        func canOpen() -> Bool {
+            sheets.canPresentPaymentRequest && !slidingOut
+        }
 
         for status in [.declined, .accepted, .proofReceived, .paid, .cancelled, .expired, .requested] as [PaykitSentRequest.Status] {
             sheets.showSheet(.receive)
