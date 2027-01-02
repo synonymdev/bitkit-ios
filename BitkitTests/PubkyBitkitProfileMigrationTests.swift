@@ -534,19 +534,31 @@ actor ProfileIOStub {
         return gates
     }
 
+    /// What is held goes on by itself after a while, so a test that can't open its gate fails rather than hangs.
+    private func wait(for gate: AsyncGate) async {
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(10))
+            gate.open()
+        }
+        await gate.wait()
+        deadline.cancel()
+    }
+
     private func answerCopyRead() async throws -> PubkyProfileData? {
-        let gates = heldCopyRead
-        heldCopyRead = nil
-        gates?.reached.fulfill()
-        await gates?.answer.wait()
+        if let gates = heldCopyRead {
+            heldCopyRead = nil
+            gates.reached.fulfill()
+            await wait(for: gates.answer)
+        }
         return try readCopy()
     }
 
     private func answerProfileRead() async -> PubkyProfileSnapshot? {
-        let gates = heldProfileRead
-        heldProfileRead = nil
-        gates?.reached.fulfill()
-        await gates?.answer.wait()
+        if let gates = heldProfileRead {
+            heldProfileRead = nil
+            gates.reached.fulfill()
+            await wait(for: gates.answer)
+        }
         return readProfile()
     }
 
@@ -646,7 +658,7 @@ actor ProfileIOStub {
     private func writeCopy(_ data: PubkyProfileData, signIn: Int?) async throws {
         if let gate = heldCopyWrite {
             heldCopyWrite = nil
-            await gate.wait()
+            await wait(for: gate)
         }
         if let signIn, signIn != signInEpoch {
             throw PubkyServiceError.identityChanged
