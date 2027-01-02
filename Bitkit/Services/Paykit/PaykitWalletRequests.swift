@@ -1492,7 +1492,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return payment
     }
 
-    /// Pays a request under the Allowance `record`: over Lightning, with at most 1 % in routing fees as in 3.2. Nil, paying
+    /// Pays a request under the Allowance `record`: over Lightning, within `PaykitBitcoin.automaticFeeCapMsats`. Nil, paying
     /// nothing, while the user pays it, once a payment of theirs may have gone out, or when `isDue` no longer holds as
     /// its turn comes.
     func payAutomatically(
@@ -1637,8 +1637,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return PaykitPayment(result: .refused(code: "no_lightning_destination"), attempt: nil)
         }
         let plan = PaykitPaymentPlan(
-            rail: .lightning, amountSats: sats, destination: destination, lightningFeeCapMsats: sats * 10,
-            reviewedReference: request.paymentReference, allowance: record.hex
+            rail: .lightning, amountSats: sats, destination: destination,
+            lightningFeeCapMsats: PaykitBitcoin.automaticFeeCapMsats(sats: sats), reviewedReference: request.paymentReference, allowance: record.hex
         )
         let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet, needsRead: true)
         // Before its turn, so that a payment by hand doesn't wait for that too.

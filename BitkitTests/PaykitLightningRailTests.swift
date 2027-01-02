@@ -969,8 +969,8 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(later.payable, [], "The preview is over")
     }
 
-    func testARoutingFeeAboveThePaymentsLimitSendsNothing() async throws {
-        let limit: UInt64 = 5000
+    func testAnAutomaticPaymentOf20SatsGoesOutForAFeeOf5SatsAndNotOf6() async throws {
+        let limit = PaykitBitcoin.automaticFeeCapMsats(sats: Self.sats)
         spark.routingFeeSats = 6
         do {
             try await rails.payLightning(

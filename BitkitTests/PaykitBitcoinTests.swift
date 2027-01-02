@@ -25,6 +25,13 @@ final class PaykitBitcoinTests: XCTestCase {
         }
     }
 
+    func testAnAutomaticPaymentMayPay1PercentOr5SatsInFeesWhicheverIsHigher() {
+        let cases: [(sats: UInt64, cap: UInt64)] = [(20, 5000), (499, 5000), (500, 5000), (501, 5010)]
+        for (sats, cap) in cases {
+            XCTAssertEqual(PaykitBitcoin.automaticFeeCapMsats(sats: sats), cap, "\(sats) sats")
+        }
+    }
+
     func testMsatsReadEveryFractionDigitLightningCarries() {
         XCTAssertEqual(PaykitBitcoin.msats(btc("0.00000000001")), 1)
         XCTAssertEqual(PaykitBitcoin.msats(btc("0.000000001")), 100)

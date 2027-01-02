@@ -134,6 +134,11 @@ enum PaykitBitcoin {
         msats / 1000 + (msats % 1000 == 0 ? 0 : 1)
     }
 
+    /// The most an automatic payment of `sats` may pay in fees: 1 % of its amount or 5 sats, whichever is higher.
+    static func automaticFeeCapMsats(sats: UInt64) -> UInt64 {
+        max(sats * 10, 5000)
+    }
+
     /// The integer count of 10^-`digits` units in a plain decimal string; nil when it has more fraction digits or overflows.
     static func units(_ value: String, digits: Int) -> UInt64? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)

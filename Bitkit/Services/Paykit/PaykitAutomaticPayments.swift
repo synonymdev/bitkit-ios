@@ -1857,9 +1857,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         request.receipt != nil || [.paid, .rejected, .cancelled, .expired, .blocked].contains(request.status)
     }
 
-    /// Automatic payments allow 10 msat per sat. Spark accepts whole-sat fees up to that cap, rounded down.
+    /// Spark accepts whole-sat fees up to an automatic payment's cap, rounded down.
     private static func feeCapSats(for sats: UInt64) -> UInt64 {
-        sats / 100
+        PaykitBitcoin.automaticFeeCapMsats(sats: sats) / 1000
     }
 
     private func isCurrentNoticeEpoch(_ epoch: Int) -> Bool {
@@ -2254,8 +2254,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if isAfterFailure {
             guard await areSpendingRailsSettled() else { return false }
         }
-        // Under 100 sats the fee limit is 0, so Spark's own fee has to be left beside the amount.
-        let covers = isAfterFailure && Self.feeCapSats(for: requiredSats) > 0 ? canPayWithFee : canPay
+        let covers = isAfterFailure ? canPayWithFee : canPay
         // Asked again last, as the balance can rise meanwhile and the check in between leaves out the fee limit.
         guard await !covers(requiredSats),
               await isBalanceConfirmedShort(requiredSats),
@@ -2330,7 +2329,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
         }
         let required = failed ? sats.saturatingAdd(Self.feeCapSats(for: sats)) : sats
-        let covers = failed && Self.feeCapSats(for: sats) > 0 ? canPayWithFee : canPay
+        let covers = failed ? canPayWithFee : canPay
         if await covers(required), await areSpendingRailsSettled(), await covers(required), spendingIsClear(for: request.id) {
             return true
         }
