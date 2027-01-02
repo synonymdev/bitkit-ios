@@ -296,27 +296,29 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var noticeWork: [Int: Task<Void, Never>] = [:]
     private var monthlyChecks: [Data: MonthlyCheck] = [:]
 
-    /// One missed check for this open wallet. A failed payment already became manual, so retain its fee evidence.
+    /// What one missed check for this open wallet waits for.
     private struct DeferredNotices {
         weak var wallet: (any PaykitAutomaticPaymentsWallet & AnyObject)?
         let version: Int
         let identity: String
         let epoch: Int
-        var failures: [String: InsufficientFailure] = [:]
         var needsChannels = false
-        enum Spark { case unchanged, waiting, settled }
-        var spark: Spark = .unchanged
+        var needsSpark = false
+        var needsTransferEnd = false
         var ready: Bool {
-            !needsChannels && spark != .waiting
+            !needsChannels && !needsSpark
         }
     }
 
-    enum NoticeWait { case wallet, channels, spark, sheet }
+    enum NoticeWait { case wallet, channels, spark, transfer, sheet }
 
-    /// Only a fee failure can wait for Spark, once, including if it became unsettled while waiting for the wallet.
+    /// Only a fee failure can wait for Spark or the end of a transfer.
     static let deferNotice = TaskLocal<(@Sendable (NoticeWait) -> Void)?>(wrappedValue: nil)
     private static let noticeFailure = TaskLocal<InsufficientFailure?>(wrappedValue: nil)
     private var deferredNotices: DeferredNotices?
+    /// Payments that failed for lack of funds and that nothing told of yet, by `RequestId.key`. Each request is the user's by now, so
+    /// only these bring its notice. One stays until the notice came, a check finds it covered, or the request is over or was seen.
+    private var keptFailures: [String: InsufficientFailure] = [:]
     /// Whether a request is open to pay. A kept refusal is not checked again until it closes.
     private var isRequestOpen = false
     /// How often each request was opened to pay. The user saw it, so a notice check that began before says nothing of it any more.
@@ -463,14 +465,18 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else {
             awaited.end()
-            scheduleInsufficientBalanceNotices(wallet: wallet, epoch: lock.withLock { noticeEpoch }, failedInsufficient: [])
+            scheduleInsufficientBalanceNotices(wallet: wallet, epoch: lock.withLock { noticeEpoch })
             return Task {}
         }
         return lock.withLock {
             let isCurrent = version == nil || version == reconciliationsAwaited
+            let before = reconciled
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
             if deferredNotices?.wallet !== reconciled {
                 deferredNotices = nil
+            }
+            if before !== reconciled {
+                keptFailures.removeAll()
             }
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
@@ -505,7 +511,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if !PaykitWalletPause.shared.stands, let pass = lock.withLock({ reconciled === wallet as AnyObject ? startPass(wallet) : nil }) {
             return pass
         }
-        scheduleInsufficientBalanceNotices(wallet: wallet, epoch: epoch, failedInsufficient: [])
+        scheduleInsufficientBalanceNotices(wallet: wallet, epoch: epoch)
         return nil
     }
 
@@ -529,6 +535,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             reconciled = nil
             reconciliationsAwaited += 1
             deferredNotices = nil
+            keptFailures.removeAll()
         }
     }
 
@@ -571,6 +578,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnotherPassDue = false
             noticeEpoch += 1
             deferredNotices = nil
+            keptFailures.removeAll()
             postedCheckQueued = false
             noticeTask = nil
             monthlyChecks.removeAll()
@@ -630,7 +638,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 }
             }
             guard isCurrentNoticeEpoch(epoch), let wallet = await wallet() else { return }
-            await evaluateNotices(wallet: wallet, epoch: epoch, failedInsufficient: [], withdrawOnly: true)
+            await evaluateNotices(wallet: wallet, epoch: epoch, withdrawOnly: true)
         }
     }
 
@@ -642,7 +650,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard !Task.isCancelled, let wallet = await wallet(), isCurrentNoticeEpoch(epoch) else { return }
         let task = enqueueNoticeWork(epoch: epoch) { [weak self] in
             guard let self, !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
-            await runSerializedNoticeCheck(wallet: wallet, epoch: epoch, failedInsufficient: [])
+            await runSerializedNoticeCheck(wallet: wallet, epoch: epoch)
         }
         await task?.value
     }
@@ -775,11 +783,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // So the proofs don't wait for the feed's next read or notification I/O.
             sendQueued()
         }
-        scheduleInsufficientBalanceNotices(
-            wallet: wallet,
-            epoch: epoch,
-            failedInsufficient: failedInsufficient
-        )
+        lock.withLock {
+            guard noticeEpoch == epoch, reconciled === wallet as AnyObject else { return }
+            for failure in failedInsufficient {
+                keptFailures[failure.request.key] = failure
+            }
+        }
+        scheduleInsufficientBalanceNotices(wallet: wallet, epoch: epoch)
     }
 
     /// Those the file says anything of by now, none while it can't be read.
@@ -1690,18 +1700,28 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return canPayNow(sats) || (spark.canPayAlone && spark.balanceSats >= max(1, sats))
     }
 
+    /// Also where the transfers can't be read. The end of each asks for `recheckPostedNotices`.
+    private static var isTransferUnderWay: Bool {
+        guard let transfers = try? TransferStorage.shared.getActiveTransfers() else { return true }
+        return !transfers.isEmpty || LightningService.shared.sparkMovesUnderWay.withLock { $0 > 0 }
+    }
+
     /// Whether Spending (LDK channels and Spark) is live and settled with no active transfer to Spending,
     /// unready/unusable channel, or unsettled Spark state. Fails closed whenever state is unknown or transitioning.
     @MainActor
     static func areSpendingRailsSettledNow() -> Bool {
         let spark = SparkManager.shared
+        // Asked before Spark, which a transfer can leave unsettled until it ends.
+        guard !isTransferUnderWay else {
+            if noticeFailure.get() != nil {
+                deferNotice.get()?(.transfer)
+            }
+            return false
+        }
         if noticeFailure.get() != nil, spark.isSupported, !spark.isBalanceSettled {
             deferNotice.get()?(.spark)
             return false
         }
-        guard let transfers = try? TransferStorage.shared.getActiveTransfers(),
-              transfers.isEmpty, LightningService.shared.sparkMovesUnderWay.withLock({ $0 == 0 })
-        else { return false }
         if LightningService.shared.status?.isRunning == true {
             guard let channels = LightningService.shared.channels,
                   channels.allSatisfy({ $0.isChannelReady && $0.isUsable })
@@ -1908,22 +1928,18 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    private func scheduleInsufficientBalanceNotices(
-        wallet: PaykitAutomaticPaymentsWallet,
-        epoch: Int,
-        failedInsufficient: [InsufficientFailure]
-    ) {
+    private func scheduleInsufficientBalanceNotices(wallet: PaykitAutomaticPaymentsWallet, epoch: Int) {
         enqueueNoticeWork(epoch: epoch) { [weak self] in
             guard let self, !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
-            await runSerializedNoticeCheck(wallet: wallet, epoch: epoch, failedInsufficient: failedInsufficient)
+            await runSerializedNoticeCheck(wallet: wallet, epoch: epoch)
         }
     }
 
     /// Only the observed false-to-true transition can release a wait for a settled Spark balance.
     func sparkBalanceSettled() {
         lock.withLock {
-            if deferredNotices?.spark == .waiting {
-                deferredNotices?.spark = .settled
+            if deferredNotices?.needsSpark == true {
+                deferredNotices?.needsSpark = false
             }
         }
         resumeDeferredNotices()
@@ -1931,9 +1947,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// Read under the lock.
     private var isDeferredCheckDue: Bool {
-        guard noticeTask == nil, let deferred = deferredNotices, deferred.ready else { return false }
+        guard noticeTask == nil, let deferred = deferredNotices, deferred.ready,
+              !deferred.needsTransferEnd || !Self.isTransferUnderWay
+        else { return false }
         // A sheet can also go with its scene, which tells nothing.
-        return !isRequestOpen || sheets == nil || deferred.failures.isEmpty
+        return !isRequestOpen || sheets == nil || keptFailures.isEmpty
     }
 
     /// Called after releasing the resource's lock. Multiple signals and missed checks share one queued turn.
@@ -1956,27 +1974,23 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                   await isUserHere(), currentIdentity() == pending.identity, reconciliationVersion == pending.version, canCheckMonthlyRoom(wallet)
             else { return }
             await Self.deferNotice.withValue({ [weak self] reason in
-                guard reason == .sheet || (reason == .spark && pending.spark == .unchanged) else { return }
+                // The next pass asks about a request without a failed payment again.
+                guard Self.noticeFailure.get() != nil else { return }
                 self?.rememberMissedCheck(reason: reason, owner: pending.identity, wallet: wallet, version: pending.version, epoch: pending.epoch)
             }) {
-                await self.evaluateNotices(wallet: wallet, epoch: pending.epoch, failedInsufficient: Array(pending.failures.values),
-                                           expectedIdentity: pending.identity)
+                await self.evaluateNotices(wallet: wallet, epoch: pending.epoch, expectedIdentity: pending.identity)
             }
         }
     }
 
-    private func runSerializedNoticeCheck(
-        wallet: PaykitAutomaticPaymentsWallet,
-        epoch: Int,
-        failedInsufficient: [InsufficientFailure]
-    ) async {
+    private func runSerializedNoticeCheck(wallet: PaykitAutomaticPaymentsWallet, epoch: Int) async {
         let owner = currentIdentity()
         let version = reconciliationVersion
         await Self.deferNotice.withValue({ [weak self] reason in
             guard let self, let owner, !owner.isEmpty else { return }
             rememberMissedCheck(reason: reason, owner: owner, wallet: wallet, version: version, epoch: epoch)
         }) {
-            await self.evaluateNotices(wallet: wallet, epoch: epoch, failedInsufficient: failedInsufficient)
+            await self.evaluateNotices(wallet: wallet, epoch: epoch)
         }
     }
 
@@ -1989,14 +2003,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 )
             }
             guard deferredNotices?.identity == owner, deferredNotices?.wallet === wallet as AnyObject else { return }
-            if let failure = Self.noticeFailure.get(), openings[failure.request.key, default: 0] == failure.openings {
-                deferredNotices?.failures[failure.request.key] = failure
-            }
             if reason == .channels {
                 deferredNotices?.needsChannels = true
             }
             if reason == .spark {
-                deferredNotices?.spark = .waiting
+                deferredNotices?.needsSpark = true
+            }
+            if reason == .transfer {
+                deferredNotices?.needsTransferEnd = true
             }
         }
     }
@@ -2006,7 +2020,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func evaluateNotices(
         wallet: PaykitAutomaticPaymentsWallet,
         epoch: Int,
-        failedInsufficient: [InsufficientFailure],
         expectedIdentity: String? = nil,
         withdrawOnly: Bool = false
     ) async {
@@ -2030,6 +2043,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             else { return }
         }
         let open = await openRequest()
+        // Before the list is read, as that says nothing of a request that came after it.
+        let kept = lock.withLock { Array(keptFailures.values) }
         guard !Task.isCancelled, isCurrentNoticeEpoch(epoch),
               let requests = try? await wallet.requests(), isCurrentNoticeEpoch(epoch)
         else { return }
@@ -2053,7 +2068,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 confirmedInsufficient.insert(candidate.request.id.key)
             }
         }
-        for failure in failedInsufficient {
+        for failure in failuresToTell(kept, among: requests) {
             let sats = failure.sats
             guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
             guard let fresh = requests.entries.first(where: { $0.id == failure.request }),
@@ -2071,6 +2086,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 )
             }
             if confirmed {
+                lock.withLock { keptFailures[fresh.id.key] = nil }
                 confirmedInsufficient.insert(fresh.id.key)
             }
         }
@@ -2083,6 +2099,19 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             openRequest: open,
             confirmedInsufficient: confirmedInsufficient
         )
+    }
+
+    /// Those of `kept` that are still kept, without those whose request is over, was seen or was told of.
+    private func failuresToTell(_ kept: [InsufficientFailure], among requests: OneTimeRequestList) -> [InsufficientFailure] {
+        kept.filter { failure in
+            let key = failure.request.key
+            guard lock.withLock({ keptFailures[key] != nil }) else { return false }
+            let request = requests.entries.first { $0.id == failure.request }
+            let isOver = request.map { Self.noticeEnded($0) || isExpiredNow($0) } ?? requests.isWhole
+            guard isOver || openings(of: key) != failure.openings || isAlreadyNotifiedInsufficient(key) else { return true }
+            lock.withLock { keptFailures[key] = nil }
+            return false
+        }
     }
 
     /// A notice must not update the payment pass's last-listed records or contact history.
@@ -2257,12 +2286,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         // Under 100 sats the fee limit is 0, so Spark's own fee has to be left beside the amount.
         let covers = isAfterFailure && Self.feeCapSats(for: requiredSats) > 0 ? canPayWithFee : canPay
         // Asked again last, as the balance can rise meanwhile and the check in between leaves out the fee limit.
-        guard await !covers(requiredSats),
-              await isBalanceConfirmedShort(requiredSats),
-              await !covers(requiredSats),
-              !Task.isCancelled, isCurrentNoticeEpoch(epoch)
-        else { return false }
-        return true
+        var isCovered = await covers(requiredSats)
+        if !isCovered {
+            guard await isBalanceConfirmedShort(requiredSats) else { return false }
+            isCovered = await covers(requiredSats)
+        }
+        guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return false }
+        if isCovered, let failure = Self.noticeFailure.get() {
+            lock.withLock { keptFailures[failure.request.key] = nil }
+        }
+        return !isCovered
     }
 
     /// Check the epoch on the same actor that orders removals and new posts.
@@ -2443,6 +2476,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static func notifyHandedBack() {
         notifyRequestsChanged()
         handBacks.send()
+    }
+
+    /// The user declined the request, which Paykit can list as open for a while yet: no notice says it waits for funds.
+    func userDeclined(_ id: RequestId) {
+        lock.withLock { openings[id.key, default: 0] += 1 }
+        leaveToUser(id)
     }
 
     /// The request is the user's to pay for good. A payment by hand says so as it begins, so whatever comes of it, none

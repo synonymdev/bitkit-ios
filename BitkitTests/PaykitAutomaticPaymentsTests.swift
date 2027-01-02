@@ -6931,9 +6931,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// A request whose refusal was put off for a busy wallet.
     private func putOffRefusal(
         _ hash: UInt8, notices: FakeInsufficientNotifier,
-        whileReadingBalance: OSAllocatedUnfairLock<(@Sendable () async -> Void)?>
+        whileReadingBalance: OSAllocatedUnfairLock<(@Sendable () async -> Void)?>,
+        busy: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: false),
+        areChannelsCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> (PaykitAutomaticPayments, OneTimeRequest) {
-        let busy = OSAllocatedUnfairLock(initialState: false)
         let service = service(
             canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true },
             isBalanceConfirmedShort: { sats in
@@ -6942,7 +6943,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                     return next
                 }
                 await change?()
-                return sats > 1500
+                return sats > 1500 && areChannelsCurrent()
             },
             insufficientBalanceNotifier: notices.notifier(), walletBusy: { busy.withLock { $0 } }
         )
@@ -7005,6 +7006,169 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertTrue(wasOpened.withLock { $0 })
         XCTAssertTrue(notices.posted.isEmpty)
         XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testAPutOffCheckThatIsPutOffAgainStillBringsItsNotice() async throws {
+        for (hash, reason) in [(UInt8(91), "busy"), (92, "channels"), (93, "inactive")] {
+            let notices = FakeInsufficientNotifier()
+            let busy = OSAllocatedUnfairLock(initialState: false)
+            let areChannelsCurrent = OSAllocatedUnfairLock(initialState: true)
+            let whileReadingBalance = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+            let (service, refused) = try await putOffRefusal(
+                hash, notices: notices, whileReadingBalance: whileReadingBalance, busy: busy,
+                areChannelsCurrent: { areChannelsCurrent.withLock { $0 } }
+            )
+            switch reason {
+            case "busy":
+                whileReadingBalance.withLock { $0 = { busy.withLock { $0 = true } } }
+            case "channels":
+                whileReadingBalance.withLock {
+                    $0 = {
+                        areChannelsCurrent.withLock { $0 = false }
+                        PaykitAutomaticPayments.deferNotice.get()?(.channels)
+                    }
+                }
+            default:
+                isAppActive.withLock { $0 = false }
+            }
+            service.resumeDeferredNotices()
+            await service.waitForInsufficientBalanceNotices()
+            XCTAssertTrue(notices.posted.isEmpty, reason)
+
+            busy.withLock { $0 = false }
+            areChannelsCurrent.withLock { $0 = true }
+            if reason == "inactive" {
+                isAppActive.withLock { $0 = true }
+                await service.payWaiting()?.value
+            } else {
+                service.resumeDeferredNotices(channelsUpdated: reason == "channels")
+            }
+            await service.waitForInsufficientBalanceNotices()
+
+            XCTAssertEqual(notices.posted, [refused.id.key], reason)
+            XCTAssertEqual(payer.payments.filter { $0.request == refused.id }.count, 1, reason)
+            service.stop()
+        }
+    }
+
+    func testAFeeRefusalThatCameAfterAnEarlierCheckReadItsListStillGetsItsNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let (waiting, refused) = try (request(91, sats: 2000), request(92, sats: 1500))
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "after-the-list", reason: "failed"))))
+        await wallet.set(requests: [waiting])
+        // The check has its list by then, and the payment fails before it goes on.
+        await wallet.setWhileAskedForContact {
+            await self.read([waiting, refused], by: service)
+        }
+        await service.checkInsufficientBalanceNotices()
+        await service.waitForInsufficientBalanceNotices()
+
+        XCTAssertEqual(notices.posted, [waiting.id.key, refused.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: refused.id, allowance: 1, sats: 1500)])
+    }
+
+    @MainActor
+    func testFeeRefusalWithoutABalanceAnswerIsAskedAgainUntilItIsAnswered() async throws {
+        let ends = ["short", "covered", "canceled", "paid", "expired", "declined", "gone", "opened", "partly listed", "unsettled"]
+        for (index, end) in ends.enumerated() {
+            let notices = FakeInsufficientNotifier()
+            let isCovered = OSAllocatedUnfairLock(initialState: false)
+            let isSettled = OSAllocatedUnfairLock(initialState: true)
+            let balanceChecks = OSAllocatedUnfairLock(initialState: 0)
+            let sheets = Sheets()
+            let service = service(
+                canPay: { sats in isCovered.withLock { $0 } || sats <= 1500 },
+                areSpendingRailsSettled: {
+                    let settled = isSettled.withLock { $0 }
+                    if !settled {
+                        PaykitAutomaticPayments.deferNotice.get()?(.spark)
+                    }
+                    return settled
+                },
+                isBalanceConfirmedShort: { sats in
+                    balanceChecks.withLock { $0 += 1 }
+                    return sats > 1500
+                },
+                insufficientBalanceNotifier: notices.notifier()
+            )
+            let checkAgain = {
+                await service.payWaiting()?.value
+                await service.waitForInsufficientBalanceNotices()
+            }
+            await wallet.set(requests: [])
+            try await wallet.set(allowances: [allowance()])
+            await readSettlingNotices([], by: service)
+            await readSettlingNotices([], by: service)
+            var req = try request(UInt8(91 + index), sats: 1500)
+            req.proposalExpiresAtMs = nowMs + 60000
+            payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+            payer.answer(.success(.outcome(.failed(attemptId: "unanswered-\(end)", reason: "failed"))))
+            // As when the last balance check got no answer in time.
+            notices.allowPost = false
+            await readSettlingNotices([req], by: service)
+            let asked = balanceChecks.withLock { $0 }
+            await checkAgain()
+            XCTAssertGreaterThan(balanceChecks.withLock { $0 }, asked, "Still unanswered, so asked again: \(end)")
+            XCTAssertTrue(notices.posted.isEmpty, end)
+
+            notices.allowPost = true
+            switch end {
+            case "covered":
+                isCovered.withLock { $0 = true }
+            case "canceled", "paid":
+                req.status = end == "paid" ? .paid : .cancelled
+                await wallet.set(requests: [req])
+            case "expired":
+                pass(minutes: 2)
+            case "declined":
+                service.userDeclined(req.id)
+            case "gone":
+                await wallet.set(requests: [])
+            case "opened":
+                sheets.openRequest = req.id
+                service.requestSheetChanged(in: sheets)
+                sheets.openRequest = nil
+                service.requestSheetChanged(in: sheets)
+            case "partly listed":
+                await wallet.set(requests: [])
+                await wallet.leaveOut(requests: 1)
+                let before = balanceChecks.withLock { $0 }
+                await checkAgain()
+                XCTAssertEqual(balanceChecks.withLock { $0 }, before, "Not asked about while it is missing")
+                await wallet.set(requests: [req])
+                await wallet.leaveOut()
+            case "unsettled":
+                // The failure now also waits for Spark, and the answer comes at a later pass first.
+                isSettled.withLock { $0 = false }
+                await checkAgain()
+                isSettled.withLock { $0 = true }
+                isCovered.withLock { $0 = true }
+            default:
+                break
+            }
+            await checkAgain()
+            let answered = balanceChecks.withLock { $0 }
+            isCovered.withLock { $0 = false }
+            service.sparkBalanceSettled()
+            await service.waitForInsufficientBalanceNotices()
+            if end == "gone" {
+                await wallet.set(requests: [req])
+            }
+            await checkAgain()
+
+            XCTAssertEqual(notices.posted, ["short", "partly listed"].contains(end) ? [req.id.key] : [], end)
+            XCTAssertEqual(balanceChecks.withLock { $0 }, answered, "Used up: \(end)")
+            XCTAssertEqual(payer.payments.filter { $0.request == req.id }.count, 1, end)
+            service.stop()
+        }
     }
 
     func testRequestWithAReceiptGetsNoNoticeAndLosesTheOneItHas() async throws {
@@ -7087,6 +7251,56 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         service.sparkBalanceSettled()
         service.sparkBalanceSettled()
         await service.waitForInsufficientBalanceNotices()
+        XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
+    }
+
+    func testAFeeNoticeWaitsForATransferThatStartsWhileSparkSyncs() async throws {
+        snapshotAppDefaults("transfers")
+        UserDefaults.standard.removeObject(forKey: "transfers")
+        let notices = FakeInsufficientNotifier()
+        let synced = OSAllocatedUnfairLock(initialState: false)
+        let service = service(
+            canPay: { $0 <= 1500 },
+            areSpendingRailsSettled: { @MainActor in
+                if let transfers = try? Bitkit.TransferStorage.shared.getActiveTransfers(), !transfers.isEmpty {
+                    return PaykitAutomaticPayments.areSpendingRailsSettledNow()
+                }
+                guard synced.withLock({ $0 }) else {
+                    PaykitAutomaticPayments.deferNotice.get()?(.spark)
+                    return false
+                }
+                return true
+            },
+            isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(77, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "transfer-during-sync", reason: "failed"))))
+        await readSettlingNotices([req], by: service)
+
+        try Bitkit.TransferStorage.shared.insert(Bitkit.Transfer(id: "during-sync", type: .toSavings, amountSats: 1000, createdAt: 1))
+        synced.withLock { $0 = true }
+        service.sparkBalanceSettled()
+        await service.waitForInsufficientBalanceNotices()
+        service.recheckPostedNotices()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertTrue(notices.posted.isEmpty, "The transfer is still under way")
+
+        // What it moved is there only once Spark synced again.
+        synced.withLock { $0 = false }
+        try Bitkit.TransferStorage.shared.markSettled(id: "during-sync", settledAt: 2)
+        service.recheckPostedNotices()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertTrue(notices.posted.isEmpty, "Spark has to sync after the transfer")
+        synced.withLock { $0 = true }
+        service.sparkBalanceSettled()
+        await service.waitForInsufficientBalanceNotices()
+
         XCTAssertEqual(notices.posted, [req.id.key])
         XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
     }
