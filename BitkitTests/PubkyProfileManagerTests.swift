@@ -4629,6 +4629,55 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The form takes "work" out of a profile that was only in Bitkit's own copy, and its picture fails. Once another phone
+    /// has put "work" back, trying the picture again keeps it, unless the first save couldn't tell whether it was out.
+    @MainActor
+    func testTryingAPictureAgainChangesOnlyTagsThatWerentStoredBeforeIt() async throws {
+        for isAnswerLost in [false, true] {
+            let copy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["friend", "work"])
+            try await withPictureProfile(copy: copy) { io, publish, makeManager in
+                let failedUploads = TeardownEvents()
+                let manager = makeManager(publish) { _, _ in
+                    if failedUploads.take().isEmpty {
+                        failedUploads.record("upload")
+                        throw AvatarUploadError()
+                    }
+                }
+                manager.publicKey = ringKeyA
+                if isAnswerLost {
+                    await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+                }
+                var revision: String?
+                var baseTags: [String]? = ["friend", "work"]
+                var triedTags: Set<String> = []
+                func save() async throws -> Bool {
+                    try await manager.saveProfile(
+                        name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
+                        baseRevision: revision, baseTags: baseTags, triedTags: triedTags
+                    ) { stored, storedTags, unsureTags in
+                        (revision, baseTags, triedTags) = (stored.revision, storedTags, unsureTags)
+                    }
+                }
+
+                await XCTAssertThrowsErrorAsync { _ = try await save() }
+                XCTAssertEqual(revision, "r1")
+                XCTAssertEqual(baseTags, isAnswerLost ? ["friend", "work"] : ["friend"])
+                XCTAssertEqual(triedTags, isAnswerLost ? ["work"] : [])
+                let first = try await io.currentCopy()
+                XCTAssertEqual(first?.tags, ["friend"])
+
+                await io.changeCopyElsewhere(to: copy)
+                let isSaved = try await save()
+
+                XCTAssertTrue(isSaved)
+                let saved = try await io.currentCopy()
+                XCTAssertEqual(saved?.tags, isAnswerLost ? ["friend"] : ["friend", "work"])
+                XCTAssertEqual(manager.profile?.tags, saved?.tags)
+                XCTAssertEqual(manager.profile?.imageUrl, uploadedAvatarUri)
+            }
+        }
+    }
+
     /// Runs `body` with a homeserver that holds `stored` for `ringKeyA`, the store's save to it, and what makes a manager whose
     /// uploads the homeserver refuses without a profile, as pubky.app's are.
     @MainActor

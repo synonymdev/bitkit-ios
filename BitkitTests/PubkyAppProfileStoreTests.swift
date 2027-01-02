@@ -691,8 +691,8 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     }
 
     func testASaveThatCantReadTheStoredTagsWritesNoneAndReportsOnlyAChange() async throws {
-        let cases: [(tags: [String], triedTags: [String]?, isReported: Bool)] = [
-            (["old"], nil, false), ([], nil, true), (["old"], ["old", "new"], true),
+        let cases: [(tags: [String], triedTags: Set<String>, isReported: Bool)] = [
+            (["old"], [], false), ([], [], true), (["old"], ["new"], true),
         ]
         for (tags, triedTags, isReported) in cases {
             let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["old"])), pubkyProfile: renamedElsewhere())
@@ -737,12 +737,99 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             XCTAssertEqual(stored?.tags, isStored ? tried : ["old"])
             await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: (stored?.tags ?? []) + ["theirs"]))
 
-            form.triedTags = tried
+            form.triedTags = PubkyProfileData.changedTags(from: ["old"], to: tried)
             form.tags = retried
             try await store.save(form, expectedIdentity: newKey)
 
             let saved = try await io.currentCopy()
             XCTAssertEqual(saved?.tags, expected)
+        }
+    }
+
+    /// The first save's tags are stored, the second's aren't, and both fail. Another device then adds "theirs" and takes out
+    /// "gone", before the form is saved as it is.
+    func testASaveAfterTwoFailedOnesStoresWhatTheFormShows() async throws {
+        let cases: [(isUnread: Bool, copy: [String], first: [String], second: [String], expected: [String])] = [
+            (false, ["old", "kept", "gone"], ["kept", "gone"], ["kept", "gone", "old"], ["kept", "theirs", "old"]),
+            (false, ["kept", "gone"], ["kept", "gone", "new"], ["kept", "gone"], ["kept", "theirs"]),
+            (true, ["kept", "gone"], ["new"], [], ["kept", "theirs"]),
+        ]
+        for (isUnread, copied, first, second, expected) in cases {
+            let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: copied)), pubkyProfile: renamedElsewhere())
+            let store = newProfileStore(io)
+            if isUnread {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            }
+            let shown = try await store.load(publicKey: newKey)
+            await store.waitForCopyWrites(publicKey: newKey)
+            XCTAssertEqual(shown.tagsUnread, isUnread)
+            var form = openedForm(shown)
+            form.baseTagsUnread = isUnread
+
+            form.tags = first
+            await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+            try await saveAgain(&form, by: store)
+            form.tags = second
+            await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+            try await saveAgain(&form, by: store)
+            let stored = try await io.currentCopy()?.tags ?? []
+            XCTAssertEqual(stored, isUnread ? copied + first : first)
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: stored.filter { $0 != "gone" } + ["theirs"]))
+
+            try await store.save(form, expectedIdentity: newKey)
+
+            let saved = try await io.currentCopy()
+            XCTAssertEqual(saved?.tags, expected)
+            let read = try await store.load(publicKey: newKey)
+            XCTAssertEqual(read.tags, expected)
+        }
+    }
+
+    /// The form showed the tags, a load since then couldn't read them, and another device changed them too.
+    func testASaveAfterAFailedReadStillGoesByTheTagsItsFormShowed() async throws {
+        let cases: [(tags: [String], elsewhere: [String]?, expected: [String])] = [
+            (["kept"], ["work", "kept", "theirs"], ["kept", "theirs"]),
+            (["work", "kept"], ["kept"], ["kept"]),
+            (["work", "kept"], nil, ["work", "kept"]),
+        ]
+        for isOnPubkyApp in [true, false] {
+            for (tags, elsewhere, expected) in cases {
+                UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
+                let io = ProfileIOStub(
+                    copy: .success(copy(name: "Alicia", tags: ["work", "kept"])), pubkyProfile: isOnPubkyApp ? renamedElsewhere() : nil
+                )
+                if !isOnPubkyApp {
+                    await io.failNextPublish(URLError(.notConnectedToInternet))
+                }
+                let store = newProfileStore(io)
+                let shown = try await store.load(publicKey: newKey)
+                await store.waitForCopyWrites(publicKey: newKey)
+                XCTAssertEqual(shown.revision == nil, !isOnPubkyApp)
+                var form = openedForm(shown)
+                XCTAssertEqual(form.tags, ["work", "kept"])
+
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+                _ = try? await store.load(publicKey: newKey)
+                // As a save that failed meanwhile leaves it.
+                form.baseTagsUnread = isOnPubkyApp
+                await io.changeCopyElsewhere(to: elsewhere.map { copy(name: "Alicia", tags: $0) })
+                form.tags = tags
+                try await store.save(form, expectedIdentity: newKey)
+
+                let saved = try await io.currentCopy()
+                XCTAssertEqual(saved?.tags, expected)
+            }
+        }
+    }
+
+    /// Saves `form`, whose tags are reported as not saved, and goes on from there as the profile's form does.
+    private func saveAgain(_ form: inout PubkyProfileData, by store: PubkyAppProfileStore) async throws {
+        do {
+            try await store.save(form, expectedIdentity: newKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+            form.baseRevision = revision
+            form.triedTags.formUnion(PubkyProfileData.changedTags(from: form.baseTags ?? [], to: form.tags))
         }
     }
 
@@ -767,7 +854,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
 
             form.baseRevision = try XCTUnwrap(stored?.revision)
             if isReported {
-                form.triedTags = tags
+                form.triedTags = ["friend"]
             } else {
                 form.baseTags = tags
             }
@@ -931,7 +1018,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             XCTFail("Expected tagsNotSaved")
         } catch let PubkyAppProfileError.tagsNotSaved(revision) {
             edit.baseRevision = revision
-            edit.triedTags = edit.tags
+            edit.triedTags = ["old"]
         }
         let read = try await store.load(publicKey: newKey)
         XCTAssertEqual(read.tags, [])

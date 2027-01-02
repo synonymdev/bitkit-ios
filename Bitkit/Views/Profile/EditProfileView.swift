@@ -17,7 +17,7 @@ struct EditProfileView: View {
     @State private var baseRevision: String?
     @State private var baseTagsUnread = false
     @State private var baseTags: [String]?
-    @State private var triedTags: [String]?
+    @State private var triedTags: Set<String> = []
     @State private var loadedBio = ""
     @State private var isSaving = false
     @State private var isDeleting = false
@@ -199,7 +199,7 @@ struct EditProfileView: View {
         baseRevision = profile.revision
         baseTagsUnread = profile.tagsUnread
         baseTags = profile.tags
-        triedTags = nil
+        triedTags = []
     }
 
     // MARK: - Delete Profile
@@ -322,7 +322,13 @@ struct EditProfileView: View {
                 baseTagsUnread: baseTagsUnread,
                 baseTags: baseTags,
                 triedTags: triedTags
-            )
+            ) { stored, storedTags, unsureTags in
+                // A profile that was only in Bitkit's own copy is stored by now, so a save after a failed picture starts from there.
+                baseRevision = stored.revision
+                baseTagsUnread = stored.tagsUnread
+                baseTags = storedTags
+                triedTags = unsureTags
+            }
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
             navigation.navigateBack()
@@ -341,12 +347,7 @@ struct EditProfileView: View {
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 avatarImage = nil
                 baseRevision = revision
-                triedTags = savedTags
-            } else if baseRevision == nil, let stored = pubkyProfile.profile {
-                // A profile that was only in Bitkit's own copy can be stored by now, with its tags, all but its picture.
-                baseRevision = stored.revision
-                baseTagsUnread = stored.tagsUnread
-                triedTags = savedTags
+                triedTags.formUnion(PubkyProfileData.changedTags(from: baseTags ?? [], to: savedTags))
             }
         }
     }

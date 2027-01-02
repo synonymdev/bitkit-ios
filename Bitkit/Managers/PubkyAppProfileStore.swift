@@ -438,7 +438,9 @@ actor PubkyAppProfileStore {
         }
         // Nil while the copy still cannot be read: writing it then would drop the tags it holds.
         let stored = await storedCopy(for: key, copyUnread: copyUnread)
-        var tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
+        var tags = stored.map { copy in
+            copy.tags.map { Self.tags($0, changedBy: data, openedWith: data.baseTags ?? []) } ?? data.tags
+        }
         if !copyUnread, base != nil, let openedTags {
             tags = await storedTags(for: key, openedWith: openedTags, changedBy: data)
         }
@@ -498,7 +500,7 @@ actor PubkyAppProfileStore {
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile
         }
-        if tags == nil || copyError != nil, data.tags != openedTags || data.triedTags != nil {
+        if tags == nil || copyError != nil, data.tags != openedTags || !data.triedTags.isEmpty {
             throw PubkyAppProfileError.tagsNotSaved(revision: revision)
         }
     }
@@ -585,12 +587,13 @@ actor PubkyAppProfileStore {
     }
 
     /// What a save keeps from Bitkit's copy when its form was built without it, as the form then lacked its tags and the
-    /// avatar still to move: no tags when the form showed the stored ones, and nil while the copy still cannot be read.
-    private func storedCopy(for key: String, copyUnread: Bool) async -> (tags: [String], image: String?)? {
-        guard copyUnread else { return ([], pendingAvatarUris[key]) }
+    /// avatar still to move: no tags when the form showed the stored ones or none are stored, and nil while the copy still
+    /// cannot be read.
+    private func storedCopy(for key: String, copyUnread: Bool) async -> (tags: [String]?, image: String?)? {
+        guard copyUnread else { return (nil, pendingAvatarUris[key]) }
         do {
             let data = try await profileIO.fetchBitkitProfile(key)
-            return (data?.tags ?? [], data?.image)
+            return (data?.tags, data?.image)
         } catch {
             return nil
         }
@@ -601,19 +604,19 @@ actor PubkyAppProfileStore {
     private func storedTags(for key: String, openedWith openedTags: [String], changedBy form: PubkyProfileData) async -> [String]? {
         do {
             let stored = try await profileIO.fetchBitkitProfile(key)?.tags
-            guard let stored, stored != openedTags, stored != form.triedTags else { return form.tags }
-            let sentTags = form.triedTags ?? openedTags
-            let added = form.tags.filter { !stored.contains($0) && !(openedTags.contains($0) && sentTags.contains($0)) }
-            return stored.filter { form.tags.contains($0) || !(openedTags + sentTags).contains($0) } + added
+            guard let stored, stored != openedTags else { return form.tags }
+            return Self.tags(stored, changedBy: form, openedWith: openedTags)
         } catch {
             Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
             return nil
         }
     }
 
-    /// The form's tags, plus the stored ones it could not show after a failed copy read.
-    private static func tags(_ tags: [String], keeping storedTags: [String]) -> [String] {
-        storedTags + tags.filter { !storedTags.contains($0) }
+    /// The stored tags, where those the form changed since it opened, also with a save that failed, are as it has them now.
+    private static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
+        let changed = form.triedTags.union(PubkyProfileData.changedTags(from: openedTags, to: form.tags))
+        return storedTags.filter { form.tags.contains($0) || !changed.contains($0) }
+            + form.tags.filter { changed.contains($0) && !storedTags.contains($0) }
     }
 
     private static func withUnreadTags(_ profile: PubkyProfile) -> PubkyProfile {
