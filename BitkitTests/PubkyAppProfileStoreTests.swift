@@ -786,6 +786,21 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertNil(created.imageUrl)
     }
 
+    func testASaveOfTheCopyAFailedDeletionLeftKeepsTagsAddedSinceItWasRead() async throws {
+        UserDefaults.standard.set(newKey, forKey: "pubky_profile_deletion")
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])))
+        let store = newProfileStore(io)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        XCTAssertNil(form.baseRevision)
+
+        await io.changeCopyElsewhere(to: copy(tags: ["old", "theirs"]))
+        form.tags = ["old", "mine"]
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["old", "theirs", "mine"])
+    }
+
     func testASaveChangesOnlyTheTagsItsFormChanged() async throws {
         let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["a", "b", "c"])), pubkyProfile: renamedElsewhere())
         let store = newProfileStore(io)

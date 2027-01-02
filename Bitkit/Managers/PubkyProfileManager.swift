@@ -2054,8 +2054,8 @@ class PubkyProfileManager: ObservableObject {
 
     /// Shows what a failed deletion left of the profile, and returns it where this read still applies. It decides nothing else:
     /// the public endpoints stay withdrawn and no setup opens over the question whether to try again. With nothing left, the
-    /// profile stays shown without its revision, so a save creates it again.
-    func reloadAfterFailedDeletion() async -> ProfileLeft? {
+    /// profile stays shown without its revision and its picture, so a save creates it again without bringing that back.
+    func reloadAfterFailedDeletion() async throws -> ProfileLeft? {
         guard let publicKey else { return nil }
         // Runs beside a load in flight, as one from before the deletion no longer applies.
         let read = newProfileRead(.load, publicKey: publicKey)
@@ -2067,11 +2067,15 @@ class PubkyProfileManager: ObservableObject {
             return loadedProfile.revision.map { ProfileLeft.published(revision: $0) } ?? .copy
         } catch PubkyServiceError.profileNotFound {
             guard takesResult(of: read) else { return nil }
-            profile?.revision = nil
+            if var deletedProfile = profile?.withImageUrl(nil) {
+                deletedProfile.revision = nil
+                profile = deletedProfile
+                cacheProfileMetadata(deletedProfile)
+            }
             return .nothing
         } catch {
             Logger.warn("Failed to load the profile after its deletion failed: \(error)", context: "PubkyProfileManager")
-            return nil
+            throw error
         }
     }
 

@@ -1651,7 +1651,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 manager.profile = before
                 await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
 
-                let reloaded = await manager.reloadAfterFailedDeletion()
+                let reloaded = try await manager.reloadAfterFailedDeletion()
 
                 let expected: PubkyProfileManager.ProfileLeft = switch left {
                 case .profile: .published(revision: "after")
@@ -1672,30 +1672,160 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Edit Profile, opened on `opened` and changed by `edit`, once the deletion of that profile failed.
     @MainActor
-    func testAFailedDeletionReloadsOnlyAFormTheUserDidNotChange() {
-        let link = PubkyProfileData.Link(label: "Site", url: "https://example.com")
-        let loaded = PubkyProfileData(name: "Alice", bio: "Bio", image: nil, links: [link], tags: ["friend"])
-        func step(
-            _ left: PubkyProfileManager.ProfileLeft, _ form: PubkyProfileData, hasPickedPhoto: Bool = false
-        ) -> EditProfileView.StepAfterFailedDelete {
-            EditProfileView.stepAfterFailedDelete(
-                left: left, baseRevision: "before", form: form, loadedForm: loaded, hasPickedPhoto: hasPickedPhoto
-            )
-        }
-        XCTAssertEqual(step(.published(revision: "after"), loaded), .reloadForm)
-        XCTAssertEqual(step(.published(revision: "before"), loaded), .keepForm)
-        XCTAssertEqual(step(.published(revision: "after"), loaded, hasPickedPhoto: true), .keepForm)
+    private func formAfterFailedDeletion(
+        of opened: PubkyProfile,
+        leaving stub: RemoteProfileStub,
+        publications: ProfilePublications = ProfilePublications(),
+        edit: @MainActor (EditProfileForm) -> Void = { _ in }
+    ) async -> (manager: PubkyProfileManager, form: EditProfileForm) {
+        UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+        let manager = PubkyProfileManager(
+            remoteProfileResolver: { try await stub.resolve($0) },
+            profilePublisher: { try await publications.publish($0, expectedIdentity: $1) },
+            savedProfile: { _ in nil },
+            profileDeleter: { _ in throw URLError(.networkConnectionLost) }
+        )
+        manager.publicKey = ringKeyA
+        manager.authState = .authenticated
+        manager.profile = opened
+        let form = EditProfileForm()
+        form.load(from: manager)
+        XCTAssertFalse(form.isReloadOwed)
+        edit(form)
+        await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+        return (manager, form)
+    }
 
-        var (name, bio, links, tags) = (loaded, loaded, loaded, loaded)
-        name.name = "Alicia"
-        bio.bio = ""
-        links.links = []
-        tags.tags = []
-        for form in [name, bio, links, tags] {
-            XCTAssertEqual(step(.published(revision: "after"), form), .keepForm)
-            XCTAssertEqual(step(.copy, form), .createAgain)
-            XCTAssertEqual(step(.nothing, form), .createAgain)
+    private func makeProfile(name: String, imageUrl: String? = nil, tags: [String] = [], revision: String?) -> PubkyProfile {
+        var profile = makeProfile(publicKey: ringKeyA, name: name).withImageUrl(imageUrl).withTags(tags)
+        profile.revision = revision
+        return profile
+    }
+
+    @MainActor
+    func testAFormKeepsItsEditsWhileTheReloadAfterAFailedDeletionFails() async throws {
+        try await withEmptyIdentityStorage {
+            let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(name: "Alice", revision: nil)])
+            await stub.makeUnreachable(ringKeyA)
+            let (manager, form) = await formAfterFailedDeletion(of: makeProfile(name: "Alice", revision: "before"), leaving: stub) {
+                $0.username = "Alicia"
+                $0.avatarImage = UIImage()
+            }
+
+            await XCTAssertThrowsErrorAsync { try await form.reloadAfterFailedDeletion(from: manager) }
+            XCTAssertTrue(form.isReloadOwed)
+            await form.reloadAfterRefusedSave(from: manager)
+            XCTAssertEqual(form.username, "Alicia")
+            XCTAssertNotNil(form.avatarImage)
+            XCTAssertEqual(form.baseRevision, "before")
+            XCTAssertTrue(form.isReloadOwed, "The next save looks again")
+
+            await stub.makeReachable(ringKeyA)
+            try await form.reloadAfterFailedDeletion(from: manager)
+            XCTAssertEqual(form.username, "Alicia")
+            XCTAssertNil(form.baseRevision)
+            XCTAssertFalse(form.isReloadOwed)
+        }
+    }
+
+    /// Another device renamed the profile, took out "old" and added "theirs" before the deletion.
+    @MainActor
+    func testAFormTakesWhatTheCopyAFailedDeletionLeftHasAndKeepsItsEdits() async throws {
+        try await withEmptyIdentityStorage {
+            let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(name: "Bob", tags: ["gone", "theirs"], revision: nil)])
+            let opened = makeProfile(name: "Alice", tags: ["old", "gone"], revision: "before")
+            let (manager, form) = await formAfterFailedDeletion(of: opened, leaving: stub) {
+                $0.bio = "Typed"
+                $0.tags = ["old", "mine"]
+            }
+
+            try await form.reloadAfterFailedDeletion(from: manager)
+
+            XCTAssertEqual(form.username, "Bob")
+            XCTAssertEqual(form.bio, "Typed")
+            XCTAssertEqual(form.tags, ["theirs", "mine"])
+            XCTAssertEqual(form.baseTags, ["gone", "theirs"])
+            XCTAssertNil(form.baseRevision)
+        }
+    }
+
+    @MainActor
+    func testAPictureAFailedDeletionRemovedIsNotSavedAgain() async throws {
+        try await withEmptyIdentityStorage {
+            let publications = ProfilePublications()
+            let opened = makeProfile(name: "Alice", imageUrl: "pubky://\(ringKeyA)/pub/paykit/files/avatar.jpg", revision: "before")
+            let (manager, form) = await formAfterFailedDeletion(of: opened, leaving: RemoteProfileStub(), publications: publications)
+
+            try await form.reloadAfterFailedDeletion(from: manager)
+            XCTAssertEqual(form.username, "Alice")
+            XCTAssertNil(form.baseRevision)
+            XCTAssertNil(manager.displayImageUri)
+
+            let isSaved = try await manager.saveProfileForTesting(name: form.username, bio: form.bio, links: [], tags: form.tags)
+            XCTAssertTrue(isSaved)
+            let published = await publications.published
+            XCTAssertEqual(published.map(\.name), ["Alice"])
+            XCTAssertEqual(published.map(\.image), [nil])
+        }
+    }
+
+    /// The profile changed in pubky.app before its deletion failed.
+    @MainActor
+    func testARefusedSaveAfterAFailedDeletionKeepsTheEditsAndPublishesNoEndpoints() async throws {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        PubkyProfileManager.publishPublicEndpoints = {}
+        let isPublishing = { PaykitPublicEndpoints.isPublishing(isEnabled: true) }
+        try await withEmptyIdentityStorage {
+            let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(name: "Bob", tags: ["old"], revision: "after")])
+            let opened = makeProfile(name: "Alice", tags: ["old"], revision: "before")
+            let (manager, form) = await formAfterFailedDeletion(of: opened, leaving: stub) { $0.tags = ["old", "mine"] }
+
+            try await form.reloadAfterFailedDeletion(from: manager)
+            XCTAssertEqual(form.username, "Alice")
+            XCTAssertEqual(form.baseRevision, "before", "The next save tells the user of the change")
+
+            await form.reloadAfterRefusedSave(from: manager)
+            XCTAssertEqual(form.username, "Bob")
+            XCTAssertEqual(form.tags, ["old", "mine"])
+            XCTAssertEqual(form.baseRevision, "after")
+            XCTAssertTrue(manager.isProfileDeletionOpen)
+            XCTAssertFalse(isPublishing(), "Nothing was saved")
+
+            let isSaved = try await manager.saveProfileForTesting(name: form.username, bio: form.bio, links: [], tags: form.tags)
+            XCTAssertTrue(isSaved)
+            XCTAssertTrue(isPublishing())
+        }
+    }
+
+    @MainActor
+    func testAFailedDeletionReloadsAFormTheUserDidNotChange() async throws {
+        for hasPickedPhoto in [false, true] {
+            try await withEmptyIdentityStorage {
+                let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(name: "Bob", tags: ["theirs"], revision: "after")])
+                let opened = makeProfile(name: "Alice", tags: ["old"], revision: "before")
+                let (manager, form) = await formAfterFailedDeletion(of: opened, leaving: stub) {
+                    $0.avatarImage = hasPickedPhoto ? UIImage() : nil
+                }
+
+                try await form.reloadAfterFailedDeletion(from: manager)
+
+                XCTAssertEqual(form.username, hasPickedPhoto ? "Alice" : "Bob")
+                XCTAssertEqual(form.tags, hasPickedPhoto ? ["old"] : ["theirs"])
+                XCTAssertEqual(form.baseRevision, hasPickedPhoto ? "before" : "after")
+            }
+        }
+    }
+
+    @MainActor
+    func testAFormOpenedAfterAFailedDeletionLooksWhatIsLeftBeforeItsSave() async throws {
+        try await withEmptyIdentityStorage {
+            let (manager, _) = await formAfterFailedDeletion(of: makeProfile(name: "Alice", revision: "before"), leaving: RemoteProfileStub())
+            let form = EditProfileForm()
+            form.load(from: manager)
+            XCTAssertTrue(form.isReloadOwed)
         }
     }
 

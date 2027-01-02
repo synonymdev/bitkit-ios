@@ -455,7 +455,9 @@ actor PubkyAppProfileStore {
         var tags = stored.map { copy in
             copy.tags.map { Self.tags($0, changedBy: data, openedWith: data.baseTags ?? []) } ?? data.tags
         }
-        if !copyUnread, base != nil, let openedTags {
+        // A profile restored from the copy that was left of it keeps the tags another device added there meanwhile.
+        let isRestoredByForm = data.baseTags != nil && shownFromCopy[key] != nil
+        if !copyUnread, base != nil || isRestoredByForm, let openedTags {
             tags = await storedTags(for: key, openedWith: openedTags, changedBy: data)
         }
         // The copy keeps an avatar still to move, so a later load can move it.
@@ -630,7 +632,7 @@ actor PubkyAppProfileStore {
     }
 
     /// The stored tags, where those the form changed since it opened, also with a save that failed, are as it has them now.
-    private static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
+    static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
         let changed = form.triedTags.union(PubkyProfileData.changedTags(from: openedTags, to: form.tags))
         return storedTags.filter { form.tags.contains($0) || !changed.contains($0) }
             + form.tags.filter { changed.contains($0) && !storedTags.contains($0) }
