@@ -1174,7 +1174,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     private func sweep(sats: UInt64) -> Bitkit.Transfer {
         Bitkit.Transfer(
             id: "sweep", type: .coopClose, amountSats: sats, channelId: "swept channel", createdAt: 1,
-            sweepShares: ["sweep": SweepShare(channelSats: sats, totalSats: sats)]
+            sweepShares: ["sweep": Bitkit.SweepShare(channelSats: sats, totalSats: sats)]
         )
     }
 }
