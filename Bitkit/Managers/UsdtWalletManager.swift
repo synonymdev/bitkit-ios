@@ -725,10 +725,19 @@ final class UsdtWalletManager {
         try await ServiceQueue.background(.core, wrapErrors: false) {
             guard FileManager.default.fileExists(atPath: directory.path) else { return }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            // One that can't be deleted holds back no other.
+            var failure: Error?
             for file in files where file.lastPathComponent.hasPrefix("usdt-") &&
                 ["sqlite", "sqlite-wal", "sqlite-shm"].contains(file.pathExtension)
             {
-                try FileManager.default.removeItem(at: file)
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    failure = error
+                }
+            }
+            if let failure {
+                throw failure
             }
         }
     }

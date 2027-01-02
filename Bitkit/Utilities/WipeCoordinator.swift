@@ -43,6 +43,8 @@ enum WipeStep: String, CaseIterable {
     case wipeDatabases
     case clearPubkyState
     case resetSettings
+    /// After every other deletion, so a file that can't be deleted keeps only itself and the gate.
+    case wipeUsdtFiles
     case deletePin
     case deleteInstallationMarker
     case commit
