@@ -562,6 +562,81 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.balanceReads, 3, "Once for each payment, besides the refresh and the one that failed")
     }
 
+    /// The refresh that is running still finds the payment pending.
+    func testAPaymentConfirmedDuringARefreshIsAskedForAfterIt() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.heldBalances = [0]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        let refresh = Task { await manager.refresh() }
+        await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
+        wallet.lookedUpTransfer = transfer("sent", incoming: false)
+        let asked = expectation(description: "the payment is asked for while the refresh runs")
+        let lookup = Task {
+            asked.fulfill()
+            await manager.waitForTransfer("sent", upTo: .zero)
+        }
+        // Both run on the main actor, so the lookup has met the running refresh once this returns.
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertTrue(manager.refreshing)
+
+        wallet.heldBalances = []
+        await refresh.value
+        await lookup.value
+
+        XCTAssertEqual(manager.transfers.map(\.status), [.confirmed])
+    }
+
+    /// The send screen waits for it, and the refresh can take much longer with a bad connection.
+    func testAPaymentIsNotWaitedForLongerThanItsLimitDuringARefresh() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.heldBalances = [0]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        let refresh = Task { await manager.refresh() }
+        await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
+        let isBack = OSAllocatedUnfairLock(initialState: false)
+        let lookup = Task {
+            await manager.waitForTransfer("sent", upTo: .milliseconds(200))
+            isBack.withLock { $0 = true }
+        }
+
+        await eventually("the wait ended") { isBack.withLock { $0 } }
+        XCTAssertTrue(manager.refreshing)
+
+        wallet.heldBalances = []
+        await refresh.value
+        await lookup.value
+    }
+
+    /// Its block can be replaced, also while the app doesn't ask.
+    func testASendWhoseBlockWasReplacedHasTheBalanceReadAgainOnceItIsConfirmedAnew() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        let (pending, confirmed) = (transfer("sent", incoming: false, status: .pending), transfer("sent", incoming: false))
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        // The refresh reads `before`, and the read after the payment, if there is one, `after`.
+        func refresh(stored: UsdtTransfer, answer: UsdtTransfer, before: UInt64, after: UInt64) async {
+            (wallet.transfers, wallet.refreshedTransfers) = ([stored], [answer])
+            wallet.balances = Array(repeating: before, count: wallet.balanceReads + 1) + [after]
+            clock.addTimeInterval(20)
+            await manager.refresh()
+            await eventually("the balance is \(after)") { manager.balance == after }
+        }
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        await refresh(stored: confirmed, answer: pending, before: 5, after: 5)
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        // Replaced while the app didn't ask, so only the history tells.
+        await refresh(stored: pending, answer: confirmed, before: 5, after: 4)
+        XCTAssertFalse(manager.balanceIsStale)
+    }
+
     /// A refresh reads the balance while the read after a payment is still under way.
     func testTheBalanceReadAfterAPaymentShowsUnlessALaterReadDid() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
@@ -1256,6 +1331,8 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var transfers: [UsdtTransfer] = []
     /// What the network answers, unless it is what is stored.
     var refreshedTransfers: [UsdtTransfer]?
+    /// What the network answers for a payment asked for by itself, unless it is the same.
+    var lookedUpTransfer: UsdtTransfer?
     var syncResults: [Bool] = []
     var syncCalls = 0
     var proofRequests = 0
@@ -1317,7 +1394,7 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
-        (refreshedTransfers ?? transfers).first { $0.id == id }
+        lookedUpTransfer ?? (refreshedTransfers ?? transfers).first { $0.id == id }
     }
 
     override func refreshTransfers() async throws -> [UsdtTransfer] {

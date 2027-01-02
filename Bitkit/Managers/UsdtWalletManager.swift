@@ -34,6 +34,8 @@ final class UsdtWalletManager {
     private(set) var receiveUri = ""
     private(set) var transfers: [UsdtTransfer] = [] {
         didSet {
+            // One whose block was replaced is pending again, and can be confirmed anew.
+            balanceReadFor.subtract(Self.pendingSends(transfers))
             if oldValue != transfers {
                 Self.backupStateChanged.send()
             }
@@ -204,12 +206,16 @@ final class UsdtWalletManager {
     /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
     /// refreshes before the usual interval. A rate limit still holds it off.
     func refreshNow() async {
-        while refreshing, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        await waitForRefresh()
         guard !Task.isCancelled else { return }
         nextRefresh = now()
         await refresh()
+    }
+
+    private func waitForRefresh(until deadline: ContinuousClock.Instant? = nil) async {
+        while refreshing, !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     func refresh(includeHistory: Bool = false) async {
@@ -530,8 +536,13 @@ final class UsdtWalletManager {
         return verified
     }
 
-    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and after a refresh that is running,
+    /// which can have asked before the payment was confirmed. A refresh that outlasts `limit` asks itself. `.zero` asks once and
+    /// waits for the whole refresh, as its caller has a limit of its own.
     func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        await waitForRefresh(until: limit > .zero ? deadline : nil)
         guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
@@ -539,8 +550,6 @@ final class UsdtWalletManager {
             try beginOperation()
             defer { finishOperation() }
             let wallet = try await wallet()
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: limit)
             repeat {
                 try Task.checkCancellation()
                 let transfer = try await Task
