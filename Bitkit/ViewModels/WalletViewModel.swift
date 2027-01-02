@@ -1902,7 +1902,9 @@ class WalletViewModel: ObservableObject {
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
             guard wipes == Self.balanceWipes else { return }
             // Updates run beside each other, so one of an earlier read can get here after one of a later read.
-            if let liveSats, state.balancesReadAt < liveSats.readAt { return }
+            if let liveSats, state.balancesReadAt < liveSats.readAt {
+                return
+            }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
             let isCurrent = state.sparkMove == lightningService.lastSparkMove
