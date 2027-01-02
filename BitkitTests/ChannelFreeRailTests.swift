@@ -2268,6 +2268,49 @@ extension ChannelFreeRailTests {
         XCTAssertNotNil(store.record(matching: hash))
     }
 
+    /// The app releases the node while QuickPay looks for an earlier payment of the invoice.
+    func testAQuickPayRefusedWithoutANodeGivesItsAmountBackUnlessAnEarlierSendMayBeOut() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let expiresAt = try Self.invoiceExpiresAt()
+        let service = Bitkit.LightningService.shared
+        try enableQuickPay()
+        for earlier in ["none", "not listed", "kept", "before a restore"] {
+            UserDefaults.standard.removePersistentDomain(forName: "ChannelFreeRailTests.quickpay")
+            let store = try quickPayStore()
+            try failAnAttempt(of: hash, over: nil)
+            rail.balanceSats = 0
+            service.nodeSend = nil
+            switch earlier {
+            case "kept":
+                service.recordLdkAttempt(paymentHash: hash, expiresAt: Int(expiresAt))
+            case "before a restore":
+                // The invoice expires before Spark is asked about it.
+                try restore(secondsAfterTheInvoice: 60)
+                rail.syncedAfter = { _ in true }
+                await service.listRailSendsIfUnseeded()
+                service.now = { Date(timeIntervalSince1970: expiresAt) }
+            default: break
+            }
+            // A restore clears it.
+            if earlier != "not listed" {
+                service.railAttemptsStore.set(1, forKey: Bitkit.LightningService.ldkAttemptsListedAtKey)
+            }
+            service.nodePayments = { nil }
+
+            let (_, route) = await quickPay(in: store)
+
+            let isPending = earlier != "none"
+            switch route {
+            case .failure: XCTAssertFalse(isPending, earlier)
+            case .pending: XCTAssertTrue(isPending, earlier)
+            default: XCTFail("\(earlier): \(String(describing: route))")
+            }
+            XCTAssertEqual(store.record(matching: hash) != nil, isPending, earlier)
+            XCTAssertEqual(store.spentCentsToday() > 0, isPending, earlier)
+            XCTAssertNil(rail.sentBolt11, earlier)
+        }
+    }
+
     /// The node refuses both as duplicates.
     func testThisWalletsOwnInvoiceIsRefusedWhileAnEarlierPaymentShowsAsPending() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
