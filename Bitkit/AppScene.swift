@@ -472,15 +472,7 @@ struct AppScene: View {
                 presentationID: sheets.activeSheetConfiguration?.presentationID,
                 isReplacing: sheets.isReplacingSheet
             )) {
-                guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
-                    isSheetSlidingOut = false
-                    return
-                }
-                isSheetSlidingOut = true
-                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
-                guard !Task.isCancelled else { return }
-                isSheetSlidingOut = false
-                presentIfReady()
+                await Self.finishSheetDismissal(in: sheets, setSlidingOut: { isSheetSlidingOut = $0 }, presentIfReady: presentIfReady)
             }
             .onChange(of: PaykitFeatureFlags.isUIEnabled) { _, isEnabled in handlePaykitSwitch(isEnabled) }
             .task(id: PaykitFeatureFlags.isUIEnabled) {
@@ -545,14 +537,14 @@ struct AppScene: View {
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
-                if let notice = Self.noticeClosingUnfundedReview(
-                    paymentRequestPreparation, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets,
-                    paymentRequests: paymentRequests
-                ) {
+                Self.endPaymentRequestPreparation(
+                    paymentRequestPreparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                    speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests,
+                    invalidatedFor: PaykitWalletService.openWalletIdentity
+                ) { notice in
                     pendingReviewNotice = notice
                     showPendingRequestToasts()
                 }
-                endPaymentRequestPreparation(paymentRequestPreparation)
             }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
@@ -1696,6 +1688,23 @@ struct AppScene: View {
         !network.isConnected || trezorManager.showPairingCode || HwQrSigner.shared.request != nil
     }
 
+    static func finishSheetDismissal(
+        in sheets: SheetViewModel,
+        setSlidingOut: (Bool) -> Void,
+        slideOut: () async -> Void = { try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds)) },
+        presentIfReady: () -> Void
+    ) async {
+        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
+            setSlidingOut(false)
+            return
+        }
+        setSlidingOut(true)
+        await slideOut()
+        guard !Task.isCancelled else { return }
+        setSlidingOut(false)
+        presentIfReady()
+    }
+
     /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
     private var canPresentPaymentRequest: Bool {
         isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
@@ -1925,7 +1934,10 @@ struct AppScene: View {
                 return
             }
             let wasCurrent = isCurrent(preparation)
-            endPaymentRequestPreparation(preparation)
+            Self.endPaymentRequestPreparation(
+                preparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests
+            )
             guard opening != nil else {
                 // A way to pay that turns out to be something else lets go of the request, which isn't current any more then.
                 if wasCurrent || obstacle != nil {
@@ -2025,14 +2037,24 @@ struct AppScene: View {
         return (identity, paymentRequests.obstacleClosingReview(of: request))
     }
 
-    private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
+    static func endPaymentRequestPreparation(
+        _ preparation: PaymentRequestPreparation, current: Binding<PaymentRequestPreparation?>,
+        app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, invalidatedFor identity: String? = nil, now: Date = Date(),
+        notify: ((identity: String, obstacle: PaymentRequestObstacle)) -> Void = { _ in }
+    ) {
+        if let identity, let notice = noticeClosingUnfundedReview(
+            preparation, identity: identity, app: app, sheets: sheets, paymentRequests: paymentRequests, now: now
+        ) {
+            notify(notice)
+        }
         preparation.clear()
-        preparation.releaseSend(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
+        preparation.releaseSend(app: app, wallet: wallet, speed: speed)
         if preparation.ownsSheet(sheets) {
             sheets.hideSheet(reason: "Incoming payment request preparation ended")
         }
-        if paymentRequestPreparation === preparation {
-            paymentRequestPreparation = nil
+        if current.wrappedValue === preparation {
+            current.wrappedValue = nil
         }
         paymentRequests.endOpening(preparation.openingId)
     }

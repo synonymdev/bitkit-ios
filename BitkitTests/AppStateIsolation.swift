@@ -21,6 +21,22 @@ import XCTest
 /// So a `tearDown` that also clears the same key wins, and silently defeats the restore — if a suite
 /// has one, delete it and let the restore be the cleanup.
 extension XCTestCase {
+    /// A wallet made here takes over the callbacks the app's own wallet set.
+    @MainActor
+    func restoreSharedCallbacks() {
+        let (node, spark) = (Bitkit.LightningService.shared, SparkManager.shared)
+        let (received, confirmed, activity) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
+        let (started, urls, supported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
+        let (sparkAlone, stateChanged) = (node.sparkPaysWithoutNode, spark.onStateChanged)
+        addTeardownBlock { @MainActor in
+            (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, activity)
+            (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, supported)
+            (node.sparkPaysWithoutNode, spark.onStateChanged) = (sparkAlone, stateChanged)
+            // As the app's wallet set it, which can't be read back.
+            Bitkit.CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
+        }
+    }
+
     /// A `UserDefaults` suite unique to this test, emptied before it runs and removed afterwards.
     func makeIsolatedDefaults(_ label: String = #function, file: StaticString = #filePath, line: UInt = #line) throws -> UserDefaults {
         let suiteName = "\(type(of: self)).\(label).\(UUID().uuidString)"

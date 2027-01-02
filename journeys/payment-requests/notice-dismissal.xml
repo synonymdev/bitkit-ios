@@ -1,0 +1,16 @@
+<journey name="Opening and closing a request from an alert">
+  <description>
+    Use two test wallets with no automatic payment for the requester. Use a disposable payer with request alerts enabled, no PIN yet and no other incoming requests. Use a test issuer that can cancel a request and set a short expiry. Count each message as it appears. Keep the PIN private. Do not swipe to pay.
+  </description>
+  <actions>
+    <action>On the payer, send the other wallet a request. Leave its Sent sheet (id "PaymentRequestSent") open once it reads Sent. Send Bitkit to the background without quitting it.</action>
+    <action>On the other wallet, dismiss any review and send the payer a Savings-only request for 1,000 sats with the note "From the alert". Keep Bitkit in the background on the payer until the named request alert arrives.</action>
+    <action>Tap the named request alert once while the device is unlocked. A generic wake alert does not count. Do not press OK on Sent or tap the bell. Verify Sent closes before the review (id "PaymentRequestConfirm") opens once with the correct sender, 1,000 sats and "From the alert" (id "PaymentRequestFor").</action>
+    <action>Close the review without paying. Verify neither sheet reopens on the next feed refresh.</action>
+    <action>From the issuer, send a Spending-only request above the payer's balance. Wait for the review to show the shortfall (id "PaymentRequestInsufficientFunds"). Let the initial shortfall message disappear.</action>
+    <action>Cancel this request at the issuer. Leave the payer untouched. After the cancellation arrives, verify the review closes on its own and "PaymentRequestUnavailableToast" appears exactly once. Verify no "PaymentRequestExpiredToast" appears.</action>
+    <action>Enable a PIN on the test payer. From the issuer, send a new Spending-only request above the balance with a short expiry. Once the shortfall is visible, lock Bitkit before expiry. Return to the PIN screen and wait until the request expires. Verify no request message appears over the PIN screen.</action>
+    <action>Unlock. After the feed refreshes, verify the review is gone and "PaymentRequestExpiredToast" appears exactly once. Verify no "PaymentRequestUnavailableToast" appears.</action>
+    <action>Background Bitkit, return and unlock again. Verify neither review nor message returns and Activity shows no payment for any of these requests.</action>
+  </actions>
+</journey>

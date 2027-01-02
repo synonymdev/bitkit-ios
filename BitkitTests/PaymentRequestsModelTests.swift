@@ -268,12 +268,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         let tap = try XCTUnwrap(pending.tap)
         let context = PaykitPushContext(identity: tap.identity, appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         let sheets = SheetViewModel()
-        var slidingOut = false
+        var slidingOut = true
+        let occupied = SheetViewModel()
+        occupied.showSheet(.receive)
+        await AppScene.finishSheetDismissal(in: occupied, setSlidingOut: { slidingOut = $0 }) {
+            XCTFail("Another sheet is open")
+        }
+        XCTAssertTrue(!slidingOut)
+
         func canOpen() -> Bool {
             sheets.canPresentPaymentRequest && !slidingOut
         }
 
         for status in [.declined, .accepted, .proofReceived, .paid, .cancelled, .expired, .requested] as [PaykitSentRequest.Status] {
+            slidingOut = false
             sheets.showSheet(.receive)
             let presentation = try XCTUnwrap(sheets.receiveSheetItem?.id)
             let request = status == .expired ? sent(60, expiresAt: start) : sent(0, status: status)
@@ -294,10 +302,25 @@ final class PaymentRequestsModelTests: XCTestCase {
             XCTAssertEqual(host.reads, 0)
             XCTAssertNil(model.opening)
             XCTAssertEqual(pending.tap, tap)
-            slidingOut = false
         }
 
-        await open(pending, canOpen: canOpen)
+        slidingOut = false
+        var hasSlidOut = false
+        var opening: Task<Void, Never>?
+        await AppScene.finishSheetDismissal(in: sheets, setSlidingOut: { slidingOut = $0 }, slideOut: {
+            await self.open(pending, canOpen: canOpen)
+            XCTAssertEqual(host.reads, 0)
+            XCTAssertEqual(pending.tap, tap)
+            hasSlidOut = true
+        }, presentIfReady: {
+            XCTAssertTrue(hasSlidOut)
+            XCTAssertTrue(canOpen())
+            XCTAssertNil(opening)
+            opening = Task { await self.open(pending, canOpen: canOpen) }
+        })
+        XCTAssertTrue(hasSlidOut)
+        await opening?.value
+        XCTAssertEqual(host.reads, 1)
         await open(pending, canOpen: canOpen)
         XCTAssertEqual(host.reads, 1)
         XCTAssertTrue(model.isOpening(received(1).id))
@@ -471,6 +494,8 @@ final class PaymentRequestsModelTests: XCTestCase {
     func testACanceledOrExpiredRequestClosesItsUnfundedReviewWithOneNotice() async {
         // Far off, as the review itself reads the device's clock.
         let lifetime: TimeInterval = 10 * 365 * 86400
+        restoreSharedCallbacks()
+        let wallet = WalletViewModel()
         for (isCanceled, obstacle) in [(true, PaymentRequestObstacle.unavailable), (false, .expired)] {
             date = start
             let open = received(1, expiresIn: lifetime)
@@ -482,7 +507,8 @@ final class PaymentRequestsModelTests: XCTestCase {
                 automaticPayments: PaykitAutomaticPayments(wallet: { nil }, isEnabled: { false })
             )
             let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
-            let preparation = PaymentRequestPreparation(request: open, identity: "payer")
+            model.open(open)
+            let preparation = PaymentRequestPreparation(request: open, identity: "payer", openingId: model.opening?.id)
             sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
             defer { sheets.hideSheetIfActive(.send) }
             let context = ContactPaymentContext(publicKey: open.payee, incomingPaymentRequest: open, destinations: [PaykitDestination(
@@ -506,12 +532,25 @@ final class PaymentRequestsModelTests: XCTestCase {
             await model.load()
             XCTAssertEqual(model.expired, isCanceled ? [] : [open.id])
 
-            XCTAssertEqual(notice()?.obstacle, obstacle, "Canceled: \(isCanceled)")
+            XCTAssertTrue(model.isOpening(open.id))
+            var current: PaymentRequestPreparation? = preparation
+            var notices = [PaymentRequestObstacle]()
+            AppScene.endPaymentRequestPreparation(
+                preparation, current: Binding(get: { current }, set: { current = $0 }), app: app, wallet: wallet,
+                speed: .normal, sheets: sheets, paymentRequests: model, invalidatedFor: "payer", now: date
+            ) { notice in
+                XCTAssertEqual(notice.identity, "payer")
+                notices.append(notice.obstacle)
+            }
+            XCTAssertEqual(notices, [obstacle])
+            XCTAssertNil(preparation.request)
+            XCTAssertNil(preparation.unfundedSource)
+            XCTAssertNil(notice())
+            XCTAssertNil(model.opening)
+            XCTAssertNil(sheets.activeSheetConfiguration)
+            XCTAssertNil(current)
+            XCTAssertNil(app.contactPaymentContext)
             XCTAssertEqual(model.expired, [], "The expiry notice leaves out what the closed review told")
-            // As the app ends the review right after.
-            preparation.clear()
-            preparation.releaseSend(app: app, wallet: WalletViewModel(), speed: .normal)
-            XCTAssertNil(notice(), "Canceled: \(isCanceled)")
         }
     }
 
