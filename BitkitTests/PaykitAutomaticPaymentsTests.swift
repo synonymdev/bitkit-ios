@@ -6795,6 +6795,133 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [Payment(request: req.id, allowance: 1, sats: 1500)])
     }
 
+    /// `refused` arrives while another request is open, and its automatic payment is refused for lack of funds.
+    @MainActor
+    private func refuseWhileAnotherRequestIsOpen(
+        _ refused: OneTimeRequest, notices: FakeInsufficientNotifier, sheets: Sheets
+    ) async throws -> PaykitAutomaticPayments {
+        let service = service(
+            canPay: { $0 <= 1500 }, areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { $0 > 1500 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let open = try request(2, from: 4)
+        sheets.openRequest = open.id
+        service.requestSheetChanged(in: sheets)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "refused-while-open", reason: "failed"))))
+        await readSettlingNotices([open, refused], by: service)
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+        XCTAssertTrue(notices.posted.isEmpty)
+        return service
+    }
+
+    @MainActor
+    private func close(_ sheets: Sheets, of service: PaykitAutomaticPayments) async {
+        sheets.openRequest = nil
+        service.requestSheetChanged(in: sheets)
+        await service.payWaiting()?.value
+        await service.waitForInsufficientBalanceNotices()
+    }
+
+    @MainActor
+    func testFeeRefusedWhileAnotherRequestIsOpenIsNoticedOnceAfterItCloses() async throws {
+        let notices = FakeInsufficientNotifier()
+        let sheets = Sheets()
+        let refused = try request(81, sats: 1500)
+        let service = try await refuseWhileAnotherRequestIsOpen(refused, notices: notices, sheets: sheets)
+
+        await close(sheets, of: service)
+        await close(sheets, of: service)
+
+        XCTAssertEqual(notices.posted, [refused.id.key])
+        XCTAssertEqual(payer.payments, [Payment(request: refused.id, allowance: 1, sats: 1500)])
+    }
+
+    @MainActor
+    func testFeeRefusedWhileAnotherRequestIsOpenIsNoticedAfterItsSheetWentWithItsScene() async throws {
+        let notices = FakeInsufficientNotifier()
+        var sheets: Sheets? = Sheets()
+        let refused = try request(87, sats: 1500)
+        let service = try await refuseWhileAnotherRequestIsOpen(refused, notices: notices, sheets: XCTUnwrap(sheets))
+
+        sheets = nil
+        service.resumeDeferredNotices()
+        await service.waitForInsufficientBalanceNotices()
+
+        XCTAssertEqual(notices.posted, [refused.id.key])
+    }
+
+    @MainActor
+    func testFeeRefusalKeptForAnOpenRequestIsDroppedOnceItsOwnRequestIsOverOrSeen() async throws {
+        for (hash, end) in [(UInt8(82), "canceled"), (83, "expired"), (84, "opened")] {
+            let notices = FakeInsufficientNotifier()
+            let sheets = Sheets()
+            var refused = try request(hash, sats: 1500)
+            refused.proposalExpiresAtMs = nowMs + 60000
+            let service = try await refuseWhileAnotherRequestIsOpen(refused, notices: notices, sheets: sheets)
+
+            switch end {
+            case "canceled":
+                refused.status = .cancelled
+                try await wallet.set(requests: [request(2, from: 4), refused])
+            case "expired":
+                pass(minutes: 2)
+            default:
+                sheets.openRequest = refused.id
+                service.requestSheetChanged(in: sheets)
+            }
+            await close(sheets, of: service)
+
+            XCTAssertTrue(notices.posted.isEmpty, end)
+            XCTAssertEqual(payer.payments.filter { $0.request == refused.id }.count, 1, end)
+            service.stop()
+        }
+    }
+
+    func testNoticeIsNotAddedForARequestThatExpiredWhileIOSAnswered() async throws {
+        let added = OSAllocatedUnfairLock(initialState: [String]())
+        let answerTakes = OSAllocatedUnfairLock(initialState: TimeInterval(0))
+        let notifier = PaykitAutomaticPayments.InsufficientBalanceNotifier(
+            isAllowed: { true },
+            post: { [date] key, subjectText, identity, isCurrent, isStillShort in
+                await PaykitAllowanceNotifier.postInsufficientBalance(
+                    requestKey: key, subjectText: subjectText, identity: identity, isCurrent: isCurrent, isStillShort: isStillShort,
+                    authorization: {
+                        let seconds = answerTakes.withLock { $0 }
+                        date.withLock { $0 += seconds }
+                        return .authorized
+                    },
+                    notificationsEnabled: { true },
+                    add: { _ in added.withLock { $0.append(key) } },
+                    withdraw: { _ in }
+                )
+            },
+            activeKeys: { [] },
+            remove: { _ in },
+            removeAll: {}
+        )
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notifier)
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+
+        var inTime = try request(85, sats: 1500)
+        inTime.proposalExpiresAtMs = nowMs + 60000
+        await readSettlingNotices([inTime], by: service)
+        XCTAssertEqual(added.withLock { $0 }, [inTime.id.key])
+
+        var tooLate = try request(86, sats: 1500)
+        tooLate.proposalExpiresAtMs = nowMs + 60000
+        answerTakes.withLock { $0 = 120 }
+        await readSettlingNotices([tooLate], by: service)
+        XCTAssertEqual(added.withLock { $0 }, [inTime.id.key])
+    }
+
     func testFeeMissedOnWalletReleaseWaitsForSettledSparkWithoutPayingAgain() async throws {
         let notices = FakeInsufficientNotifier()
         let busy = OSAllocatedUnfairLock(initialState: false)
