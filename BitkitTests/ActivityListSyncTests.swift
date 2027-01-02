@@ -24,8 +24,41 @@ final class ActivityListSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testTheContactAssignedLastStaysWhenAnEarlierOneStillWaitsForTheSync() async throws {
+        let (earlier, later) = ("pubky-earlier", "pubky-later")
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default, id: "payment", txType: .received, txId: "tx", value: 1000, fee: 1, feeRate: 1,
+            address: "bcrt1q", confirmed: true, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        )))
+        let started = expectation(description: "First sync suspended")
+        var resume: CheckedContinuation<Void, Never>?
+        let model = Bitkit.ActivityListViewModel(
+            transferService: Bitkit.TransferService(lightningService: .shared),
+            listPayments: {
+                await withCheckedContinuation {
+                    resume = $0
+                    started.fulfill()
+                }
+                return nil
+            }
+        )
+
+        let first = Task { try await model.setContact(earlier, forPaymentId: "payment") }
+        await fulfillment(of: [started], timeout: 5)
+        try await model.setContact(later, forPaymentId: "payment")
+        resume?.resume()
+        try await first.value
+
+        guard case let .onchain(payment) = try await activity.getActivity(id: "payment") else { return XCTFail("No payment") }
+        XCTAssertEqual(payment.contact, later)
+    }
+
+    @MainActor
     func testWipeDrainsPaymentEnumerationBeforeClearingTheOriginalWallet() async throws {
-        let admission = ProfileOperationAdmission(store: ProfileRemovalStore(url: database.appendingPathComponent("pending.json")))
+        let admission = WalletOperationAdmission()
         let activity = Bitkit.ActivityService(coreService: .shared)
         activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: nil,
                                                   receiptOperation: { try await admission.withReceiptAttribution($0) })
@@ -51,27 +84,57 @@ final class ActivityListSyncTests: XCTestCase {
         })
         let syncing = Task { try await model.syncLdkNodePayments() }
         await fulfillment(of: [entered], timeout: 3)
-        let wipe = try admission.reserve(kind: .walletWipe, id: UUID())
-        defer { admission.release(wipe) }
-        XCTAssertThrowsError(try admission.persist(wipe), "Payment enumeration still owns its receipt work")
+        admission.beginWipe()
         let wiping = Task {
-            try await admission.drain(before: wipe)
-            try admission.persist(wipe)
+            await admission.drain()
             try await activity.removeAll()
         }
         continuation?.resume()
         do {
             try await syncing.value
-            XCTFail("Old payment enumeration entered storage after wipe reservation")
-        } catch is ProfileRemovalStore.StoreError {}
+            XCTFail("Old payment enumeration entered storage after the wipe began")
+        } catch is WalletOperationAdmission.WalletWipingError {}
         try await wiping.value
-        try admission.complete(wipe)
-        admission.release(wipe)
+        admission.endWipe()
         let rows = try await activity.get(walletId: WalletScope.default)
         XCTAssertTrue(rows.isEmpty)
         try await activity.syncLdkNodePayments([payment])
         let replacementRows = try await activity.get(walletId: WalletScope.default)
         XCTAssertEqual(replacementRows.count, 1, "Fresh replacement sync must be admitted after wipe releases")
+    }
+
+    func testAnEarlierFailureShowsAsTheLaterPaymentOfItsInvoiceOnlyWhileThatIsOpen() async throws {
+        let previous = Bitkit.ActivityService.paymentsMadeAgain
+        defer { Bitkit.ActivityService.paymentsMadeAgain = previous }
+        let activity = Bitkit.ActivityService(coreService: .shared)
+        let hash = String(repeating: "a", count: 64)
+        func sync(
+            _ status: LDKNode.PaymentStatus, at time: UInt64, paidAgain: [String: Bitkit.ActivityService.PaymentMadeAgain]
+        ) async throws -> LightningActivity? {
+            Bitkit.ActivityService.paymentsMadeAgain = { paidAgain }
+            try await activity.syncLdkNodePayments([LDKNode.PaymentDetails(
+                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+                amountMsat: 1_000_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: time
+            )])
+            guard case let .lightning(row)? = try await activity.get(walletId: WalletScope.default).first else { return nil }
+            return row
+        }
+        let again = [hash: Bitkit.ActivityService.PaymentMadeAgain(earlierRecordMs: 200_000, msats: 5_000_000, createdAtMs: 300_500)]
+
+        let alone = try await sync(.failed, at: 200, paidAgain: [:])
+        XCTAssertEqual(alone?.status, .failed)
+        for _ in 0 ..< 2 {
+            let open = try await sync(.failed, at: 200, paidAgain: again)
+            XCTAssertEqual(open?.status, .pending, "The next sync of the same failure changes nothing")
+            XCTAssertEqual(open?.value, 5000, "The first try was for 1,000")
+            XCTAssertEqual(open?.timestamp, 300)
+        }
+        let later = try await sync(.failed, at: 301, paidAgain: again)
+        XCTAssertEqual(later?.status, .failed, "The later payment failed")
+        let paid = try await sync(.succeeded, at: 302, paidAgain: [:])
+        XCTAssertEqual(paid?.status, .succeeded)
+        let afterwards = try await sync(.failed, at: 200, paidAgain: again)
+        XCTAssertEqual(afterwards?.status, .succeeded, "Nothing changes a success")
     }
 
     @MainActor

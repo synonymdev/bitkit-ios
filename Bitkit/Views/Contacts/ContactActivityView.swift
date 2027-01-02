@@ -2,6 +2,8 @@ import BitkitCore
 import SwiftUI
 
 struct ContactActivityView: View {
+    @Environment(UsdtWalletManager.self) private var usdt
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var activityList: ActivityListViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
@@ -13,9 +15,11 @@ struct ContactActivityView: View {
     @State private var isLoading = true
     @State private var hasError = false
     @State private var contactName = ""
+    @State private var reloads = 0
 
-    private var groupedActivities: [ActivityGroupItem] {
-        activityList.groupActivities(activities)
+    private var contactTransfers: [UsdtTransfer] {
+        guard PaykitFeatureFlags.isUIEnabled else { return [] }
+        return PaykitUsdtContacts.live.transfers(usdt.transfers, with: publicKey, of: pubkyProfile.publicKeyForDisplay)
     }
 
     var body: some View {
@@ -27,39 +31,48 @@ struct ContactActivityView: View {
                 loadingContent
             } else if hasError {
                 errorContent
-            } else if groupedActivities.isEmpty {
-                emptyContent
             } else {
-                activityContent
+                let rows = WalletActivity.grouped(WalletActivity.merged(activities, contactTransfers))
+                if rows.isEmpty {
+                    emptyContent
+                } else {
+                    activityContent(rows)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .task {
-            resolveContactName()
-            await loadActivities(showLoading: true)
+        .task(id: reloads) {
+            // A newer reload cancels this one, so a late answer never overwrites a newer list.
+            if reloads == 0 {
+                resolveContactName(in: contactsManager.contacts)
+            }
+            await loadActivities(showLoading: reloads == 0 || activities.isEmpty)
         }
         .onReceive(activityList.activitiesChangedPublisher) { _ in
-            Task {
-                await loadActivities(showLoading: activities.isEmpty)
-            }
+            reloads += 1
         }
-        .onReceive(contactsManager.$contacts) { _ in
-            resolveContactName()
+        // @Published sends before it stores, so the name comes from the list sent, not the one still stored.
+        .onReceive(contactsManager.$contacts) { contacts in
+            resolveContactName(in: contacts)
         }
     }
 
-    private var activityContent: some View {
+    private func activityContent(_ rows: [WalletActivity.GroupItem]) -> some View {
         ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(Array(zip(groupedActivities.indices, groupedActivities)), id: \.1) { index, groupItem in
+                ForEach(Array(rows.enumerated()), id: \.element) { index, groupItem in
                     switch groupItem {
                     case let .header(title):
                         CaptionMText(title)
                             .frame(height: 34, alignment: .bottom)
 
-                    case let .activity(activity):
+                    case let .activity(.usdt(transfer)):
+                        WalletActivityRow(item: .usdt(transfer))
+                            .accessibilityIdentifier("ContactActivity-\(index)")
+
+                    case let .activity(.bitcoin(activity)):
                         NavigationLink(value: Route.activityDetail(activity)) {
                             ActivityRow(
                                 item: activity,
@@ -99,7 +112,12 @@ struct ContactActivityView: View {
     private var errorContent: some View {
         VStack(spacing: 16) {
             Spacer()
-            BodyMText(t("contacts__error_loading"))
+            BodyMText(t("wallet__activity_error_load_failed"))
+            CustomButton(title: t("common__retry"), variant: .secondary, size: .small) {
+                reloads += 1
+            }
+            .fixedSize()
+            .accessibilityIdentifier("ContactActivityRetry")
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -132,8 +150,12 @@ struct ContactActivityView: View {
         return PubkyPublicKeyFormat.displayTruncated(publicKey)
     }
 
-    private func resolveContactName() {
-        contactName = contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })?.displayName ?? ""
+    private func resolveContactName(in contacts: [PubkyContact]) {
+        contactName = Self.savedName(of: publicKey, in: contacts)
+    }
+
+    static func savedName(of publicKey: String, in contacts: [PubkyContact]) -> String {
+        contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })?.displayName ?? ""
     }
 
     private func loadActivities(showLoading: Bool) async {
@@ -141,15 +163,19 @@ struct ContactActivityView: View {
             isLoading = true
         }
         defer {
-            if showLoading {
+            // A cancelled load leaves the flag to the reload that replaced it.
+            if showLoading, !Task.isCancelled {
                 isLoading = false
             }
         }
 
         do {
-            activities = try await activityList.contactActivities(publicKey: publicKey)
+            let loaded = try await activityList.contactActivities(publicKey: publicKey)
+            guard !Task.isCancelled else { return }
+            activities = loaded
             hasError = false
         } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.error(error, context: "ContactActivityView")
             if showLoading || activities.isEmpty {
                 activities = []
@@ -157,7 +183,7 @@ struct ContactActivityView: View {
             } else {
                 hasError = false
             }
-            app.toast(type: .error, title: t("contacts__error_loading"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("wallet__activity_error_load_failed"))
         }
     }
 }

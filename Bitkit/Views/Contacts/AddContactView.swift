@@ -8,14 +8,13 @@ struct AddContactView: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var sheets: SheetViewModel
-    @EnvironmentObject var wallet: WalletViewModel
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     let publicKey: String
-    var loadPaymentEndpoint: (String) async throws -> Bool = PublicPaykitService.hasPayablePublicEndpoint
-    var onPaymentEndpointLookupCompleted: (() -> Void)?
+    var loadPayableEndpoint: (String) async throws -> Bool = { publicKey in
+        try await PaykitContactPayment.hasPublicDestinations(publicKey, includesUsdt: SettingsViewModel.shared.isUsdtEnabled)
+    }
 
-    @State private var screenSession: ContactScreenSession?
     @State private var fetchedProfile: PubkyProfile?
     @State private var isLoading = true
     @State private var isSaving = false
@@ -56,16 +55,14 @@ struct AddContactView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .contactScreenSession($screenSession, profile: pubkyProfile)
         .task {
             await loadProfile()
         }
         .task(id: fetchedProfile?.publicKey) { [profileKey = fetchedProfile?.publicKey] in
-            guard let profileKey, !Task.isCancelled, fetchedProfile?.publicKey == profileKey else { return }
-            let hasEndpoint = await (try? loadPaymentEndpoint(profileKey)) == true
+            guard PaykitFeatureFlags.isUIEnabled, PaykitFeatureFlags.canPayWithoutRequest, let profileKey else { return }
+            let hasEndpoint = await (try? loadPayableEndpoint(profileKey)) == true
             guard !Task.isCancelled, fetchedProfile?.publicKey == profileKey else { return }
             hasPayableEndpoint = hasEndpoint
-            onPaymentEndpointLookupCompleted?()
         }
     }
 
@@ -155,10 +152,10 @@ struct AddContactView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 16) {
-                        if hasPayableEndpoint {
+                        if hasPayableEndpoint, let normalizedPublicKey {
                             CustomButton(title: t("common__pay"), variant: .secondary, isLoading: isPaying) {
                                 await Self.payOnce(isPaying: $isPaying) {
-                                    await payContact()
+                                    await payContact(normalizedPublicKey)
                                 }
                             }
                             .accessibilityIdentifier("AddContactPay")
@@ -229,17 +226,11 @@ struct AddContactView: View {
             errorMessage = t("contacts__add_error_existing")
             canRetryError = false
             isLoading = false
-            if let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) {
-                try? await ProfileOperationAdmission.shared.withOperation {
-                    guard let session = screenSession?.current(in: pubkyProfile) else { return }
-                    try pubkyProfile.requireCurrentSession(session)
-                    await contactsManager.refreshContactLink(publicKey: normalizedKey, wallet: wallet)
-                }
-            }
             return
         case let .valid(normalizedKey):
-            if let profile = await contactsManager.fetchContactProfile(publicKey: normalizedKey, includePlaceholder: true, retryTransient: true) {
-                guard !Task.isCancelled else { return }
+            let profile = await contactsManager.fetchContactProfile(publicKey: normalizedKey, includePlaceholder: true, retryTransient: true)
+            guard !Task.isCancelled else { return }
+            if let profile {
                 fetchedProfile = profile
             } else {
                 errorMessage = t("contacts__add_error")
@@ -252,91 +243,42 @@ struct AddContactView: View {
     // MARK: - Save Contact
 
     private func saveContact() async {
-        guard !isSaving else { return }
-        let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else {
-            app.showContactChangeRefused(pubkyProfile)
-            return
-        }
-        defer { admission.release(scope) }
-        guard let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
+        guard !isSaving, app.sessionForContactChange(pubkyProfile) != nil else { return }
         isSaving = true
         defer { isSaving = false }
+        let visit = navigation.pathGeneration
 
         do {
-            guard let normalizedPublicKey else {
+            // Any valid key: a contact that appeared or a key that became the user's own meanwhile is named by addContact.
+            guard let normalizedPublicKey = PubkyPublicKeyFormat.normalized(publicKey) else {
                 app.toast(type: .error, title: t("contacts__add_error_invalid_key"))
                 return
             }
 
-            let identity = session.publicKey
-            try await admission.withScope(scope) {
-                try await contactsManager.addContact(
-                    publicKey: normalizedPublicKey,
-                    existingProfile: fetchedProfile,
-                    ownPublicKey: identity
-                )
-                guard screenSession?.owns(session, in: pubkyProfile) == true else { return }
-                await PrivatePaykitService.shared.startExplicitContactLink(publicKey: normalizedPublicKey, expectedIdentity: identity, wallet: wallet)
-                try admission.checkCurrent()
-                guard screenSession?.owns(session, in: pubkyProfile) == true else { return }
-                navigation.path = [.contacts, .contactSaved(publicKey: normalizedPublicKey)]
-            }
-        } catch {
-            guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
-            Logger.error("Failed to save contact: \(error)", context: "AddContactView")
-            app.toast(type: .error, title: t("contacts__add_error"), description: error.localizedDescription)
-        }
-    }
-
-    private func payContact() async {
-        guard let normalizedPublicKey else {
-            app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t("slashtags__error_pay_empty_msg"))
-            return
-        }
-
-        do {
-            switch try await Self.preparePayment(to: normalizedPublicKey, wallet: wallet) {
-            case let .open(paymentRequest, contactPaymentContext):
-                _ = await openContactPayment(paymentRequest: paymentRequest, contactPaymentContext: contactPaymentContext)
-            case let .failure(messageKey):
-                if let messageKey {
-                    app.toast(
-                        type: .warning,
-                        title: t("slashtags__error_pay_title"),
-                        description: t(messageKey)
-                    )
-                }
-            }
-        } catch {
-            Logger.error("Failed to pay pubky \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)", context: "AddContactView")
-            if let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
-            }
-        }
-    }
-
-    enum Payment: Equatable {
-        case open(paymentRequest: String, context: ContactPaymentContext)
-        case failure(messageKey: String?)
-    }
-
-    /// The contacts list can still be loading when a scanned or pasted pubky opens this screen, so a key that is already a
-    /// saved contact keeps its private path. A key that is not saved is paid through its public payment details.
-    static func preparePayment(to publicKey: String, wallet: WalletViewModel, service: PrivatePaykitService = .shared) async throws -> Payment {
-        let result = try await service.beginSavedContactPayment(to: publicKey, wallet: wallet)
-        switch result {
-        case let .opened(paymentRequest, privatePaymentContext, endpoints):
-            return .open(
-                paymentRequest: paymentRequest,
-                context: ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
+            try await contactsManager.addContact(
+                publicKey: normalizedPublicKey,
+                existingProfile: fetchedProfile,
+                ownPublicKey: pubkyProfile.publicKey
             )
-        case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
-            return .failure(messageKey: result.contactPaymentFailureMessageKey)
+            // The user may have left while it saved; only this screen moves on.
+            guard navigation.pathGeneration == visit else { return }
+            navigation.path = [.contacts, .contactSaved(publicKey: normalizedPublicKey)]
+        } catch is CancellationError {
+            Logger.info("Contact save stopped by a session change", context: "AddContactView")
+        } catch {
+            Logger.error("Failed to save contact: \(error)", context: "AddContactView")
+            // Signed out there is no wallet to save into; the localized title says enough.
+            if pubkyProfile.publicKey == nil {
+                app.toast(type: .error, title: t("contacts__edit_error"))
+            } else if !app.showWalletPaused(error), !app.showContactUnconfirmed(error) {
+                app.toast(type: .error, title: t("contacts__add_error"), description: AppViewModel.toastDescription(for: error))
+            }
         }
     }
+}
 
-    /// A private payment can take seconds to resolve, so a second tap while one runs does nothing.
+extension AddContactView {
+    /// A payment's details can take seconds to resolve, so a second tap while one runs does nothing.
     @MainActor
     static func payOnce(isPaying: Binding<Bool>, _ pay: () async -> Void) async {
         guard !isPaying.wrappedValue else { return }
@@ -345,42 +287,19 @@ struct AddContactView: View {
         await pay()
     }
 
-    @MainActor
-    private func openContactPayment(paymentRequest: String, contactPaymentContext: ContactPaymentContext) async -> Bool {
-        guard app.claimContactPaymentContext(contactPaymentContext) else { return false }
-
-        do {
-            try await app.handleScannedData(
-                paymentRequest,
-                claimedContactPaymentContext: contactPaymentContext,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
-            )
-        } catch is CancellationError {
-            if app.ownsContactPaymentContext(contactPaymentContext) {
-                app.resetSendState()
-            }
-            return false
-        } catch {
-            guard app.ownsContactPaymentContext(contactPaymentContext) else { return false }
-            app.resetSendState()
-            Logger.warn("Failed to decode contact payment request: \(error)", context: "AddContactView")
-            app.toast(
-                type: .warning,
-                title: t("slashtags__error_pay_title"),
-                description: t("slashtags__error_pay_not_opened_msg")
-            )
-            return false
+    private func payContact(_ publicKey: String) async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: publicKey,
+            app: app,
+            currency: currency,
+            settings: settings,
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled, agreed: $0) }
+        ) { route, _ in
+            navigation.navigateBack()
+            sheets.showSheet(.send, data: SendConfig(view: route))
         }
-
-        guard app.ownsContactPaymentContext(contactPaymentContext) else { return false }
-        guard let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings) else {
-            app.resetSendState()
-            return false
-        }
-
-        navigation.navigateBack()
-        sheets.showSheet(.send, data: SendConfig(view: route))
-        return true
     }
 }
 
@@ -394,7 +313,6 @@ struct AddContactView: View {
             .environmentObject(PubkyProfileManager())
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(SheetViewModel())
-            .environmentObject(WalletViewModel())
             .environment(HwWalletManager())
     }
     .preferredColorScheme(.dark)

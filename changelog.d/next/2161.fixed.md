@@ -1,0 +1,1 @@
+The "Insufficient balance" notification now waits for an arriving deposit, counts Spark's fee once, also covers requests that only take LNURL, stays in Notification Center and goes away after a top-up.

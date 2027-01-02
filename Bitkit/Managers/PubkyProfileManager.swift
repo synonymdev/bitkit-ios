@@ -1,9 +1,7 @@
+import BitkitCore
 import Combine
 import Foundation
 import os
-import enum Paykit.PaykitError
-import struct Paykit.PaykitProfileRecord
-import struct Paykit.PubkySessionBootstrapResult
 import SwiftUI
 
 enum PubkyAuthState: Equatable {
@@ -60,193 +58,21 @@ class PubkyProfileManager: ObservableObject {
         case restorationFailed
         /// The identity's shared Paykit state was saved by a newer Paykit, so only an app update can restore it.
         case restorationNeedsUpdate
+        /// Pubky Ring removed Bitkit from the pubky, so only the user connects it again. The user isn't told yet while it `isNew`.
+        case removedByRing(isNew: Bool)
+        /// The session of a pubky made in Bitkit was refused and only Ring brings one again. The pubky stays signed in.
+        case awaitingRing(publicKey: String)
     }
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
     typealias ProfilePublisher = @Sendable (_ profile: PubkyProfileData, _ expectedIdentity: String?) async throws -> Void
+    typealias SavedProfile = @Sendable (_ saveId: UUID) async -> PubkyProfile?
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
-
-    enum RemovalAction: Equatable {
-        case deleteProfile
-        case unlink
-        case disconnect
-        case disconnectLocally
-    }
-
-    struct RemovalConfirmation: Identifiable, Equatable {
-        let id: UUID
-        let action: RemovalAction
-    }
-
-    struct RemovalPresentationOwner: Equatable {
-        fileprivate let revision: UUID
-        fileprivate let publicKey: String?
-    }
-
-    var removalPresentationOwner: RemovalPresentationOwner {
-        RemovalPresentationOwner(revision: Self.sessionRevision, publicKey: publicKey)
-    }
-
-    func ownsRemovalPresentation(_ owner: RemovalPresentationOwner) -> Bool {
-        removalPresentationOwner == owner && !removalAdmission.isWalletWiping
-    }
-
-    func restoredRemovalPresentationOwner(from owner: RemovalPresentationOwner) -> RemovalPresentationOwner? {
-        guard owner.publicKey == nil, owner.revision == Self.sessionRevision,
-              !isRestoringSession, currentSession != nil, !removalAdmission.isWalletWiping else { return nil }
-        return removalPresentationOwner
-    }
-
-    /// A failed, reconciled transition can return its own new session revision to the original screen.
-    /// A successor invalidates the supplied scope before any retry context is installed.
-    func schedulePresentationContext(_ update: @escaping @MainActor (RemovalPresentationOwner, ProfileOperationAdmission.Generation) -> Void) throws {
-        let owner = removalPresentationOwner
-        let admission = removalAdmission
-        try admission.checkCurrent()
-        try admission.scheduleAfterTransition { [self] scope in
-            Task { @MainActor [weak self] in
-                defer { admission.release(scope) }
-                guard let self, ownsRemovalPresentation(owner), (try? admission.validate(scope)) != nil,
-                      let generation = try? admission.snapshot() else { return }
-                update(owner, generation)
-            }
-        }
-    }
-
-    func ownsRemovalFailure(_ confirmation: RemovalConfirmation, owner: RemovalPresentationOwner) -> Bool {
-        guard !removalAdmission.isWalletWiping else { return false }
-        // A restore that finishes under an open Disconnect signs the same session in, so its refusal belongs to this screen.
-        if ownsRemovalPresentation(owner) || restoredRemovalPresentationOwner(from: owner) != nil {
-            return true
-        }
-        // Strict local teardown ends the session before fallible durable cleanup. Its exact pending attempt
-        // still owns failure presentation, without granting any remote retry authority.
-        guard case let .pending(record) = removalRecovery else { return false }
-        return record.id == confirmation.id && record.scope == .profile
-    }
-
-    func ownsRecoveryFailure(id: UUID, scope: ProfileRemovalStore.Scope) -> Bool {
-        guard !isDeletingProfile, !removalAdmission.isWalletWiping, case let .pending(record) = removalRecovery else { return false }
-        return record.id == id && record.scope == scope
-    }
-
-    struct RemovalCompletion {
-        let remoteProfileDeleted: Bool
-        fileprivate let endedRevision: UUID
-        fileprivate let admissionGeneration: ProfileOperationAdmission.Generation
-    }
-
-    enum RemovalError: LocalizedError {
-        case confirmationRequired
-        case confirmationChanged
-
-        var errorDescription: String? {
-            t("other__try_again")
-        }
-    }
-
-    struct RemovalServices {
-        var readProfile: @Sendable (String) async throws -> PaykitProfileRecord?
-        var deleteProfile: @Sendable (String, String) async throws -> Void
-        var withdrawPrivate: @MainActor () async throws -> Void
-        var withdrawPublic: @MainActor () async throws -> Void
-        var syncApp: @MainActor () async throws -> Void
-        var validateSubscriptions: @MainActor (String) async throws -> Void
-        var captureRevocation: @MainActor (String) async throws -> ProfileSessionRevocation
-        var completeLocal: @MainActor () async throws -> Void
-        var completeRevokedLocal: @MainActor (ProfileSessionRevocation) async throws -> Void
-        var pause: @MainActor (UUID) async -> Void
-        var resume: @MainActor (UUID) async -> Void
-        /// Deletes a pubky.app profile that has no Bitkit copy to delete with it.
-        var deletePubkyAppProfile: @Sendable (String) async throws -> Void = { _ in }
-
-        @MainActor static var live: RemovalServices {
-            RemovalServices(
-                readProfile: { try await PaykitSdkService.shared.profileRemovalRecord(publicKey: $0) },
-                deleteProfile: { owner, revision in
-                    // A Ring identity's profile belongs to Ring, so unlinking it leaves its pubky.app profile in place.
-                    try await PubkyAppProfileStore.shared.deleteProfile(
-                        expectedIdentity: owner,
-                        keepPubkyAppProfile: isRingAdopted(publicKey: owner),
-                        reauthenticates: false
-                    ) {
-                        try await PaykitSdkService.shared.deleteConfirmedProfile(expectedIdentity: owner, expectedRevision: revision)
-                    }
-                },
-                withdrawPrivate: { try await removePrivatePaykitEndpoints(context: "Profile removal", deferAppSync: true) },
-                withdrawPublic: { try await PublicPaykitService.removePublishedEndpoints() },
-                syncApp: { try await PublicPaykitService.syncPaykitApp(privateSharingEnabled: false) },
-                validateSubscriptions: { try await PaykitSdkService.shared.requireNoActiveSubscriptions(expectedIdentity: $0) },
-                captureRevocation: { try await PaykitSdkService.shared.captureProfileRevocation(expectedOwner: $0) },
-                completeLocal: { try await clearLocalState() },
-                completeRevokedLocal: { try await clearLocalState(forgetSessionAccess: $0.clearCredentials) },
-                pause: { await PrivatePaykitService.shared.beginProfileDeletion(id: $0) },
-                resume: { await PrivatePaykitService.shared.endProfileDeletion(id: $0) },
-                deletePubkyAppProfile: { owner in
-                    try await PubkyAppProfileStore.shared.deleteProfile(
-                        expectedIdentity: owner,
-                        keepPubkyAppProfile: isRingAdopted(publicKey: owner),
-                        reauthenticates: false
-                    ) {}
-                }
-            )
-        }
-    }
-
-    private let removalServices: RemovalServices
-    private let removalAdmission: ProfileOperationAdmission
-    private let sourceIsMissing: (String, String) -> Bool
-    #if DEBUG
-        var beforeCommittedIdentityInstallForTesting: (() async -> Void)?
-    #endif
-    private let removalStore: ProfileRemovalStore
-
-    private struct RemovalPlan {
-        let confirmation: RemovalConfirmation
-        let sessionRevision: UUID
-        let owner: String?
-        var profileGeneration: Int
-        var admissionGeneration: ProfileOperationAdmission.Generation
-        var profile: PaykitProfileRecord?
-        let withdrawEndpoints: Bool
-        let contacts: ContactsManager?
-        var contactSnapshot: ContactsManager.RemovalSnapshot?
-        var revocation: ProfileSessionRevocation?
-    }
-
-    struct RemoteRemovalConfirmation: Identifiable, Equatable {
-        let id: UUID
-        let removalID: UUID
-    }
-
-    private final class LiveRemoval {
-        let plan: RemovalPlan
-        let lease: ProfileRemovalLease
-        var privateAcknowledged = false
-        var publicAcknowledged = false
-        var appAcknowledged = false
-        var remoteProfileDeleted = false
-        var logoutStarted = false
-        var logoutAcknowledged = false
-
-        var canRetry: Bool {
-            privateAcknowledged && !logoutAcknowledged &&
-                (plan.confirmation.action == .disconnect || (logoutStarted && publicAcknowledged && appAcknowledged))
-        }
-
-        init(plan: RemovalPlan, lease: ProfileRemovalLease) {
-            self.plan = plan
-            self.lease = lease
-        }
-    }
-
-    private var liveRemoval: LiveRemoval?
-    private var remoteRemovalConfirmation: RemoteRemovalConfirmation?
-
-    private var removalPreparation: UUID?
-    private var confirmingRemovalID: UUID?
-    private var removalPlan: RemovalPlan?
-    private var failedRemovalID: UUID?
+    typealias HeldCopyWriter = @Sendable (_ publicKey: String) async -> Void
+    typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
+    typealias DeletionCheck = @Sendable (_ endsSubscriptions: Bool) async throws -> Void
+    typealias ListTakeBack = @Sendable () async throws -> Void
+    typealias ListReturn = @Sendable () async -> Void
 
     private enum SessionInitializationMode {
         case userVisible
@@ -261,28 +87,12 @@ class PubkyProfileManager: ObservableObject {
             case reusedRingProfileRefresh(adoptionRevision: UUID)
         }
 
-        let id = UUID()
+        /// Counts the reads in the order they begin.
+        let number: Int
         let kind: Kind
         let publicKey: String
         let generation: Int
     }
-
-    enum RemovalRecovery: Equatable {
-        case ready
-        case pending(ProfileRemovalStore.Pending)
-        case unavailable
-
-        var blocksWalletStartup: Bool {
-            switch self {
-            case .ready: false
-            case let .pending(record): record.scope == .walletWipe
-            case .unavailable: true
-            }
-        }
-    }
-
-    @Published private(set) var removalRecovery: RemovalRecovery = .ready
-    private var removalChanges: AnyCancellable?
 
     @Published var authState: PubkyAuthState = .idle
     @Published var profile: PubkyProfile?
@@ -297,6 +107,8 @@ class PubkyProfileManager: ObservableObject {
     @Published var sessionRestorationNeedsUpdate = false
     /// Retrying cannot read state saved by a newer Paykit, so the retry loop stops once a restore finds it and Profile shows why.
     @Published private(set) var restorationNeedsUpdate = false
+    /// Pubky Ring removed Bitkit from the saved pubky: no restore signs in until the user connects it again.
+    @Published private(set) var isRemovedByRing = false
     /// Foreground polling restores the saved session every minute, so each saved identity asks for the update once.
     private var updatePromptRevision: UUID?
     @Published var adoptedSourceLost = false
@@ -327,21 +139,64 @@ class PubkyProfileManager: ObservableObject {
         publicKey == nil && (!isInitialized || hasUnrestoredSession)
     }
 
+    /// The stored profile isn't signed in as something couldn't be reached. Its restoration is tried again.
+    var isProfileSignInDeferred: Bool {
+        publicKey == nil && hasUnrestoredSession && sessionRestorationDeferred
+    }
+
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false
-    private static var sessionRevision = UUID()
+    /// Set while a sign-in through Pubky Ring, whose wallet is open already, doesn't know yet whether the pubky has a profile.
+    private nonisolated static let isLookingForRingProfile = OSAllocatedUnfairLock(initialState: false)
+    /// Changes as every sign-in, sign-out, restore and profile deletion starts.
+    private(set) static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
-    private static var isProfileDeletionInFlight = false
+    /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
+    private(set) static var isProfileDeletionInFlight = false
+    /// Nil while one of these is under way, as what this phone keeps of the profile may be from before or after it.
+    static var settledSessionRevision: UUID? {
+        sessionMutationCount == 0 && !isProfileDeletionInFlight ? sessionRevision : nil
+    }
+
+    /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
+    /// to end, since the open refuses while one runs.
+    private static var isWalletStartOwedAfterDeletion = false
+    /// Counts deletions that may have removed what an earlier save wrote.
+    private var deletedProfiles = 0
+    /// The last teardown (sign-out, reset or abandoned-session discard) to start: each waits for the one before it, so no
+    /// two ever overlap.
+    private static var lastTeardown: Task<Void, Never>?
+    /// Counts the teardowns that cleared the identity, so a sign-out that waited behind one knows the identity it was
+    /// asked for is already gone.
+    private static var identityClears = 0
+    /// What a sign-in begins with, for `holdsSession`.
+    private typealias SessionState = (revision: UUID, clears: Int)
+    private static var sessionState: SessionState {
+        (sessionRevision, identityClears)
+    }
+
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
+    /// The profile a publication stored, by the id its data carried.
+    private let savedProfile: SavedProfile
     private let avatarUploader: AvatarUploader
+    private let heldCopyWriter: HeldCopyWriter
+    private let profileDeleter: ProfileDeleter
+    /// Throws while a subscription still runs, or when it can't tell that for now. Ends those first where the user was told so.
+    private let requireDeletable: DeletionCheck
+    /// Throws while a contact's payment list can't be taken back.
+    private let takeBackLists: ListTakeBack
+    private let giveListsAgain: ListReturn
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
     private var profileWriteGeneration = 0
     /// The last profile read started, until it ends. Only a read whose result can still apply holds back another, so a
     /// read that a write dropped never stops the read that replaces it.
     private var profileReadInFlight: ProfileRead?
+    private var profileReadsBegun = 0
+    /// The number of the read whose result was taken last, so one that began before it no longer applies.
+    private var lastProfileReadTaken = 0
     /// Profile saves started and not returned yet.
     private var profileSavesInFlight = 0
     /// A profile read a save dropped, with the session it was for, which runs again once the last save in flight fails.
@@ -355,10 +210,31 @@ class PubkyProfileManager: ObservableObject {
 
     private static func beginSessionMutation(allowDuringProfileDeletion: Bool = false) throws {
         guard !isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
+        // Unless a restore already named this device's v0.1 identity, the next session may hold another one.
+        dropUnnamedV01Removal()
         sessionRevision = UUID()
-        setSessionRestorationSettled(false)
         sessionMutationCount += 1
     }
+
+    /// Waits for the teardown before this one to end and returns the call that ends this one, which the next waits for.
+    private static func enterTeardown() async -> () -> Void {
+        let previous = lastTeardown
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        lastTeardown = Task {
+            for await _ in ended {}
+        }
+        await previous?.value
+        return { end.finish() }
+    }
+
+    /// Whether what began at `state` may still change the session and what the app keeps of it. A sign-out, a wipe or another
+    /// sign-in since then owns both, and so does a wipe under way.
+    private static func holdsSession(since state: SessionState) -> Bool {
+        sessionState == state && allowsWalletWork()
+    }
+
+    /// Whether no wipe is under way; a test seam.
+    static var allowsWalletWork: @MainActor () -> Bool = { WipeCoordinator.shared.allowsWalletWork }
 
     private static func endSessionMutation() {
         sessionMutationCount -= 1
@@ -375,56 +251,56 @@ class PubkyProfileManager: ObservableObject {
         sessionSettledSubject.eraseToAnyPublisher()
     }
 
+    /// Returns once no session change is in flight.
+    private static func sessionSettled() async {
+        guard sessionMutationCount != 0 else { return }
+        var settled: AnyCancellable?
+        await withCheckedContinuation { continuation in
+            settled = sessionSettledPublisher.first().sink { _ in continuation.resume() }
+        }
+        settled?.cancel()
+    }
+
     init(
         remoteProfileResolver: @escaping RemoteProfileResolver = { try await PubkyAppProfileStore.shared.load(publicKey: $0) },
         profilePublisher: @escaping ProfilePublisher = {
             try await PubkyAppProfileStore.shared.save($0, expectedIdentity: $1)
         },
+        savedProfile: @escaping SavedProfile = { await PubkyAppProfileStore.shared.savedProfile(saveId: $0) },
         avatarUploader: @escaping AvatarUploader = {
             try await PubkyAppProfileStore.shared.uploadAvatar($0, expectedIdentity: $1)
         },
-        removalServices: RemovalServices? = nil,
-        removalStore: ProfileRemovalStore = .shared,
-        removalAdmission: ProfileOperationAdmission = .shared,
-        sourceIsMissing: @escaping (String, String) -> Bool = { SharedPubkyKeychain.isDefinitelyMissing(sourceApp: $0, pubky: $1) }
+        heldCopyWriter: @escaping HeldCopyWriter = { await PubkyAppProfileStore.shared.writeHeldCopy(publicKey: $0) },
+        profileDeleter: @escaping ProfileDeleter = {
+            // A Ring identity's profile belongs to Ring, so unlinking it leaves its pubky.app profile in place.
+            try await PubkyAppProfileStore.shared.deleteProfile(
+                expectedIdentity: $0,
+                keepPubkyAppProfile: PubkyProfileManager.isRingAdopted(publicKey: $0)
+            )
+        },
+        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) },
+        takeBackLists: @escaping ListTakeBack = { try await PaykitWalletService.takeBackListsBeforeProfileDeletion() },
+        giveListsAgain: @escaping ListReturn = { await PaykitWalletService.giveListsAgainAfterFailedDeletion() }
     ) {
-        self.removalServices = removalServices ?? .live
-        self.removalStore = removalStore
-        self.removalAdmission = removalAdmission
-        self.sourceIsMissing = sourceIsMissing
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
+        self.savedProfile = savedProfile
         self.avatarUploader = avatarUploader
+        self.heldCopyWriter = heldCopyWriter
+        self.profileDeleter = profileDeleter
+        self.requireDeletable = requireDeletable
+        self.takeBackLists = takeBackLists
+        self.giveListsAgain = giveListsAgain
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
-        isProfileSetupPending = UserDefaults.standard.bool(forKey: Self.profileSetupPendingKey)
-        refreshRemovalRecovery()
-        removalChanges = NotificationCenter.default.publisher(for: ProfileRemovalStore.didChange)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshRemovalRecovery() }
+        ContactEdits().moveOlderEdits()
+        isProfileSetupPending = Self.isStoredProfileSetupPending
+        // A list of the wallet asks `listsNeedRing`, which nothing else published changes with.
+        sessionRefused = PaykitSessionRefusal.notedPublisher.sink { [weak self] in self?.objectWillChange.send() }
     }
 
-    func refreshRemovalRecovery() {
-        do {
-            guard !removalAdmission.hasUnpersistedLocalFailure else { throw ProfileRemovalStore.StoreError.unavailable }
-            removalRecovery = try removalStore.pending().map(RemovalRecovery.pending) ?? .ready
-        } catch {
-            removalRecovery = .unavailable
-        }
-        if removalRecovery != .ready {
-            isInitialized = true
-            isRestoringSession = false
-        }
-    }
-
-    func retryLocalRecoveryRecord() {
-        do {
-            try removalAdmission.persistLocalFailure(recoverMalformed: true)
-            try removalStore.recoverMalformedRecord()
-        } catch { initializationErrorMessage = error.localizedDescription }
-        refreshRemovalRecovery()
-    }
+    private var sessionRefused: AnyCancellable?
 
     var hasExistingIdentity: Bool {
         if isAuthenticated || cachedName != nil {
@@ -508,59 +384,18 @@ class PubkyProfileManager: ObservableObject {
             return initializationTask
         }
         guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return nil }
-        refreshRemovalRecovery()
-        guard removalRecovery == .ready else { return nil }
-        let admission = removalAdmission
-        let scope: ProfileOperationAdmission.Scope
-        do { scope = try admission.reserveSessionTransition(backgroundInitialization: true) }
-        catch {
-            refreshRemovalRecovery()
-            isInitialized = true
-            initializationErrorMessage = error.localizedDescription
-            return nil
-        }
         isRestoringSession = true
         let revision = Self.sessionRevision
         let task = Task {
-            var releaseOriginal = true
-            var missingSource: MissingAdoptedSource?
             defer {
-                if releaseOriginal {
-                    admission.release(scope)
-                }
                 initializationTask = nil
                 initializationRevision = nil
                 isRestoringSession = false
             }
             guard revision == Self.sessionRevision, Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight else { return }
-            do {
-                try await admission.withScope(scope, access: .control) {
-                    try await admission.drain(before: scope)
-                    missingSource = confirmedMissingSource()
-                    if missingSource == nil {
-                        await initializeSessionState(mode: mode, initializeSession: initializeSession)
-                        missingSource = confirmedMissingSource()
-                    }
-                    try admission.checkCurrent()
-                    if case .automaticRecovery = mode, revision == Self.sessionRevision {
-                        completedRecoveryVersion += 1
-                    }
-                }
-                if let missingSource {
-                    let id = UUID()
-                    let recovery = try admission.handoffToLocalRecovery(from: scope, id: id)
-                    admission.release(scope)
-                    releaseOriginal = false
-                    let completion = try await runRemoval(scope: recovery, id: id, plan: nil) { try self.requireMissingSource(missingSource) }
-                    if ownsRemovalCompletion(completion) {
-                        adoptedSourceLost = true
-                    }
-                    isInitialized = true
-                }
-            } catch {
-                initializationErrorMessage = error.localizedDescription
-                refreshRemovalRecovery()
-                isInitialized = true
+            await initializeSessionState(mode: mode, initializeSession: initializeSession)
+            if case .automaticRecovery = mode, revision == Self.sessionRevision {
+                completedRecoveryVersion += 1
             }
         }
         initializationTask = task
@@ -583,10 +418,11 @@ class PubkyProfileManager: ObservableObject {
         if completedRecoveryVersion != recoveryVersion, revision == Self.sessionRevision {
             return
         }
-        refreshRemovalRecovery()
-        guard removalRecovery == .ready, !Task.isCancelled else { return }
-        if let session = automaticPaykitSession {
-            if isInitialized, profile == nil, !isProfileSetupPending {
+        guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
+        guard publicKey == nil else {
+            // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
+            Self.startPaykitWallet()
+            if let session = automaticPaykitSession, isInitialized, profile == nil, !isProfileSetupPending {
                 Task {
                     guard automaticPaykitSession == session, isInitialized, profile == nil, !isProfileSetupPending else { return }
                     await loadProfile()
@@ -594,13 +430,27 @@ class PubkyProfileManager: ObservableObject {
             }
             return
         }
-        guard publicKey == nil, authState == .idle, Self.sessionMutationCount == 0 else { return }
+        guard authState == .idle else { return }
         do {
             guard try hasStoredIdentity() else { return }
             await initialize(mode: .automaticRecovery, initializeSession: initializeSession)
         } catch {
             Logger.warn("Unable to read saved Pubky identity for recovery: \(error)", context: "PubkyProfileManager")
         }
+    }
+
+    /// Restores the session on the user's tap, which asks more than a restore Bitkit makes by itself. So one that runs already ends first,
+    /// and doesn't answer for the tap.
+    func restoreSessionOnTap(
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
+        initializeSession: @escaping @Sendable () async throws -> SessionInitializationResult = {
+            try await PubkyProfileManager.restoreAskedSession()
+        }
+    ) async {
+        while let initializationTask {
+            await initializationTask.value
+        }
+        await restoreSessionIfNeeded(hasStoredIdentity: hasStoredIdentity, initializeSession: initializeSession)
     }
 
     func retrySessionRestoration(
@@ -619,13 +469,14 @@ class PubkyProfileManager: ObservableObject {
         var deferredRetries = 0
         while !Task.isCancelled, revision == Self.sessionRevision {
             await restoreSessionIfNeeded(hasStoredIdentity: hasStoredIdentity, initializeSession: initializeSession)
-            guard removalRecovery == .ready, !Task.isCancelled, revision == Self.sessionRevision,
-                  !isAuthenticated, !restorationNeedsUpdate, (try? hasStoredIdentity()) != false
+            guard !Task.isCancelled, revision == Self.sessionRevision,
+                  !isAuthenticated, !restorationNeedsUpdate, !isRemovedByRing, (try? hasStoredIdentity()) != false
             else { return }
             let nextDelay: Duration
             if sessionRestorationDeferred, deferredRetries < 8 {
+                // What defers a restore is often gone within a second, so the first retry comes soon.
+                nextDelay = min(retryDelay, .seconds(deferredRetries == 0 ? 1 : 5))
                 deferredRetries += 1
-                nextDelay = min(retryDelay, .seconds(5))
             } else {
                 nextDelay = delay
                 delay = min(delay * 2, maximumDelay)
@@ -652,11 +503,9 @@ class PubkyProfileManager: ObservableObject {
 
         let result: SessionInitializationResult
         do {
-            let initialized = try await removalAdmission.withDetached {
+            result = try await Task.detached {
                 try await initializeSession()
-            }
-            try removalAdmission.checkCurrent()
-            result = initialized
+            }.value
         } catch {
             guard revision == Self.sessionRevision else {
                 isInitialized = true
@@ -670,9 +519,8 @@ class PubkyProfileManager: ObservableObject {
                 sessionRestorationDeferred = false
                 hasUnrestoredSession = true
                 readOnlyProfile = nil
-                Self.setSessionRestorationSettled(true)
                 if case .userVisible = mode {
-                    initializationErrorMessage = error.profileErrorDescription
+                    initializationErrorMessage = AppViewModel.toastDescription(for: error)
                 }
                 return
             }
@@ -682,7 +530,6 @@ class PubkyProfileManager: ObservableObject {
             isInitialized = true
             return
         }
-        guard confirmedMissingSource() == nil else { return }
         initializationErrorMessage = nil
         Self.publishOwnSharedRecord()
 
@@ -693,11 +540,9 @@ class PubkyProfileManager: ObservableObject {
             clearAuthenticatedState()
             sessionRestorationFailed = false
             Logger.debug("No saved paykit session found", context: "PubkyProfileManager")
-            Self.setSessionRestorationSettled(true)
         case let .restored(pk):
             sessionRestorationDeferred = false
             hasUnrestoredSession = false
-            Self.setSessionRestorationSettled(false)
             invalidateProfileLoads()
             if !hasReadOnlyProfileIdentity || !PubkyPublicKeyFormat.matches(readOnlyProfile?.publicKey, pk) {
                 readOnlyProfile = nil
@@ -707,13 +552,30 @@ class PubkyProfileManager: ObservableObject {
             authState = .authenticated
             sessionRestorationFailed = false
             restorationNeedsUpdate = false
+            isRemovedByRing = false
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
-            scheduleProfileRead { await self.loadProfile() }
+            Task { await loadProfile() }
+            // With this session's secret, so a sign-out stops it. After the update from v0.1 the first restore names the
+            // identity; a session change before that restore drops that removal (`beginSessionMutation`).
+            Self.removeV01EndpointsOnce(pk)
+        case let .awaitingRing(pk):
+            sessionRestorationDeferred = false
+            hasUnrestoredSession = false
+            reloadCachedProfileMetadata()
+            publicKey = pk
+            authState = .authenticated
+            sessionRestorationFailed = false
+            restorationNeedsUpdate = false
+            Task { await loadProfile() }
+        case let .removedByRing(isNew):
+            showRemovedByRing()
+            if isNew {
+                sessionRestorationFailed = true
+            }
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true
-            Self.setSessionRestorationSettled(true)
             clearAuthenticatedState(clearCachedProfile: false)
             restorationNeedsUpdate = result == .restorationNeedsUpdate
             if restorationNeedsUpdate {
@@ -729,60 +591,68 @@ class PubkyProfileManager: ObservableObject {
             clearAuthenticatedState(clearCachedProfile: false, clearReadOnlyProfile: false)
             sessionRestorationFailed = false
             sessionRestorationDeferred = true
-            Self.setSessionRestorationSettled(false)
         }
 
+        await checkAdoptedSource()
         isInitialized = true
     }
 
-    private struct MissingAdoptedSource {
-        let sourceApp: String
-        let publicKey: String
-        let revision: UUID
+    /// The state after a failed restore: the saved identity stays, signed out.
+    private func showRemovedByRing() {
+        sessionRestorationDeferred = false
+        hasUnrestoredSession = true
+        clearAuthenticatedState(clearCachedProfile: false)
+        PaykitActionsUnderWay.shared.reset()
+        isRemovedByRing = true
     }
 
-    private func confirmedMissingSource() -> MissingAdoptedSource? {
-        guard let adopted = AdoptedPubkyReference.current,
-              sourceIsMissing(adopted.sourceApp, adopted.pubky) else { return nil }
-        return MissingAdoptedSource(sourceApp: adopted.sourceApp, publicKey: adopted.pubky, revision: Self.sessionRevision)
-    }
-
-    private func requireMissingSource(_ expected: MissingAdoptedSource) throws {
-        guard let current = confirmedMissingSource(), current.sourceApp == expected.sourceApp,
-              current.publicKey == expected.publicKey, current.revision == expected.revision
-        else {
-            throw ProfileRemovalStore.StoreError.changed
+    /// Disconnects the signed-in pubky once Pubky Ring removed Bitkit from it, and tells the user. One that isn't signed in, as
+    /// after a restart, was told already.
+    func disconnectRemovedIdentity(
+        isRemoved: (String) -> Bool = { (try? PaykitRingRemoval.stands(for: $0)) == true },
+        endSession: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() }
+    ) async {
+        // A restore or a session change under way may still sign the pubky in, or out.
+        while initializationTask != nil || Self.sessionMutationCount != 0 {
+            await initializationTask?.value
+            await Self.sessionSettled()
         }
-    }
-
-    /// A definitely removed Ring source ends only this captured local session, with the same durable cleanup rules.
-    func checkAdoptedSource() async {
-        guard !Self.isProfileDeletionInFlight, let expected = confirmedMissingSource() else { return }
-        let admission = removalAdmission
+        guard isRingAdoptedIdentity, let publicKey, isRemoved(publicKey), (try? Self.beginSessionMutation()) != nil else { return }
+        defer { Self.endSessionMutation() }
+        showRemovedByRing()
+        sessionRestorationFailed = true
+        // Bitkit's own homeserver session goes too, so nothing acts for the pubky and Ring no longer lists it.
         do {
-            let scope = try admission.reserveSessionTransition(backgroundInitialization: true)
-            var releaseOriginal = true
-            defer {
-                if releaseOriginal {
-                    admission.release(scope)
-                }
-            }
-            try await admission.withScope(scope, access: .control) {
-                try await admission.drain(before: scope)
-                try requireMissingSource(expected)
-            }
-            let id = UUID()
-            let recovery = try admission.handoffToLocalRecovery(from: scope, id: id)
-            admission.release(scope)
-            releaseOriginal = false
-            let completion = try await runRemoval(scope: recovery, id: id, plan: nil) { try self.requireMissingSource(expected) }
-            if ownsRemovalCompletion(completion) {
-                adoptedSourceLost = true
-            }
+            try await Task.detached { try await endSession() }.value
         } catch {
-            refreshRemovalRecovery()
-            initializationErrorMessage = error.localizedDescription
+            Logger.warn("Failed to end the session of a removed pubky: \(error)", context: "PubkyProfileManager")
         }
+    }
+
+    /// Asks Pubky Ring for a new approval of the pubky it removed Bitkit from, on the user's tap.
+    func reconnectRemovedIdentity(
+        visit: PaykitOpenAttempt,
+        signIn: ((String) async throws -> Void)? = nil
+    ) async throws {
+        guard isRemovedByRing, let pubky = AdoptedPubkyReference.current?.pubky else { return }
+        if let signIn {
+            try await signIn(pubky)
+        } else {
+            _ = try await signInWithRingIdentity(pubky: pubky, visit: visit)
+        }
+    }
+
+    /// Drops the adopted identity when its owner app has provably removed the shared record.
+    func checkAdoptedSource() async {
+        guard !Self.isProfileDeletionInFlight, let adopted = AdoptedPubkyReference.current,
+              SharedPubkyKeychain.isDefinitelyMissing(sourceApp: adopted.sourceApp, pubky: adopted.pubky)
+        else { return }
+
+        hasUnrestoredSession = false
+        sessionRestorationDeferred = false
+        clearAuthenticatedState()
+        await Self.clearLocalState()
+        adoptedSourceLost = true
     }
 
     // MARK: - Key Derivation & Identity Creation
@@ -790,27 +660,23 @@ class PubkyProfileManager: ObservableObject {
     /// Derive the Pubky keypair from the wallet's BIP39 seed.
     /// Returns (publicKeyZ32, secretKeyHex).
     func deriveKeys() async throws -> (String, String) {
-        return try await ProfileOperationAdmission.shared.withOperation {
-            return try await ProfileOperationAdmission.shared.withDetached {
-                let secretKeyHex = try Self.deriveLocalSecretKeyFromWalletSeed()
-                let rawKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
-                let publicKeyZ32 = rawKey.hasPrefix("pubky") ? rawKey : "pubky\(rawKey)"
-                return (publicKeyZ32, secretKeyHex)
-            }
-        }
+        return try await Task.detached {
+            let secretKeyHex = try Self.deriveLocalSecretKeyFromWalletSeed()
+            let rawKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
+            let publicKeyZ32 = rawKey.hasPrefix("pubky") ? rawKey : "pubky\(rawKey)"
+            return (publicKeyZ32, secretKeyHex)
+        }.value
     }
 
     /// The public key of the identity in use: the adopted pubky when one exists, otherwise the wallet-derived one.
     func activePublicKey() async throws -> String {
-        return try await ProfileOperationAdmission.shared.withOperation {
-            if let adopted = AdoptedPubkyReference.current,
-               let publicKey = PubkyPublicKeyFormat.normalized(adopted.pubky)
-            {
-                return publicKey
-            }
-
-            return try await deriveKeys().0
+        if let adopted = AdoptedPubkyReference.current,
+           let publicKey = PubkyPublicKeyFormat.normalized(adopted.pubky)
+        {
+            return publicKey
         }
+
+        return try await deriveKeys().0
     }
 
     /// Fetch a signup code and homeserver public key from Homegate's IP verification endpoint.
@@ -819,7 +685,7 @@ class PubkyProfileManager: ObservableObject {
         let homeserverPubky: String
     }
 
-    private static func fetchHomegateSignupCode() async throws -> HomegateResponse {
+    nonisolated static func fetchHomegateSignupCode() async throws -> HomegateResponse {
         let url = URL(string: "\(Env.homegateUrl)/ip_verification")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -833,24 +699,6 @@ class PubkyProfileManager: ObservableObject {
 
         let decoder = JSONDecoder()
         return try decoder.decode(HomegateResponse.self, from: data)
-    }
-
-    /// Upload an avatar image to the user's homeserver blob storage. Returns the `pubky://` URI. With `expectedIdentity`,
-    /// the upload writes nothing and throws `identityChanged` unless that identity is still signed in when it runs.
-    func uploadAvatar(image: UIImage, expectedIdentity: String? = nil) async throws -> String {
-        return try await ProfileOperationAdmission.shared.withOperation {
-            _ = try activeSessionSecret()
-            let imageData = try compressAvatar(image)
-            return try await avatarUploader(imageData, expectedIdentity)
-        }
-    }
-
-    /// Upload a contact's avatar to Bitkit's own Paykit blob storage, which contact edits keep using. Returns the `pubky://`
-    /// URI, and writes nothing unless `expectedIdentity` is still signed in when it runs.
-    func uploadContactAvatar(image: UIImage, expectedIdentity: String) async throws -> String {
-        _ = try activeSessionSecret()
-        let imageData = try compressAvatar(image)
-        return try await PubkyService.uploadProfileAvatar(bytes: imageData, contentType: "image/jpeg", expectedIdentity: expectedIdentity)
     }
 
     private func compressAvatar(_ image: UIImage, maxSize: CGFloat = 400) throws -> Data {
@@ -872,6 +720,9 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl ?? existingImageUrl
     }
 
+    /// With `onlyFor`, a profile is made for that pubky alone: under another one, nothing is written. It has to be signed in,
+    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in. No key of another one is
+    /// signed in or up with.
     func createIdentity(
         name: String,
         bio: String,
@@ -881,129 +732,114 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         avatarImage: UIImage? = nil,
+        onlyFor: String? = nil,
+        maySignIn: Bool = false,
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
+        },
+        publicKeyOfSecretKey: (String) throws -> String = { try PubkyProfileManager.publicKeyFromSecretKey($0) },
+        signIn: (String, Int) async throws -> String = { secretKeyHex, epoch in
+            try await Task.detached {
+                _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, epoch: epoch)
+                return try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            }.value
+        },
+        signUp: @escaping @Sendable (String, Int) async throws -> Void = {
+            try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: $0, epoch: $1)
         }
     ) async throws {
-        return try await ProfileOperationAdmission.shared.withSessionTransition {
-            let wasSettled = Self.isSessionRestorationSettled
-            try Self.beginSessionMutation()
-            let revision = Self.sessionRevision
-            defer { Self.endSessionMutation() }
-            if let publicKey, isProfileSetupPending || AdoptedPubkyReference.current != nil {
-                try await createProfile(
-                    publicKey: publicKey,
-                    name: name,
-                    bio: bio,
-                    links: links,
-                    tags: tags,
-                    existingImageUrl: existingImageUrl,
-                    baseRevision: baseRevision,
-                    baseTagsUnread: baseTagsUnread,
-                    avatarImage: avatarImage
-                )
-                return
-            }
+        if let onlyFor, !(publicKey.map { PubkyPublicKeyFormat.matches($0, onlyFor) } ?? maySignIn) {
+            throw PubkyServiceError.identityChanged
+        }
+        try Self.beginSessionMutation()
+        let began = Self.sessionState
+        defer { Self.endSessionMutation() }
+        // Signed in already, also when a load ended the setup while its form was open.
+        if let publicKey {
+            try await createProfile(
+                publicKey: publicKey,
+                name: name,
+                bio: bio,
+                links: links,
+                tags: tags,
+                existingImageUrl: existingImageUrl,
+                baseRevision: baseRevision,
+                baseTagsUnread: baseTagsUnread,
+                avatarImage: avatarImage,
+                since: began
+            )
+            return
+        }
 
-            setProfileSetupPending(false)
-            var attempt: PaykitSdkService.CredentialAttempt?
-            var preparedProfile: PubkyProfile?
-            var acknowledged = false
-            var sessionInstalled = false
-            defer {
-                if !sessionInstalled {
-                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
-                }
+        func requireOnlyFor(_ publicKey: String) throws {
+            if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
+                throw PubkyServiceError.identityChanged
             }
-            do {
-                try await Self.completeIdentityCreation(
-                    loadStoredSecretKey: loadStoredSecretKey,
-                    signIn: { secretKeyHex in
-                        try await ProfileOperationAdmission.shared.withDetached {
-                            _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
-                            return try Self.publicKeyFromSecretKey(secretKeyHex)
-                        }
-                    },
-                    signUp: {
-                        attempt = try await PaykitSdkService.shared.beginCredentialAttempt()
-                        let (publicKey, secretKeyHex) = try await self.deriveKeys()
-                        _ = try await ProfileOperationAdmission.shared.withDetached {
-                            try await Self.signUpOrSignIn(
-                                signUp: { try await Self.signUpToHomeserver(secretKeyHex: secretKeyHex) },
-                                signIn: { try await PubkyService.signIn(secretKeyHex: secretKeyHex) }
-                            )
-                        }
-                        return publicKey
-                    },
-                    createProfile: { publicKey in
-                        // A stored key's sign-in installs its session here; a new sign-up installs it once committed.
-                        if attempt == nil {
-                            sessionInstalled = true
-                        }
-                        preparedProfile = try await self.createProfile(
-                            publicKey: publicKey,
-                            name: name,
-                            bio: bio,
-                            links: links,
-                            tags: tags,
-                            existingImageUrl: existingImageUrl,
-                            baseRevision: baseRevision,
-                            baseTagsUnread: baseTagsUnread,
-                            avatarImage: avatarImage,
-                            installsProfile: attempt == nil
-                        )
-                    },
-                    discardSessionAccess: {}
-                )
-                if let attempt {
-                    let activation = try await PaykitSdkService.shared.commitCredentialAttempt(attempt)
-                    acknowledged = true
-                    sessionInstalled = true
-                    #if DEBUG
-                        await beforeCommittedIdentityInstallForTesting?()
-                    #endif
-                    try ProfileOperationAdmission.shared.validateAcknowledgedLocalCompletion()
-                    Self.applyCommittedActivation(activation)
-                    if let preparedProfile {
-                        installCreatedProfile(preparedProfile)
+        }
+
+        var isSignedIn = false
+        do {
+            // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
+            let epoch = try await PubkyService.admitSignIn()
+            guard Self.holdsSession(since: began) else { throw CancellationError() }
+            // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
+            setProfileSetupPending(true)
+            try await Self.completeIdentityCreation(
+                loadStoredSecretKey: loadStoredSecretKey,
+                // The key stored on this phone can be another pubky's than the one the page is for.
+                signIn: { secretKeyHex in
+                    if onlyFor != nil {
+                        try requireOnlyFor(publicKeyOfSecretKey(secretKeyHex))
+                    }
+                    return try await signIn(secretKeyHex, epoch)
+                },
+                signUp: {
+                    let (publicKey, secretKeyHex) = try await self.deriveKeys()
+                    try requireOnlyFor(publicKey)
+                    try await Task.detached { try await signUp(secretKeyHex, epoch) }.value
+                    return publicKey
+                },
+                createProfile: { publicKey in
+                    isSignedIn = true
+                    try requireOnlyFor(publicKey)
+                    try await self.createProfile(
+                        publicKey: publicKey,
+                        name: name,
+                        bio: bio,
+                        links: links,
+                        tags: tags,
+                        existingImageUrl: existingImageUrl,
+                        baseRevision: baseRevision,
+                        baseTagsUnread: baseTagsUnread,
+                        avatarImage: avatarImage,
+                        since: began
+                    )
+                },
+                discardSessionAccess: {
+                    if await self.discardAbandonedSession(since: began) {
+                        self.setProfileSetupPending(false)
                     }
                 }
-            } catch {
-                if let attempt, !acknowledged {
-                    do {
-                        try await Task.detached { try await PaykitSdkService.shared.rollbackCredentialAttempt(attempt) }.value
-                    } catch {
-                        refreshRemovalRecovery()
-                        initializationErrorMessage = error.localizedDescription
-                        Logger.error("New identity requires local recovery: \(error)", context: "PubkyProfileManager")
-                    }
-                }
-                throw error
+            )
+        } catch {
+            // The wallet of an identity that stays signed in is open, and its endpoints go on waiting for the profile.
+            if Self.holdsSession(since: began) {
+                setProfileSetupPending(isSignedIn)
             }
-            Self.publishOwnSharedRecord()
+            throw error
         }
-    }
 
-    static func applyCommittedActivation(_ activation: PaykitSdkService.CredentialActivation?) {
-        guard let activation else { return }
-        activateCachedIdentity(publicKey: activation.publicKey, previousPublicKey: activation.previousPublicKey)
-        if activation.removesOwnSharedRecord {
-            SharedPubkyKeychain.removeAllOwn()
-        }
+        Self.publishOwnSharedRecord()
     }
 
     /// Publishes Bitkit's own pubky into the shared keychain group so Pubky Ring can offer it. Best effort.
     nonisolated static func publishOwnSharedRecord() {
-        let admission = ProfileOperationAdmission.shared
-        do {
-            try admission.withSynchronousOperation {
-                guard let secretKeyHex = try Keychain.loadString(key: .pubkySecretKey), !secretKeyHex.isEmpty else { return }
-                let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
-                try admission.checkCurrent()
-                SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        Task.detached {
+            do {
+                try SharedPubkyKeychain.publishOwn { try Keychain.loadString(key: .pubkySecretKey) }
+            } catch {
+                Logger.warn("Failed to publish the shared pubky record: \(error)", context: "PubkyProfileManager")
             }
-        } catch {
-            Logger.warn("Failed to publish the shared pubky record: \(error)", context: "PubkyProfileManager")
         }
     }
 
@@ -1016,123 +852,331 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    private nonisolated static func signUpToHomeserver(secretKeyHex: String) async throws -> String {
-        let signupDetails: (homeserverPubky: String, signupCode: String?)
-        if let homeserverPubky = Env.e2eHomeserverPubky {
-            signupDetails = (homeserverPubky, nil)
+    /// Signs in with a pubky the user picked from Pubky Ring: with the key Ring shares, unless Ring manages the pubky. Then
+    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open. An app that Ring approved before goes on
+    /// as it is. `visit` ends when the user leaves the screen that asked: from then on Ring isn't opened any more, and a sign-in
+    /// that needs it ends without a word. `check` says whether Ring may still be asked otherwise.
+    func signInWithRingIdentity(
+        pubky: String,
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        check: @escaping @MainActor @Sendable () throws -> Void = {},
+        isRequestOpen: ((String) async -> Bool)? = nil,
+        needsApproval: (String) throws -> Bool = { try PaykitRingRemoval.needsApproval(for: $0) },
+        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
+        adopt: ((String) async throws -> PubkyProfile?)? = nil,
+        ownSecretKey: (String) throws -> String? = { try PubkyProfileManager.ownSecretKey($0) },
+        askAsOwn: ((_ mayAsk: @escaping @MainActor @Sendable () -> Bool) async throws -> Void)? = nil
+    ) async throws -> PubkyProfile? {
+        let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
+        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
+        let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
+        // The wallet's own pubky signs in with its own key at once. Where Ring signs for it, it is asked after, as for any own pubky.
+        if AdoptedPubkyReference.current == nil, try ownSecretKey(pubky) != nil {
+            let profile = try await adopt(pubky)
+            let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet(mayAsk: $0) }
+            let (signedIn, taps) = (Self.sessionState, retryTaps)
+            // Only for this sign-in, and the user's own tap goes first.
+            let mayAsk: @MainActor @Sendable () -> Bool = {
+                Self.holdsSession(since: signedIn) && self.retryTaps == taps && (try? check()) != nil
+            }
+            // The screen goes on meanwhile, and the user stays signed in whatever Ring answers. A user who left it isn't taken to Ring.
+            if visit.isCurrent, mayAsk() {
+                ownRingAsk = Task { try? await askAsOwn(mayAsk) }
+            } else {
+                // The sign-in started no wallet.
+                Self.startPaykitWallet()
+            }
+            return profile
+        }
+        // Where only a new approval signs in, the shared key isn't tried first: Paykit's answer could come too late to undo it.
+        let needsApproval = try needsApproval(pubky)
+        if !needsApproval, await !isRequestOpen(pubky) {
+            do {
+                return try await adopt(pubky)
+            } catch is RingManagesIdentity {
+            } catch is PaykitRingRemoval.RemovedByRing {}
+        }
+        try visit.check()
+        try check()
+        switch await askRing(pubky) {
+        case .signedIn:
+            do {
+                return try await adopt(pubky)
+            } catch where error is RingManagesIdentity || error is PaykitRingRemoval.RemovedByRing {
+                throw PaykitRingSignIn.Failed()
+            }
+        case .cancelled: throw CancellationError()
+        case .failed: throw PaykitRingSignIn.Failed()
+        }
+    }
+
+    /// Starts the Paykit wallet again on the user's tap. When it stays closed because another installation signs for a pubky
+    /// that Pubky Ring on this phone manages, asks Ring to approve Bitkit, as choosing the pubky does. `mayAsk` is set where
+    /// nobody tapped, and says right before Ring opens whether it still may.
+    func retryPaykitWallet(
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        mayAsk: (@MainActor @Sendable () -> Bool)? = nil,
+        start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
+        isRequestOpen: ((String) async -> Bool)? = nil,
+        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
+        isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) },
+        isSessionRefused: () async -> Bool = { Env.isUnitTest ? false : await PubkySessionService.shared.isSessionRefused() }
+    ) async throws {
+        if let mayAsk {
+            guard mayAsk() else { throw CancellationError() }
         } else {
-            let homegate = try await fetchHomegateSignupCode()
-            signupDetails = (homegate.homeserverPubky, homegate.signupCode)
+            retryTaps += 1
         }
-
-        return try await PubkyService.signUp(
-            secretKeyHex: secretKeyHex,
-            homeserverZ32: signupDetails.homeserverPubky,
-            signupCode: signupDetails.signupCode
-        )
-    }
-
-    nonisolated static func signUpOrSignIn(
-        signUp: () async throws -> String, signIn: () async throws -> String
-    ) async throws -> String {
-        do { return try await signUp() }
-        catch is CancellationError { throw CancellationError() }
-        catch {
-            try validateAuthenticationFallback(after: error)
-            Logger.info("signUp failed (likely already registered), trying signIn: \(error)", context: "PubkyProfileManager")
-            return try await signIn()
+        let session = currentSession
+        let isOwn = !isRingAdoptedIdentity
+        let askRing = askRing ?? {
+            await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn, mayAsk: mayAsk)
         }
-    }
-
-    private nonisolated static func validateAuthenticationFallback(after error: Error) throws {
-        if PubkyCredentialLocalError.isLocalFailure(error) || error is ProfileRemovalStore.StoreError {
+        // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
+        let check: @MainActor @Sendable () throws -> Void = {
+            guard self.isCurrent(session) else { throw CancellationError() }
+        }
+        guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
+            // Asked before the start, so the screens that follow it know already. An open wallet starts fine with a refused session.
+            var isRefused = false
+            if let publicKey, isManagedByRing(publicKey) {
+                isRefused = await isSessionRefused()
+            }
+            let failure = await start()
+            // Made in Bitkit, and the pubky stays that: only its app comes with Ring's approval.
+            guard isRefused || PaykitWalletService.isManagedElsewhere(failure), let publicKey, isManagedByRing(publicKey) else { return }
+            try visit.check()
+            try check()
+            guard mayAsk?() ?? true else { throw CancellationError() }
+            let ending = await askRing(publicKey)
+            try visit.check()
+            try check()
+            switch ending {
+            case .signedIn:
+                // Bitkit signs in again with its key, which ends the session from before the approval.
+                Self.renewSession(publicKey)
+                _ = await start()
+            case .cancelled: throw CancellationError()
+            case .failed: throw PaykitRingSignIn.Failed()
+            }
+            return
+        }
+        do {
+            _ = try await signInWithRingIdentity(
+                pubky: pubky, visit: visit, check: check, isRequestOpen: isRequestOpen,
+                // The pubky is signed in, and its wallet says whether Ring is still needed.
+                needsApproval: { try PaykitRingRemoval.stands(for: $0) },
+                askRing: {
+                    let ending = await askRing($0)
+                    if ending == .signedIn {
+                        Self.renewSession($0)
+                    }
+                    return ending
+                }
+            ) { _ in
+                try check()
+                guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
+                return nil
+            }
+        } catch {
+            try visit.check()
+            try check()
             throw error
         }
-        try ProfileOperationAdmission.shared.checkCurrent()
     }
 
-    /// Signs in with a pubky owned by Pubky Ring. The secret is read just-in-time and never persisted here.
+    /// Ring, or another app it approved, signs for the pubky.
+    struct RingManagesIdentity: Error {}
+
+    /// The question to Ring about the own pubky just chosen from its row.
+    private(set) var ownRingAsk: Task<Void, Never>?
+    /// Counts the user's taps on "Try Again", each of which ends that question if Ring isn't open for it yet.
+    private var retryTaps = 0
+
+    /// The secret key of `pubky` where the wallet's seed gives it, else nil. The unit suite has no wallet, unless a test gives it one.
+    nonisolated static func ownSecretKey(_ pubky: String) throws -> String? {
+        guard !Env.isUnitTest else { return nil }
+        return try walletSeedSecretKey(of: pubky)
+    }
+
+    /// As `ownSecretKey`. Throws where the seed can't be read, which doesn't say that the pubky is another's.
+    nonisolated static func walletSeedSecretKey(
+        of pubky: String,
+        loadKeychainString: (KeychainEntryType) throws -> String? = {
+            try Keychain.loadString(key: $0)
+        }
+    ) throws -> String? {
+        let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
+        return try PubkyPublicKeyFormat.matches(publicKeyFromSecretKey(secretKeyHex), pubky) ? secretKeyHex : nil
+    }
+
+    /// Whether another installation signs for the pubky just adopted, by Paykit's answer to Bitkit setting its wallet up. No
+    /// answer in time, or a wallet that doesn't open now, counts as no: the sign-in goes on, and the wallet opens later. The unit
+    /// suite never opens the live one.
+    static var isAdoptedIdentityManagedElsewhere: @MainActor () async -> Bool = {
+        guard !Env.isUnitTest else { return false }
+        let failure = await withDeadline(.seconds(20)) { await PaykitWalletService.shared.start() }
+        return PaykitWalletService.isManagedElsewhere(failure ?? nil)
+    }
+
+    /// Signs in with a pubky owned by Pubky Ring, unless another one is signed in. The secret is read just-in-time and
+    /// never persisted here. Throws
+    /// `RingManagesIdentity`, signed out again, when Bitkit may not set the pubky up by itself. The wallet's own pubky signs in with
+    /// its own key instead, which is kept as after creating it.
     func adoptRingIdentity(
         pubky: String,
         loadSecret: (String, String) -> String? = SharedPubkyKeychain.loadSecret,
-        signIn: @escaping @Sendable (String) async throws -> Void = { try await PubkyProfileManager.signInWithRingKey($0) },
+        signIn: (@Sendable (String) async throws -> Void)? = nil,
+        signOut: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() },
+        forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil,
-        sdkService: PaykitSdkService = .shared
+        ownSecretKey: (String) throws -> String? = { try PubkyProfileManager.ownSecretKey($0) }
     ) async throws -> PubkyProfile? {
         guard !Self.isRingAdoptionInFlight else {
             throw PubkyServiceError.authFailed("Pubky Ring sign-in already in progress")
         }
-        let admission = sdkService.profileAdmission
-        return try await admission.withSessionTransition {
-            let wasSettled = Self.isSessionRestorationSettled
-            try Self.beginSessionMutation()
-            let revision = Self.sessionRevision
-            Self.isRingAdoptionInFlight = true
-            defer {
-                Self.isRingAdoptionInFlight = false
-                isAdoptingRingIdentity = false
-                Self.endSessionMutation()
-            }
-            let sourceApp = SharedPubkyKeychain.ringSourceApp
-            guard let secretKeyHex = loadSecret(sourceApp, pubky) else {
-                Self.keepSessionRestorationSettled(wasSettled, revision: revision)
-                throw PubkyServiceError.authFailed("Pubky Ring key unavailable")
-            }
+        // The Paykit wallet of the pubky signed in now would stay open under the new one. Before the session changes, so a
+        // refused call leaves that pubky's work alone.
+        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+            throw PubkyServiceError.identityChanged
+        }
+        try Self.beginSessionMutation()
+        let began = Self.sessionState
+        Self.isRingAdoptionInFlight = true
+        // The endpoints of one that is signed in are out already.
+        Self.setLookingForRingProfile(publicKey == nil)
+        defer {
+            Self.isRingAdoptionInFlight = false
+            Self.setLookingForRingProfile(false)
+            isAdoptingRingIdentity = false
+            Self.endSessionMutation()
+        }
+        // Before the key is read, so a sign-out or wipe from then on ends the sign-in.
+        let epoch = try await PubkyService.admitSignIn()
+        guard Self.holdsSession(since: began) else { throw CancellationError() }
+        let signIn = signIn ?? { try await Self.signInWithRingKey($0, epoch: epoch) }
+        let sourceApp = SharedPubkyKeychain.ringSourceApp
+        let previousAdoptedIdentity = AdoptedPubkyReference.current
+        // The pubky the wallet's seed gives stays Bitkit's own, also when chosen from Ring's row: its own key signs in, and it isn't
+        // linked from Ring. Not while one is linked: that one's restore could take the missing reference for its key being Bitkit's.
+        let ownKey = try previousAdoptedIdentity == nil ? ownSecretKey(pubky) : nil
+        guard let secretKeyHex = ownKey ?? loadSecret(sourceApp, pubky) else {
+            throw PubkyServiceError.authFailed("Pubky Ring key unavailable")
+        }
+        let isOwn = ownKey != nil
 
-            let previousAdoptedIdentity = AdoptedPubkyReference.current
-            let attempt = try await sdkService.beginCredentialAttempt()
-            var acknowledged = false
-            isAdoptingRingIdentity = true
+        // Connecting the saved pubky again keeps its profile on screen, not the choice.
+        isAdoptingRingIdentity = !PubkyPublicKeyFormat.matches(previousAdoptedIdentity?.pubky, pubky)
+        if !isOwn {
             AdoptedPubkyReference.current = (sourceApp, pubky)
-            do {
-                let adoptedPublicKey = try await admission.withDetached {
-                    let publicKey = try Self.publicKeyFromSecretKey(secretKeyHex)
-                    try await signIn(secretKeyHex)
-                    return publicKey
-                }
-                let prepared = try await prepareRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
-                try admission.checkCurrent()
-                let activation = try await sdkService.commitCredentialAttempt(attempt)
-                acknowledged = true
-                #if DEBUG
-                    await beforeCommittedIdentityInstallForTesting?()
-                #endif
-                try admission.validateAcknowledgedLocalCompletion()
-                Self.applyCommittedActivation(activation)
-                installRingAdoption(publicKey: adoptedPublicKey, prepared: prepared)
-                return prepared.profile
-            } catch {
-                if !acknowledged, let currentAdoptedIdentity = AdoptedPubkyReference.current,
-                   currentAdoptedIdentity.sourceApp == sourceApp,
-                   currentAdoptedIdentity.pubky == pubky
-                {
-                    AdoptedPubkyReference.current = previousAdoptedIdentity
-                }
-                if !acknowledged {
-                    do { try await Task.detached { try await sdkService.rollbackCredentialAttempt(attempt) }.value }
-                    catch {
-                        refreshRemovalRecovery()
-                        initializationErrorMessage = error.localizedDescription
-                        Logger.error("Adopted identity requires local recovery: \(error)", context: "PubkyProfileManager")
-                    }
-                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
-                }
-                throw error
+        }
+        let adoptedPublicKey: String
+        do {
+            adoptedPublicKey = try await Task.detached {
+                let publicKey = try Self.publicKeyFromSecretKey(secretKeyHex)
+                try await signIn(secretKeyHex)
+                return publicKey
+            }.value
+            // The own pubky keeps its session when another installation signs for it: Ring is asked after.
+            var isManagedElsewhere = false
+            if !isOwn {
+                isManagedElsewhere = await Self.isAdoptedIdentityManagedElsewhere()
             }
+            // A wipe, a sign-out or another sign-in during these waits owns the session now.
+            guard Self.holdsSession(since: began) else { throw CancellationError() }
+            if isManagedElsewhere {
+                // First, so nothing starts the wallet for the pubky again.
+                AdoptedPubkyReference.current = previousAdoptedIdentity
+                await discardAbandonedSession(
+                    since: began,
+                    revokeSessionAccess: { try await Task.detached { try await signOut() }.value },
+                    forgetSessionAccess: { try await Task.detached { try await forgetSessionAccess() }.value }
+                )
+                throw RingManagesIdentity()
+            }
+        } catch {
+            if let currentAdoptedIdentity = AdoptedPubkyReference.current,
+               currentAdoptedIdentity.sourceApp == sourceApp,
+               currentAdoptedIdentity.pubky == pubky
+            {
+                AdoptedPubkyReference.current = previousAdoptedIdentity
+            }
+            throw error
+        }
+
+        let adoptedProfile = try await completeRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
+        if isOwn {
+            Self.publishOwnSharedRecord()
+        }
+        if adoptedProfile != nil {
+            // The endpoints of the open wallet waited for this.
+            Self.setLookingForRingProfile(false)
+            Self.publishPublicEndpoints()
+        }
+        return adoptedProfile
+    }
+
+    /// What Ring's approval did for a sign-in nobody waited for any more.
+    enum ResumedRingSignIn {
+        case signedIn
+        /// The pubky was signed in already, so only its wallet starts.
+        case walletOpened
+    }
+
+    /// Goes on with a sign-in through Pubky Ring that is still open, at launch and at Ring's return, and signs in with its
+    /// pubky once Ring approved Bitkit. Throws when it failed; one the user closed ends without a word.
+    /// - Returns: What Ring's approval did; nil when it did nothing.
+    func resumeRingSignIn(
+        resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
+        adopt: ((String) async throws -> Void)? = nil,
+        shops: PaykitRingShopApproval? = nil,
+        isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
+    ) async throws -> ResumedRingSignIn? {
+        guard isInitialized else { return nil }
+        let revision = Self.sessionRevision
+        guard let (pubky, ending) = await resume() else { return nil }
+        if ending != .signedIn {
+            (shops ?? .shared).signInEnded()
+        }
+        switch ending {
+        case .signedIn:
+            // Bitkit's own pubky is never adopted from Ring, also while it isn't signed in yet.
+            guard !PubkyPublicKeyFormat.matches(publicKey, pubky), !isOwnPubky(pubky) else {
+                // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
+                Self.startPaykitWallet()
+                Self.renewSession(pubky)
+                return .walletOpened
+            }
+            // A sign-out, a wipe or another identity the user set up meanwhile stands.
+            guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
+                  WipeCoordinator.shared.allowsWalletWork
+            else { return nil }
+            if let adopt {
+                try await adopt(pubky)
+            } else {
+                _ = try await adoptRingIdentity(pubky: pubky)
+            }
+            return .signedIn
+        case .cancelled: return nil
+        case .failed:
+            // The user has gone on with another identity.
+            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return nil }
+            throw PaykitRingSignIn.Failed()
         }
     }
 
-    private struct PreparedRingAdoption {
-        let profile: PubkyProfile?
-        let reusesRowProfile: Bool
-    }
-
-    private func prepareRingAdoption(
+    private func completeRingAdoption(
         publicKey adoptedPublicKey: String,
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil
-    ) async throws -> PreparedRingAdoption {
+    ) async throws -> PubkyProfile? {
+        invalidateProfileLoads()
+        reloadCachedProfileMetadata()
+        isRemovedByRing = false
+        publicKey = adoptedPublicKey
+        authState = .authenticated
+        Self.notifyAppStateBackupChanged()
+
         let adoptionRevision = Self.sessionRevision
-        let previousPublicKey = publicKey
         // Read only after sign-in: when lookups are contended, the tapped row's result lands after the tap. Only a found
         // row profile for this key is reused; anything else takes the fetch that decides profile setup.
         let rowKey = PubkyPublicKeyFormat.normalized(adoptedPublicKey)
@@ -1150,68 +1194,50 @@ class PubkyProfileManager: ObservableObject {
                 await fetchRemoteProfile(publicKey: adoptedPublicKey)
             }
         }
-        try Task.checkCancellation()
-        guard adoptionRevision == Self.sessionRevision, publicKey == previousPublicKey else {
+        guard adoptionRevision == Self.sessionRevision, publicKey == adoptedPublicKey else {
             throw CancellationError()
         }
-        return PreparedRingAdoption(profile: adoptedProfile, reusesRowProfile: reusesRowProfile)
-    }
-
-    private func installRingAdoption(publicKey adoptedPublicKey: String, prepared: PreparedRingAdoption) {
-        invalidateProfileLoads()
-        reloadCachedProfileMetadata()
-        publicKey = adoptedPublicKey
-        authState = .authenticated
-        Self.notifyAppStateBackupChanged()
-        let adoptionRevision = Self.sessionRevision
         clearRingIdentityProfiles()
+        Self.removeV01EndpointsOnce(adoptedPublicKey)
 
-        setProfileSetupPending(prepared.profile == nil)
-        if let profile = prepared.profile {
-            commitProfile(profile)
+        setProfileSetupPending(adoptedProfile == nil)
+        if let adoptedProfile {
+            commitProfile(adoptedProfile)
         }
-        if prepared.reusesRowProfile {
+        if reusesRowProfile {
             // A row profile can be from earlier in the session, so it is refreshed behind navigation.
             let generation = profileWriteGeneration
-            scheduleProfileRead {
-                await self.refreshReusedRingProfile(publicKey: adoptedPublicKey, generation: generation, adoptionRevision: adoptionRevision)
+            Task {
+                await refreshReusedRingProfile(publicKey: adoptedPublicKey, generation: generation, adoptionRevision: adoptionRevision)
             }
         }
-    }
-
-    private func completeRingAdoption(publicKey: String) async throws -> PubkyProfile? {
-        let prepared = try await prepareRingAdoption(publicKey: publicKey)
-        installRingAdoption(publicKey: publicKey, prepared: prepared)
-        return prepared.profile
+        return adoptedProfile
     }
 
     /// Only a definitive not-found undoes the reused profile, leaving the key as adopting one without a profile does so
     /// routing prompts profile setup. Any other failure may just mean offline and keeps it. Dropped if the identity
     /// changed or a newer profile write landed.
     private func refreshReusedRingProfile(publicKey adoptedPublicKey: String, generation: Int, adoptionRevision: UUID) async {
-        guard let removalGeneration = try? ProfileRemovalStore.shared.requireNoPending(), !Self.isProfileDeletionInFlight,
-              let read = beginProfileRead(
-                  .reusedRingProfileRefresh(adoptionRevision: adoptionRevision),
-                  publicKey: adoptedPublicKey,
-                  generation: generation
-              ) else { return }
+        guard let read = beginProfileRead(
+            .reusedRingProfileRefresh(adoptionRevision: adoptionRevision),
+            publicKey: adoptedPublicKey,
+            generation: generation
+        ) else { return }
         defer { endProfileRead(read) }
         let resolve = remoteProfileResolver
-        func isStillCurrent() -> Bool {
-            !Task.isCancelled && !Self.isProfileDeletionInFlight &&
-                (try? ProfileRemovalStore.shared.validate(generation: removalGeneration)) != nil &&
-                adoptionRevision == Self.sessionRevision && publicKey == adoptedPublicKey && profileWriteGeneration == generation
+        func takesResult() -> Bool {
+            adoptionRevision == Self.sessionRevision && self.takesResult(of: read)
         }
 
         do {
             let refreshedProfile = try await Task.detached {
                 try await resolve(adoptedPublicKey)
             }.value
-            guard isStillCurrent() else { return }
+            guard takesResult() else { return }
             profile = refreshedProfile
             cacheProfileMetadata(refreshedProfile)
         } catch PubkyServiceError.profileNotFound {
-            guard isStillCurrent() else { return }
+            guard takesResult() else { return }
             Logger.info("Adopted Pubky Ring profile no longer exists, starting profile setup", context: "PubkyProfileManager")
             invalidateProfileLoads()
             profile = nil
@@ -1224,17 +1250,21 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    private nonisolated static func signInWithRingKey(_ secretKeyHex: String) async throws {
+    private nonisolated static func signInWithRingKey(_ secretKeyHex: String, epoch: Int) async throws {
         let publicKey = try publicKeyFromSecretKey(secretKeyHex)
         do {
-            _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
+            // `isAdoptedIdentityManagedElsewhere` starts the wallet, whose answer is needed. A second start beside it would set
+            // the wallet up twice and could use up the time the first one's answer has.
+            _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: false, epoch: epoch)
+        } catch let removed as PaykitRingRemoval.RemovedByRing {
+            throw removed
+        } catch PubkyServiceError.identityChanged {
+            throw PubkyServiceError.identityChanged
         } catch {
-            try Self.validateAuthenticationFallback(after: error)
             Logger.warn("Sign-in with the Pubky Ring key failed: \(error)", context: "PubkyProfileManager")
             // Signup rewrites the homeserver record, so only a Ring key that was never published signs up.
             guard await Self.isUnpublishedIdentity(publicKey: publicKey) else { throw error }
-            try ProfileOperationAdmission.shared.checkCurrent()
-            _ = try await Self.signUpToHomeserver(secretKeyHex: secretKeyHex)
+            try await PubkySignUp.shared.signUp(secretKeyHex: secretKeyHex, epoch: epoch)
         }
     }
 
@@ -1260,7 +1290,6 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    @discardableResult
     private func createProfile(
         publicKey: String,
         name: String,
@@ -1271,13 +1300,23 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String?,
         baseTagsUnread: Bool,
         avatarImage: UIImage?,
-        installsProfile: Bool = true
-    ) async throws -> PubkyProfile {
+        since began: SessionState
+    ) async throws {
+        // pubky.app takes a picture only for a profile that is there, so one it doesn't have yet gets its picture afterwards.
+        let isOnPubkyApp = baseRevision != nil
         var avatarUri: String?
-        if let avatarImage {
-            avatarUri = try await uploadAvatar(image: avatarImage)
+        if let avatarImage, isOnPubkyApp {
+            avatarUri = try await avatarUploader(compressAvatar(avatarImage), publicKey)
         }
         let imageUrl = Self.resolvedImageUrl(newImageUrl: avatarUri, existingImageUrl: existingImageUrl)
+
+        // With a photo to follow, a copy without tags is written with it, and without it only where the photo doesn't get there.
+        let isPhotoToFollow = avatarImage != nil && !isOnPubkyApp
+        defer {
+            if isPhotoToFollow {
+                Task { [heldCopyWriter] in await heldCopyWriter(publicKey) }
+            }
+        }
 
         // A profile whose only miss is its tags is created all the same; its tags can be added from Profile.
         let (savedProfile, tagsNotSavedAt) = try await writeProfile(
@@ -1288,11 +1327,13 @@ class PubkyProfileManager: ObservableObject {
             tags: tags,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
-            expectedIdentity: publicKey
+            expectedIdentity: publicKey,
+            isPhotoToFollow: isPhotoToFollow
         )
         if tagsNotSavedAt != nil {
             Logger.warn("Created the profile without its tags", context: "PubkyProfileManager")
         }
+        guard Self.holdsSession(since: began) else { throw CancellationError() }
         Self.notifyAppStateBackupChanged()
 
         let createdProfile = savedProfile ?? PubkyProfile(
@@ -1304,51 +1345,82 @@ class PubkyProfileManager: ObservableObject {
             tags: tags,
             status: nil
         )
-        if installsProfile {
-            installCreatedProfile(createdProfile)
-        }
-        return createdProfile
-    }
-
-    private func installCreatedProfile(_ createdProfile: PubkyProfile) {
-        publicKey = createdProfile.publicKey
+        self.publicKey = publicKey
         authState = .authenticated
         commitProfile(createdProfile)
-        setProfileSetupPending(false)
+        endProfileSetup()
+        Self.removeV01EndpointsOnce(publicKey)
+        if let avatarImage, isPhotoToFollow {
+            // With the tags the save kept from the copy, which the form didn't show; one it didn't store is tried again.
+            let kept = createdProfile.tags
+            await addAvatar(avatarImage, to: createdProfile, tags: kept + tags.filter { !kept.contains($0) }, since: began)
+        }
     }
 
-    func approveSignupAuth(request: PubkyAuthRequest) async throws {
-        return try await ProfileOperationAdmission.shared.withSessionTransition {
-            guard request.isSignup, request.bitkitClaim == nil, let homeserver = request.homeserverPublicKey else {
-                throw PubkyServiceError.invalidAuthUrl
-            }
-            guard publicKey == nil, try !Self.hasStoredIdentity() else {
-                throw PubkySignupError.alreadySignedIn
-            }
-
-            let revision = Self.sessionRevision
-            let (publicKey, secretKeyHex) = try await deriveKeys()
-            guard revision == Self.sessionRevision else { throw CancellationError() }
-            guard self.publicKey == nil, try !Self.hasStoredIdentity() else {
-                throw PubkySignupError.alreadySignedIn
-            }
-
-            try await completeSignupAuthentication(
-                publicKey: publicKey,
-                registerIdentity: {
-                    try await PubkyService.registerIdentity(
-                        secretKeyHex: secretKeyHex,
-                        homeserverZ32: homeserver,
-                        signupCode: request.signupToken
-                    )
-                },
-                approveAuth: {
-                    try await PubkyService.approveSignupAuthorization(request: request, secretKeyHex: secretKeyHex)
-                },
-                activateIdentity: { try await PubkyService.activateRegisteredIdentity($0) }
+    /// Gives a profile just created its picture. One whose only miss is the picture is created all the same, as with its tags;
+    /// the picture can be set again from Edit Profile.
+    private func addAvatar(_ avatarImage: UIImage, to createdProfile: PubkyProfile, tags: [String], since began: SessionState) async {
+        do {
+            let imageUrl = try await avatarUploader(compressAvatar(avatarImage), createdProfile.publicKey)
+            let (savedProfile, _) = try await writeProfile(
+                name: createdProfile.name,
+                bio: createdProfile.bio,
+                imageUrl: imageUrl,
+                links: createdProfile.links,
+                tags: tags,
+                baseRevision: createdProfile.revision,
+                baseTagsUnread: createdProfile.tagsUnread,
+                expectedIdentity: createdProfile.publicKey
             )
-            Self.publishOwnSharedRecord()
+            guard Self.holdsSession(since: began) else { return }
+            commitProfile(savedProfile ?? createdProfile.withImageUrl(imageUrl))
+            Self.notifyAppStateBackupChanged()
+        } catch {
+            Logger.warn("Created the profile without its picture: \(error)", context: "PubkyProfileManager")
         }
+    }
+
+    func approveSignupAuth(
+        request: PubkyAuthRequest,
+        discardPreparedSignUp: () -> Void = { PubkyService.discardPreparedSignUp() },
+        registerIdentity: (String, String, String?, Int) async throws -> PubkyRegisteredIdentity = {
+            try await PubkyService.registerIdentity(secretKeyHex: $0, homeserverZ32: $1, signupCode: $2, epoch: $3)
+        },
+        approve: @escaping (PubkyAuthRequest, String) async throws -> Void = {
+            try await PubkyService.approveSignupAuthorization(request: $0, secretKeyHex: $1)
+        }
+    ) async throws {
+        guard request.isSignup, request.bitkitClaim == nil, let homeserver = request.homeserverPublicKey else {
+            throw PubkyServiceError.invalidAuthUrl
+        }
+        guard publicKey == nil, try !Self.hasStoredIdentity() else {
+            throw PubkySignupError.alreadySignedIn
+        }
+
+        let revision = Self.sessionRevision
+        // Before the key is read, so a sign-out or wipe from then on ends the sign-up.
+        let epoch = try await PubkyService.admitSignIn()
+        let (publicKey, secretKeyHex) = try await deriveKeys()
+        guard revision == Self.sessionRevision else { throw CancellationError() }
+        guard self.publicKey == nil, try !Self.hasStoredIdentity() else {
+            throw PubkySignupError.alreadySignedIn
+        }
+
+        try await completeSignupAuthentication(
+            publicKey: publicKey,
+            registerIdentity: {
+                // An open Create Profile page's look ahead was made for its own sign-up, not for this one.
+                discardPreparedSignUp()
+                return try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch)
+            },
+            approveAuth: {
+                // As before the registration, so nothing is approved for a sign-up that a sign-out or wipe ended.
+                try await PubkyService.checkSignIn(epoch)
+                try await approve(request, secretKeyHex)
+            },
+            activateIdentity: { try await PubkyService.activateRegisteredIdentity($0) }
+        )
+        Self.publishOwnSharedRecord()
     }
 
     private func completeSignupAuthentication(
@@ -1358,45 +1430,46 @@ class PubkyProfileManager: ObservableObject {
         activateIdentity: (PubkyRegisteredIdentity) async throws -> Void,
         authorizationTimeout: Duration = .seconds(30)
     ) async throws {
-        return try await removalAdmission.withSessionTransition {
-            guard !isSignupInFlight else { throw PubkySignupError.inProgress }
-            try Self.beginSessionMutation()
-            isSignupInFlight = true
-            let revision = Self.sessionRevision
-            defer {
-                isSignupInFlight = false
-                Self.endSessionMutation()
-            }
-
-            setProfileSetupPending(false)
-            let registeredSession = try await registerIdentity()
-            try removalAdmission.checkCurrent()
-            guard revision == Self.sessionRevision else { throw CancellationError() }
-            try await approveSignupWithTimeout(authorizationTimeout, operation: approveAuth)
-            try removalAdmission.checkCurrent()
-            guard revision == Self.sessionRevision else { throw CancellationError() }
-            try await activateIdentity(registeredSession)
-            try removalAdmission.validateCommittedOrCurrentLocalCompletion()
-            guard revision == Self.sessionRevision else { throw CancellationError() }
-
-            UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-            reloadCachedProfileMetadata()
-            self.publicKey = publicKey
-            authState = .authenticated
-            setProfileSetupPending(true)
-            Self.notifyAppStateBackupChanged()
+        guard !isSignupInFlight else { throw PubkySignupError.inProgress }
+        try Self.beginSessionMutation()
+        isSignupInFlight = true
+        let revision = Self.sessionRevision
+        defer {
+            isSignupInFlight = false
+            Self.endSessionMutation()
         }
+
+        setProfileSetupPending(false)
+        let registeredSession = try await registerIdentity()
+        guard revision == Self.sessionRevision else { throw CancellationError() }
+        try await approveSignupWithTimeout(authorizationTimeout, operation: approveAuth)
+        guard revision == Self.sessionRevision else { throw CancellationError() }
+        // The wallet opens with the session, and its endpoints wait until the profile is stored.
+        setProfileSetupPending(true)
+        do {
+            try await activateIdentity(registeredSession)
+            guard revision == Self.sessionRevision else { throw CancellationError() }
+        } catch {
+            if revision == Self.sessionRevision {
+                setProfileSetupPending(false)
+            }
+            throw error
+        }
+
+        reloadCachedProfileMetadata()
+        self.publicKey = publicKey
+        authState = .authenticated
+        Self.notifyAppStateBackupChanged()
+        Self.removeV01EndpointsOnce(publicKey)
     }
 
     private func approveSignupWithTimeout(_ timeout: Duration, operation: @escaping () async throws -> Void) async throws {
         // The FFI request may ignore cancellation. Only race approval, so a late response cannot activate an abandoned signup.
         let (stream, continuation) = AsyncStream<Result<Void, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let scope = try removalAdmission.capture()
         let operationTask = Task {
-            defer { removalAdmission.release(scope) }
             do {
                 try Task.checkCancellation()
-                try await removalAdmission.withScope(scope) { try await operation() }
+                try await operation()
                 continuation.yield(.success(()))
             } catch {
                 if !(error is CancellationError) {
@@ -1430,10 +1503,11 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    /// Saves an edit to the signed-in profile, uploading `avatarImage` first when there is one, and returns whether it was
-    /// saved. The edit belongs to the session it was started in, bound before it uploads anything. Once that session ends
-    /// or changes, or nothing is signed in, it stops quietly and returns false: it reports no error, the upload and the
-    /// publication each write nothing once another identity is signed in, and the profile and setup state stay as they are.
+    /// Saves an edit to the signed-in profile, uploading `avatarImage` first when there is one, unless pubky.app has no
+    /// profile to take it yet, and returns whether it was saved. The edit belongs to the session it was started in, bound
+    /// before it uploads anything. Once that session ends or changes, or nothing is signed in, it stops quietly and returns
+    /// false: it reports no error, the upload and the publication each write nothing once another identity is signed in, and
+    /// the profile and setup state stay as they are.
     @discardableResult
     func saveProfile(
         name: String,
@@ -1442,22 +1516,24 @@ class PubkyProfileManager: ObservableObject {
         tags: [String] = [],
         avatarImage: UIImage? = nil,
         baseRevision: String? = nil,
-        baseTagsUnread: Bool = false
+        baseTagsUnread: Bool = false,
+        baseTags: [String]? = nil,
+        keepsDeletion: Bool = false
     ) async throws -> Bool {
-        return try await ProfileOperationAdmission.shared.withOperation {
-            guard let session = currentSession else { return false }
-            _ = try activeSessionSecret()
-            return try await saveProfileEdit(
-                name: name,
-                bio: bio,
-                links: links,
-                tags: tags,
-                avatarImage: avatarImage,
-                baseRevision: baseRevision,
-                baseTagsUnread: baseTagsUnread,
-                session: session
-            )
-        }
+        guard let session = currentSession else { return false }
+        _ = try activeSessionSecret()
+        return try await saveProfileEdit(
+            name: name,
+            bio: bio,
+            links: links,
+            tags: tags,
+            avatarImage: avatarImage,
+            baseRevision: baseRevision,
+            baseTagsUnread: baseTagsUnread,
+            baseTags: baseTags,
+            keepsDeletion: keepsDeletion,
+            session: session
+        )
     }
 
     /// Starting the edit drops every profile read that started before it, ahead of the avatar upload, so a refresh that finds
@@ -1475,8 +1551,13 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]? = nil,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        if keepsDeletion, baseRevision == nil, isProfileDeletionOpen {
+            return false
+        }
         if profileReadAwaitingSaves?.session != session {
             profileReadAwaitingSaves = applicableProfileRead.map { (read: $0, session: session) }
         }
@@ -1491,6 +1572,8 @@ class PubkyProfileManager: ObservableObject {
                 avatarImage: avatarImage,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
+                baseTags: baseTags,
+                keepsDeletion: keepsDeletion,
                 session: session
             )
             profileSavesInFlight -= 1
@@ -1510,8 +1593,34 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]?,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        var (name, bio, links) = (name, bio, links)
+        var (baseRevision, baseTagsUnread) = (baseRevision, baseTagsUnread)
+        // pubky.app takes a picture only for a profile that is there, so one that is only in Bitkit's own copy is stored first.
+        if avatarImage != nil, baseRevision == nil {
+            do {
+                guard try await publishProfileEdit(
+                    name: name,
+                    bio: bio,
+                    links: links,
+                    tags: tags,
+                    newImageUrl: nil,
+                    baseRevision: nil,
+                    baseTagsUnread: baseTagsUnread,
+                    keepsDeletion: keepsDeletion,
+                    session: session
+                ) else { return false }
+            } catch PubkyAppProfileError.tagsNotSaved {
+                // They go out again with the picture.
+            }
+            if let stored = profile {
+                (name, bio, links) = (stored.name, stored.bio, stored.links)
+                (baseRevision, baseTagsUnread) = (stored.revision, stored.tagsUnread)
+            }
+        }
         var newImageUrl: String?
         if let avatarImage {
             do {
@@ -1536,6 +1645,8 @@ class PubkyProfileManager: ObservableObject {
             newImageUrl: newImageUrl,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
+            baseTags: baseTags,
+            keepsDeletion: keepsDeletion,
             session: session
         )
     }
@@ -1551,12 +1662,18 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl: String?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]? = nil,
+        keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        if keepsDeletion, baseRevision == nil, isProfileDeletionOpen {
+            return false
+        }
         let resolvedImageUrl = Self.resolvedImageUrl(newImageUrl: newImageUrl, existingImageUrl: profile?.imageUrl)
 
         let savedProfile: PubkyProfile?
         let tagsNotSavedAt: String?
+        let deletedBefore = deletedProfiles
         do {
             (savedProfile, tagsNotSavedAt) = try await writeProfile(
                 name: name,
@@ -1566,7 +1683,9 @@ class PubkyProfileManager: ObservableObject {
                 tags: tags,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
-                expectedIdentity: session.publicKey
+                baseTags: baseTags,
+                expectedIdentity: session.publicKey,
+                keepsDeletion: keepsDeletion
             )
         } catch PubkyServiceError.identityChanged {
             Logger.info("Dropped a profile save for an identity that is no longer signed in", context: "PubkyProfileManager")
@@ -1590,7 +1709,9 @@ class PubkyProfileManager: ObservableObject {
             status: profile?.status
         )
         commitProfile(updatedProfile)
-        setProfileSetupPending(false)
+        if deletedProfiles == deletedBefore {
+            endProfileSetup()
+        }
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
         if let tagsNotSavedAt {
             throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
@@ -1598,438 +1719,100 @@ class PubkyProfileManager: ObservableObject {
         return true
     }
 
-    #if DEBUG
-        /// Publication tests simulate an in-process pause independently of destructive cleanup.
-        /// Actual removal tests enter through prepareRemoval/confirmRemoval and the persistent store.
-        func withAutomaticWorkPausedForTesting(_ operation: () async throws -> Void) async throws {
-            guard !Self.isProfileDeletionInFlight, Self.sessionMutationCount == 0, initializationTask == nil else {
-                throw PubkyServiceError.identityChanged
-            }
-            Self.isProfileDeletionInFlight = true
-            isDeletingProfile = true
-            let pause = await PrivatePaykitService.shared.beginProfileDeletion()
-            do {
-                try await operation()
-            } catch {
-                await PrivatePaykitService.shared.endProfileDeletion(id: pause)
-                Self.isProfileDeletionInFlight = false
-                isDeletingProfile = false
-                throw error
-            }
-            await PrivatePaykitService.shared.endProfileDeletion(id: pause)
-            Self.isProfileDeletionInFlight = false
-            isDeletingProfile = false
-        }
-    #endif
-
-    func deleteProfile(cleanPrivatePaykitEndpoints: Bool = true, expectedSession: SignedInSession? = nil) async throws {
-        guard let plan = removalPlan, plan.confirmation.action == .deleteProfile || plan.confirmation.action == .unlink else {
-            throw RemovalError.confirmationRequired
-        }
-        if let expectedSession {
-            guard expectedSession.revision == plan.sessionRevision, expectedSession.publicKey == plan.owner else {
-                throw RemovalError.confirmationChanged
-            }
-        }
-        _ = try await confirmRemoval(plan.confirmation)
-    }
-
-    func prepareRemoval(action: RemovalAction, contacts: ContactsManager? = nil,
-                        expectedOwner: RemovalPresentationOwner? = nil) async throws -> RemovalConfirmation
-    {
-        if action == .disconnectLocally, expectedOwner == nil {
-            throw RemovalError.confirmationRequired
-        }
-        while let initializationTask {
-            await initializationTask.value
-        }
+    func performProfileDeletion(_ operation: () async throws -> Void) async throws {
+        try Self.requireNotTakenOver()
+        // Only an open wallet tells which subscriptions still run, and none opens once the deletion is under way.
+        try await Self.openPaykitWallet()
         try Task.checkCancellation()
-        if let expectedOwner, !ownsRemovalPresentation(expectedOwner) {
-            throw RemovalError.confirmationChanged
-        }
-        // A new dialog must not replace a removal the user already confirmed.
-        guard confirmingRemovalID == nil else { throw RemovalError.confirmationChanged }
-        let admission = removalAdmission
-        let generation = try admission.snapshot()
-        guard Self.sessionMutationCount == 0, !Self.isProfileDeletionInFlight, initializationTask == nil else {
+        guard !Self.isProfileDeletionInFlight, Self.sessionMutationCount == 0, initializationTask == nil else {
             throw PubkyServiceError.identityChanged
         }
-        let owner = publicKey
-        let removesContacts = action == .deleteProfile || action == .unlink
-        if removesContacts {
-            guard currentSession != nil, contacts != nil else { throw PubkyServiceError.sessionNotActive }
-        }
-        let confirmation = RemovalConfirmation(id: UUID(), action: action)
-        let withdrawEndpoints = action != .disconnectLocally && owner != nil && authState == .authenticated
-        // Profile, contact, subscription and session reads run after confirmation, so the alert opens at once.
-        removalPreparation = confirmation.id
-        removalPlan = RemovalPlan(confirmation: confirmation, sessionRevision: Self.sessionRevision, owner: owner,
-                                  profileGeneration: profileWriteGeneration, admissionGeneration: generation,
-                                  profile: nil, withdrawEndpoints: withdrawEndpoints,
-                                  contacts: removesContacts ? contacts : nil, contactSnapshot: nil, revocation: nil)
-        return confirmation
-    }
-
-    func cancelRemovalConfirmation(_ confirmation: RemovalConfirmation?) {
-        guard let confirmation else { return }
-        if removalPreparation == confirmation.id {
-            removalPreparation = nil
-        }
-        if removalPlan?.confirmation.id == confirmation.id {
-            removalPlan = nil
-        }
-    }
-
-    func confirmRemoval(_ confirmation: RemovalConfirmation) async throws -> RemovalCompletion {
-        try Task.checkCancellation()
-        guard var plan = removalPlan, plan.confirmation == confirmation, confirmingRemovalID == nil else {
-            throw RemovalError.confirmationRequired
-        }
-        confirmingRemovalID = confirmation.id
-        defer { confirmingRemovalID = nil }
-        let admission = removalAdmission
-        let scope: ProfileOperationAdmission.Scope
-        do {
-            if plan.owner == nil {
-                // A failed background restore retry replaces the admission and profile generations without changing
-                // the identity; the session revision and public key checks below still reject a restored or changed one.
-                while let initializationTask {
-                    await initializationTask.value
-                }
-                try Task.checkCancellation()
-                plan.admissionGeneration = try admission.snapshot()
-                plan.profileGeneration = profileWriteGeneration
-            }
-            try validateRemovalOwner(plan)
-            try admission.validate(plan.admissionGeneration)
-            // A local-only Disconnect reads nothing, so it must not suspend here and let a restore retry in.
-            if let owner = plan.owner, plan.contacts != nil || plan.withdrawEndpoints {
-                try await admission.withOperation {
-                    if confirmation.action == .deleteProfile {
-                        plan.profile = try await removalServices.readProfile(owner)
-                    }
-                    if let contacts = plan.contacts {
-                        plan.contactSnapshot = try await contacts.prepareRemovalSnapshot()
-                        try await removalServices.validateSubscriptions(owner)
-                    }
-                    if plan.withdrawEndpoints {
-                        plan.revocation = try await removalServices.captureRevocation(owner)
-                    }
-                }
-            }
-            // The dialog or its owner may have changed while eligibility was being checked.
-            // Reserve only after leaving the ordinary scope, without suspending after these checks.
-            guard removalPlan?.confirmation == confirmation, removalPreparation == confirmation.id else {
-                throw RemovalError.confirmationChanged
-            }
-            try validateRemovalOwner(plan)
-            if let snapshot = plan.contactSnapshot {
-                try plan.contacts?.requireCurrentRemovalSnapshot(snapshot)
-            }
-            try admission.validate(plan.admissionGeneration)
-            let kind: ProfileOperationAdmission.Kind = plan.withdrawEndpoints ? .removal : .localRecovery
-            scope = try admission.reserve(kind: kind, id: confirmation.id, expected: plan.admissionGeneration)
-        } catch {
-            plan.revocation?.revoke()
-            // A refused or interrupted confirmation needs a new dialog.
-            cancelRemovalConfirmation(confirmation)
-            throw error
-        }
-        removalPlan = nil
-        removalPreparation = nil
-        return try await runRemoval(scope: scope, id: confirmation.id, plan: plan)
-    }
-
-    private func validateRemovalOwner(_ plan: RemovalPlan) throws {
-        try Task.checkCancellation()
-        guard Self.sessionRevision == plan.sessionRevision, Self.sessionMutationCount == 0,
-              publicKey == plan.owner, profileWriteGeneration == plan.profileGeneration
-        else {
-            throw RemovalError.confirmationChanged
-        }
-    }
-
-    private func validateRemoteRemovalOwner(_ plan: RemovalPlan) async throws {
-        try validateRemovalOwner(plan)
-        guard let revocation = plan.revocation else { throw RemovalError.confirmationChanged }
-        try await revocation.validate()
-        try validateRemovalOwner(plan)
-    }
-
-    private func validateRemoteRemovalOwner(_ live: LiveRemoval) async throws {
-        do {
-            try await validateRemoteRemovalOwner(live.plan)
-        } catch {
-            if !(error is CancellationError) {
-                live.lease.retire()
-            }
-            throw error
-        }
-    }
-
-    private func completePublicRemoval(_ live: LiveRemoval) async throws {
-        if !live.publicAcknowledged {
-            try await removalServices.withdrawPublic()
-            live.publicAcknowledged = true
-            try await validateRemoteRemovalOwner(live)
-        }
-        if !live.appAcknowledged {
-            do {
-                try await removalServices.syncApp()
-            } catch {
-                let category = switch error {
-                case is CancellationError: "cancelled"
-                case PaykitError.ConcurrentUpdate: "concurrent update"
-                case PaykitError.Storage: "storage"
-                case PaykitError.Identity: "identity"
-                case PaykitError.Transport: "transport"
-                case PaykitError.NotFound: "not found"
-                case PaykitError.Protocol: "protocol"
-                case PaykitError.Policy: "policy"
-                case PaykitError.PaymentAdapter: "payment adapter"
-                case PaykitError.RecoveryRequired: "recovery required"
-                case PaykitError.SharedStateBusy: "shared state busy"
-                default: "other"
-                }
-                Logger.warn("Paykit app capability update failed during profile removal (\(category))", context: "PubkyProfileManager")
-                throw error
-            }
-            live.appAcknowledged = true
-            try await validateRemoteRemovalOwner(live)
-        }
-    }
-
-    func finishPendingRemoval(id: UUID) async throws -> RemovalCompletion {
-        guard !isDeletingProfile else { throw RemovalError.confirmationChanged }
-        let pending = try removalStore.pending()
-        guard pending?.id == id, pending?.scope == .profile else { throw RemovalError.confirmationChanged }
-        liveRemoval?.lease.retire()
-        liveRemoval = nil
-        remoteRemovalConfirmation = nil
-        let scope = try removalAdmission.reserve(kind: .localRecovery, id: id)
-        return try await runRemoval(scope: scope, id: id, plan: nil)
-    }
-
-    func canRetryRemoteRemoval(id: UUID) -> Bool {
-        guard !Self.isProfileDeletionInFlight, !isDeletingProfile, let live = liveRemoval,
-              live.plan.confirmation.id == id, live.canRetry, live.lease.canResume,
-              (try? validateRemovalOwner(live.plan)) != nil,
-              let pending = try? removalStore.pending(), pending.id == id, pending.scope == .profile else { return false }
-        return true
-    }
-
-    func prepareRemoteRemovalRetry(id: UUID) async throws -> RemoteRemovalConfirmation {
-        guard canRetryRemoteRemoval(id: id), let live = liveRemoval, let revocation = live.plan.revocation else {
-            throw RemovalError.confirmationChanged
-        }
-        remoteRemovalConfirmation = nil
-        // This checks only the original local binding. Protocol negotiation waits for the new confirmation.
-        do {
-            try await live.lease.withOperation { try await revocation.validate() }
-        } catch {
-            if !(error is CancellationError) {
-                live.lease.retire()
-            }
-            throw error
-        }
-        guard canRetryRemoteRemoval(id: id), liveRemoval === live else { throw RemovalError.confirmationChanged }
-        let confirmation = RemoteRemovalConfirmation(id: UUID(), removalID: id)
-        remoteRemovalConfirmation = confirmation
-        return confirmation
-    }
-
-    func cancelRemoteRemovalRetry(_ confirmation: RemoteRemovalConfirmation?) {
-        if remoteRemovalConfirmation == confirmation {
-            remoteRemovalConfirmation = nil
-        }
-    }
-
-    func confirmRemoteRemovalRetry(_ confirmation: RemoteRemovalConfirmation) async throws -> RemovalCompletion {
-        guard remoteRemovalConfirmation == confirmation, canRetryRemoteRemoval(id: confirmation.removalID),
-              let live = liveRemoval, let revocation = live.plan.revocation else { throw RemovalError.confirmationRequired }
-        remoteRemovalConfirmation = nil
         Self.isProfileDeletionInFlight = true
         isDeletingProfile = true
         defer {
-            Self.isProfileDeletionInFlight = false
             isDeletingProfile = false
-            refreshRemovalRecovery()
+            Self.isProfileDeletionInFlight = false
+            if Self.isWalletStartOwedAfterDeletion {
+                Self.isWalletStartOwedAfterDeletion = false
+                Self.startPaykitWallet()
+            }
         }
-        let id = confirmation.removalID
-        let scope = live.lease.scope
-        var completion: RemovalCompletion?
-        do {
-            try await withRemovalWork(lease: live.lease, id: id, live: live) {
-                try await validateRemoteRemovalOwner(live)
-                try await completePublicRemoval(live)
-                live.logoutStarted = true
-                try await revocation.execute()
-                live.logoutAcknowledged = await revocation.acknowledged()
-                guard live.logoutAcknowledged else { throw RemovalError.confirmationChanged }
-                try validateRemovalOwner(live.plan)
-                completion = try await completeRemoval(scope: scope, plan: live.plan, remoteDeleted: live.remoteProfileDeleted)
-            }
-        } catch {
-            if live.logoutAcknowledged || Task.isCancelled ||
-                !live.lease.canResume || (try? validateRemovalOwner(live.plan)) == nil
-            {
-                live.lease.retire()
-            }
-            if let completion {
-                return completion
-            }
-            throw error
-        }
-        live.lease.retire()
-        liveRemoval = nil
-        guard let completion else { throw ProfileRemovalStore.StoreError.changed }
-        return completion
+        try await operation()
     }
 
-    private func withRemovalWork(lease: ProfileRemovalLease, id: UUID, live: LiveRemoval?,
-                                 operation: () async throws -> Void) async throws
-    {
-        try await lease.withOperation {
-            await removalServices.pause(id)
-            do {
-                try await operation()
-            } catch {
-                await removalServices.resume(id)
-                if let live, let revocation = live.plan.revocation {
-                    // The native attempt and SDK-lock tail have returned, but our local tail still owns the drain holder.
-                    live.logoutAcknowledged = await revocation.acknowledged()
-                    if live.canRetry {
-                        try? await validateRemoteRemovalOwner(live)
-                    }
-                    if live.logoutStarted || live.canRetry {
-                        liveRemoval = live
-                    }
-                }
-                throw error
-            }
-            await removalServices.resume(id)
-        }
+    /// While another phone goes on with the Paykit wallet, the profile is that one's until the user goes on with this phone.
+    private static func requireNotTakenOver() throws {
+        guard !PaykitWalletPause.shared.stands else { throw PaykitRequestsError.walletPaused }
     }
 
-    private func completeRemoval(scope: ProfileOperationAdmission.Scope, plan: RemovalPlan?,
-                                 remoteDeleted: Bool) async throws -> RemovalCompletion
-    {
-        try removalAdmission.requireLocalOnly(scope)
-        if let revocation = plan?.revocation {
-            try await removalServices.completeRevokedLocal(revocation)
+    /// Refused before anything goes while a subscription still runs, which neither side could end afterwards, or another phone
+    /// took over. With `endsSubscriptions`, as the user was told, those end first.
+    /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
+    /// sign-out; a failed profile delete never reaches it. The contacts' payment lists are taken back before anything is
+    /// deleted, as the sign-out drops the wallet's store; while that fails, so does the deletion, and nothing is gone.
+    func deleteProfile(
+        expectedSession: SignedInSession? = nil,
+        endsSubscriptions: Bool = false,
+        afterProfileDeleted: @MainActor () async -> Void = {}
+    ) async throws {
+        guard let session = expectedSession ?? currentSession else { throw PubkyServiceError.sessionNotActive }
+        try requireCurrentSession(session)
+        if expectedSession != nil {
+            // The UI supplies its captured session from inside performProfileDeletion.
+            guard isDeletingProfile else { throw PubkyServiceError.identityChanged }
+            try await deleteProfile(for: session, endsSubscriptions: endsSubscriptions, afterProfileDeleted: afterProfileDeleted)
         } else {
-            try await removalServices.completeLocal()
+            try await performProfileDeletion {
+                try await deleteProfile(for: session, endsSubscriptions: endsSubscriptions, afterProfileDeleted: afterProfileDeleted)
+            }
         }
-        clearAuthenticatedStateAfterLocalCleanup()
-        plan?.contacts?.finishProfileRemoval()
-        let endedRevision = Self.sessionRevision
-        let completedGeneration = try removalAdmission.complete(scope)
-        failedRemovalID = nil
-        return RemovalCompletion(remoteProfileDeleted: remoteDeleted, endedRevision: endedRevision,
-                                 admissionGeneration: completedGeneration)
     }
 
-    private func runRemoval(scope: ProfileOperationAdmission.Scope, id: UUID, plan: RemovalPlan?,
-                            validateLocalIntent: (() throws -> Void)? = nil) async throws -> RemovalCompletion
-    {
-        let admission = removalAdmission
-        let lease = ProfileRemovalLease(scope: scope, revokeRemoteAdmission: { plan?.revocation?.revoke() })
-        let live = plan.map { LiveRemoval(plan: $0, lease: lease) }
-        var retainIntent = false
-        defer {
-            if !retainIntent {
-                lease.retire()
-            }
-        }
-        Self.isProfileDeletionInFlight = true
-        isDeletingProfile = true
-        defer {
-            Self.isProfileDeletionInFlight = false
-            isDeletingProfile = false
-            refreshRemovalRecovery()
-        }
-        var completion: RemovalCompletion?
+    private func deleteProfile(
+        for session: SignedInSession, endsSubscriptions: Bool, afterProfileDeleted: @MainActor () async -> Void
+    ) async throws {
+        try requireCurrentSession(session)
+        try await requireDeletable(endsSubscriptions)
+        // From here the lists wait for this deletion, so every way out of it gives them again.
         do {
-            try await withRemovalWork(lease: lease, id: id, live: live) {
-                try await admission.drain(before: scope)
-                if let plan {
-                    try validateRemovalOwner(plan)
-                }
-                try validateLocalIntent?()
-                try admission.persist(scope)
-                failedRemovalID = id
-                refreshRemovalRecovery()
-                var remoteDeleted = false
-                if let live, live.plan.withdrawEndpoints {
-                    let plan = live.plan
-                    do {
-                        try await validateRemoteRemovalOwner(live)
-                    } catch {
-                        // Nothing remote ran yet, so a stale owner leaves no cleanup behind.
-                        if (try? admission.abandon(scope)) == true {
-                            failedRemovalID = nil
-                        }
-                        throw error
-                    }
-                    if let snapshot = plan.contactSnapshot {
-                        try await plan.contacts?.validateRemovalSnapshot(snapshot)
-                        if let owner = plan.owner {
-                            try await removalServices.validateSubscriptions(owner)
-                        }
-                    }
-                    try await validateRemoteRemovalOwner(live)
-                    try await removalServices.withdrawPrivate()
-                    live.privateAcknowledged = true
-                    try await validateRemoteRemovalOwner(live)
-                    try await completePublicRemoval(live)
-                    if let snapshot = plan.contactSnapshot {
-                        try await plan.contacts?.removeConfirmedContacts(snapshot)
-                    }
-                    try await validateRemoteRemovalOwner(live)
-                    if plan.confirmation.action == .deleteProfile, let owner = plan.owner {
-                        if let record = plan.profile {
-                            try await removalAdmission
-                                .withDetached { [removalServices] in try await removalServices.deleteProfile(owner, record.revision) }
-                            remoteDeleted = true
-                            live.remoteProfileDeleted = true
-                        } else {
-                            try await removalAdmission
-                                .withDetached { [removalServices] in try await removalServices.deletePubkyAppProfile(owner) }
-                        }
-                    }
-                    try await validateRemoteRemovalOwner(live)
-                    guard let revocation = plan.revocation else { throw RemovalError.confirmationChanged }
-                    live.logoutStarted = true
-                    try await revocation.execute()
-                    live.logoutAcknowledged = await revocation.acknowledged()
-                    guard live.logoutAcknowledged else { throw RemovalError.confirmationChanged }
-                    try validateRemovalOwner(plan)
-                }
-                try validateLocalIntent?()
-                completion = try await completeRemoval(scope: scope, plan: plan, remoteDeleted: remoteDeleted)
+            try Self.requireNotTakenOver()
+            try requireCurrentSession(session)
+            try await takeBackLists()
+            // The send can take long enough for another phone to take over meanwhile.
+            try Self.requireNotTakenOver()
+            try requireCurrentSession(session)
+            if !isRingAdoptedIdentity, !Self.isDeletionNoted {
+                // Noted first, as the app can be closed before the sign-out. They go meanwhile, so the deletion waits for nothing.
+                Self.isDeletionNoted = true
+                Self.publishPublicEndpoints()
             }
+            // A lost reply or a failure deleting Bitkit's copy can leave the pubky.app profile gone.
+            // Only a fresh profile read or save can bring its public endpoints back.
+            defer {
+                if isCurrent(session), !isRingAdoptedIdentity {
+                    invalidateProfileLoads()
+                    deletedProfiles += 1
+                }
+            }
+            let delete = profileDeleter
+            try await Task.detached {
+                try await delete(session.publicKey)
+            }.value
         } catch {
-            if let live, live.canRetry {
-                retainIntent = !Task.isCancelled && lease.canResume &&
-                    (try? validateRemovalOwner(live.plan)) != nil
-            }
-            if let completion {
-                return completion
+            await giveListsAgain()
+            // The app may have closed the wallet meanwhile, which nothing opens during a deletion.
+            // Also when the deletion was cancelled.
+            if isCurrent(session) {
+                Self.isWalletStartOwedAfterDeletion = true
             }
             throw error
         }
-        guard let completion else { throw ProfileRemovalStore.StoreError.changed }
-        return completion
-    }
 
-    func ownsRemovalCompletion(_ completion: RemovalCompletion) -> Bool {
-        Self.sessionRevision == completion.endedRevision && publicKey == nil &&
-            (try? removalAdmission.validate(completion.admissionGeneration)) != nil
-    }
-
-    var pendingProfileRemovalID: UUID? {
-        guard case let .pending(record) = removalRecovery, record.scope == .profile else { return nil }
-        return record.id
+        try requireCurrentSession(session)
+        await afterProfileDeleted()
+        try requireCurrentSession(session)
+        invalidateProfileLoads()
+        try await signOut(allowDuringProfileDeletion: true)
     }
 
     private func writeProfile(
@@ -2040,7 +1823,10 @@ class PubkyProfileManager: ObservableObject {
         tags: [String] = [],
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
-        expectedIdentity: String? = nil
+        baseTags: [String]? = nil,
+        expectedIdentity: String? = nil,
+        isPhotoToFollow: Bool = false,
+        keepsDeletion: Bool = false
     ) async throws -> (profile: PubkyProfile?, tagsNotSavedAt: String?) {
         var profileData = PubkyProfileData(
             name: name,
@@ -2051,36 +1837,74 @@ class PubkyProfileManager: ObservableObject {
         )
         profileData.baseRevision = baseRevision
         profileData.baseTagsUnread = baseTagsUnread
+        profileData.baseTags = baseTags
+        profileData.isPhotoToFollow = isPhotoToFollow
+        profileData.keepsDeletion = keepsDeletion
         let saveId = UUID()
         profileData.saveId = saveId
 
         let publish = profilePublisher
-        let publishedData = profileData
         do {
-            try await ProfileOperationAdmission.shared.withDetached {
-                try await publish(publishedData, expectedIdentity)
-            }
+            try await Task.detached {
+                try await publish(profileData, expectedIdentity)
+            }.value
         } catch let PubkyAppProfileError.tagsNotSaved(revision) {
             // The other fields are on pubky.app; the caller decides what that means for its flow.
-            return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), revision)
+            return await (savedProfile(saveId), revision)
         }
-        return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), nil)
+        return await (savedProfile(saveId), nil)
     }
 
+    private func discardAbandonedSession(since began: SessionState) async -> Bool {
+        await discardAbandonedSession(
+            since: began,
+            revokeSessionAccess: {
+                try await Task.detached {
+                    try await PubkyService.signOut()
+                }.value
+            },
+            forgetSessionAccess: {
+                try await Task.detached {
+                    try await PubkyService.forgetSessionAccess()
+                }.value
+            }
+        )
+    }
+
+    /// Ends the session of a sign-in that began at `began`, unless that no longer holds it. Returns whether the identity is gone with it.
+    @discardableResult
     private func discardAbandonedSession(
+        since began: SessionState,
         revokeSessionAccess: @escaping () async throws -> Void,
         forgetSessionAccess: @escaping () async throws -> Void
-    ) async {
+    ) async -> Bool {
+        let leaveTeardown = await Self.enterTeardown()
+        defer { leaveTeardown() }
+        guard Self.holdsSession(since: began) else { return false }
+        // A teardown like the others: work started on the session before it is over.
+        Self.sessionRevision = UUID()
+        // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
+        await Self.beginProfileTeardown()
+        await Self.stopPaykitWallet(false)
+        var isCleared = false
         do {
             try await revokeSessionAccess()
+            isCleared = true
         } catch {
             Logger.warn("Failed to revoke abandoned Pubky session: \(error)", context: "PubkyProfileManager")
             do {
                 try await forgetSessionAccess()
+                isCleared = true
             } catch {
                 Logger.warn("Failed to forget abandoned Pubky session access: \(error)", context: "PubkyProfileManager")
             }
         }
+        await Self.endProfileTeardown()
+        // Counted with no suspension left before the next teardown starts, as the other teardowns do.
+        if isCleared {
+            Self.identityClears += 1
+        }
+        return isCleared
     }
 
     #if DEBUG
@@ -2091,15 +1915,13 @@ class PubkyProfileManager: ObservableObject {
             activateIdentity: (PubkyRegisteredIdentity) async throws -> Void,
             authorizationTimeout: Duration = .seconds(30)
         ) async throws {
-            try await removalAdmission.withSessionTransition {
-                try await completeSignupAuthentication(
-                    publicKey: publicKey,
-                    registerIdentity: registerIdentity,
-                    approveAuth: approveAuth,
-                    activateIdentity: activateIdentity,
-                    authorizationTimeout: authorizationTimeout
-                )
-            }
+            try await completeSignupAuthentication(
+                publicKey: publicKey,
+                registerIdentity: registerIdentity,
+                approveAuth: approveAuth,
+                activateIdentity: activateIdentity,
+                authorizationTimeout: authorizationTimeout
+            )
         }
 
         func discardAbandonedSessionForTesting(
@@ -2107,6 +1929,7 @@ class PubkyProfileManager: ObservableObject {
             forgetSessionAccess: @escaping () async throws -> Void
         ) async {
             await discardAbandonedSession(
+                since: Self.sessionState,
                 revokeSessionAccess: revokeSessionAccess,
                 forgetSessionAccess: forgetSessionAccess
             )
@@ -2123,7 +1946,8 @@ class PubkyProfileManager: ObservableObject {
             bio: String,
             links: [PubkyProfileLink],
             tags: [String],
-            avatarImage: UIImage? = nil
+            avatarImage: UIImage? = nil,
+            keepsDeletion: Bool = false
         ) async throws -> Bool {
             guard let session = currentSession else { return false }
             return try await saveProfileEdit(
@@ -2134,6 +1958,7 @@ class PubkyProfileManager: ObservableObject {
                 avatarImage: avatarImage,
                 baseRevision: profile?.revision,
                 baseTagsUnread: profile?.tagsUnread ?? false,
+                keepsDeletion: keepsDeletion,
                 session: session
             )
         }
@@ -2150,7 +1975,6 @@ class PubkyProfileManager: ObservableObject {
             await initializationTask.value
             guard !Task.isCancelled else { return }
         }
-        guard let removalGeneration = try? ProfileRemovalStore.shared.requireNoPending(), !Self.isProfileDeletionInFlight else { return }
         guard publicKey != nil else {
             await loadReadOnlyProfile()
             return
@@ -2166,38 +1990,69 @@ class PubkyProfileManager: ObservableObject {
             let loadedProfile = try await Task.detached {
                 try await resolve(pk)
             }.value
-            if !Task.isCancelled, !Self.isProfileDeletionInFlight,
-               (try? ProfileRemovalStore.shared.validate(generation: removalGeneration)) != nil,
-               publicKey == pk, profileWriteGeneration == read.generation
-            {
-                profile = loadedProfile
-                readOnlyProfile = nil
-                cacheProfileMetadata(loadedProfile)
-            }
+            showLoadedProfile(loadedProfile, of: read)
         } catch PubkyServiceError.profileNotFound {
-            // A profile deleted on pubky.app is set up again rather than left unreachable.
-            guard publicKey == pk, profileWriteGeneration == read.generation else { return }
-            Logger.info("Profile no longer exists, starting profile setup", context: "PubkyProfileManager")
-            profile = nil
-            if PubkyPublicKeyFormat.matches(cachedProfileOwner, pk) {
-                clearCachedProfileMetadata()
-            }
-            setProfileSetupPending(true)
+            showMissingProfile(of: read)
         } catch {
             Logger.error("Failed to load profile: \(error)", context: "PubkyProfileManager")
         }
     }
 
+    /// The profile Create Profile starts from. The signed-in pubky's shows from then on, as after `loadProfile`.
+    func loadProfileToRestore(publicKey pk: String) async throws -> PubkyProfile {
+        // Runs beside a load in flight, so it isn't the one `profileReadInFlight` holds.
+        let read = newProfileRead(.load, publicKey: pk)
+        do {
+            let loadedProfile = try await remoteProfileResolver(pk)
+            showLoadedProfile(loadedProfile, of: read)
+            return loadedProfile
+        } catch PubkyServiceError.profileNotFound {
+            showMissingProfile(of: read)
+            throw PubkyServiceError.profileNotFound
+        }
+    }
+
+    /// Whether the read's result still tells about the signed-in profile: since it began, neither the session nor the profile
+    /// changed, and no read that began later ended.
+    private func takesResult(of read: ProfileRead) -> Bool {
+        guard publicKey == read.publicKey, profileWriteGeneration == read.generation, read.number > lastProfileReadTaken else { return false }
+        lastProfileReadTaken = read.number
+        // A load that began before it no longer applies, so it holds back no new one.
+        if let overtaken = profileReadInFlight, overtaken.number < read.number {
+            endProfileRead(overtaken)
+        }
+        return true
+    }
+
+    /// A profile deleted on pubky.app is set up again rather than left unreachable.
+    private func showMissingProfile(of read: ProfileRead) {
+        guard takesResult(of: read) else { return }
+        Logger.info("Profile no longer exists, starting profile setup", context: "PubkyProfileManager")
+        profile = nil
+        if PubkyPublicKeyFormat.matches(cachedProfileOwner, read.publicKey) {
+            clearCachedProfileMetadata()
+        }
+        setProfileSetupPending(true)
+    }
+
+    private func showLoadedProfile(_ loadedProfile: PubkyProfile, of read: ProfileRead) {
+        guard takesResult(of: read) else { return }
+        profile = loadedProfile
+        readOnlyProfile = nil
+        cacheProfileMetadata(loadedProfile)
+        // Created on pubky.app meanwhile. Bitkit's own copy has no revision, and is still to be published there.
+        if loadedProfile.revision != nil {
+            endProfileSetup()
+        }
+    }
+
     private func loadReadOnlyProfile() async {
-        guard sessionRestorationDeferred, Self.sessionMutationCount == 0,
-              let removalGeneration = try? ProfileRemovalStore.shared.requireNoPending(), !Self.isProfileDeletionInFlight else { return }
+        guard sessionRestorationDeferred, Self.sessionMutationCount == 0 else { return }
         let revision = Self.sessionRevision
         let pk = await Task.detached {
             Self.activeSecretKeyHex().flatMap { try? Self.publicKeyFromSecretKey($0) }
         }.value
-        guard !Task.isCancelled, !Self.isProfileDeletionInFlight,
-              (try? ProfileRemovalStore.shared.validate(generation: removalGeneration)) != nil,
-              revision == Self.sessionRevision, Self.sessionMutationCount == 0,
+        guard revision == Self.sessionRevision, Self.sessionMutationCount == 0,
               sessionRestorationDeferred, publicKey == nil
         else { return }
         guard let pk else {
@@ -2214,9 +2069,7 @@ class PubkyProfileManager: ObservableObject {
         let resolve = remoteProfileResolver
         do {
             let loaded = try await Task.detached { try await resolve(pk) }.value
-            guard !Task.isCancelled, !Self.isProfileDeletionInFlight,
-                  (try? ProfileRemovalStore.shared.validate(generation: removalGeneration)) != nil,
-                  revision == Self.sessionRevision, Self.sessionMutationCount == 0,
+            guard revision == Self.sessionRevision, Self.sessionMutationCount == 0,
                   sessionRestorationDeferred, publicKey == nil, profileWriteGeneration == read.generation
             else { return }
             readOnlyProfile = (pk, loaded, revision)
@@ -2237,8 +2090,8 @@ class PubkyProfileManager: ObservableObject {
 
     nonisolated static func resolveRemoteProfile(publicKey: String) async throws -> PubkyProfile {
         let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey
-        if let resolution = try await PubkyService.resolveContactProfile(publicKey: normalizedKey, allowPubkyProfileFallback: true) {
-            return PubkyProfile(resolution: resolution)
+        if let snapshot = try await PubkyService.fetchPubkyProfileWithRevision(publicKey: normalizedKey) {
+            return PubkyProfile(publicKey: normalizedKey, pubkyProfile: snapshot.profile)
         }
 
         throw PubkyServiceError.profileNotFound
@@ -2266,14 +2119,19 @@ class PubkyProfileManager: ObservableObject {
     /// already dropped this one.
     private func beginProfileRead(_ kind: ProfileRead.Kind, publicKey: String, generation: Int) -> ProfileRead? {
         guard generation == profileWriteGeneration, applicableProfileRead == nil else { return nil }
-        let read = ProfileRead(kind: kind, publicKey: publicKey, generation: generation)
+        let read = newProfileRead(kind, publicKey: publicKey)
         profileReadInFlight = read
         isLoadingProfile = true
         return read
     }
 
+    private func newProfileRead(_ kind: ProfileRead.Kind, publicKey: String) -> ProfileRead {
+        profileReadsBegun += 1
+        return ProfileRead(number: profileReadsBegun, kind: kind, publicKey: publicKey, generation: profileWriteGeneration)
+    }
+
     private func endProfileRead(_ read: ProfileRead) {
-        guard profileReadInFlight?.id == read.id else { return }
+        guard profileReadInFlight?.number == read.number else { return }
         profileReadInFlight = nil
         isLoadingProfile = false
     }
@@ -2281,7 +2139,7 @@ class PubkyProfileManager: ObservableObject {
     /// Runs the read that saves dropped again once no save is in flight, as long as the failed save's session is still signed
     /// in. A save that starts before it runs takes the read over instead.
     private func rerunProfileReadAwaitingSaves(afterFailedSaveIn session: SignedInSession) {
-        scheduleProfileRead { [self] in
+        Task {
             guard profileSavesInFlight == 0,
                   currentSession == session,
                   let awaiting = profileReadAwaitingSaves,
@@ -2298,16 +2156,6 @@ class PubkyProfileManager: ObservableObject {
                     adoptionRevision: adoptionRevision
                 )
             }
-        }
-    }
-
-    private func scheduleProfileRead(_ operation: @escaping @MainActor @Sendable () async -> Void) {
-        let revision = Self.sessionRevision
-        guard let removalGeneration = try? ProfileRemovalStore.shared.requireNoPending() else { return }
-        Task { @MainActor in
-            guard revision == Self.sessionRevision,
-                  (try? ProfileRemovalStore.shared.validate(generation: removalGeneration)) != nil else { return }
-            await ProfileOperationAdmission.$current.withValue(nil) { await operation() }
         }
     }
 
@@ -2404,261 +2252,234 @@ class PubkyProfileManager: ObservableObject {
     // MARK: - Sign Out
 
     static func clearLocalState(
-        scope: ProfileRemovalStore.Scope = .profile,
-        forgetSessionAccess: @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
-        removeSharedCredentials: () throws -> Void = { try SharedPubkyKeychain.removeAllOwnOrThrow() },
-        flushPreferences: () -> Bool = { UserDefaults.standard.synchronize() }
-    ) async throws {
-        return try await ProfileOperationAdmission.shared.withOperation(access: .local) {
-            // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
-            try beginSessionMutation(allowDuringProfileDeletion: true)
-            defer { endSessionMutation() }
+        forgetSessionAccess: () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        clearAppState: () async -> Void = { await clearLocalAppState() }
+    ) async {
+        let leaveTeardown = await enterTeardown()
+        defer { leaveTeardown() }
+        // A wipe that gave up waiting for the teardown before this one runs none of its own later.
+        guard !Task.isCancelled else { return }
+        // A wallet reset may revoke deletion's owner, but no replacement identity can start until deletion drains.
+        try? beginSessionMutation(allowDuringProfileDeletion: true)
+        defer { endSessionMutation() }
+        // The identity goes, so a start an earlier failed sign-out owed it goes with it.
+        isWalletStartOwedAfterDeletion = false
+        // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
+        await beginProfileTeardown()
+        await stopPaykitWallet(false)
+        do {
             try await forgetSessionAccess()
-            try await clearLocalAppState(scope: scope, removeSharedCredentials: removeSharedCredentials, flushPreferences: flushPreferences)
+        } catch {
+            Logger.warn("Failed to forget local Pubky session access: \(error)", context: "PubkyProfileManager")
+            try? PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
         }
+        await clearAppState()
+        await endProfileTeardown()
+        identityClears += 1
     }
 
-    private static func clearLocalAppState(
-        scope: ProfileRemovalStore.Scope = .profile,
-        removeSharedCredentials: () throws -> Void = { try SharedPubkyKeychain.removeAllOwnOrThrow() },
-        flushPreferences: () -> Bool = { UserDefaults.standard.synchronize() }
-    ) async throws {
-        try removeSharedCredentials()
+    static func clearLocalAppState() async {
+        SharedPubkyKeychain.removeAllOwn()
+        SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = nil
-        let reservations: Data?
-        switch scope {
-        case .profile:
-            reservations = try await PrivatePaykitAddressReservationStore.shared.clearContactAssignmentsForRemoval()
-        case .walletWipe:
-            await PrivatePaykitAddressReservationStore.shared.clear()
-            reservations = nil
-        }
-        let privateState = try await PrivatePaykitService.shared.closeAndClear()
+        PaykitSessionRefusal.forget()
+        PaykitRingNote.remove()
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
-        clearPublicPaykitSharingState()
-        #if DEBUG
-            try ProfileRemovalTestFault.check("preferences:flush")
-        #endif
-        guard flushPreferences(), let domain = Bundle.main.bundleIdentifier,
-              let stored = UserDefaults.standard.persistentDomain(forName: domain)
-        else { throw ProfileRemovalStore.StoreError.unavailable }
-        let removedKeys = [
-            cachedIdentityKey, cachedNameKey, cachedImageUriKey, cachedProfileOwnerKey, profileSetupPendingKey,
-            PublicPaykitService.reconciliationRevisionKey,
-            AdoptedPubkyReference.sourceAppKey, AdoptedPubkyReference.pubkyKey, ContactsManager.contactProfileOverridesKey,
-            PrivatePaykitService.deletedContactCleanupKeysKey, "publicPaykitBolt11", "publicPaykitBolt11PaymentHash", "publicPaykitBolt11ExpiresAt",
-        ]
-        let disabledKeys = [
-            PublicPaykitService.publishingEnabledKey, PrivatePaykitService.publishingEnabledKey,
-            ContactPaymentsService.confirmedPreferenceKey, PrivatePaykitService.cleanupPendingKey, PublicPaykitService.cleanupPendingKey,
-        ]
-        guard removedKeys.allSatisfy({ stored[$0] == nil }), disabledKeys.allSatisfy({ stored[$0] as? Bool == false }),
-              stored[PrivatePaykitService.cacheStateKey] as? Data == privateState
-        else { throw ProfileRemovalStore.StoreError.changed }
-        try await PrivatePaykitService.shared.validateRemovalState(privateState)
-        if let reservations {
-            guard stored[PrivatePaykitAddressReservationStore.defaultsKey] as? Data == reservations
-            else { throw ProfileRemovalStore.StoreError.changed }
-            try await PrivatePaykitAddressReservationStore.shared.validateRemovalState(reservations)
-        } else {
-            guard stored[PrivatePaykitAddressReservationStore.defaultsKey] == nil
-            else { throw ProfileRemovalStore.StoreError.changed }
-            try await PrivatePaykitAddressReservationStore.shared.validateWipedState()
-        }
+        isDeletionNoted = false
+        // The public invoice is this identity's; a wallet never opened to withdraw it must not publish it for the next.
+        await PaykitPublicEndpoints.shared.forgetInvoice()
         notifyAppStateBackupChanged()
     }
 
-    private static func clearPublicPaykitSharingState() {
-        PublicPaykitService.clearRemovedProfileReconciliation()
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        PrivatePaykitService.setContactSharingCleanupPending(false)
-        UserDefaults.standard.removeObject(forKey: "publicPaykitBolt11")
-        UserDefaults.standard.removeObject(forKey: "publicPaykitBolt11PaymentHash")
-        UserDefaults.standard.removeObject(forKey: "publicPaykitBolt11ExpiresAt")
+    func signOut() async throws {
+        try await signOut(allowDuringProfileDeletion: false)
     }
 
-    static func removePublicPaykitEndpoints(context: String) async throws {
-        var firstError: Error?
-        do {
-            try await PublicPaykitService.removePublishedEndpoints()
-        } catch PubkyServiceError.sessionNotActive {
-            Logger.debug("Skipping public Paykit endpoint cleanup because no session is active", context: context)
-        } catch {
-            firstError = error
-        }
-
-        do {
-            try await PublicPaykitService.syncPaykitApp(privateSharingEnabled: false)
-        } catch PubkyServiceError.sessionNotActive {
-            Logger.debug("Skipping Paykit app capability update because no session is active", context: context)
-        } catch {
-            firstError = firstError ?? error
-        }
-
-        if let firstError {
-            Logger.warn("Failed to remove public Paykit state before clearing session: \(firstError)", context: context)
-            throw firstError
-        }
+    /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
+    private func signOut(allowDuringProfileDeletion: Bool) async throws {
+        let deadline = PubkySessionService.signOutDeadline() + (allowDuringProfileDeletion ? PaykitWalletService.leaveLimit : .zero)
+        let (forget, end) = (Self.forgetUnrestoredSession, Self.endSignedInSession)
+        try await signOutOrForget(
+            allowDuringProfileDeletion: allowDuringProfileDeletion,
+            deadline: deadline,
+            forgetSessionAccess: { try await forget(deadline) },
+            signOutRestored: { try await end(deadline) }
+        )
     }
 
-    static func removePublicPaykitEndpointsBestEffort(context: String) async {
-        do {
-            try await removePublicPaykitEndpoints(context: context)
-            PublicPaykitService.setCleanupPending(false)
-        } catch {
-            PublicPaykitService.setCleanupPending(true)
-        }
+    /// Forgets on this device a session that never restored, which can't be ended at its homeserver; a test seam.
+    static var forgetUnrestoredSession: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await PubkyService.forgetSessionAccess(by: $0)
     }
 
-    static func removePrivatePaykitEndpoints(
-        context: String, deferAppSync: Bool = false, isSessionCurrent: (@MainActor () -> Bool)? = nil
+    /// Ends a restored session at its homeserver for a sign-out or profile deletion; a test seam.
+    static var endSignedInSession: @Sendable (ContinuousClock.Instant) async throws -> Void = { deadline in
+        try await endRestoredSession(
+            removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds(by: deadline) },
+            revoke: { try await PubkyService.signOut(by: deadline) }
+        )
+    }
+
+    /// Clears this app's Pubky state once a sign-out ended the session; a test seam.
+    static var clearAppStateAfterSignOut: @Sendable () async -> Void = { await PubkyProfileManager.clearLocalAppState() }
+
+    /// The v0.1 endpoints go before the revoke, which ends the session their removal signs with.
+    nonisolated static func endRestoredSession(
+        removeV01Endpoints: @Sendable () async -> Void,
+        revoke: @Sendable () async throws -> Void
     ) async throws {
-        try await removePrivatePaykitEndpoints(context: context, isSessionCurrent: isSessionCurrent) {
-            try await PrivatePaykitService.shared.removePublishedEndpoints(isSessionCurrent: isSessionCurrent, deferAppSync: deferAppSync)
-        }
+        await removeV01Endpoints()
+        try await revoke()
     }
 
-    static func removePrivatePaykitEndpoints(
-        context: String, isSessionCurrent: (@MainActor () -> Bool)?, operation: () async throws -> Void
+    /// Waits for a restore already running, so an identity it restores is signed out rather than only forgotten. The
+    /// identity leaves this phone at `deadline` whatever the server does.
+    func signOutOrForget(
+        allowDuringProfileDeletion: Bool,
+        deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline(),
+        forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        signOutRestored: @escaping @Sendable () async throws -> Void
     ) async throws {
-        guard isSessionCurrent?() != false else { throw PubkyServiceError.identityChanged }
-        do {
-            try Task.checkCancellation()
-            try await operation()
-            guard isSessionCurrent?() != false else { throw PubkyServiceError.identityChanged }
-            try Task.checkCancellation()
-            PrivatePaykitService.setContactSharingCleanupPending(false)
-        } catch {
-            if isSessionCurrent?() != false {
-                PrivatePaykitService.setContactSharingCleanupPending(true)
+        let clearsWhenAsked = Self.identityClears
+        _ = await withDeadline(deadline) { @MainActor [self] in
+            while let initializationTask {
+                await initializationTask.value
             }
-            Logger.warn("Failed to remove private Paykit endpoints before clearing session: \(error)", context: context)
+        }
+        let isRestored = publicKey != nil
+        try await signOut(
+            allowDuringProfileDeletion: allowDuringProfileDeletion, clearsWhenAsked: clearsWhenAsked, deadline: deadline,
+            performSessionCleanup: {
+                try await Self.signOutCleanup(
+                    isRestored: isRestored,
+                    forgetSessionAccess: forgetSessionAccess,
+                    signOutRestored: signOutRestored
+                )
+            }
+        )
+    }
+
+    /// An identity that never restored cannot end its session, so Disconnect only forgets it on this device.
+    nonisolated static func signOutCleanup(
+        isRestored: Bool,
+        forgetSessionAccess: @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
+        signOutRestored: @Sendable () async throws -> Void
+    ) async throws {
+        guard isRestored else {
+            try await forgetSessionAccess()
+            return
+        }
+        try await signOutRestored()
+    }
+
+    func signOut(performSessionCleanup: @escaping @Sendable () async throws -> Void) async throws {
+        try await signOut(
+            allowDuringProfileDeletion: false, clearsWhenAsked: Self.identityClears, performSessionCleanup: performSessionCleanup
+        )
+    }
+
+    /// `clearsWhenAsked` are the `identityClears` as this was asked for, which can be before a wait for a restore.
+    private func signOut(
+        allowDuringProfileDeletion: Bool,
+        clearsWhenAsked: Int,
+        deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline(),
+        performSessionCleanup: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        // Refused at once, as a session change would be, rather than queued behind the deletion's own sign-out.
+        guard !Self.isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
+        let leaveTeardown = await Self.enterTeardown()
+        defer { leaveTeardown() }
+        let retainedProfile = hasReadOnlyProfileIdentity ? readOnlyProfile : nil
+        try Self.beginSessionMutation(allowDuringProfileDeletion: allowDuringProfileDeletion)
+        if let retainedProfile {
+            readOnlySignOutRevision = Self.sessionRevision
+            readOnlyProfile = (retainedProfile.publicKey, retainedProfile.profile, Self.sessionRevision)
+        }
+        defer {
+            readOnlySignOutRevision = nil
+            Self.endSessionMutation()
+        }
+        let revision = Self.sessionRevision
+        // Noted first, before anything of the profile goes. Before a restore only the saved credential names the identity.
+        if let identity = publicKey ?? retainedProfile?.publicKey ?? PaykitWalletService.heldIdentity() {
+            Self.askForV01Removal(identity)
+        }
+        // The Paykit wallet runs on this identity's key and session, so it stops before they go, and nothing signs in or
+        // opens it again until they are gone.
+        await Self.beginProfileTeardown()
+        // Its records are saved as they are written, so one that stops later loses nothing.
+        _ = await withDeadline(deadline) { await Self.stopPaykitWallet(allowDuringProfileDeletion) }
+        let clearAppState = Self.clearAppStateAfterSignOut
+        do {
+            try await Task.detached {
+                try await performSessionCleanup()
+                await clearAppState()
+            }.value
+        } catch {
+            await Self.endProfileTeardown()
+            // A sign-in that ran meanwhile owns the identity now, and a reset or sign-out this one waited behind already
+            // cleared the identity it was asked for, so either way this owes its wallet nothing.
+            guard Self.sessionRevision == revision, Self.identityClears == clearsWhenAsked else { throw error }
+            // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends, and
+            // its feed publishes the endpoints the teardown withdrew.
+            if Self.isProfileDeletionInFlight {
+                Self.isWalletStartOwedAfterDeletion = true
+            } else {
+                Self.startPaykitWallet()
+            }
             throw error
         }
-    }
+        // Here too, as one that never restored leaves without a change of `authState`.
+        ToastWindowManager.shared.removePaymentToasts()
+        // Before the app shows as signed out, and anyone else signs in. The wallet, which takes them away too, may still be closing. Where
+        // iOS answers later than this, they go then.
+        let notices = PaykitAllowanceNotifier.removeAll()
+        _ = await withDeadline(PaykitAllowanceNotifier.removalDeadline) { await notices.value }
+        await Self.endProfileTeardown()
+        // The identity is gone, so a start an earlier failed attempt owed its wallet is dropped.
+        Self.isWalletStartOwedAfterDeletion = false
+        Self.identityClears += 1
 
-    static func removePrivatePaykitEndpointsBestEffort(
-        context: String, deferAppSync: Bool = false, isSessionCurrent: (@MainActor () -> Bool)? = nil
-    ) async {
-        try? await removePrivatePaykitEndpoints(context: context, deferAppSync: deferAppSync, isSessionCurrent: isSessionCurrent)
-    }
-
-    /// For a wallet wipe, which never retries the removal: unlike the best-effort variant it records no pending cleanup, so
-    /// a removal that finishes after the wipe stopped waiting for it leaves nothing behind for the next wallet.
-    static func removePublicPaykitEndpointsForWipe(context: String) async {
-        try? await removePublicPaykitEndpoints(context: context)
-    }
-
-    /// As `removePublicPaykitEndpointsForWipe`. The wipe cancels it when it stops waiting, and from then on it writes no
-    /// local Paykit state and records no pending cleanup.
-    static func removePrivatePaykitEndpointsForWipe(context: String) async {
-        do {
-            try await PrivatePaykitService.shared.removePublishedEndpoints(isSessionCurrent: { !Task.isCancelled })
-        } catch {
-            Logger.warn("Failed to remove private Paykit endpoints for the wipe: \(error)", context: context)
-        }
-    }
-
-    func signOut() async throws {
-        let confirmation = try await prepareRemoval(action: .disconnect)
-        _ = try await confirmRemoval(confirmation)
-    }
-
-    #if DEBUG
-        func signOut(performSessionCleanup: @escaping @Sendable () async throws -> Void) async throws {
-            try await signOut(allowDuringProfileDeletion: false, performSessionCleanup: performSessionCleanup)
-        }
-
-        private func signOut(
-            allowDuringProfileDeletion: Bool, performSessionCleanup: @escaping @Sendable () async throws -> Void
-        ) async throws {
-            return try await ProfileOperationAdmission.shared.withOperation {
-                let retainedProfile = hasReadOnlyProfileIdentity ? readOnlyProfile : nil
-                let wasSettled = Self.isSessionRestorationSettled
-                try Self.beginSessionMutation(allowDuringProfileDeletion: allowDuringProfileDeletion)
-                let revision = Self.sessionRevision
-                if let retainedProfile {
-                    readOnlySignOutRevision = Self.sessionRevision
-                    readOnlyProfile = (retainedProfile.publicKey, retainedProfile.profile, Self.sessionRevision)
-                }
-                defer {
-                    readOnlySignOutRevision = nil
-                    Self.endSessionMutation()
-                }
-                let publicSharingEnabled = UserDefaults.standard.bool(forKey: PublicPaykitService.publishingEnabledKey)
-                let privateSharingEnabled = UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-
-                do {
-                    try await ProfileOperationAdmission.shared.withDetached {
-                        try await performSessionCleanup()
-                        try await Self.clearLocalAppState()
-                    }
-                } catch {
-                    Self.markPaykitReconciliationPendingAfterFailedSignOut(
-                        publicSharingEnabled: publicSharingEnabled,
-                        privateSharingEnabled: privateSharingEnabled
-                    )
-                    Self.keepSessionRestorationSettled(wasSettled, revision: revision)
-                    throw error
-                }
-
-                clearAuthenticatedStateAfterLocalCleanup()
-            }
-        }
-
-    #endif
-
-    private func clearAuthenticatedStateAfterLocalCleanup() {
-        isProfileSetupPending = false
-        cachedName = nil
-        cachedImageUri = nil
-        cachedProfileOwner = nil
+        setProfileSetupPending(false)
         hasUnrestoredSession = false
-        sessionRestorationDeferred = false
-        restorationNeedsUpdate = false
-        sessionRestorationNeedsUpdate = false
-        updatePromptRevision = nil
-        clearAuthenticatedState(clearCachedProfile: false)
-    }
-
-    static func markPaykitReconciliationPendingAfterFailedSignOut(
-        publicSharingEnabled: Bool,
-        privateSharingEnabled: Bool,
-        setPublicReconciliationPending: (Bool) -> Void = PublicPaykitService.setCleanupPending,
-        setPrivateReconciliationPending: (Bool) -> Void = PrivatePaykitService.setContactSharingCleanupPending
-    ) {
-        if publicSharingEnabled || privateSharingEnabled {
-            setPublicReconciliationPending(true)
-        }
-        if privateSharingEnabled {
-            setPrivateReconciliationPending(true)
-        }
-    }
-
-    static func clearPaykitSharingAfterProfileDeletion(
-        defaults: UserDefaults = .standard,
-        setPublicReconciliationPending: (Bool) -> Void = PublicPaykitService.setCleanupPending
-    ) {
-        let hadPublishedState = defaults.bool(forKey: PublicPaykitService.publishingEnabledKey) ||
-            defaults.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-        defaults.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        defaults.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        if hadPublishedState {
-            setPublicReconciliationPending(true)
-        }
+        clearAuthenticatedState()
     }
 
     // MARK: - Cached Profile Metadata
 
     private static let cachedNameKey = "pubky_profile_name"
-    private static let cachedIdentityKey = "pubky_profile_identity"
+    nonisolated static let cachedIdentityKey = "pubky_profile_identity"
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
-    private static let profileSetupPendingKey = "pubky_profile_setup_pending"
+    private nonisolated static let profileSetupPendingKey = "pubky_profile_setup_pending"
+
+    /// `isProfileSetupPending` for callers off the main actor.
+    nonisolated static var isStoredProfileSetupPending: Bool {
+        UserDefaults.standard.bool(forKey: profileSetupPendingKey)
+    }
+
+    /// Set from right before deletion until the pubky is known to have a profile again or leaves. Apart from the
+    /// setup, which opens Create Profile, as the app can be closed while the profile is still there.
+    private(set) nonisolated static var isDeletionNoted: Bool {
+        get { UserDefaults.standard.bool(forKey: "pubky_profile_deletion") }
+        set { UserDefaults.standard.set(newValue, forKey: "pubky_profile_deletion") }
+    }
+
+    /// Whether the public endpoints wait for a profile: the pubky has none yet or deleted it, or its sign-in is still looking for one.
+    nonisolated static var isAwaitingProfile: Bool {
+        isStoredProfileSetupPending || isDeletionNoted || isLookingForRingProfile.withLock { $0 }
+    }
+
+    /// Whether a deletion of the signed-in profile began and no live profile was read or saved since.
+    var isProfileDeletionOpen: Bool {
+        publicKey != nil && !isRingAdoptedIdentity && Self.isDeletionNoted
+    }
+
+    private static func setLookingForRingProfile(_ isLooking: Bool) {
+        isLookingForRingProfile.withLock { $0 = isLooking }
+    }
 
     var displayName: String? {
         profile?.name ?? cachedName
@@ -2706,6 +2527,73 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedProfileOwnerKey)
     }
 
+    /// Removes the v0.1 endpoints while that is owed for a restored or signed-in identity, in the background; a test seam.
+    static var removeV01EndpointsOnce: @MainActor (String) -> Void = { identity in
+        guard let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity) else { return }
+        Task.detached { await PaykitV01Endpoints.removeClaimed(identity: owed) }
+    }
+
+    /// Notes the v0.1 removal a sign-out or profile deletion owes the identity that leaves; a test seam.
+    static var askForV01Removal: @MainActor (String) -> Void = { PaykitV01Endpoints.askForRemoval(identity: $0) }
+
+    /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
+    static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
+
+    /// Opens the Paykit wallet of the signed-in identity, whether or not the node runs; a test seam. The unit suite never
+    /// opens the live one.
+    static var startPaykitWallet: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.start() }
+    }
+
+    /// Signs the pubky in anew once Pubky Ring approved Bitkit while it was signed in, as the session from before isn't kept with that
+    /// approval and would stay on the homeserver after the next launch; a test seam.
+    static var renewSession: @MainActor (_ pubky: String) -> Void = { pubky in
+        guard !Env.isUnitTest else { return }
+        Task.detached {
+            do {
+                try await PubkyService.reauthenticate(expectedIdentity: pubky)
+            } catch {
+                Logger.warn("Pubky session not renewed after Pubky Ring's approval: \(error)", context: "PubkyProfileManager")
+            }
+        }
+    }
+
+    /// Opens the Paykit wallet before the profile is deleted, see `PaykitWalletService.openBeforeProfileDeletion`; a test seam.
+    static var openPaykitWallet: @MainActor () async throws -> Void = {
+        guard !Env.isUnitTest else { return }
+        try await PaykitWalletService.openBeforeProfileDeletion()
+    }
+
+    /// Opens the Paykit wallet at launch before the session is restored, if this phone enrolled it; a test seam.
+    static var startEnrolledPaykitWallet: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.startEnrolled() }
+    }
+
+    /// Publishes where anyone can pay, which waits for the profile of a new pubky; a test seam.
+    static var publishPublicEndpoints: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
+    }
+
+    /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.
+    static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
+    /// Ends it once the identity's keys, session and local state are gone; a test seam.
+    static var endProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.endProfileTeardown() }
+    /// Voids session work in flight, then stops the Paykit wallet, for good when its profile is deleted; a test seam.
+    static var stopPaykitWallet: @MainActor (_ isProfileDeleted: Bool) async -> Void = { isProfileDeleted in
+        await Task.detached {
+            await PubkySessionService.shared.invalidatePendingWork()
+            if isProfileDeleted {
+                await PaykitWalletService.shared.deleteApp()
+            } else {
+                await PaykitWalletService.shared.shutdown(identityLeaves: true)
+            }
+            await PubkySwapsRouteService.stopBackgroundWork()
+        }.value
+    }
+
     static func activateCachedIdentity(publicKey: String, previousPublicKey: String?) {
         let owner = UserDefaults.standard.string(forKey: cachedIdentityKey) ?? previousPublicKey
         if let owner, !PubkyPublicKeyFormat.matches(owner, publicKey) {
@@ -2719,7 +2607,7 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: cachedNameKey)
         UserDefaults.standard.removeObject(forKey: cachedImageUriKey)
         UserDefaults.standard.removeObject(forKey: cachedProfileOwnerKey)
-        ContactsManager.restoreContactProfileOverrides(nil)
+        UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
     }
 
     private func reloadCachedProfileMetadata() {
@@ -2742,6 +2630,16 @@ class PubkyProfileManager: ObservableObject {
     private func setProfileSetupPending(_ pending: Bool) {
         isProfileSetupPending = pending
         UserDefaults.standard.set(pending, forKey: Self.profileSetupPendingKey)
+        if !pending {
+            Self.isDeletionNoted = false
+        }
+    }
+
+    /// The pubky has a profile now, so the endpoints that waited for one are published. Not while that is being deleted.
+    private func endProfileSetup() {
+        guard !isDeletingProfile, isProfileSetupPending || Self.isDeletionNoted else { return }
+        setProfileSetupPending(false)
+        Self.publishPublicEndpoints()
     }
 
     private func clearAuthenticatedState(clearCachedProfile: Bool = true, clearReadOnlyProfile: Bool = true) {
@@ -2758,8 +2656,12 @@ class PubkyProfileManager: ObservableObject {
         }
         if clearCachedProfile {
             clearCachedProfileMetadata()
+            UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
+            isRemovedByRing = false
+            // Not once the wallet closed, which can be after the next sign-in.
+            PaykitActionsUnderWay.shared.reset()
         }
         if wasAuthenticated {
             clearRingIdentityProfiles()
@@ -2783,7 +2685,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// The signed-in session as work that started for it saw it. Work that waits compares it with `currentSession`
     /// afterwards to tell whether that session ended or changed meanwhile.
-    struct SignedInSession: Equatable {
+    struct SignedInSession: Hashable {
         let publicKey: String
         fileprivate let revision: UUID
     }
@@ -2791,37 +2693,43 @@ class PubkyProfileManager: ObservableObject {
     /// Nil while signed out, and from the moment a sign-in, sign-out or other session change starts until it ends, so
     /// before that change clears any state. The session after a change compares different from the one before.
     var currentSession: SignedInSession? {
-        guard removalRecovery == .ready, let publicKey, Self.sessionMutationCount == 0 else { return nil }
+        guard let publicKey, Self.sessionMutationCount == 0 else { return nil }
         return SignedInSession(publicKey: publicKey, revision: Self.sessionRevision)
     }
 
     func requireCurrentSession(_ session: SignedInSession) throws {
         try Task.checkCancellation()
-        guard currentSession == session else { throw PubkyServiceError.identityChanged }
+        guard isCurrent(session) else { throw PubkyServiceError.identityChanged }
+    }
+
+    /// The one identity-change check for work that outlives the moment it started: false once `session` is no longer the
+    /// signed-in one, after a sign-out, an identity switch or a session replaced in place. A nil session is never current.
+    func isCurrent(_ session: SignedInSession?) -> Bool {
+        guard let session else { return false }
+        return currentSession == session
+    }
+
+    /// Whether the session state work started in still holds: the same session, or still none for work started signed
+    /// out, such as a contact link that routes to a public profile.
+    func isUnchanged(since session: SignedInSession?) -> Bool {
+        session.map(isCurrent) ?? (currentSession == nil)
+    }
+
+    /// The signed-in session, with the check that it is still current, for work a screen hands off; nil when signed out.
+    func sessionCheck() -> (session: SignedInSession, isCurrent: @MainActor () -> Bool)? {
+        guard let session = currentSession else { return nil }
+        return (session, { [weak self] in self?.isCurrent(session) == true })
+    }
+
+    /// Why a contact can't be changed now: the profile is still loading or no one is signed in. Nil while signed in.
+    var contactChangeRefusal: String? {
+        guard currentSession == nil else { return nil }
+        return isRestoringSession ? t("profile__choice_loading_profile") : t("pubky_auth__no_identity")
     }
 
     var automaticPaykitSession: SignedInSession? {
         guard authState == .authenticated, !isDeletingProfile else { return nil }
         return currentSession
-    }
-
-    /// Automatic work announced inside a transition must inherit its next ordinary scope, not its expiring token.
-    func scheduleAutomaticPaykitSession(_ operation: @escaping @MainActor (SignedInSession) async -> Void) throws {
-        guard let session = automaticPaykitSession else { return }
-        let admission = removalAdmission
-        try admission.scheduleAfterTransition { [self] scope in
-            Task { @MainActor [weak self] in
-                defer { admission.release(scope) }
-                do {
-                    try await admission.withScope(scope) {
-                        guard let self, self.automaticPaykitSession == session else { return }
-                        await operation(session)
-                    }
-                } catch {
-                    Logger.debug("Automatic Paykit startup stopped: \(error)", context: "PubkyProfileManager")
-                }
-            }
-        }
     }
 
     func storedIdentityGuard() -> (@MainActor () -> Bool)? {
@@ -2849,35 +2757,67 @@ class PubkyProfileManager: ObservableObject {
         return PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
     }
 
-    /// True once restoring the stored identity has ended without signing in and without a retry of a temporary error pending.
-    /// Wallet backups then keep the stored Paykit state instead of waiting for the identity.
-    nonisolated static var isSessionRestorationSettled: Bool {
-        sessionRestorationSettled.withLock { $0 }
+    /// Whether `publicKey` is the pubky made in Bitkit, whose key is here.
+    nonisolated static func isOwnPubky(
+        _ publicKey: String?,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) }
+    ) -> Bool {
+        guard adopted == nil, let publicKey, let key = storedKey(), !key.isEmpty, let own = try? publicKeyFromSecretKey(key) else {
+            return false
+        }
+        return PubkyPublicKeyFormat.matches(own, publicKey)
     }
 
-    private nonisolated static let sessionRestorationSettled = OSAllocatedUnfairLock(initialState: false)
-
-    private static func setSessionRestorationSettled(_ settled: Bool) {
-        sessionRestorationSettled.withLock { $0 = settled }
+    /// Whether the Pubky Ring on this phone manages `publicKey`, so Bitkit goes to Ring for what needs its signer: `isSharedByRing`, and
+    /// for a pubky made in Bitkit, which Bitkit can go on without, also that Ring is still installed.
+    static func isManagedByRing(
+        publicKey: String?,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities
+    ) -> Bool {
+        isSharedByRing(publicKey: publicKey, storedKey: storedKey, ringPubkys: ringPubkys)
+            && (AdoptedPubkyReference.current != nil || PaykitRingLink.isInstalled())
     }
 
-    /// A session change that failed before it installed a session leaves restoration as it found it, unless another change
-    /// started since. Wallet backups then keep the stored Paykit state instead of waiting for an identity that won't come.
-    private static func keepSessionRestorationSettled(_ wasSettled: Bool, revision: UUID) {
-        if wasSettled, sessionRevision == revision {
-            setSessionRestorationSettled(true)
+    /// Whether the wallet's lists wait for Ring, so that none of them is empty: it removed Bitkit from a pubky of its own, which is
+    /// signed out then, or as `needsRingApproval`.
+    var listsNeedRing: Bool {
+        isRemovedByRing || Self.needsRingApproval(publicKey: publicKey)
+    }
+
+    /// Whether only Ring's approval opens the wallet of `publicKey`, a pubky made in Bitkit that Ring manages: no app of Bitkit's is
+    /// enrolled for it, as after Ring removed Bitkit.
+    static func needsRingApproval(
+        publicKey: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) -> Bool {
+        guard AdoptedPubkyReference.current == nil, isManagedByRing(publicKey: publicKey) else { return false }
+        do {
+            let known = try PaykitRingKnowledge.of(publicKey, store: store)
+            guard let marker = known.marker else { return true }
+            return marker.appId == nil || marker.isRemoved || known.waitsForRing
+        } catch {
+            return false
         }
     }
 
-    nonisolated static func hasStoredIdentityForBackup() throws -> Bool {
-        try ProfileRemovalStore.shared.requireNoPending()
-        if AdoptedPubkyReference.current != nil {
-            return true
+    /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
+    /// Ring shares the same pubky. The marker keeps that answer, or `PaykitRingNote` does. Ring shares none that it only refers to, so a pubky
+    /// another phone signs for stays Bitkit's to say.
+    nonisolated static func isSharedByRing(
+        publicKey: String?,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities
+    ) -> Bool {
+        if let adopted {
+            return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp && PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
         }
-        // Malformed credential bytes must not permit an identity-free replacement backup.
-        return try [KeychainEntryType.paykitSession, .pubkySecretKey].contains {
-            try Keychain.load(key: $0)?.isEmpty == false
-        }
+        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey),
+              (try? PaykitRingKnowledge.of(publicKey, store: store))?.isSignedElsewhere == true
+        else { return false }
+        return ringPubkys().contains { PubkyPublicKeyFormat.matches($0, publicKey) }
     }
 
     nonisolated static func hasStoredIdentity(
@@ -2967,6 +2907,7 @@ class PubkyProfileManager: ObservableObject {
         return PubkySessionBackupV1(kind: .localSeed)
     }
 
+    /// Throws `KeychainError` while this device still holds credentials the backup replaces or removes.
     nonisolated static func restoreSessionBackupState(
         _ backup: PubkySessionBackupV1?,
         loadKeychainString: (KeychainEntryType) throws -> String? = {
@@ -2989,44 +2930,49 @@ class PubkyProfileManager: ObservableObject {
         },
         signInWithSecretKey: @escaping (String) async throws -> String = {
             try await PubkyService.signIn(secretKeyHex: $0)
+        },
+        activateRestoredIdentity: @escaping (String) async -> Void = {
+            PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: nil)
         }
     ) async throws {
-        return try await ProfileOperationAdmission.shared.withSessionTransition {
-            try await beginSessionMutation()
+        try await beginSessionMutation()
+        do {
             do {
-                let secretKeyHex: String?
-                do {
-                    try await forgetSessionAccess()
-                    try ProfileOperationAdmission.shared.checkCurrent()
-                    try deleteKeychainValue(.paykitSession)
-                    try deleteKeychainValue(.pubkySecretKey)
-                    try removeOwnSharedRecords()
-                    switch backup?.kind {
-                    case .none:
-                        secretKeyHex = nil
-                    case .localSeed:
-                        let derived = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
-                        try persistKeychainString(.pubkySecretKey, derived)
-                        secretKeyHex = derived
-                    }
-                } catch {
-                    throw ProfileSessionRestoreLocalError(underlyingError: error)
-                }
-                if let secretKeyHex {
-                    // Remote authorization stays awaited, after every required local replacement has acknowledged.
-                    _ = try await signInWithSecretKey(secretKeyHex)
-                    try ProfileOperationAdmission.shared.checkCurrent()
-                }
+                try await forgetSessionAccess()
             } catch {
-                await endSessionMutation()
-                throw error
+                Logger.warn("Failed to forget existing Pubky session before restore: \(error)", context: "PubkyProfileManager")
             }
+
+            // The key goes before the records, as nothing publishes it again once it is gone.
+            try deleteKeychainValue(.pubkySecretKey)
+            try removeOwnSharedRecords()
+            try deleteKeychainValue(.paykitSession)
+            switch backup?.kind {
+            case .none:
+                // No kind, or one this version no longer restores: the backup carries no usable pubky credentials.
+                break
+            case .localSeed:
+                let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
+                try persistKeychainString(.pubkySecretKey, secretKeyHex)
+                // The restored identity owns the cached metadata from here, also when the sign-in below fails and is deferred.
+                let publicKey = try publicKeyFromSecretKey(secretKeyHex)
+                await activateRestoredIdentity(publicKey)
+                _ = try await signInWithSecretKey(secretKeyHex)
+            }
+        } catch {
             await endSessionMutation()
+            throw error
         }
+        await endSessionMutation()
     }
 
     private nonisolated static func initializePersistedSession() async throws -> SessionInitializationResult {
-        try await PaykitSdkService.shared.restorePersistedSession()
+        try await PubkySessionService.shared.restorePersistedSession()
+    }
+
+    /// As a restore Bitkit makes by itself, on the user's tap.
+    nonisolated static func restoreAskedSession() async throws -> SessionInitializationResult {
+        try await PubkySessionService.shared.restorePersistedSession(isAsked: true)
     }
 
     private nonisolated static func notifyAppStateBackupChanged() {
@@ -3049,6 +2995,11 @@ class PubkyProfileManager: ObservableObject {
         return try PubkyService.derivePubkySecretKey(mnemonic: mnemonic)
     }
 
+    /// The identity this wallet's seed gives, whether or not it is signed in.
+    nonisolated static func walletSeedPublicKey() throws -> String {
+        try publicKeyFromSecretKey(deriveLocalSecretKeyFromWalletSeed())
+    }
+
     nonisolated static func publicKeyFromSecretKey(_ secretKeyHex: String) throws -> String {
         let publicKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
         guard let normalized = PubkyPublicKeyFormat.normalized(publicKey) else {
@@ -3061,6 +3012,7 @@ class PubkyProfileManager: ObservableObject {
         savedSessionSecret: String?,
         storedSecretKeyHex: String?,
         importSession: (String) async throws -> String,
+        checkRing: () async throws -> Void = {},
         signInWithSecretKey: (String) async throws -> String,
         publicKeyFromSecretKey: (String) throws -> String = {
             try PubkyProfileManager.publicKeyFromSecretKey($0)
@@ -3077,12 +3029,20 @@ class PubkyProfileManager: ObservableObject {
                     Logger.warn("Deferred session restoration, keeping saved session", context: "PubkyProfileManager")
                     return .restorationDeferred
                 }
-                if error.isPaykitStateFromNewerVersion() {
-                    Logger.warn("Kept saved session, Paykit state needs an app update: \(error)", context: "PubkyProfileManager")
-                    return .restorationNeedsUpdate
-                }
                 Logger.warn("Failed to import saved session, attempting re-sign-in: \(error)", context: "PubkyProfileManager")
             }
+        }
+
+        do {
+            try await checkRing()
+        } catch is PaykitSessionRefusal.Refused {
+            guard let publicKey = storedSecretKeyHex.flatMap({ try? publicKeyFromSecretKey($0) }) else { return .restorationFailed }
+            return .awaitingRing(publicKey: publicKey)
+        } catch is PaykitRingRemoval.RemovedByRing {
+            return .removedByRing(isNew: true)
+        } catch {
+            Logger.warn("Pubky Ring manages the pubky, keeping saved session for retry: \(error)", context: "PubkyProfileManager")
+            return isTemporarySessionRestorationError(error) ? .restorationDeferred : .restorationFailed
         }
 
         guard let storedSecretKeyHex,
@@ -3106,23 +3066,16 @@ class PubkyProfileManager: ObservableObject {
             return .restored(publicKey: publicKey)
         } catch {
             Logger.warn("Re-sign-in failed, keeping saved session for retry: \(error)", context: "PubkyProfileManager")
-            if error.isPaykitStateFromNewerVersion() {
-                return .restorationNeedsUpdate
-            }
             return isTemporarySessionRestorationError(error) ? .restorationDeferred : .restorationFailed
         }
     }
 
     private nonisolated static func isTemporarySessionRestorationError(_ error: Error) -> Bool {
         switch error {
-        case is CancellationError, PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport:
+        case is CancellationError, is PaykitSessionRefusal.Unread, KeychainError.failedToLoad, PubkyError.ConcurrentUpdate, PubkyError.Transport:
             return true
         default:
             return false
         }
     }
-}
-
-struct ProfileSessionRestoreLocalError: Error {
-    let underlyingError: Error
 }

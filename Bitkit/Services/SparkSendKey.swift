@@ -36,6 +36,7 @@ enum SparkSendKey {
 enum SparkSendAttempts {
     private static let storageKey = "sparkSendAttempts"
     private static let lock = NSLock()
+    static var store: UserDefaults = .standard
 
     private struct Attempt: Codable {
         let attempt: UInt32
@@ -60,18 +61,28 @@ enum SparkSendAttempts {
         lock.withLock { stored[paymentHash.lowercased()]?.attempt }
     }
 
+    /// The number of the latest attempt kept for the invoice with `paymentHash`, -1 when none is. Saved with a send before
+    /// it starts, only a higher one is that send's own.
+    static func latestNumber(paymentHash: String) -> Int {
+        latest(paymentHash: paymentHash).map(Int.init) ?? -1
+    }
+
     /// The amount the latest attempt at the invoice with `paymentHash` sent, nil when none was kept with one.
     static func latestAmountSats(paymentHash: String) -> UInt64? {
         lock.withLock { stored[paymentHash.lowercased()]?.amountSats }
     }
 
-    /// Keeps `attempt`, sending `amountSats`, as the latest at the invoice with `paymentHash`, which expires at
-    /// `expiresAt`, and drops the attempts of invoices expired before `now`, both in epoch seconds.
-    static func set(paymentHash: String, attempt: UInt32, amountSats: UInt64, expiresAt: UInt64, now: UInt64) {
+    /// Keeps `attempt`, sending `amountSats`, as the latest at the invoice with `paymentHash` until `expiresAt`, or until
+    /// the expiry kept so far if that is later, and drops the attempts that expired before `now`, all in epoch seconds.
+    /// Returns whether it was saved, with the send's hold before it, so an app stopped right after the send still knows its
+    /// key.
+    @discardableResult
+    static func set(paymentHash: String, attempt: UInt32, amountSats: UInt64, expiresAt: UInt64, now: UInt64) -> Bool {
         lock.withLock {
             var attempts = stored.filter { $0.value.expiresAt >= now }
+            let expiresAt = max(expiresAt, attempts[paymentHash.lowercased()]?.expiresAt ?? 0)
             attempts[paymentHash.lowercased()] = Attempt(attempt: attempt, expiresAt: expiresAt, amountSats: amountSats)
-            stored = attempts
+            return save(attempts)
         }
     }
 
@@ -80,24 +91,24 @@ enum SparkSendAttempts {
     static func restore(paymentHash: String, attempt: UInt32?, amountSats: UInt64?, expiresAt: UInt64) {
         lock.withLock {
             var attempts = stored
+            let expiresAt = max(expiresAt, attempts[paymentHash.lowercased()]?.expiresAt ?? 0)
             attempts[paymentHash.lowercased()] = attempt.map { Attempt(attempt: $0, expiresAt: expiresAt, amountSats: amountSats) }
-            stored = attempts
+            _ = save(attempts)
         }
     }
 
     static func clear() {
-        lock.withLock { UserDefaults.standard.removeObject(forKey: storageKey) }
+        lock.withLock { store.removeObject(forKey: storageKey) }
     }
 
     private static var stored: [String: Attempt] {
-        get {
-            UserDefaults.standard.data(forKey: storageKey)
-                .flatMap { try? JSONDecoder().decode([String: Attempt].self, from: $0) } ?? [:]
-        }
-        set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                UserDefaults.standard.set(data, forKey: storageKey)
-            }
-        }
+        store.data(forKey: storageKey)
+            .flatMap { try? JSONDecoder().decode([String: Attempt].self, from: $0) } ?? [:]
+    }
+
+    private static func save(_ attempts: [String: Attempt]) -> Bool {
+        guard let data = try? JSONEncoder().encode(attempts) else { return false }
+        store.set(data, forKey: storageKey)
+        return store.synchronize()
     }
 }

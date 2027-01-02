@@ -103,9 +103,9 @@ struct SendFeeCustom: View {
             return
         }
 
-        // Get the destination address and amount from the send flow
-        let address = app.scannedOnchainInvoice!.address
-        let amountSats = wallet.sendAmountSats!
+        // The sheet can close, taking the payment with it, while this page is still loading
+        guard let address = app.scannedOnchainInvoice?.address, let amountSats = app.onchainAmountSats(wallet.sendAmountSats)
+        else { return }
 
         do {
             let fee = if let walletId = hwSend.walletId {
@@ -182,7 +182,8 @@ struct SendFeeCustom: View {
             do {
                 // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
                 try await wallet.setFeeRate(speed: speed) { wallet.isCurrentFeeRateChoice(choice, speed: speed) }
-                app.selectedWalletToPayFrom = .onchain
+                wallet.keepFeeRateChoice(choice, speed: speed)
+                app.payOnchain(from: wallet)
                 if navigationPath.last == .feeCustom {
                     navigationPath.removeLast()
                 }
@@ -190,6 +191,7 @@ struct SendFeeCustom: View {
             } catch is CancellationError {
                 return
             } catch {
+                wallet.dropFeeRateChoice(choice, speed: speed)
                 Logger.error("Failed to set custom fee rate: \(error)")
                 app.toast(
                     type: .warning,

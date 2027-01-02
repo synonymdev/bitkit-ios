@@ -120,6 +120,10 @@
 "hardware__send_confirm_address" = "To address (confirm on device)";
 "hardware__send_onchain_only_title" = "Bitcoin address required";
 "hardware__send_onchain_only_text" = "This hardware wallet can only send to a Bitcoin address.";
+"hardware__send_already_paid_title" = "Already Paid";
+"hardware__send_already_paid_text" = "This invoice has already been paid via Lightning.";
+"hardware__send_payment_pending_title" = "Payment Pending";
+"hardware__send_payment_pending_text" = "A Lightning payment for this invoice is still pending. Paying again could result in a double payment.";
 "hardware__send_open_connect" = "Open Trezor Connect";
 "hardware__send_open_connect_jade" = "Sign With Jade";
 "hardware__send_sign_title" = "Sign With Device";
@@ -643,6 +647,13 @@
 "other__connection_reconnect_msg" = "Lost connection to Electrum, trying to reconnect...";
 "other__connection_back_title" = "Internet Connection Restored";
 "other__connection_back_msg" = "Bitkit successfully reconnected to the Internet.";
+"other__contact_restart__nav_title" = "Restart Contact Payments";
+"other__contact_restart__title" = "Contact payments <accent>stopped</accent>";
+"other__contact_restart__text" = "Your money, contacts and history are safe. Restart contact payments to continue. Automatic payments will stay off until you resume them.";
+"other__contact_restart__text_ring" = "Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.";
+"other__contact_restart__continue" = "Restart";
+"other__contact_restart__open_ring" = "Open Pubky Ring";
+"other__contact_restart__success" = "Contact payments work again";
 "other__high_balance__nav_title" = "High Balance";
 "other__high_balance__title" = "High\n<accent>Balance</accent>";
 "other__high_balance__text" = "<accent>Your wallet balance exceeds $500.</accent>\nFor your security, consider moving some of your savings to an offline wallet.";
@@ -937,6 +948,42 @@
 "pubky_auth__signup_description" = "Create a new Pubky identity on this homeserver. Only continue if you trust it.";
 "pubky_auth__approval_failed" = "Authorization Failed";
 "pubky_auth__identity_unavailable_desc" = "Check your connection and try again.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> is requesting permission to request payments for you. It cannot spend your funds.";
+"pubky_auth__service_permission_request" = "Request payments";
+"pubky_auth__service_permission_contacts" = "Read your contacts";
+"pubky_auth__service_permission_received" = "Record received payments";
+"pubky_auth__service_success" = "You authorized with pubky <accent>{pubky}</accent> and gave <accent>{clientId}</accent> permission to request payments for you.";
+"pubky_auth__service_finishing" = "This is taking a little longer. Bitkit will finish it by itself.";
+"pubky_auth__service_unconfirmed_title" = "Authorization Not Confirmed";
+"pubky_auth__service_unconfirmed" = "Check the service. If you aren't connected, sign in from it again.";
+"pubky_auth__service_sign_in_again" = "Please sign in from the service again.";
+"pubky_auth__service_other_signer" = "Another app or device manages this pubky. Approve the request there.";
+"pubky_auth__service_label_taken" = "A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again.";
+"authorized_apps__title" = "Authorized Apps";
+"authorized_apps__details_title" = "App Details";
+"authorized_apps__app_id" = "App ID";
+"authorized_apps__app_id_short" = "App ID {id}";
+"authorized_apps__unnamed" = "App {id}";
+"authorized_apps__calls_itself" = "Calls itself";
+"authorized_apps__permissions" = "Permissions";
+"authorized_apps__expires" = "Expires";
+"authorized_apps__this_device" = "This device";
+"authorized_apps__expired" = "Expired";
+"authorized_apps__disconnected" = "Disconnected";
+"authorized_apps__empty" = "No apps are connected to this pubky yet.";
+"authorized_apps__load_error_title" = "Could Not Load Apps";
+"authorized_apps__try_again" = "Please try again.";
+"authorized_apps__other_signer" = "Another app or device manages this pubky. Its apps are listed there.";
+"authorized_apps__manage_here" = "Manage this pubky in Bitkit";
+"authorized_apps__cannot_spend" = "It cannot spend your funds.";
+"authorized_apps__wallet_permissions" = "Request payments, pay from its own wallet and manage your contacts.";
+"authorized_apps__permissions_unavailable" = "Permissions unavailable";
+"authorized_apps__disconnect" = "Disconnect";
+"authorized_apps__disconnect_title" = "Disconnect App";
+"authorized_apps__disconnect_service" = "{name} can no longer request payments for you, and its open requests can no longer be paid. It keeps what you already shared with it. To connect it again, sign in from the service.";
+"authorized_apps__disconnect_wallet" = "This app can no longer pay or request payments with this pubky.";
+"authorized_apps__disconnect_pending" = "Disconnected. Bitkit will finish removing its access by itself.";
+"authorized_apps__disconnect_error_title" = "Could Not Disconnect App";
 "profile__auth_error_signup_code_rejected" = "The homeserver did not accept this signup code. Try again or use another signup link.";
 "watch_only_accounts__active_section" = "Active accounts";
 "watch_only_accounts__copy_xpub" = "Copy xpub";
@@ -1313,6 +1360,7 @@
 "contacts__intro_title" = "Dynamic\n<accent>contacts</accent>";
 "contacts__my_profile" = "MY PROFILE";
 "contacts__error_loading" = "Failed to load contacts";
+"contacts__error_unavailable" = "Contacts aren't available right now. Please try again later.";
 "contacts__nav_title" = "Contacts";
 "contacts__qr_scan_label" = "Scan to add {name}";
 "contacts__add_title" = "Add Contact";
@@ -1352,7 +1400,6 @@
 "contacts__edit_title" = "Edit Contact";
 "contacts__edit_notes_label" = "NOTES";
 "contacts__edit_bio_placeholder" = "Short note about this contact.";
-"contacts__edit_public_note" = "Please note contact information is stored in public files. Changes you make to a contact in Bitkit will not update their profile.";
 "contacts__edit_saved" = "Contact updated";
 "contacts__edit_error" = "Failed to save contact";
 "contacts__error_saving" = "Failed to save changes";
@@ -1402,7 +1449,6 @@
 "profile__sign_out" = "Disconnect";
 "profile__sign_out_title" = "Disconnect Profile";
 "profile__sign_out_description" = "This will disconnect your Pubky profile from Bitkit. You can reconnect at any time.";
-"profile__disconnect_local_description" = "Remove this device’s access and finish local cleanup. This makes no further changes to your profile, subscriptions or access on the server.";
 "profile__choice_title" = "Enter the\n<accent>freedom web</accent>";
 "profile__choice_description" = "Create a new pubky and profile in Bitkit.";
 "profile__choice_description_ring" = "Use an existing pubky from Pubky Ring.";
@@ -1439,6 +1485,10 @@
 "profile__edit_public_note" = "This is your pubky.app profile. It is public, and changes you make here also show on pubky.app.";
 "profile__edit_tags_error" = "Bitkit could not save your tags. Your other changes were saved, so try the tags again.";
 "profile__delete_active_subscription" = "Active subscriptions prevent removing this profile.";
+"profile__delete_subscriptions_confirm" = "Confirm";
+"profile__delete_subscriptions_description" = "This will cancel all your active subscriptions and delete your profile.";
+"profile__manage_subscriptions" = "Manage Subscriptions";
+"profile__delete_addresses_unconfirmed" = "Profile deleted. Your payment addresses may still be public.";
 "profile__edit_link_error" = "Fix the {label} link to save your profile.";
 "profile__link_error_label_length" = "Label must be 100 characters or fewer.";
 "profile__link_error_label_stored" = "This link's label can't be saved. Remove the link and add it again.";
@@ -1448,13 +1498,13 @@
 "profile__delete_description" = "Deleting your profile removes it from Pubky. Contacts may still retain profile and payment information previously shared with them.";
 "profile__delete_confirm" = "Yes, Delete";
 "profile__delete_error_title" = "Unable to Delete Profile";
-"profile__delete_error_description" = "Profile cleanup was interrupted. Remote changes may already have been applied. Disconnect to finish cleanup on this device without retrying remote deletion.";
+"profile__delete_error_description" = "We couldn't delete your profile data. Retry, or disconnect this pubky from Bitkit.";
 "profile__delete_label" = "Delete Profile";
 "profile__unlink_title" = "Unlink pubky?";
 "profile__unlink_description" = "This will delete your Paykit data and unlink this pubky from Bitkit. It will still be available in Pubky Ring.";
 "profile__unlink_confirm" = "Yes, Unlink";
 "profile__unlink_error_title" = "Unable to Unlink Pubky";
-"profile__unlink_error_description" = "Profile cleanup was interrupted. Remote changes may already have been applied. Disconnect to finish cleanup on this device without retrying remote deletion.";
+"profile__unlink_error_description" = "We couldn't delete your Paykit data. Retry, or disconnect this pubky from Bitkit.";
 "profile__unlink_label" = "Unlink pubky";
 "profile__update_required" = "This profile needs a newer version of Bitkit. Update the app to use it.";
 "profile__edit" = "Edit";
@@ -1689,6 +1739,7 @@
 "wallet__activity_invoice_comment" = "Comment";
 "wallet__activity_invoice" = "Invoice";
 "wallet__activity_all" = "All Activity";
+"wallet__activity_error_load_failed" = "Failed to load activity";
 "wallet__activity_tabs__all" = "All";
 "wallet__activity_tabs__sent" = "Sent";
 "wallet__activity_tabs__received" = "Received";
@@ -1729,7 +1780,7 @@
 "wallet__payment_request_mismatch" = "The payment details did not match the request. Payment cancelled.";
 "wallet__payment_requests" = "Payment Requests";
 "wallet__payment_requests_pending_count" = "{count} pending";
-"wallet__payment_requests_count" = "{count} payment requests";
+"wallet__payment_requests_count" = "{count, plural, one {# payment request} other {# payment requests}}";
 "wallet__payment_requests_review" = "Review each request, then pay or dismiss.";
 "wallet__payment_request_dismiss" = "Dismiss";
 "wallet__payment_requests_not_now" = "Not Now";
@@ -1741,7 +1792,6 @@
 "wallet__payment_request_status_canceled" = "Canceled";
 "wallet__payment_request_status_expired" = "Expired";
 "wallet__payment_request_status_proof_submitted" = "Proof submitted";
-"wallet__payment_request_status_action_required" = "Action required";
 "wallet__payment_request_status_unavailable" = "Unavailable";
 "wallet__payment_request_send" = "Send Payment Request";
 "wallet__payment_request_amount" = "Amount";
@@ -1767,6 +1817,7 @@
 "wallet__payment_request_sent_description" = "You have sent a payment request";
 "wallet__payment_request_queued_description" = "Your payment request is queued and will send automatically";
 "wallet__payment_request_sending" = "Sending request";
+"wallet__payment_request_sending_headline" = "Sending\n<accent>Request</accent>";
 "wallet__payment_request_waiting" = "Waiting for payment";
 "wallet__payment_request_waiting_for_recipient" = "Waiting for {name} to pay";
 "wallet__payment_request_note" = "Note";
@@ -1777,6 +1828,19 @@
 "wallet__payment_request_status_pending" = "Pending";
 "wallet__payment_request_status_paid" = "Paid";
 "wallet__payment_request_contact" = "Contact";
+"wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
+"wallet__payment_request_before_loss" = "This may already be paid or canceled. Check before you pay.";
+"wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
+"wallet__payment_request_identity_unconfirmed" = "Can't check this contact's details now. Nothing was sent. Try again later.";
+"wallet__payment_request_needs_check" = "This payment may already have been paid.";
+"wallet__payment_request_paid" = "Your payment went through.";
+"wallet__payment_request_failed" = "Your payment didn't go through. Nothing was sent.";
+"wallet__contact_pay_again_check" = "Check Activity";
+"wallet__contact_pay_again_continue" = "Continue anyway";
+"wallet__contact_pay_again_text" = "Your previous payment to this contact may still go through. Sending another payment could result in paying twice.";
+"wallet__contact_pay_again_title" = "Previous payment pending";
+"wallet__contact_pay_clock_behind" = "Your device clock is behind. Correct it, then try again.";
+"wallet__contact_pay_refused" = "This payment can't be made right now. Nothing was sent.";
 "subscriptions__active" = "Active";
 "subscriptions__cancel" = "Cancel";
 "subscriptions__cancel_subscription" = "Cancel Subscription";
@@ -1798,6 +1862,7 @@
 "subscriptions__description_placeholder" = "What is this subscription for?";
 "subscriptions__empty_description" = "At the moment, you don’t have any active subscriptions from any providers.";
 "subscriptions__empty_headline" = "Welcome To\n<accent>Subscriptions</accent>";
+"subscriptions__ended_by_update" = "This update ended your previous subscriptions and allowances. Please set them up again.";
 "subscriptions__every_days" = "Every {count} days";
 "subscriptions__every_months" = "Every {count} months";
 "subscriptions__every_weeks" = "Every {count} weeks";
@@ -1829,6 +1894,7 @@
 "subscriptions__proposal_queued_title" = "Queued";
 "subscriptions__proposal_queued_status" = "Proposal queued";
 "subscriptions__proposal_sent_description" = "You have sent a subscription proposal to";
+"subscriptions__proposal_sending_headline" = "Sending\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_headline" = "Sent\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_status" = "Proposal sent";
 "subscriptions__propose_subscription" = "Propose Subscription";
@@ -1837,6 +1903,7 @@
 "subscriptions__retry_payment" = "Retry Payment";
 "subscriptions__renews_date" = "Renews {date}";
 "subscriptions__payment_methods" = "Payment methods";
+"subscriptions__payment_before_loss" = "This payment may already have been made, or the subscription canceled. Later payments may have been made too. If you pay, the subscription goes on as before.";
 "subscriptions__review_and_subscribe" = "Review & Subscribe";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Subscribed";
@@ -1847,6 +1914,7 @@
 "subscriptions__swipe_to_subscribe" = "Swipe To Subscribe";
 "subscriptions__swipe_to_subscribe_and_pay" = "Swipe To Subscribe & Pay";
 "subscriptions__title" = "Subscriptions";
+"subscriptions__unanswered_description" = "We haven't confirmed this yet. It may still go through. Check the list before you try again.";
 "subscriptions__unavailable" = "This subscription is no longer available.";
 "subscriptions__unsupported_description" = "This subscription uses a payment frequency that Bitkit does not support yet.";
 "subscriptions__unsupported_frequency" = "Unsupported frequency";
@@ -1985,9 +2053,13 @@
 "subscriptions__allowances" = "Allowances";
 "subscriptions__allowances_empty_headline" = "Set up\n<accent>allowances</accent>";
 "subscriptions__allowances_paused_description" = "Your allowance records are older than ones this wallet has already used. Requests ask for your approval until you resume.";
-"subscriptions__allowances_paused_restore_description" = "This wallet was restored from a backup. Requests ask for your approval until you resume.";
+"subscriptions__allowances_paused_ended_description" = "You may have ended some allowances after this backup. Check the list before you resume.";
+"subscriptions__allowances_paused_restore_description" = "Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_resume" = "Resume";
 "subscriptions__allowances_paused_title" = "Automatic payments paused";
+"subscriptions__phone_paused_title" = "Payments paused on this phone";
+"subscriptions__phone_paused_description" = "This wallet was restored on another phone, so requests, subscriptions and automatic payments are paused here. If you use this phone, they pause on the other one.";
+"subscriptions__phone_paused_use" = "Use This Phone";
 "subscriptions__allowances_empty_description" = "You can set spending limits to automatically fulfill payment requests from trusted peers.";
 "subscriptions__allowance_add" = "Add Allowance";
 "subscriptions__allowance_title" = "Allowance";
@@ -2012,6 +2084,7 @@
 "subscriptions__allowance_status_expired" = "Expired";
 "subscriptions__allowance_status_declined" = "Declined";
 "subscriptions__allowance_status_conflicted" = "Needs attention";
+"subscriptions__allowance_needs_new_one" = "Bitkit can no longer pay with this allowance. End it and set up a new one. Until then, every request asks you first.";
 "subscriptions__allowance_status_ended" = "Ended";
 "subscriptions__allowance_paid_automatically" = "{amount} paid automatically";
 "subscriptions__allowance_paid_so_far" = "Paid automatically";
@@ -2032,6 +2105,8 @@
 "subscriptions__allowance_request_already_paid" = "This request is already paid.";
 "subscriptions__allowance_executed_title" = "Payment Executed";
 "subscriptions__allowance_executed_description" = "Auto-pay sent {amount} to {name}";
+"subscriptions__allowance_insufficient_balance_title" = "Insufficient balance";
+"subscriptions__allowance_insufficient_balance_description" = "A payment request is waiting for funds.";
 "subscriptions__allowance_limit_title" = "Limit Reached";
 "subscriptions__allowance_limit_description" = "A {amount} request from {name} is above your allowance. Review it to pay.";
 "subscriptions__allowance_offer_accepted_title" = "Allowance Added";
@@ -2070,8 +2145,8 @@
 "wallet__onchain_retry_invalid_fee" = "Enter a whole-number fee rate from 1 to 4,294,967,295 sat/vB.";
 
 "wallet__onchain_retry_max_note" = "Retry {amount} sats to {address} using the same original coins and original fee rate of {fee} sat/vB. Send-all leaves no coins for a higher fee without reducing the recipient amount. The amount stays unchanged. This cannot create a separate payment.";
-"wallet__onchain_abandon" = "Cancel expired payment";
-"wallet__onchain_abandon_note" = "This payment's request has ended. Bitkit first checks the network, then sends the payment's coins back to your wallet so the original payment can never confirm. This costs a network fee.";
+"wallet__onchain_abandon" = "Cancel payment";
+"wallet__onchain_abandon_note" = "Bitkit first checks the network, then sends the payment's coins back to your wallet so the original payment can never confirm. This costs a network fee.";
 "wallet__onchain_abandon_checking" = "Checking the network. This can take up to 30 seconds.";
 "wallet__onchain_abandon_done" = "Payment cancelled. Its coins are back in your wallet.";
 "wallet__onchain_abandon_refused" = "This payment may still reach the network, so it cannot be cancelled.";
@@ -2177,10 +2252,7 @@
 "wallet__payment_request_after_expiry" = "Received · After expiry";
 "wallet__payment_request_before_request" = "Received · Before request";
 
-"pubky_auth__usdt_intro_description" = "To earn, you need to share your USDT address with Paykit. It can view sales activity, but cannot spend funds.";
-"pubky_auth__usdt_intro_optional" = "You can share your USDT address with Paykit to receive earnings. It can view sales activity, but cannot spend funds.";
 "pubky_auth__usdt_unavailable" = "Your USDT address is unavailable. Please try again.";
-"pubky_auth__shared_usdt" = "Also, you shared a USDT address with Paykit.";
 "pubky_auth__shared_bitcoin" = "Also, you shared a watch-only Bitcoin account with Paykit.";
 "pubky_auth__shared_both" = "Also, you shared a watch-only Bitcoin account and USDT address with Paykit.";
 "usdt__deposit_batch" = "Converted batch";
@@ -2197,7 +2269,6 @@
 "usdt__copy_details" = "Copy Details";
 
 "pubky_auth__share_usdt_optional" = "Also share my USDT address";
-"pubky_auth__share_usdt" = "Share my USDT address";
 
 "usdt__receive_network_title" = "USDT Network";
 
@@ -2264,13 +2335,12 @@
 "usdt__spending_refunded_description" = "The payment was refunded to your Spending balance.";
 "usdt__receive_copied" = "Address copied to clipboard.\nMake sure USDT is only sent on the selected network.";
 
-"profile__recovery_title" = "Finish local cleanup";
-"profile__recovery_pending" = "Profile cleanup was interrupted. Remote changes may already have been applied. Disconnect to finish cleanup on this device without retrying remote deletion.";
-"profile__recovery_wipe" = "Wallet reset was interrupted. Finish the reset before using this wallet.";
-"profile__recovery_unavailable" = "Bitkit cannot read the saved cleanup state. Profile changes are paused. Try reading it again.";
-
-"profile__recovery_working" = "Finishing profile cleanup…";
-
 "onboarding__connection_settings" = "Connection settings";
 "onboarding__connection_saved" = "Saved. Retry to continue restoring.";
 "wallet__balance_updating" = "Updating balance…";
+"notification__allowance_offer__body" = "{name} asks for an allowance. Open Bitkit to review it.";
+"notification__allowance_offer__title" = "New Allowance Request";
+"notification__payment_request__body" = "{name} requests a payment. Open Bitkit to pay it.";
+"notification__payment_request__title" = "New Payment Request";
+"notification__subscription_offer__body" = "{name} proposes a subscription. Open Bitkit to review it.";
+"notification__subscription_offer__title" = "New Subscription Request";

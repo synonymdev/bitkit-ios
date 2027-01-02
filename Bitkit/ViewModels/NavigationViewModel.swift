@@ -35,9 +35,11 @@ enum Route: Hashable {
     case pubkyChoice
     case createProfile
     case editProfile
+    case authorizedApps
     case payContacts
+    case paymentRequests
+    case paymentRequestDetail(PaymentRequestEntry.ID)
     case subscriptions(showPayments: Bool)
-    case paymentRequestDetail(PaykitPaymentRequest.ID)
     case subscriptionDetail(PaykitSubscription.ID)
     case transferIntro
     case fundingOptions
@@ -144,8 +146,8 @@ extension Route {
         }
 
         switch self {
-        case .profile, .editProfile, .createProfile, .payContacts,
-             .contacts, .contactDetail, .contactSaved, .addContact, .editContact:
+        case .profile, .editProfile, .authorizedApps, .createProfile, .payContacts, .paymentRequests, .paymentRequestDetail,
+             .subscriptions, .subscriptionDetail, .contacts, .contactDetail, .contactSaved, .addContact, .editContact:
             return true
         default:
             return false
@@ -176,12 +178,29 @@ func shouldDiscardPendingImport(currentRoute: Route?, destination: Route?) -> Bo
     return destination?.isContactImportRoute != true
 }
 
-func fallbackRouteForMissingPendingImport(hasPendingImport: Bool) -> Route? {
-    hasPendingImport ? nil : .payContacts
+extension View {
+    /// Discards the pending contact import once the user leaves its screens.
+    func discardsPendingImportOnLeaving(route: Route?, contactsManager: ContactsManager) -> some View {
+        onChange(of: route) { oldRoute, newRoute in
+            guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
+            contactsManager.clearPendingImport()
+        }
+    }
 }
 
-func resolvePubkyRoute(input: String, ownPublicKey: String?, contacts: [PubkyContact]) -> Route? {
-    guard PaykitFeatureFlags.isUIEnabled, let normalizedKey = PubkyPublicKeyFormat.normalized(input) else {
+func fallbackRouteForMissingPendingImport(hasPendingImport: Bool) -> Route? {
+    hasPendingImport ? nil : .contacts
+}
+
+func resolvePubkyRoute(
+    input: String,
+    ownPublicKey: String?,
+    contacts: [PubkyContact],
+    isEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+) -> Route? {
+    // A scanned or pasted contact link carries the key as well as a bare key does.
+    let contactLinkKey = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(PubkyContactLink.publicKey)
+    guard isEnabled, let normalizedKey = contactLinkKey ?? PubkyPublicKeyFormat.normalized(input) else {
         return nil
     }
 
@@ -196,8 +215,13 @@ func resolvePubkyRoute(input: String, ownPublicKey: String?, contacts: [PubkyCon
     return .addContact(publicKey: normalizedKey)
 }
 
-func resolvePastedPubkyRoute(input: String, ownPublicKey: String?, contacts: [PubkyContact]) -> Route? {
-    resolvePubkyRoute(input: input, ownPublicKey: ownPublicKey, contacts: contacts)
+func resolvePastedPubkyRoute(
+    input: String,
+    ownPublicKey: String?,
+    contacts: [PubkyContact],
+    isEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+) -> Route? {
+    resolvePubkyRoute(input: input, ownPublicKey: ownPublicKey, contacts: contacts, isEnabled: isEnabled)
 }
 
 func resolveUsdtPaymentRoute(input: String, isEnabled: Bool = Env.isUsdtEnabled) throws -> Route? {

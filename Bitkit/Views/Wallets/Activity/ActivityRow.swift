@@ -5,6 +5,8 @@ struct ActivityRow: View {
     let item: Activity
     let feeEstimates: FeeRates?
     let contact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
     let titleOverride: String?
     let showContactAvatar: Bool
 
@@ -12,6 +14,7 @@ struct ActivityRow: View {
         self.item = item
         self.feeEstimates = feeEstimates
         self.contact = contact
+        contactLook = contact?.look
         self.titleOverride = titleOverride
         self.showContactAvatar = showContactAvatar
     }
@@ -89,7 +92,7 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
     var subtitleLineHeight: CGFloat?
     var textSpacing: CGFloat = 2
     var stacked = false
-    var receiptPaymentId: String?
+    var receiptPayment: String?
     @ViewBuilder var icon: () -> Icon
     @ViewBuilder var amount: () -> Amount
 
@@ -99,13 +102,21 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             icon()
             VStack(alignment: .leading, spacing: textSpacing) {
                 BodyMSBText(title, kerning: textKerning, lineHeight: titleLineHeight).lineLimit(stacked ? nil : 1)
-                HStack(spacing: 4) {
-                    CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
-                    if let receiptPaymentId, PaykitReceiptService.shared.statuses[receiptPaymentId.lowercased()] != nil {
-                        CaptionBText("·", kerning: textKerning).lineLimit(1)
-                        PaykitReceiptStatusLine(paymentId: receiptPaymentId)
-                            .layoutPriority(1)
+                if let receiptPayment, PaykitReceipts.shared.state(receiptPayment) != nil {
+                    // Side by side where both fit, else the receipt line whole below the date.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            subtitleText
+                            CaptionBText("·", kerning: textKerning)
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            subtitleText
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
                     }
+                } else {
+                    subtitleText
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -115,6 +126,10 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             amount()
         }
         .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+    }
+
+    private var subtitleText: some View {
+        CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
     }
 }
 
@@ -167,7 +182,6 @@ enum WalletActivity: Hashable {
 
 struct WalletActivityRow: View {
     let item: WalletActivity
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @EnvironmentObject private var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var settings: SettingsViewModel
@@ -177,7 +191,7 @@ struct WalletActivityRow: View {
         case let .bitcoin(activity):
             NavigationLink(value: Route.activityDetail(activity)) {
                 ActivityRow(item: activity, feeEstimates: feeEstimatesManager.estimates,
-                            contact: PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled ? activity.contact(in: contactsManager.contacts) : nil)
+                            contact: PaykitFeatureFlags.isUIEnabled ? activity.contact(in: contactsManager.contacts) : nil)
             }
         case let .usdt(transfer):
             NavigationLink(value: Route.usdtActivity(transferId: transfer.id)) {

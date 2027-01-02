@@ -146,6 +146,49 @@ final class QuickPaySpendStoreTests: XCTestCase {
         XCTAssertNil(sut.record(matching: "old"))
     }
 
+    func testAReleasedReservationIsCountedAgainOnlyWhileItsInvoiceIsNotReservedAnew() throws {
+        let released = try XCTUnwrap(
+            try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates)
+        )
+        sut.releaseBound(paymentHash: "abc")
+        sut.countAgain(released)
+        XCTAssertEqual(sut.spentCentsToday(), 500)
+
+        XCTAssertNotNil(try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        let spentCents = sut.spentCentsToday()
+        sut.countAgain(released)
+
+        XCTAssertEqual(sut.spentCentsToday(), spentCents)
+    }
+
+    func testAnInvoiceCountsOnceHoweverItsLaterReservationEnded() throws {
+        func reserve(_ hash: String) throws -> QuickPayLedgerRecord? {
+            try sut.reserveBound(paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates)
+        }
+        let paid = QuickPayReconcileRow(paymentId: "listed", invoicePaymentHash: "listed", isOutboundBolt11: true, status: .succeeded)
+        let ends: [(hash: String, end: (QuickPaySpendStore) -> Void)] = [
+            ("told", { $0.signalCompletion(paymentId: nil, paymentHash: "told", success: true) }),
+            ("looked up", { $0.dropBound(paymentHash: "looked up") }),
+            ("listed", { $0.reconcile(rows: [paid], liveSubmittingHashes: []) }),
+            ("released too", { $0.releaseBound(paymentHash: "released too") }),
+        ]
+        for (index, (hash, end)) in ends.enumerated() {
+            let released = try XCTUnwrap(reserve(hash))
+            sut.releaseBound(paymentHash: hash)
+            XCTAssertNotNil(try reserve(hash))
+            end(sut)
+
+            sut.countAgain(released)
+            sut.countAgain(released)
+
+            XCTAssertEqual(sut.spentCentsToday(), Int64(index + 1) * 500, hash)
+
+            XCTAssertNotNil(try reserve(hash))
+            end(sut)
+            XCTAssertEqual(sut.spentCentsToday(), Int64(index + 1) * 500, "\(hash), reserved after it counted")
+        }
+    }
+
     func testReconcileFailedReleasesRecoveredRecord() throws {
         XCTAssertNotNil(try sut.reserveBound(paymentHash: "inv", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
 
@@ -236,6 +279,24 @@ final class QuickPaySpendStoreTests: XCTestCase {
         XCTAssertEqual(restored.spentCentsToday(), 500)
         XCTAssertEqual(restored.record(matching: "abc")?.paymentId, "pid")
         XCTAssertEqual(restored.record(matching: "abc")?.phase, .submitted)
+    }
+
+    /// The backup is from before the payment went through, and the app can still run since.
+    func testAPaymentStillCountsOnceItsBackupIsRestored() throws {
+        XCTAssertNotNil(try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        let backup = sut.backupSnapshot()
+        let paid = QuickPayReconcileRow(paymentId: "abc", invoicePaymentHash: "abc", isOutboundBolt11: true, status: .succeeded)
+        sut.reconcile(rows: [paid], liveSubmittingHashes: [])
+        XCTAssertEqual(sut.spentCentsToday(), 500)
+
+        let fresh = try QuickPaySpendStore(defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), dayKey: { "2026-08-15" })
+        for (name, store) in [("the same", sut), ("a fresh", fresh)] as [(String, QuickPaySpendStore)] {
+            store.restoreFromBackup(ledger: backup)
+            store.reconcile(rows: [paid], liveSubmittingHashes: [])
+
+            XCTAssertEqual(store.spentCentsToday(), 500, "\(name) store")
+            XCTAssertNil(store.record(matching: "abc"), "\(name) store")
+        }
     }
 
     func testAppCacheDataDecodesAndroidShapedMetadataWithLedger() throws {

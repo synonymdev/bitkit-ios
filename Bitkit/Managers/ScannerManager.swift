@@ -36,6 +36,12 @@ class ScannerManager: ObservableObject {
         scanOwner?.isOnVisit() == true
     }
 
+    /// True while a picked photo decodes or a scan the user started holds the scan lock; a Bluetooth request's lock is
+    /// taken over as a user scan would.
+    var isUserScanRunning: Bool {
+        isImageScanPending || scanOwner.map { $0.id != nearbyScanID && $0.isOnVisit() } ?? false
+    }
+
     /// Photos the user picked that are still loading or decoding, each with a check that turns false once its scanner
     /// visit ends. A nearby request waits until every photo is handled or its visit ends.
     private var pendingImageScans: [UUID: () -> Bool] = [:]
@@ -153,11 +159,11 @@ class ScannerManager: ObservableObject {
         guard let app else { return }
         do {
             if let route = try resolveUsdtPaymentRoute(input: uri) {
-                guard app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false else { return }
+                guard wallet?.usdtWallet.isSendPresented == false else { return }
                 let path = navigation?.path
                 let replacementBefore = sheets?.latestReplacementID
                 sheets?.hideSheetBeforePerforming(reason: "Scanner routed USDT payment") { [weak self] in
-                    guard let self, app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false,
+                    guard let self, wallet?.usdtWallet.isSendPresented == false,
                           navigation?.path == path else { return }
                     navigation?.navigate(route)
                 }
@@ -225,14 +231,6 @@ class ScannerManager: ObservableObject {
             sheets?.hideSheetIfActive(sheetId, reason: reason)
         }
         navigation.navigate(route)
-        if case let .contactDetail(publicKey) = route,
-           let contactsManager,
-           let wallet
-        {
-            Task {
-                await contactsManager.refreshContactLink(publicKey: publicKey, wallet: wallet)
-            }
-        }
         return true
     }
 
@@ -261,7 +259,8 @@ class ScannerManager: ObservableObject {
         isCurrent: () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
     ) async {
-        guard let app, let currency, let settings else {
+        // A code read behind the alert about the last one is dropped.
+        guard let app, app.hardwareCodeRefusal == nil || !HardwareCodeRefusalAlert.isOnScreen, let currency, let settings else {
             completion(nil)
             return
         }
@@ -280,14 +279,15 @@ class ScannerManager: ObservableObject {
 
         do {
             if scope != .onchainPayments, let link = try resolveUsdtPaymentRoute(input: uri)?.usdtSend {
-                guard app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false else {
+                guard wallet?.usdtWallet.isSendPresented == false else {
                     completion(nil)
                     return
                 }
                 completion(.usdtAddress(recipient: link.recipient, amount: link.amount))
                 return
             }
-            if handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {
+            // A hardware wallet Send takes on-chain payments only, so a Pubky key is rejected below as other input is.
+            if scope != .onchainPayments, handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {
                 completion(nil)
                 return
             }

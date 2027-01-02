@@ -13,10 +13,39 @@ struct SwipeButton: View {
     var swipeProgress: Binding<CGFloat>?
     /// Each change puts a submitted knob back at the start, for a swipe whose screen moved on without the swipe throwing.
     var resetCount = 0
+    /// What the swipe approves, as shown. A swipe counts only if it is the same as the finger lifts as when it touched the knob.
+    var confirms: AnyHashable?
+    /// Return false as the finger lifts to reset the swipe without starting `onComplete`.
+    var onSwipe: () -> Bool = { true }
     let onComplete: () async throws -> Void
 
     @State private var offset: CGFloat = 0
     @State private var isSubmitting = false
+    /// What the drag under way began on; nil while there is none.
+    @State private var drag: Drag?
+    /// Ends with the gesture, also where the system takes the touch over and `onEnded` doesn't come.
+    @GestureState private var isTouching = false
+
+    private struct Drag {
+        let wasBusy: Bool
+        let confirms: AnyHashable?
+    }
+
+    /// Whether a finger on the knob can still complete a swipe: its button was on as it came down, and what it came down on
+    /// is still what is shown.
+    static func counts(wasBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
+        !wasBusy && began == now
+    }
+
+    /// Whether a lifted finger completes the swipe: one that still counts, far enough on a button that is still on.
+    static func completes(way: CGFloat, width: CGFloat, wasBusy: Bool, isBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
+        counts(wasBusy: wasBusy, began: began, now: now) && !isBusy && way > width * 0.7
+    }
+
+    /// The finger on the knob can't complete, so the button must not look ready until it lifts.
+    private var isTouchSpent: Bool {
+        drag.map { !Self.counts(wasBusy: $0.wasBusy, began: $0.confirms, now: confirms) } ?? false
+    }
 
     private var isBusy: Bool {
         isDisabled || isLoading || isSubmitted || isSubmitting || isComplete
@@ -27,7 +56,7 @@ struct SwipeButton: View {
     }
 
     private var contentOpacity: Double {
-        isDisabled && !isLoading && !isSubmitted && !isSubmitting && !isComplete ? 0.5 : 1
+        (isDisabled || isTouchSpent) && !isLoading && !isSubmitted && !isSubmitting && !isComplete ? 0.5 : 1
     }
 
     private let buttonHeight: CGFloat = 76
@@ -92,33 +121,42 @@ struct SwipeButton: View {
                     .padding(.horizontal, innerPadding / 2)
                     .opacity(contentOpacity)
                     .gesture(
-                        DragGesture()
+                        // From the touch on, so the button's state and `confirms` are taken as the finger comes down.
+                        DragGesture(minimumDistance: 0)
+                            .updating($isTouching) { _, isTouching, _ in
+                                isTouching = true
+                            }
                             .onChanged { value in
-                                guard !isBusy else { return }
+                                let began = drag ?? Drag(wasBusy: isBusy, confirms: confirms)
+                                drag = began
+                                guard !began.wasBusy, !isBusy else { return }
                                 withAnimation(.interactiveSpring()) {
                                     offset = value.translation.width
                                     swipeProgress?.wrappedValue = max(0, min(1, offset / maxOffset))
                                 }
                             }
-                            .onEnded { _ in
-                                guard !isBusy else { return }
+                            .onEnded { value in
+                                let began = drag
+                                drag = nil
+                                // The way of this drag alone, whatever the knob still had of an earlier one.
+                                guard let began, Self.completes(
+                                    way: value.translation.width, width: geometry.size.width, wasBusy: began.wasBusy,
+                                    isBusy: isBusy, began: began.confirms, now: confirms
+                                ), onSwipe() else {
+                                    goBack()
+                                    return
+                                }
                                 withAnimation(.spring()) {
-                                    let threshold = geometry.size.width * 0.7
-                                    if offset > threshold {
-                                        Haptics.play(.medium)
-                                        offset = geometry.size.width - buttonHeight
-                                        swipeProgress?.wrappedValue = 1
-                                        isSubmitting = true
-                                        Task { @MainActor in
-                                            do {
-                                                try await onComplete()
-                                            } catch {
-                                                reset()
-                                            }
+                                    Haptics.play(.medium)
+                                    offset = geometry.size.width - buttonHeight
+                                    swipeProgress?.wrappedValue = 1
+                                    isSubmitting = true
+                                    Task { @MainActor in
+                                        do {
+                                            try await onComplete()
+                                        } catch {
+                                            reset()
                                         }
-                                    } else {
-                                        offset = 0
-                                        swipeProgress?.wrappedValue = 0
                                     }
                                 }
                             }
@@ -127,10 +165,25 @@ struct SwipeButton: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: buttonHeight)
+        .onChange(of: isTouching) { _, isTouching in
+            if !isTouching, drag != nil {
+                drag = nil
+                goBack()
+            }
+        }
         .onChange(of: resetCount) {
             if isSubmitting {
                 reset()
             }
+        }
+    }
+
+    /// Puts the knob of a swipe that didn't complete back, but never one that was submitted.
+    private func goBack() {
+        guard !isSubmitting else { return }
+        withAnimation(.spring()) {
+            offset = 0
+            swipeProgress?.wrappedValue = 0
         }
     }
 

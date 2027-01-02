@@ -15,11 +15,11 @@ struct UsdtIntroSheet: View {
         Sheet(id: .usdtIntro, data: config, backgroundColor: .gray7, applyGradient: false) {
             UsdtIntroContent(onDecline: {
                 if !usdt.hasProtectedFunds {
-                    settings.usdtPreference = .disabled
+                    settings.setUsdtPreference(.disabled)
                 }
                 sheets.hideSheet()
             }, onEnable: {
-                settings.usdtPreference = .enabled
+                settings.setUsdtPreference(.enabled)
                 sheets.hideSheet()
             })
         }

@@ -5,100 +5,6 @@ import XCTest
 
 @MainActor
 final class ProfileDestinationViewTests: XCTestCase {
-    func testChoiceWaitsForOriginalAdmissionAndDoesNotLoadReplacementRows() async throws {
-        for replaceOwner in [false, true] {
-            let manager = WaitingCreateProfileManager()
-            let admission = ProfileOperationAdmission.shared
-            let transition = try admission.reserveSessionTransition()
-            var releasedTransition = false
-            defer {
-                if !releasedTransition {
-                    admission.release(transition)
-                }
-            }
-            let view = PubkyChoiceView()
-                .environmentObject(manager as PubkyProfileManager)
-                .environmentObject(AppViewModel())
-                .environmentObject(NavigationViewModel())
-                .environmentObject(ContactsManager())
-            let window = try host(view)
-            defer { close(window) }
-            try await Task.sleep(for: .milliseconds(200))
-            XCTAssertEqual(manager.rowLoads, 0)
-            if replaceOwner {
-                manager.publicKey = "replacement"
-            }
-            admission.release(transition)
-            releasedTransition = true
-            if !replaceOwner {
-                await fulfillment(of: [manager.rowsLoaded], timeout: 2)
-            } else {
-                try await Task.sleep(for: .milliseconds(250))
-            }
-            XCTAssertEqual(manager.rowLoads, replaceOwner ? 0 : 1)
-        }
-    }
-
-    func testCreateWaitsForTheOriginalTransitionReleaseWithoutAnotherBusyEvent() async throws {
-        snapshotAppDefaultsDomain()
-        for replaceOwner in [false, true] {
-            let manager = WaitingCreateProfileManager()
-            XCTAssertFalse(manager.isRestoringSession)
-            XCTAssertFalse(manager.isAdoptingRingIdentity)
-            let admission = ProfileOperationAdmission.shared
-            let transition = try admission.reserveSessionTransition()
-            defer { admission.release(transition) }
-            let view = CreateProfileView()
-                .disabled(true)
-                .environmentObject(manager as PubkyProfileManager)
-                .environmentObject(AppViewModel())
-                .environmentObject(NavigationViewModel())
-            let window = try host(view)
-            defer { close(window) }
-            await fulfillment(of: [manager.presentationOwnerCaptured], timeout: 2)
-            XCTAssertEqual(manager.keyLoads, 0)
-            if replaceOwner {
-                manager.publicKey = "replacement"
-            }
-            admission.release(transition)
-            if !replaceOwner {
-                await fulfillment(of: [manager.loaded], timeout: 2)
-            } else {
-                try await Task.sleep(for: .milliseconds(250))
-            }
-            XCTAssertEqual(manager.keyLoads, replaceOwner ? 0 : 1)
-        }
-    }
-
-    func testInterruptedCleanupIsReachableWithoutAnActiveIdentity() async throws {
-        for state in ["profile", "walletWipe", "unavailable"] {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            let url = directory.appendingPathComponent("pending.json")
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let store = ProfileRemovalStore(url: url)
-            if state == "unavailable" {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try Data("unreadable-record".utf8).write(to: url)
-            } else {
-                try store.begin(id: UUID(), scope: state == "profile" ? .profile : .walletWipe)
-            }
-            let manager = PubkyProfileManager(removalStore: store, removalAdmission: ProfileOperationAdmission(store: store))
-            manager.publicKey = nil
-            manager.authState = .idle
-            let window = try hostProfile(manager)
-            defer { close(window) }
-            try await Task.sleep(for: .milliseconds(150))
-            let (_, labels) = try snapshot(window, name: "Interrupted cleanup: \(state)")
-            let visible = labels.joined(separator: " ")
-            XCTAssertTrue(visible.localizedCaseInsensitiveContains(t("profile__recovery_title")), visible)
-            let action = state == "profile" ? "profile__sign_out" : state == "walletWipe" ? "security__reset_button_reset" : "common__retry"
-            XCTAssertTrue(visible.localizedCaseInsensitiveContains(t(action)), visible)
-            XCTAssertFalse(manager.isRestoringSession)
-            XCTAssertNil(manager.currentSession)
-            XCTAssertFalse(visible.localizedCaseInsensitiveContains(t("profile__choice_create")))
-        }
-    }
-
     func testContactsWaitsForIdentityLookupThenShowsRecovery() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.removeObject(forKey: "pubky_profile_name")
@@ -172,6 +78,30 @@ final class ProfileDestinationViewTests: XCTestCase {
             manager.lookup.finish()
             await task.value
             XCTAssertEqual(navigation.path, [.contactsIntro, destination])
+            XCTAssertEqual(contacts.shouldOpenAddContactSheet, authenticated)
+            XCTAssertTrue(app.hasSeenContactsIntro)
+        }
+    }
+
+    func testContactsIntroShownUnderTheContactsRoutePushesNothing() async {
+        snapshotAppDefaultsDomain()
+        for authenticated in [true, false] {
+            let manager = ContactsRecoveryProfileManager()
+            manager.identityExists = false
+            manager.authState = authenticated ? .authenticated : .idle
+            manager.publicKey = authenticated ? "pubky_test_identity" : nil
+            let app = AppViewModel()
+            app.hasSeenContactsIntro = false
+            let contacts = ContactsManager()
+            let navigation = NavigationViewModel()
+            navigation.path = [.contacts]
+            let task = Task {
+                await ContactsIntroView.openContacts(app: app, navigation: navigation, pubkyProfile: manager, contactsManager: contacts)
+            }
+            await fulfillment(of: [manager.lookup.started], timeout: 3)
+            manager.lookup.finish()
+            await task.value
+            XCTAssertEqual(navigation.path, [.contacts], "The Contacts destination swaps the intro out in place")
             XCTAssertEqual(contacts.shouldOpenAddContactSheet, authenticated)
             XCTAssertTrue(app.hasSeenContactsIntro)
         }
@@ -416,19 +346,218 @@ final class ProfileDestinationViewTests: XCTestCase {
         XCTAssertNotNil(manager.profile)
     }
 
+    /// The profile can be made on pubky.app after the load at the start, while the screen is open.
+    func testCreateProfileEndsTheSetupOnceItFindsAProfileOnPubkyApp() async throws {
+        snapshotAppDefaultsDomain()
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        var endpointsPublished = 0
+        PubkyProfileManager.publishPublicEndpoints = { endpointsPublished += 1 }
+
+        for (revision, message) in [(nil, "Only Bitkit's own copy, which has no revision"), ("revision", "On pubky.app")] {
+            UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+            var profile = PubkyProfile.forDisplay(publicKey: SignedInProfileManager.pubky, name: "Alice", imageUrl: nil)
+            profile.revision = revision
+            let response = ProfileResponse(profile: profile)
+            let manager = SignedInProfileManager(remoteProfileResolver: { _ in try await response.resolve() })
+            manager.publicKey = SignedInProfileManager.pubky
+            let window = try hostCreateProfile(manager)
+            defer { close(window) }
+
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while manager.profile == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(manager.profile?.name, "Alice", message)
+            XCTAssertEqual(manager.isProfileSetupPending, revision == nil, message)
+            XCTAssertEqual(endpointsPublished, revision == nil ? 0 : 1, message)
+        }
+    }
+
+    /// A page opened with nobody signed in is for the wallet's own pubky. Another one that signs in without a profile gets an
+    /// empty form of its own.
+    func testCreateProfileStartsOverForAnotherPubkyThatSignsInWithoutAProfile() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+        let own = SignedInProfileManager.pubky
+        let other = "pubky" + String(repeating: "o", count: 52)
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
+        let window = try hostCreateProfile(manager)
+        defer { close(window) }
+        await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+        XCTAssertEqual(name.text, "Alice")
+
+        manager.publicKey = other
+
+        await eventually("a form for the other pubky looked it up") { await lookups.keys.last == other }
+        await eventually("its name field is empty") { textField(in: window).map { ($0.text ?? "").isEmpty } == true }
+    }
+
+    /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
+    func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        // A second look would miss the record.
+        var looks = 0
+        let window = try hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await eventually("the page said that the profile can't be read") {
+            ToastWindowManager.shared.currentToast?.title == t("profile__create_error_title")
+        }
+        await eventually("the name field is there") { textField(in: window) != nil }
+
+        try await requireAccessibilityTree(in: window)
+        // Save reads the profile again instead of creating one, also without a name.
+        for reads in 2 ... 3 {
+            ToastWindowManager.shared.hideToast()
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+            // The read says again that it failed, which ends what this Save does.
+            await eventually("Save read the profile again") {
+                await lookups.keys.count == reads && ToastWindowManager.shared.currentToast != nil
+            }
+        }
+        XCTAssertEqual(manager.creations, 0)
+        XCTAssertEqual(looks, 1)
+    }
+
+    func testCreateProfileReadsAProfileThatTurnedUpAtSaveWithoutAnotherLook() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            // None at first, then a read that fails.
+            if await lookups.keys.count > 1 {
+                throw URLError(.notConnectedToInternet)
+            }
+            throw PubkyServiceError.profileNotFound
+        })
+        manager.creationError = PubkyAppProfileError.changedElsewhere
+        // A second look would miss the record.
+        var looks = 0
+        let window = try hostCreateProfile(manager) { _ in
+            looks += 1
+            return looks > 1
+        }
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await eventually("the page read the profile") { await lookups.keys.count == 1 }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+
+        try await requireAccessibilityTree(in: window)
+        // Save reads the profile again instead of creating one.
+        for reads in 2 ... 3 {
+            // Refused while Save is disabled, so until it takes the press.
+            await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+            await eventually("Save read the profile again") { await lookups.keys.count == reads }
+        }
+
+        XCTAssertEqual(manager.creations, 1)
+        XCTAssertEqual(looks, 1)
+    }
+
+    func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let retry = ProfileOperationGate(name: "Profile read of Save")
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            if await lookups.keys.count > 1 {
+                retry.markStarted()
+                // Save's task isn't cancelled when the page is left.
+                for await _ in retry.stream {}
+            }
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = try hostCreateProfile(manager)
+        await eventually("the form is held") { ToastWindowManager.shared.currentToast != nil }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        let name = try XCTUnwrap(textField(in: window))
+        name.becomeFirstResponder()
+        name.insertText("Alice")
+        try await requireAccessibilityTree(in: window)
+        ToastWindowManager.shared.hideToast()
+        await eventually("Save was pressed") { element("CreateProfileSave", in: window)?.accessibilityActivate() == true }
+        await fulfillment(of: [retry.started], timeout: 5)
+
+        // The page disappears while its window stays.
+        window.rootViewController = UIViewController()
+        try await Task.sleep(for: .milliseconds(500))
+        retry.finish()
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        close(window)
+    }
+
+    func testCreateProfileShowsItsFormAsBeforeWhenNeitherTheLookNorTheReadGetsThrough() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: {
+            _ = try? await lookups.resolve($0)
+            throw URLError(.notConnectedToInternet)
+        })
+        let window = try hostCreateProfile(manager, look: { _ in throw URLError(.notConnectedToInternet) })
+        defer { close(window) }
+
+        await eventually("the page tried to read the profile") { await lookups.keys == [SignedInProfileManager.pubky] }
+        await eventually("the name field is there") { textField(in: window) != nil }
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        try await requireAccessibilityTree(in: window)
+        // Nothing holds the form, so Save creates a profile and needs a name.
+        XCTAssertEqual(element("CreateProfileSave", in: window)?.accessibilityActivate(), false)
+    }
+
+    /// By default every pubky has a record here, so the page reads its profile.
+    private func hostCreateProfile(
+        _ manager: PubkyProfileManager,
+        look: @escaping (String) async throws -> Bool = { _ in false }
+    ) throws -> UIWindow {
+        let view = CreateProfileView(newPubkyLook: { NewPubkyLook(setUp: {}, look: look, discard: {}) })
+            .environmentObject(manager)
+            .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .preferredColorScheme(.dark)
+        // In a scene before the page is in it, so the page shows what changes and the name field takes what is typed.
+        return try hostInScene(view)
+    }
+
     private func hostProfile(_ manager: PubkyProfileManager) throws -> UIWindow {
         let view = ProfileDestinationView(hasSeenIntro: true)
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
-            .environmentObject(WalletViewModel())
-            .environmentObject(SessionManager())
             .preferredColorScheme(.dark)
-        return try host(view)
+        return try hostInScene(view)
     }
 
-    private func host(_ view: some View) throws -> UIWindow {
+    /// The test's window in the app's scene, which gets its key window back when the test ends.
+    private func hostInScene(_ view: some View) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -451,6 +580,7 @@ final class ProfileDestinationViewTests: XCTestCase {
             .environmentObject(app)
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsViewTestManager() as ContactsManager)
+            .environmentObject(SheetViewModel())
             .preferredColorScheme(.dark)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(rootView: view)
@@ -460,9 +590,42 @@ final class ProfileDestinationViewTests: XCTestCase {
     }
 
     private func close(_ window: UIWindow) {
-        window.endEditing(true)
         window.isHidden = true
         window.rootViewController = nil
+        window.windowScene = nil
+    }
+
+    /// Save is found through the page's accessibility tree, which a runner may not build for a hosted page. Without any
+    /// element of one the test is skipped; with a tree and no Save in it, it fails.
+    private func requireAccessibilityTree(in window: UIWindow) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !hasAccessibilityElement(window), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard hasAccessibilityElement(window) else {
+            throw XCTSkip("The hosted page gives no accessibility elements here, so Save can't be pressed")
+        }
+    }
+
+    /// Whether anything but views is in the tree, as SwiftUI's accessibility elements are.
+    private func hasAccessibilityElement(_ node: NSObject) -> Bool {
+        guard let view = node as? UIView else { return true }
+        let children = view.accessibilityElements as? [NSObject] ?? view.subviews
+        return children.contains { hasAccessibilityElement($0) }
+    }
+
+    private func element(_ identifier: String, in node: NSObject) -> NSObject? {
+        if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+           node.value(forKey: "accessibilityIdentifier") as? String == identifier
+        {
+            return node
+        }
+        let children = node.accessibilityElements as? [NSObject] ?? (node as? UIView)?.subviews ?? []
+        return children.lazy.compactMap { self.element(identifier, in: $0) }.first
+    }
+
+    private func textField(in view: UIView) -> UITextField? {
+        view as? UITextField ?? view.subviews.lazy.compactMap { self.textField(in: $0) }.first
     }
 
     private func scrollView(in view: UIView) -> UIScrollView? {
@@ -522,42 +685,8 @@ final class ProfileDestinationViewTests: XCTestCase {
 }
 
 @MainActor
-private final class WaitingCreateProfileManager: PubkyProfileManager {
-    var keyLoads = 0
-    var rowLoads = 0
-    let loaded = XCTestExpectation(description: "Create resumes when its original admission becomes ready")
-    let rowsLoaded = XCTestExpectation(description: "Choice resumes when its original admission becomes ready")
-    let presentationOwnerCaptured = XCTestExpectation(description: "The screen captures its original owner")
-    private var didCapturePresentationOwner = false
-
-    override var removalPresentationOwner: RemovalPresentationOwner {
-        let owner = super.removalPresentationOwner
-        if !didCapturePresentationOwner {
-            didCapturePresentationOwner = true
-            presentationOwnerCaptured.fulfill()
-        }
-        return owner
-    }
-
-    override func activePublicKey() async throws -> String {
-        keyLoads += 1
-        loaded.fulfill()
-        return "waiting-original-public-key"
-    }
-
-    override func fetchRemoteProfile(publicKey _: String) async -> PubkyProfile? {
-        nil
-    }
-
-    override func loadRingIdentityProfiles(_: [String]) async {
-        rowLoads += 1
-        rowsLoaded.fulfill()
-    }
-}
-
-@MainActor
 private final class ContactsViewTestManager: ContactsManager {
-    override func loadObservedContacts(for publicKey: String) async throws {}
+    override func loadObservedContacts(for publicKey: String, while _: @MainActor () -> Bool = { true }) async throws {}
 }
 
 @MainActor
@@ -682,6 +811,48 @@ private actor ProfileResponse {
         }
         guard let profile else { throw URLError(.notConnectedToInternet) }
         return profile
+    }
+}
+
+private actor ProfileLookups {
+    private(set) var keys: [String] = []
+
+    func resolve(_ publicKey: String) throws -> PubkyProfile {
+        keys.append(publicKey)
+        throw PubkyServiceError.profileNotFound
+    }
+}
+
+@MainActor
+private final class SignedInProfileManager: PubkyProfileManager {
+    static let pubky = "pubky" + String(repeating: "y", count: 52)
+    private(set) var creations = 0
+    var creationError: Error?
+
+    override func activePublicKey() async throws -> String {
+        Self.pubky
+    }
+
+    override func createIdentity(
+        name _: String,
+        bio _: String,
+        links _: [PubkyProfileLink],
+        tags _: [String],
+        existingImageUrl _: String?,
+        baseRevision _: String?,
+        baseTagsUnread _: Bool,
+        avatarImage _: UIImage?,
+        onlyFor _: String?,
+        maySignIn _: Bool,
+        loadStoredSecretKey _: () async throws -> String?,
+        publicKeyOfSecretKey _: (String) throws -> String,
+        signIn _: (String, Int) async throws -> String,
+        signUp _: @escaping @Sendable (String, Int) async throws -> Void
+    ) async throws {
+        creations += 1
+        if let creationError {
+            throw creationError
+        }
     }
 }
 

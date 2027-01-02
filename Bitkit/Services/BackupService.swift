@@ -3,7 +3,7 @@ import Combine
 import CryptoKit
 import Foundation
 import Network
-import Paykit
+import os
 import VssRustClientFfi
 
 // MARK: - BackupService
@@ -16,9 +16,11 @@ enum BackupRestoreFailurePolicy {
         var current = error
         for _ in 0 ..< 8 {
             // A read a client reset retired is cut off like a cancelled one: the restore runs again rather than skip it.
-            if current is CancellationError || current is VssSetupSupersededError || current is ProfileRemovalStore
-                .StoreError || current is ProfileSessionRestoreLocalError || current is PubkyCredentialLocalError
-            {
+            if current is CancellationError || current is VssSetupSupersededError {
+                return true
+            }
+            // Another profile's keys would stay beside the restored wallet.
+            if category == .metadata, current is KeychainError {
                 return true
             }
             guard let wrapped = current as? AppError else { break }
@@ -156,6 +158,7 @@ class BackupService {
         case walletTemporarilyUnavailable
         case activityBackupFailed
         case activityTemporarilyUnavailable
+        case sessionChanged
     }
 
     enum BackupOutcome {
@@ -176,7 +179,18 @@ class BackupService {
     private let walletBackupWriter = WalletBackupWriter()
     private let usdtBackupWriter = WalletBackupWriter()
     private let usdtRecoveryBackup: UsdtRecoveryBackupStore
-    @MainActor weak var usdtWallet: UsdtWalletManager?
+    private let legacyPaykitStorage: LegacyPaykitWalletBackup.Storage
+    private let onchainAttempts: OnchainSendAttemptService
+    private let attemptWallet: () async throws -> OnchainSendAttemptBackup.Wallet
+    @MainActor weak var usdtWallet: UsdtWalletManager? {
+        didSet {
+            // A wallet recreated after a wipe replaces the one Paykit reads its USDT balance from.
+            if let usdtWallet, usdtWallet !== oldValue {
+                PaykitUsdtLiveRail.shared.track(usdtWallet)
+            }
+        }
+    }
+
     private var backupJobs: [BackupCategory: Task<Void, Never>] = [:]
     private var runningBackupTasks: [BackupCategory: Task<BackupOutcome, Never>] = [:]
     @MainActor private var dataStoreListeners = Set<AnyCancellable>()
@@ -193,7 +207,7 @@ class BackupService {
     private var backupFailureNotificationGate = BackupFailureNotificationGate()
 
     private let defaults: UserDefaults
-    private let profileAdmission: ProfileOperationAdmission
+    private let walletAdmission: WalletOperationAdmission
     private let fetchBackup: (String) async throws -> Data?
     /// Set while the Spark exit data restore hasn't succeeded or found no older backup, kept across launches, so a fresh
     /// export never replaces the remote backup it couldn't read yet.
@@ -212,9 +226,10 @@ class BackupService {
     private let stagedSparkExitState: () async throws -> String?
     private let restoreExitBackup: (SparkExitBackupV1) async throws -> Void
     private let isSparkExitActive: () async -> Bool
+    private let paykitStores: PaykitStoreBackups
+    private let contactPhotos: ContactPhotos
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
-    private let importedAllowanceHistory: PaykitImportedAllowanceHistory
     private let mergeStoredCopy: MergeStored
     private let applyWalletAdditions: (BackupMerge.WalletAdditions) async throws -> Void
     private let waitForBackupDelay: () async throws -> Void
@@ -236,6 +251,9 @@ class BackupService {
 
     private let backupFailureSubject = PassthroughSubject<Int, Never>()
 
+    /// Paykit reads its feed without the node, which the observers wait for, so a change of its records is marked at any time.
+    private var paykitRecordsListener: AnyCancellable?
+
     var backupFailurePublisher: AnyPublisher<Int, Never> {
         backupFailureSubject.eraseToAnyPublisher()
     }
@@ -252,11 +270,17 @@ class BackupService {
     init(
         defaults: UserDefaults = .standard,
         connectionRecovery: ConnectionRecoveryService? = nil,
-        profileAdmission: ProfileOperationAdmission = .shared,
-        walletRestoreGate: WalletBackupRestoreGate = .keychain,
         backupData: ((BackupCategory) async throws -> Data)? = nil,
         isSparkExitActive: @escaping () async -> Bool = { @MainActor in SparkExitManager.shared.isExiting },
+        paykitStores: PaykitStoreBackups = .shared,
+        contactPhotos: ContactPhotos = .shared,
         usdtRecoveryBackup: UsdtRecoveryBackupStore = UsdtRecoveryBackupStore(),
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
+        onchainAttempts: OnchainSendAttemptService = .shared,
+        // VssBackupClient's existing custom backup namespace is explicitly wallet index 0.
+        attemptWallet: @escaping () async throws -> OnchainSendAttemptBackup.Wallet = {
+            try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
+        },
         uploadBackup: @escaping (String, Data) async throws -> Void = { key, data in
             _ = try await VssBackupClient.shared.putObject(key: key, data: data)
         },
@@ -267,7 +291,8 @@ class BackupService {
         applyWalletAdditions: @escaping (BackupMerge.WalletAdditions) async throws -> Void = {
             try await BackupService.applyMergedWallet($0)
         },
-        importedAllowanceHistory: PaykitImportedAllowanceHistory = PaykitImportedAllowanceHistory(),
+        walletAdmission: WalletOperationAdmission = .shared,
+        walletRestoreGate: WalletBackupRestoreGate = .keychain,
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
         },
@@ -300,16 +325,20 @@ class BackupService {
         self.stagedSparkExitState = stagedSparkExitState
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
+        self.paykitStores = paykitStores
+        self.contactPhotos = contactPhotos
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
-        self.importedAllowanceHistory = importedAllowanceHistory
+        self.walletAdmission = walletAdmission
+        self.walletRestoreGate = walletRestoreGate
         self.fetchBackup = fetchBackup
         self.connectionRecovery = connectionRecovery
-        self.profileAdmission = profileAdmission
-        self.walletRestoreGate = walletRestoreGate
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
+        legacyPaykitStorage = legacyPaykit
+        self.onchainAttempts = onchainAttempts
+        self.attemptWallet = attemptWallet
         self.uploadBackup = uploadBackup
         self.waitForBackupDelay = waitForBackupDelay
         self.waitForTemporaryFailureDelay = waitForTemporaryFailureDelay
@@ -331,6 +360,12 @@ class BackupService {
         }
 
         backupStatusesSubject.send(clearedStatuses)
+
+        paykitRecordsListener = PaykitWalletBackupStore.walletBackupDataChangedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .wallet)
+            }
     }
 
     // MARK: - Constants
@@ -457,6 +492,9 @@ class BackupService {
             let version = SparkManager.shared.exitStateVersion
             if stateQueue.sync(execute: { sparkExitMark.claim(version: version) }) {
                 markBackupRequired(category: .sparkExit)
+            }
+            if paykitStores.needsBackup {
+                markBackupRequired(category: .paykitStore)
             }
 
             // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait
@@ -607,7 +645,6 @@ class BackupService {
             if category == .usdt, backupData == nil {
                 try await backupUsdtRecoveryIfPresent()
             } else if category == .wallet {
-                try await PaykitPaymentActivity.shared.waitUntilIdle()
                 if isScheduled {
                     try await writeWalletBackup()
                 } else {
@@ -659,6 +696,8 @@ class BackupService {
                     }
                     try await uploadBackup(category.rawValue, data)
                 }
+            } else if category == .paykitStore {
+                try await backUpPaykitStore(wipeGeneration: wipeGeneration)
             } else {
                 if category == .metadata {
                     try await prepareMetadataBackup(generation: generation)
@@ -703,19 +742,22 @@ class BackupService {
                                 }
                             }
                         }
-                        // Taken before the snapshot, so a profile removal or session change during the activity upload
-                        // below stops the write instead of uploading the profile it removed.
-                        let profileGeneration = category == .metadata ? try profileAdmission.snapshot() : nil
+                        // Read before the snapshot, so a sign-out or profile deletion under way, or one during the activity upload
+                        // below, stops the write instead of uploading the profile it removed.
+                        let sessionRevision = await PubkyProfileManager.settledSessionRevision
+                        if category == .metadata, sessionRevision == nil {
+                            throw MetadataBackupError.sessionChanged
+                        }
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince, wipeGeneration: wipeGeneration)
-                            // The activity upload can outlast a wipe, restore, profile change or pending wallet backup starting.
+                            // The activity upload can outlast a wipe, restore or pending wallet backup starting.
                             try requireWipeGeneration(wipeGeneration)
                             if isScheduled, shouldSkipBackup(category: category) {
                                 throw CancellationError()
                             }
-                            if let profileGeneration {
-                                try profileAdmission.validate(profileGeneration)
+                            guard await PubkyProfileManager.settledSessionRevision == sessionRevision else {
+                                throw MetadataBackupError.sessionChanged
                             }
                             try requireMetadataBackupReady()
                             return try BackupMerge.keepingOwnMetadataState(merged: merged.applied(to: data, category: category), local: data)
@@ -725,6 +767,16 @@ class BackupService {
                     try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 } else {
                     try await uploadBackup(category.rawValue, build())
+                }
+                if category == .metadata {
+                    // One that fails leaves this category required, so the retry brings the photos with it.
+                    try await contactPhotos.backUp {
+                        try Task.checkCancellation()
+                        try requireWipeGeneration(wipeGeneration)
+                        if isScheduled, shouldSkipBackup(category: category) {
+                            throw CancellationError()
+                        }
+                    }
                 }
             }
             try requireWipeGeneration(wipeGeneration)
@@ -756,6 +808,11 @@ class BackupService {
             } else if case MetadataBackupError.deferred = error {
                 outcome = .busy
                 Logger.debug("Metadata backup deferred until wallet restoration and backup complete", context: "BackupService")
+            } else if case PaykitStoreBackups.Unavailable.payScreenOpen = error {
+                outcome = .busy
+                Logger.debug("Paykit store backup deferred while the pay screen is open", context: "BackupService")
+            } else if error is PaykitStoreBackups.Unavailable {
+                outcome = .temporarilyUnavailable
             } else if error is SparkExitBackupError {
                 // Backs off like an unreachable server: retrying every few seconds refetches several MB each time.
                 outcome = .temporarilyUnavailable
@@ -763,9 +820,7 @@ class BackupService {
             } else if error is WalletBackupSnapshotError {
                 outcome = .snapshotChanged
                 Logger.warn("Wallet backup deferred after three changing snapshots", context: "BackupService")
-            } else if Self.isTemporaryBackupFailure(error) ||
-                ((category == .wallet || category == .metadata) && profileAdmission.isTransientBackupCaptureFailure(error))
-            {
+            } else if Self.isTemporaryBackupFailure(error) {
                 outcome = .temporarilyUnavailable
                 Logger.warn("Backup temporarily unavailable for: '\(category.rawValue)'", context: "BackupService")
             } else {
@@ -783,6 +838,114 @@ class BackupService {
             await resumeMetadataAfterWalletBackup(generation: generation)
         }
         return outcome
+    }
+
+    // MARK: - Paykit store
+
+    /// The Paykit app the wallet backup keeps for `identity`, nil when it keeps none that can be read. Throws when the backup
+    /// can't be reached, which says nothing about what it holds.
+    func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        do {
+            return try await readablePaykitStore(of: identity)
+        } catch let refusal as PaykitStoreBackup.Refusal {
+            Logger.warn("Paykit's store not read from the backup: \(refusal)", context: "BackupService")
+            return nil
+        }
+    }
+
+    /// As `storedPaykitStore`, but also throws for a backup that a later version of the app wrote, which this one can only read once
+    /// it is updated.
+    func readablePaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        try await storedPaykitStores().store(of: identity)
+    }
+
+    /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
+    func addStoredPaykitRecords(to records: PaykitWalletBackupStore = .keychain) async throws {
+        let wipeGeneration = try captureWipeGeneration()
+        guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue),
+              let paykitWallet = try? JSONDecoder().decode(WalletBackupV1.self, from: stored).paykitWallet
+        else { return }
+        try requireWipeGeneration(wipeGeneration)
+        try records.update { $0.add(paykitWallet) }
+    }
+
+    /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
+    /// leaves the stored copy as it is and isn't tried again before its next change.
+    private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
+        guard putMerged != nil, let taken = try await paykitStores.take() else { return }
+        do {
+            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) { [paykitStores] in
+                // Another phone took over meanwhile, so the stored copy is its.
+                guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
+                try $0.set(taken.store, of: taken.identity)
+                try paykitStores.willStore(taken)
+            }
+            paykitStores.stored(taken)
+        } catch let refusal as PaykitStoreBackup.Refusal where [.newerVersion, .olderStore].contains(refusal) {
+            Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
+        } catch PaykitStoreBackup.Refusal.tooLarge {
+            paykitStores.refusedAsTooLarge()
+            throw PaykitStoreBackup.Refusal.tooLarge
+        }
+        try requireWipeGeneration(wipeGeneration)
+        paykitStores.settled(taken)
+    }
+
+    /// Takes the app of a deleted profile out of the stored copy, unless another phone backed it up further on than `cursor`.
+    /// Tried once: while the server can't be reached it stays there, and a wallet restored with it finds that the app left and
+    /// enrolls a new one.
+    func removePaykitStore(appId: Data, of identity: Data, readTo cursor: PaykitStoreBackup.Cursor) async {
+        do {
+            let wipeGeneration = try captureWipeGeneration()
+            // An upload still under way would put it back.
+            _ = await (try? ServiceQueue.background(.backup) { self.runningBackupTasks[.paykitStore] })?.value
+            var stored = try await storedPaykitStores()
+            guard stored.remove(appId: appId, of: identity, readTo: cursor) else { return }
+            try await changePaykitStores(stored, wipeGeneration: wipeGeneration) {
+                _ = $0.remove(appId: appId, of: identity, readTo: cursor)
+            }
+        } catch {
+            Logger.warn("The Paykit store of a deleted profile stays in the backup: \(error)", context: "BackupService")
+        }
+    }
+
+    /// Writes `stored`, or the copy the server holds by then, back with `change` made to it.
+    private func changePaykitStores(
+        _ stored: PaykitStoreBackup, wipeGeneration: UInt64, _ change: @escaping @Sendable (inout PaykitStoreBackup) throws -> Void
+    ) async throws {
+        guard let putMerged else { return }
+        // The server's client hands each stored copy to `merge` only once, also when nothing was written after it.
+        let backup = OSAllocatedUnfairLock(initialState: stored)
+        _ = try await putMerged(BackupCategory.paykitStore.rawValue, MergedCopy(version: 0, digest: nil), { stored in
+            let stored = try PaykitStoreBackup(stored: stored)
+            backup.withLock { $0 = stored }
+        }, { [self] in
+            try Task.checkCancellation()
+            try requireWipeGeneration(wipeGeneration)
+            return try backup.withLock {
+                try change(&$0)
+                return try $0.encoded()
+            }
+        })
+    }
+
+    /// Read from the server. A copy that doesn't decrypt counts as an empty one, as `putMerged` takes it.
+    private func storedPaykitStores() async throws -> PaykitStoreBackup {
+        do {
+            return try await fetchBackup(BackupCategory.paykitStore.rawValue).map(PaykitStoreBackup.init(stored:)) ?? PaykitStoreBackup()
+        } catch VssError.GetError {
+            // The client gives this error only for a copy that doesn't decrypt.
+            Logger.warn("Paykit's store in the backup can't be decrypted", context: "BackupService")
+            return PaykitStoreBackup()
+        }
+    }
+
+    /// For a wallet about to be deleted, while its Paykit app is still open.
+    func backUpChangedPaykitStore() async {
+        // An upload that ran already may be of the store before its last change.
+        for _ in 0 ..< 2 where paykitStores.needsBackup {
+            guard await triggerBackup(category: .paykitStore, isScheduled: false, waitForExisting: true) == .completed else { return }
+        }
     }
 
     private func prepareMetadataBackup(generation: UInt64) async throws {
@@ -811,12 +974,6 @@ class BackupService {
         }
     }
 
-    /// The Paykit state of the stored wallet backup, kept in new ones while the stored identity cannot sign in.
-    private func storedPaykitBackupState() async throws -> String? {
-        guard let data = try await vssBackupClient.getObject(key: BackupCategory.wallet.rawValue)?.value else { return nil }
-        return try JSONDecoder().decode(WalletBackupV1.self, from: data).paykitSdkBackupState
-    }
-
     static func isTemporaryBackupFailure(_ error: Error) -> Bool {
         switch error {
         case let error as AppError:
@@ -824,10 +981,8 @@ class BackupService {
         case is VssMergeConflict, is VssSetupSupersededError,
              VssMergeError.OutcomeUnknown, VssMergeError.Unavailable, VssMergeError.ClientNotInitialized:
             return true
-        case is WalletBackupIdentityPending:
-            return true
-        case MetadataBackupError.walletTemporarilyUnavailable,
-             PaykitError.ConcurrentUpdate, PaykitError.SharedStateBusy, PaykitError.Transport,
+        case MetadataBackupError.walletTemporarilyUnavailable, MetadataBackupError.sessionChanged,
+             PubkyError.ConcurrentUpdate, PubkyError.Transport,
              VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
             return true
         case let VssError.UnknownError(details):
@@ -844,8 +999,8 @@ class BackupService {
         }
     }
 
-    /// The VSS requests a backup upload sends: the plain store, read and list calls.
-    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions"]
+    /// The VSS requests a backup upload sends: the plain store, read, list and delete calls.
+    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions", "/deleteObject"]
 
     private static func isVssRequestSendFailure(_ details: String, pathSuffixes: [String]? = nil) -> Bool {
         let prefix = "error sending request for url ("
@@ -875,17 +1030,38 @@ class BackupService {
         }
     }
 
+    /// Backs up the wallet before an address just recorded as a contact's is sent to them, so a restore still knows whose it
+    /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
+    /// the backup stays due. True when a backup with the address was completed in that time.
+    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async -> Bool {
+        // One already under way may have read the wallet before the address was recorded, so it is only waited for. The next
+        // holds the address, whatever else changes in the wallet meanwhile.
+        let earlier = try? await ServiceQueue.background(.backup) { [self] in runningBackupTasks[.wallet] }
+        markBackupRequired(category: .wallet)
+        let (results, end) = AsyncStream<Bool>.makeStream()
+        Task {
+            _ = await earlier?.value
+            let outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            end.yield(outcome == .completed)
+            end.finish()
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: timeout)
+            end.finish()
+        }
+        defer { deadline.cancel() }
+        return await results.first { _ in true } ?? false
+    }
+
     func persistUsdtRecoveryBackup(snapshot: String) async throws {
         markBackupRequired(category: .usdt, schedule: false)
         do {
             try await usdtBackupWriter.write {
                 guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
                 let wipeGeneration = try self.captureWipeGeneration()
-                let paymentState = try await PaykitUsdtPaymentService.shared.backupSnapshot()
                 try Task.checkCancellation()
-                guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
                 try self.requireWipeGeneration(wipeGeneration)
-                try await self.usdtRecoveryBackup.persist(snapshot: snapshot, paymentState: paymentState)
+                try await self.usdtRecoveryBackup.persist(snapshot: snapshot)
             }
         } catch {
             markBackupRequired(category: .usdt, schedule: !(error is CancellationError))
@@ -903,19 +1079,13 @@ class BackupService {
         try await usdtBackupWriter.write {
             guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
             let wipeGeneration = try self.captureWipeGeneration()
-            let changes = Publishers.Merge(UsdtWalletManager.walletBackupDataChangedPublisher,
-                                           PaykitUsdtPaymentService.walletBackupDataChangedPublisher).eraseToAnyPublisher()
-            let tracker = WalletBackupChangeTracker(changes: changes)
-            let snapshot = try await tracker.capture { () -> UsdtRecoveryBackupV1? in
-                guard let core = try await wallet.backupSnapshot() else { return nil }
-                return try await UsdtRecoveryBackupV1(version: 1, usdtWallet: core,
-                                                      paykitUsdtState: PaykitUsdtPaymentService.shared.backupSnapshot())
-            }
+            let tracker = WalletBackupChangeTracker(changes: UsdtWalletManager.walletBackupDataChangedPublisher)
+            let snapshot = try await tracker.capture { try await wallet.backupSnapshot() }
             try Task.checkCancellation()
             guard !self.isWipingOrRestoringUsdt() else { throw UsdtError.BackupUnavailable }
             try self.requireWipeGeneration(wipeGeneration)
             if let snapshot {
-                try await self.usdtRecoveryBackup.persist(snapshot: snapshot.usdtWallet, paymentState: snapshot.paykitUsdtState)
+                try await self.usdtRecoveryBackup.persist(snapshot: snapshot)
             }
         }
     }
@@ -944,17 +1114,13 @@ class BackupService {
             let stored = try await putMerged(BackupCategory.wallet.rawValue, self.mergedCopy(.wallet), { stored in
                 let local = try await LocalMergeStateUnavailable.wrapping(build)
                 let mergedData = try Self.mergeJson(.wallet, local: local, stored: stored)
-                // The other device's allowance history is kept apart, for this device's backup copy only.
-                try self.importedAllowanceHistory.refresh(local: local, merged: mergedData)
                 try await LocalMergeStateUnavailable.wrapping {
                     try await self.applyWalletAdditions(BackupMerge.walletAdditions(merged: mergedData, local: local, stored: stored))
                 }
                 merged.set(stored)
             }, {
                 let local = try await build()
-                let copy = try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
-                // Also when the merge was skipped for a copy already seen, so the other device's history stays.
-                return try self.importedAllowanceHistory.fillGaps(copy, own: local)
+                return try BackupMerge.keepingOwnWalletState(merged: merged.applied(to: local, category: .wallet), local: local)
             })
             try self.setMergedCopy(stored, category: .wallet, wipeGeneration: wipeGeneration)
         }
@@ -971,12 +1137,17 @@ class BackupService {
     static func applyMergedWallet(
         _ additions: BackupMerge.WalletAdditions,
         transfers: TransferStorage = .shared,
-        reservations: PrivatePaykitAddressReservationStore = .shared,
-        allowances: PaykitAllowanceExecutor = .shared,
-        receipts: PaykitOutboundDeliveryLog = .shared,
-        defaults: UserDefaults = .standard
+        reservations: ReceiveAddressReservationStore = .shared,
+        paykitWallet: PaykitWalletBackupStore = .keychain,
+        attempts: OnchainSendAttemptService = .shared,
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
+        defaults: UserDefaults = .standard,
+        monitorOnNode: @escaping SettingsViewModel.MonitorOnNode = {
+            try await LightningService.shared.addAddressTypeToMonitor($0, isCurrent: $1)
+        }
     ) async throws {
         guard !additions.isEmpty else { return }
+        let isCurrent = await reservations.walletCheck()
         if !additions.transfers.isEmpty {
             let claimed = await MainActor.run { () -> Set<String>? in
                 guard let balances = LightningService.shared.balances else { return nil }
@@ -985,20 +1156,48 @@ class BackupService {
             }
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
-        await reservations.mergeBackup(
-            additions.reservedReceiveIndexCeilings,
+        let addressTypes = await reservations.newlyReservedAddressTypes(
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
+        await SettingsViewModel.shared.ensureMonitoring(addressTypes)
+        await reservations.mergeBackup(
+            additions.reservedReceiveIndexCeilings,
+            givenAddresses: additions.givenAddresses,
+            legacyPublicAddresses: additions.legacyPublicAddresses
+        )
+        // On its own, so a node that is busy or not running never holds up the backup. A wipe doesn't wait for it.
+        Task.detached {
+            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes, isCurrent: isCurrent, monitor: monitorOnNode)
+            // This node may not have reached the addresses the other device reserved.
+            await reservations.revealReserved(isCurrent: isCurrent)
+        }
+        if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
+            try await LegacyPaykitWalletBackup.add(
+                additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, sending: attempts.blockingAttempt(), to: legacyPaykit
+            )
+        }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
             nonisolated(unsafe) let watchOnlyDefaults = defaults
             try await MainActor.run { try WatchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes, defaults: watchOnlyDefaults) }
         }
-        if !additions.allowanceChecks.isEmpty {
-            try await allowances.mergeChecks(additions.allowanceChecks)
+        // Last, as the wallet it may open reads the rest.
+        var hasNewSignerId = false
+        try paykitWallet.update {
+            let own = $0
+            $0.add(additions.paykitWallet)
+            hasNewSignerId = !$0.hasSignerIds(of: own)
         }
-        receipts.restoreBackup(additions.sentReceipts)
+        try PaykitBackedUpRecords(
+            saved: paykitWallet, usdtContacts: PaykitUsdtContacts(defaults: defaults), receipts: PaykitRestoredReceipts(defaults: defaults)
+        ).restorePayments()
+        if hasNewSignerId {
+            // A second phone's first open lacks the signer ID until now. An open wallet stays as it is.
+            await PubkyProfileManager.startPaykitWallet()
+        }
         Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
     }
 
@@ -1017,7 +1216,7 @@ class BackupService {
     /// Performs full restore from latest backup
     func performFullRestoreFromLatestBackup() async throws {
         try await connectionRecoveryService.perform {
-            try await self.profileAdmission.withWalletRestore {
+            try await self.walletAdmission.withWalletRestore {
                 try await self.restoreLatestWalletBackup()
             }
         }
@@ -1046,13 +1245,13 @@ class BackupService {
                 let walletData: Data? = if let retainedWalletBackup {
                     retainedWalletBackup
                 } else {
-                    try await vssBackupClient.getObject(key: BackupCategory.wallet.rawValue)?.value
+                    try await fetchBackup(BackupCategory.wallet.rawValue)
                 }
                 if let walletData {
                     try walletRestoreGate.retain(walletData)
                 }
-                try await restoreUsdtRecovery(legacyWallet: walletData)
-                return try await performFullRestoreFromLatestBackup(retainedWalletBackup: walletData)
+                let usdtPayments = try await restoreUsdtRecovery(legacyWallet: walletData)
+                return try await performFullRestoreFromLatestBackup(retainedWalletBackup: walletData, legacyUsdtPayments: usdtPayments)
             }
             markRestoreComplete(category: .wallet)
             Logger.info("Full restore success", context: "BackupService")
@@ -1082,7 +1281,7 @@ class BackupService {
 
     func restoreUsdtRecoveryAfterLegacyMigration() async throws {
         try await connectionRecoveryService.perform {
-            try await self.profileAdmission.withWalletRestore {
+            try await self.walletAdmission.withWalletRestore {
                 try await self.restoreLegacyUsdtRecovery()
             }
         }
@@ -1105,27 +1304,32 @@ class BackupService {
         try await restoreUsdtRecovery(legacyWallet: legacyWallet)
     }
 
-    private func restoreUsdtRecovery(legacyWallet: Data?) async throws {
+    /// Keeps the Paykit v0.1 USDT payments the recovery records hold, and returns them for the wallet restore.
+    @discardableResult
+    private func restoreUsdtRecovery(legacyWallet: Data?) async throws -> [JSONValue] {
         let legacy = try legacyWallet.map { try JSONDecoder().decode(WalletBackupV1.self, from: $0) }
-        try await usdtRecoveryBackup.restore(
+        let legacyPayments = try await usdtRecoveryBackup.restore(
             legacyWallet: legacy?.usdtWallet,
-            legacyPaymentState: legacy?.paykitPaymentState?.usdt,
             restoreWallet: { snapshot in
                 guard let wallet = await self.usdtWallet else { throw UsdtError.InvalidBackup }
                 try await wallet.restoreBackup(snapshot)
-            },
-            restorePayments: {
-                guard await self.usdtWallet != nil else { throw UsdtError.InvalidBackup }
-                try await PaykitUsdtPaymentService.shared.restoreBackup($0)
             }
         )
+        // Before the recovery counts as finished, so one that can't keep them runs again.
+        if !legacyPayments.isEmpty {
+            try await LegacyPaykitWalletBackup.add(
+                usdtPayments: legacyPayments, walletBackup: legacyWallet, sending: onchainAttempts.blockingAttempt(),
+                to: legacyPaykitStorage
+            )
+        }
         _ = try await connectionRecoveryService.replay()
         try UsdtRecoveryRestoreGate.complete()
         await usdtWallet?.resumeAfterRecoveryRestore()
         markRestoreComplete(category: .usdt)
+        return legacyPayments
     }
 
-    private func performFullRestoreFromLatestBackup(retainedWalletBackup: Data?) async throws -> Bool {
+    private func performFullRestoreFromLatestBackup(retainedWalletBackup: Data?, legacyUsdtPayments: [JSONValue]) async throws -> Bool {
         do {
             try await performRestore(category: .settings) { dataBytes in
                 let payload = try SettingsBackupV1.decode(from: dataBytes)
@@ -1142,7 +1346,6 @@ class BackupService {
                 UserDefaults.standard.set(encodedData, forKey: "savedWidgets")
             }
 
-            var pendingPaykitSdkBackupState: String?
             var didRestoreWalletBackup = false
             // The server still holds the pre-migration envelope, so without a rewrite every future
             // restore would re-run the legacy migration. Set only once core has persisted the
@@ -1153,21 +1356,27 @@ class BackupService {
             try await performRestore(category: .wallet, retainedData: retainedWalletBackup) { dataBytes in
                 try walletRestoreGate.retain(dataBytes)
                 let payload = try JSONDecoder().decode(WalletBackupV1.self, from: dataBytes)
-                try await Self.restorePaykitPaymentState(from: payload) { paymentState, hasLedger in
-                    // VssBackupClient's existing custom backup namespace is explicitly wallet index 0.
-                    let backupWallet = try await PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet.backupNamespace(index: 0)
-                    try await PaykitPaymentProofService.shared.restoreBackup(paymentState, wallet: backupWallet, hasLedger: hasLedger)
+                if let paymentState = payload.paykitPaymentState {
+                    let backupWallet = try await attemptWallet()
+                    try await onchainAttempts.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
+                }
+                try LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: legacyUsdtPayments).save(to: legacyPaykitStorage)
+                if let paykitWallet = payload.paykitWallet {
+                    try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+                    try PaykitBackedUpRecords().restorePayments()
                 }
                 try TransferStorage.shared.upsertList(payload.transfers)
-                await PrivatePaykitAddressReservationStore.shared.restoreBackup(
+                await ReceiveAddressReservationStore.shared.restoreBackup(
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
+                    givenAddresses: payload.paykitGivenAddresses,
                     legacyPublicAddresses: payload.publicPaykitLegacyAddresses
                 )
+                // Before the node starts, so its first scan finds what was paid to those addresses.
+                await SettingsViewModel.shared.monitorReservedAddressTypes()
                 try await WatchOnlyAccountManager.shared.restore(
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
                 )
-                pendingPaykitSdkBackupState = payload.paykitSdkBackupState
                 didRestoreWalletBackup = true
 
                 Logger.debug("Restored \(payload.transfers.count) transfers", context: "BackupService")
@@ -1201,6 +1410,7 @@ class BackupService {
                 let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
 
                 try await restoreAppCacheData(payload.cache)
+                try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts)
                 try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
                 // Core and the next payment sync also apply these rows, so a failed copy leaves the rest of the restore to run.
                 do {
@@ -1214,11 +1424,14 @@ class BackupService {
                     categoriesNeedingRewrite.insert(.metadata)
                 }
 
-                try await Self.restoreProfileMetadata {
+                do {
                     try await PubkyProfileManager.restoreSessionBackupState(payload.pubkySession)
-                } installOverrides: {
-                    ContactsManager.restoreContactProfileOverrides(payload.pubkyContactProfileOverrides)
+                } catch let error where !BackupRestoreFailurePolicy.isFatal(.metadata, error: error) {
+                    Logger.warn("Failed to restore pubky session backup state: \(error)", context: "BackupService")
                 }
+                ContactEdits().merge(Self.contactEdits(of: payload))
+                RingContacts().merge(payload.pubkyRingContacts ?? [:])
+                DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
 
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
@@ -1238,11 +1451,6 @@ class BackupService {
                         + "\(payload.hwWalletNames?.count ?? 0) hardware wallet names",
                     context: "BackupService"
                 )
-            }
-
-            if didRestoreWalletBackup {
-                try await PrivatePaykitService.shared.restoreBackup(pendingPaykitSdkBackupState)
-                await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
             }
 
             await restoreBlocktankOrders()
@@ -1312,6 +1520,13 @@ class BackupService {
             }
             .store(in: &listeners)
 
+        paykitStores.changedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .paykitStore)
+            }
+            .store(in: &listeners)
+
         SparkManager.exitStateChangedPublisher
             .sink { [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
@@ -1324,8 +1539,7 @@ class BackupService {
             .store(in: &listeners)
 
         // Record requirements synchronously; the scheduled upload already has a debounce.
-        WalletBackupChangeTracker.localChanges
-            .merge(with: PaykitSdkService.walletBackupDataChangedPublisher)
+        WalletBackupChangeTracker.changesBesidePaykit
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .wallet)
@@ -1333,7 +1547,6 @@ class BackupService {
             .store(in: &listeners)
 
         UsdtWalletManager.walletBackupDataChangedPublisher
-            .merge(with: PaykitUsdtPaymentService.walletBackupDataChangedPublisher)
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.isWipingOrRestoringUsdt() else { return }
                 markObservedBackupRequired(category: .usdt)
@@ -1359,6 +1572,22 @@ class BackupService {
         // METADATA (hardware wallet names and dropped Jade wallets). Scoped to those alone: the known-device store is also
         // rewritten by every connect, and reconnect traffic must not re-upload the whole envelope.
         HwKnownDeviceStorage.namesChangedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .metadata)
+            }
+            .store(in: &listeners)
+
+        // METADATA (deleted contacts)
+        DeletedContacts.changedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .metadata)
+            }
+            .store(in: &listeners)
+
+        // METADATA (contact edits)
+        ContactEdits.changedPublisher
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .metadata)
@@ -1431,6 +1660,10 @@ class BackupService {
             return isWipingOrRestoringUsdt()
         }
         if category == nil || category == .wallet, UsdtRecoveryRestoreGate.isPending {
+            return true
+        }
+        // Its next feed read asks again.
+        if category == .paykitStore, !paykitStores.isReady {
             return true
         }
         return stateQueue.sync {
@@ -1568,10 +1801,14 @@ class BackupService {
         }
     }
 
-    /// An active exit defers the SPARK_EXIT upload and keeps it required, so while one runs that category is no failure.
+    /// An active exit defers the SPARK_EXIT upload and keeps it required, so while one runs that category is no failure. Nor is
+    /// Paykit's store while its wallet isn't open.
     private func hasFailedBackups(at currentTime: UInt64, isSparkExitActive: Bool = false) -> Bool {
         BackupCategory.allCases.contains { category in
             if category == .sparkExit, isSparkExitActive {
+                return false
+            }
+            if category == .paykitStore, !paykitStores.isReady {
                 return false
             }
             let status = getBackupStatus(category: category)
@@ -1614,9 +1851,9 @@ class BackupService {
     }
 
     /// The categories whose remote timestamp tells when the wallet was last backed up.
-    /// The Spark exit data is left out: reading its time downloads data that can reach several MB.
+    /// The Spark exit data and Paykit's store are left out: reading their time downloads data that can reach several MB.
     static let latestBackupTimeCategories = BackupCategory.allCases.filter {
-        $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
+        $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit && $0 != .paykitStore
     }
 
     /// The remote keys read for the latest backup time. The legacy Blocktank key stays in, so a wallet whose newest backup
@@ -1668,7 +1905,8 @@ class BackupService {
     func scheduleFullBackup() async {
         let generation = currentSchedulingGeneration
         let currentTime = UInt64(Date().timeIntervalSince1970)
-        for category in BackupCategory.allCases {
+        // Paykit's store asks for its first backup itself, once there is one.
+        for category in BackupCategory.allCases where category != .paykitStore {
             updateBackupStatus(category: category) { status in
                 let newRequired = status.synced == 0 ? currentTime : status.required
                 return BackupItemStatus(
@@ -1776,13 +2014,15 @@ class BackupService {
 
         case .wallet:
             let changes = WalletBackupChangeTracker()
-            let identity = try await PaykitSdkService.shared.backupIdentity()
+            try walletRestoreGate.requireReplacementBackupAllowed()
+            let attemptWallet = try await attemptWallet()
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
-                let paykitBackup = try await PrivatePaykitService.shared.backupSnapshot(storedState: storedPaykitBackupState)
                 let transfers = try TransferStorage.shared.getAll()
-                try await PrivatePaykitAddressReservationStore.shared.requireReadableForBackup()
-                let privatePaykitHighestReservedReceiveIndexByAddressType = await PrivatePaykitAddressReservationStore.shared.backupSnapshot()
+                try await ReceiveAddressReservationStore.shared.requireReadableForBackup()
+                let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
+                let givenAddresses = await ReceiveAddressReservationStore.shared.givenAddressesSnapshot()
+                let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
                 if let wallet = await usdtWallet {
@@ -1791,36 +2031,35 @@ class BackupService {
                     guard !Env.isUsdtEnabled else { throw UsdtError.BackupUnavailable }
                     usdtSnapshot = nil
                 }
-                var paymentState = try await PaykitPaymentProofService.shared.backupSnapshot(
-                    wallet: PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet.backupNamespace(index: 0)
-                )
-                paymentState.usdt = try await PaykitUsdtPaymentService.shared.backupSnapshot()
-                let payload = await WalletBackupV1(
+                let activeOnchainAttempt = try await onchainAttempts.backupSnapshot(wallet: attemptWallet)
+                // After the send: one that finishes meanwhile settles its proof first, so the backup has one or the other.
+                let legacyPaykit = try await legacyPaykitWalletBackup()
+                let paykitWallet = try PaykitBackedUpRecords().snapshot()
+                let payload = try WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
                     transfers: transfers,
-                    privatePaykitHighestReservedReceiveIndexByAddressType: privatePaykitHighestReservedReceiveIndexByAddressType,
-                    paykitSdkBackupState: paykitBackup.state,
                     watchOnlyAccounts: watchOnlyAccountSnapshot.accounts,
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
                     usdtWallet: usdtSnapshot,
-                    paykitPaymentState: paymentState,
-                    publicPaykitLegacyAddresses: PrivatePaykitAddressReservationStore.shared.legacyPublicAddressesSnapshot()
+                    privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
+                    paykitGivenAddresses: givenAddresses,
+                    paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
+                    paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
+                    publicPaykitLegacyAddresses: legacyPublicAddresses,
+                    paykitWallet: paykitWallet.isEmpty ? nil : paykitWallet
                 )
                 let data = try JSONEncoder().encode(payload)
-                // Proof/attempt locks have been released before reacquiring the SDK lock.
-                try await PaykitSdkService.shared.validateBackupSnapshot(version: paykitBackup.sdkVersion, identity: identity)
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 return data
             }
 
         case .metadata:
             let currentTime = UInt64(Date().timeIntervalSince1970 * 1000)
-            let profileGeneration = try ProfileOperationAdmission.shared.snapshot()
-            let cache = await SettingsViewModel.shared.getAppCacheData()
-            let (pubkySession, pubkyContactProfileOverrides) = try ProfileOperationAdmission.shared.withSynchronousOperation(access: .local) {
-                try (PubkyProfileManager.snapshotSessionBackupState(), ContactsManager.backupContactProfileOverrides())
-            }
+            var cache = await SettingsViewModel.shared.getAppCacheData()
+            let isWalletPaired = !HwKnownDeviceStorage.loadAll().isEmpty
+            cache.hwActivityContacts = try await CoreService.shared.activity.hardwareContacts(isWalletPaired: isWalletPaired)
+            let pubkySession = try PubkyProfileManager.snapshotSessionBackupState()
 
             // Neither read may fall back to an empty list: this envelope is the only copy of the
             // tags, so uploading a partial payload would replace the stored ones. Throwing here
@@ -1844,15 +2083,22 @@ class BackupService {
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
             let hwWalletRenames = HwKnownDeviceStorage.backupRenames()
             let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
+            let deletedContacts = DeletedContacts().all
+            let contactEdits = ContactEdits().all
+            let ringContacts = RingContacts().all
 
-            try ProfileOperationAdmission.shared.validate(profileGeneration)
             let payload = MetadataBackupV1(
                 version: 1,
                 createdAt: currentTime,
                 tagMetadata: preActivityMetadata,
                 cache: cache,
                 pubkySession: pubkySession,
-                pubkyContactProfileOverrides: pubkyContactProfileOverrides,
+                pubkyContactProfileOverrides: Self.contactProfileOverrides(
+                    of: contactEdits, signedIn: UserDefaults.standard.string(forKey: PubkyProfileManager.cachedIdentityKey)
+                ),
+                pubkyContactEdits: contactEdits.isEmpty ? nil : contactEdits,
+                pubkyRingContacts: ringContacts.isEmpty ? nil : ringContacts,
+                pubkyDeletedContacts: deletedContacts.isEmpty ? nil : deletedContacts,
                 hwWalletNames: hwWalletNames.isEmpty ? nil : hwWalletNames,
                 hwWalletRenames: hwWalletRenames.isEmpty ? nil : hwWalletRenames,
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
@@ -1892,6 +2138,9 @@ class BackupService {
                 )
             }
             return data
+        case .paykitStore:
+            // Written into the stored copy, see `backUpPaykitStore`.
+            throw PaykitStoreBackups.Unavailable.notTaken
         }
     }
 
@@ -1976,7 +2225,7 @@ class BackupService {
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
     /// copy as seen: the next write still merges it, so its upload carries the keys this device doesn't apply. Applying
     /// again adds nothing.
-    /// Runs in the wallet writer's queue, as an upload's merge does, so the two never save the other device's allowance
+    /// Runs in the wallet writer's queue, as an upload's merge does, so the two never save the other device's payment
     /// history at once and an older copy's history cannot land after a newer one.
     private func mergeStoredWallet(generation: UInt64, wipeGeneration: UInt64) async throws {
         try await walletBackupWriter.write { [self] in
@@ -2003,7 +2252,6 @@ class BackupService {
             throw UnreadableStoredCopy(underlying: error)
         }
         guard isCurrent() else { throw StartupMergeStopped() }
-        try importedAllowanceHistory.refresh(local: local, merged: merged)
         try await LocalMergeStateUnavailable.wrapping {
             try await applyWalletAdditions(BackupMerge.walletAdditions(merged: merged, local: local, stored: stored))
         }
@@ -2082,8 +2330,20 @@ class BackupService {
             try addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }), wipeGeneration: wipeGeneration)
             // Another device's removal of a Jade must hold here too, and survive this device's next upload.
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
+            let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
+            let edits = Self.contactEdits(of: payload)
+            // One of no known identity isn't the wallet's own, or it would be known.
+            let ownIdentity = edits[ContactEdits.unknownIdentity] == nil ? nil : try? PubkyProfileManager.walletSeedPublicKey()
+            let edited = ContactEdits().merge(edits, deleted: DeletedContacts().all, ownIdentity: ownIdentity)
+            contactPhotos.checkAgain(after: data)
+            let ring = RingContacts().merge(
+                payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
+            )
+            let assigned = try await CoreService.shared.activity.keepHardwareContacts(
+                payload.cache.hwActivityContacts, removed: payload.cache.detachedActivityContacts, notify: false
+            )
             let cached = try await mergeCacheAndWalletNames(stored: data)
-            return merged.changed || marked || cached
+            return merged.changed || marked || deleted || edited || ring || assigned || cached
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
@@ -2098,6 +2358,41 @@ class BackupService {
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
+        }
+    }
+
+    /// The Paykit v0.1 fields every wallet backup carries on, taken from the stored backup the first time. Throws while a wallet
+    /// restore still has to finish.
+    func legacyPaykitWalletBackup() async throws -> LegacyPaykitWalletBackup {
+        try walletRestoreGate.requireReplacementBackupAllowed()
+        let wipeGeneration = try captureWipeGeneration()
+        return try await LegacyPaykitWalletBackup.retained(
+            storage: legacyPaykitStorage, sending: onchainAttempts.blockingAttempt(),
+            whileCurrent: { write in
+                // Written together with the check, so nothing of a wiped wallet is kept for the next one.
+                try self.stateQueue.sync {
+                    guard !self.isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+                    try write()
+                }
+            }
+        ) {
+            try await self.fetchBackup(BackupCategory.wallet.rawValue)
+        }
+    }
+
+    /// Adds the contacts another device on the same wallet deleted, as its stored metadata has them now.
+    func mergeStoredDeletedContacts() async throws {
+        struct Stored: Decodable {
+            let pubkyDeletedContacts: [String: [String]]?
+        }
+
+        let wipeGeneration = try captureWipeGeneration()
+        guard let data = try await fetchBackup(BackupCategory.metadata.rawValue) else { return }
+        let deleted = try JSONDecoder().decode(Stored.self, from: data).pubkyDeletedContacts ?? [:]
+        // Written together with the check, so nothing of a wiped wallet comes back after the wipe.
+        try stateQueue.sync {
+            guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+            _ = DeletedContacts().merge(deleted)
         }
     }
 
@@ -2288,22 +2583,7 @@ class BackupService {
         }
     }
 
-    static func restoreProfileMetadata(restoreSession: () async throws -> Void, installOverrides: () -> Void) async throws {
-        try await ProfileOperationAdmission.shared.withSessionTransition {
-            do { try await restoreSession() }
-            catch {
-                // Failed local credential replacement must keep the required wallet restore pending.
-                if BackupRestoreFailurePolicy.isFatal(.metadata, error: error) {
-                    throw error
-                }
-                Logger.warn("Failed to restore pubky session backup state: \(error)", context: "BackupService")
-            }
-            try ProfileOperationAdmission.shared.checkCurrent()
-            installOverrides()
-        }
-    }
-
-    func performRestore(
+    private func performRestore(
         category: BackupCategory,
         retainedData: Data? = nil,
         restoreAction: (Data) async throws -> Void
@@ -2335,25 +2615,43 @@ class BackupService {
     }
 
     /// Saves a restored copy of a merged category as this device's own, so the next write never merges it back as another
-    /// device's, which would bring back what the restore left out, such as a ledger floor without its ledger. A copy the
+    /// device's, which would bring back what the restore left out. A copy the
     /// wallet restore kept from an earlier attempt has no known version: its digest alone tells it apart.
     func recordRestoredCopy(_ data: Data, version: Int64?, category: BackupCategory) async throws {
         guard Self.mergedCategories.contains(category) else { return }
+        if category == .metadata {
+            contactPhotos.checkAgain(after: data)
+        }
         try setMergedCopy(.of(data, version: version ?? 0), category: category)
         await vssBackupClient.markSeen(key: category.rawValue, value: data)
     }
 
-    /// A backup can predate payments made since, so restoring a wallet payload pauses automatic payments before any Paykit
-    /// state comes back, also for a payload without payment state, until the user resumes them. The pause is kept per
-    /// device, so it applies even when no allowance this wallet pays through existed at the restore.
-    static func restorePaykitPaymentState(
-        from payload: WalletBackupV1,
-        allowanceStore: any PaykitAllowanceStoring = PaykitAllowanceKeychainStore(),
-        restore: (_ paymentState: PaykitPaymentStateBackup, _ hasLedger: Bool) async throws -> Void
-    ) async throws {
-        try allowanceStore.setPausedAfterRestore(true)
-        guard let paymentState = payload.paykitPaymentState else { return }
-        try await restore(paymentState, payload.paykitSdkBackupState != nil)
+    /// The edits `backup` holds, those from a version that kept no identity included. In a backup of the wallet's own
+    /// identity they are its edits, whether or not it can sign in now; of any other one they tell nothing.
+    static func contactEdits(
+        of backup: MetadataBackupV1, walletIdentity: () throws -> String = PubkyProfileManager.walletSeedPublicKey
+    ) -> PubkyContactEdits {
+        let edits = backup.pubkyContactEdits ?? [:]
+        let older = (backup.pubkyContactProfileOverrides ?? [:]).filter { contact, profile in
+            !edits.values.contains { $0[contact]?.profile == profile }
+        }
+        guard !older.isEmpty else { return edits }
+        var identity = ContactEdits.unknownIdentity
+        if backup.pubkySession?.kind == .localSeed {
+            do {
+                identity = try walletIdentity()
+            } catch {
+                Logger.warn("Failed to derive the wallet's own identity: \(error)", context: "BackupService")
+            }
+        }
+        return edits.merged(with: [identity: older.mapValues { PubkyContactEdit(profile: $0) }])
+    }
+
+    /// The edits as an older version reads them back: the signed-in identity's and those of none known.
+    static func contactProfileOverrides(of edits: PubkyContactEdits, signedIn: String?) -> [String: PubkyProfileData]? {
+        let own = signedIn.flatMap { edits[PubkyPublicKeyFormat.normalized($0) ?? $0] } ?? [:]
+        let profiles = (edits[ContactEdits.unknownIdentity] ?? [:]).merging(own) { $1 }.mapValues(\.profile)
+        return profiles.isEmpty ? nil : profiles
     }
 
     /// The backup's info is frozen at its last upload: it only fills an empty cache, so a fresh restore keeps fee rates when
@@ -2452,18 +2750,15 @@ enum WalletBackupSnapshotError: Error {
 
 final class WalletBackupChangeTracker {
     static var localChanges: AnyPublisher<Void, Never> {
+        changesBesidePaykit.merge(with: PaykitWalletBackupStore.walletBackupDataChangedPublisher).eraseToAnyPublisher()
+    }
+
+    static var changesBesidePaykit: AnyPublisher<Void, Never> {
         Publishers.MergeMany([
             TransferStorage.shared.transfersChangedPublisher.map { _ in () }.eraseToAnyPublisher(),
-            PrivatePaykitAddressReservationStore.walletBackupDataChangedPublisher,
-            PrivatePaykitService.walletBackupDataChangedPublisher,
-            PaykitSubscriptionStateStore.walletBackupDataChangedPublisher,
-            PaykitPaymentRequestIdStore.walletBackupDataChangedPublisher,
-            PaykitAllowanceKeychainStore.walletBackupDataChangedPublisher,
-            PaykitOutboundDeliveryLog.walletBackupDataChangedPublisher,
-            PaykitPaymentProofService.proofStateChangedPublisher,
+            ReceiveAddressReservationStore.walletBackupDataChangedPublisher,
             OnchainSendAttemptStore.walletBackupDataChangedPublisher,
             UsdtWalletManager.walletBackupDataChangedPublisher,
-            PaykitUsdtPaymentService.walletBackupDataChangedPublisher,
             WatchOnlyAccountStore.walletBackupDataChangedPublisher,
         ]).eraseToAnyPublisher()
     }

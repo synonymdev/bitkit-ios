@@ -41,6 +41,28 @@ final class ContactsListViewTests: XCTestCase {
         }
     }
 
+    func testContactsShowTheIntroOnlyOnceTheIdentitysContactsLoadedEmpty() {
+        func showsIntro(hasSeenIntro: Bool = false, hasNoContacts: Bool = true, hasLoaded: Bool) -> Bool {
+            ContactsDestinationView.showsIntro(
+                hasSeenIntro: hasSeenIntro, hasNoContacts: hasNoContacts, isAuthenticated: true, hasLoaded: hasLoaded
+            )
+        }
+
+        XCTAssertFalse(showsIntro(hasLoaded: false), "Saved contacts still loading after a cold start show the list")
+        XCTAssertTrue(showsIntro(hasLoaded: true), "Loaded and empty")
+        XCTAssertFalse(showsIntro(hasNoContacts: false, hasLoaded: true))
+        XCTAssertFalse(showsIntro(hasSeenIntro: true, hasLoaded: true))
+        XCTAssertTrue(
+            ContactsDestinationView.showsIntro(
+                hasSeenIntro: false,
+                hasNoContacts: true,
+                isAuthenticated: false,
+                hasLoaded: false
+            ),
+            "Signed out, there are no contacts to wait for"
+        )
+    }
+
     func testActiveLoadFailureStillShowsErrorWithExistingContacts() async {
         snapshotAppDefaultsDomain()
         let manager = SuspendedContactsListManager(error: TestError.offline)
@@ -69,61 +91,23 @@ final class ContactsListViewTests: XCTestCase {
         XCTAssertEqual(manager.contacts.count, 1)
     }
 
-    func testDeferredLoadResumesOnlyWhileScreenAndIdentityRemainCurrent() async throws {
-        let cases: [(payment: Bool, leaveScreen: Bool, changeIdentity: Bool)] = [
-            (false, false, false),
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ]
-        for testCase in cases {
-            snapshotAppDefaultsDomain()
-            let manager = DeferredContactsListManager()
-            let profile = PubkyProfileManager()
-            profile.publicKey = "pubky" + String(repeating: "z", count: 52)
-            let app = AppViewModel()
-            app.hasSeenContactsIntro = false
-            let activity = PaykitPaymentActivity.shared
-            let token = testCase.payment ? activity.begin() : activity.beginReview()
-            let window = host(manager, app: app, profile: profile)
-            defer {
-                close(window)
-                if testCase.payment {
-                    activity.end(token)
-                } else {
-                    activity.endReview(token)
-                }
-            }
-            await fulfillment(of: [manager.deferred], timeout: 3)
-            XCTAssertTrue(manager.contacts.isEmpty)
-            XCTAssertEqual(manager.attempts, 1)
-            XCTAssertFalse(app.hasSeenContactsIntro)
+    func testAFailedFirstLoadShowsNoToastOverTheContactsLastListed() async throws {
+        snapshotAppDefaultsDomain()
+        let manager = SuspendedContactsListManager(error: TestError.offline, hasLoaded: false)
+        let app = AppViewModel()
+        ToastWindowManager.shared.hideToast()
+        var shownToasts: [Bitkit.Toast] = []
+        let subscription = ToastWindowManager.shared.$currentToast.compactMap { $0 }.sink { shownToasts.append($0) }
+        defer { subscription.cancel() }
+        let window = host(manager, app: app)
+        defer { close(window) }
 
-            if testCase.leaveScreen {
-                window.rootViewController = UIHostingController(rootView: Color.black)
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            if testCase.changeIdentity {
-                profile.publicKey = "pubky" + String(repeating: "x", count: 52)
-            }
-            if testCase.payment {
-                activity.end(token)
-            } else {
-                activity.endReview(token)
-            }
+        await fulfillment(of: [manager.started], timeout: 3)
+        manager.resume()
+        await fulfillment(of: [manager.finished], timeout: 3)
+        try await Task.sleep(for: .milliseconds(100))
 
-            if testCase.leaveScreen || testCase.changeIdentity {
-                try await Task.sleep(for: .milliseconds(100))
-                XCTAssertEqual(manager.attempts, 1)
-                XCTAssertTrue(manager.contacts.isEmpty)
-                XCTAssertFalse(app.hasSeenContactsIntro)
-            } else {
-                await fulfillment(of: [manager.loaded], timeout: 3)
-                XCTAssertEqual(manager.attempts, 2)
-                XCTAssertEqual(manager.contacts.count, 1)
-                XCTAssertTrue(app.hasSeenContactsIntro)
-            }
-        }
+        XCTAssertTrue(shownToasts.isEmpty, "The wallet they are read from may still be opening")
     }
 
     private func host(_ manager: ContactsManager, app: AppViewModel, profile: PubkyProfileManager? = nil) -> UIWindow {
@@ -164,10 +148,11 @@ private final class SuspendedContactsListManager: ContactsManager {
     private let continuation: AsyncStream<Void>.Continuation
     private(set) var wasCancelled = false
 
-    init(error: Error?) {
+    init(error: Error?, hasLoaded: Bool = true) {
         self.error = error
         (stream, continuation) = AsyncStream<Void>.makeStream()
-        super.init()
+        super.init(isPaykitUIEnabled: { false })
+        self.hasLoaded = hasLoaded
         let key = "pubky" + String(repeating: "y", count: 52)
         contacts = [PubkyContact(
             publicKey: key,
@@ -179,7 +164,7 @@ private final class SuspendedContactsListManager: ContactsManager {
         continuation.finish()
     }
 
-    override func loadObservedContacts(for publicKey: String) async throws {
+    override func loadObservedContacts(for publicKey: String, while _: @MainActor () -> Bool = { true }) async throws {
         started.fulfill()
         defer { finished.fulfill() }
         for await _ in stream {}
@@ -187,26 +172,5 @@ private final class SuspendedContactsListManager: ContactsManager {
         if let error {
             throw error
         }
-    }
-}
-
-@MainActor
-private final class DeferredContactsListManager: ContactsManager {
-    let deferred = XCTestExpectation(description: "Contacts observation deferred")
-    let loaded = XCTestExpectation(description: "Contacts loaded after admission")
-    private(set) var attempts = 0
-
-    override func loadObservedContacts(for publicKey: String) async throws {
-        attempts += 1
-        if PaykitPaymentActivity.shared.shouldDeferRefresh {
-            deferred.fulfill()
-            throw PaykitPaymentRequestError.operationInProgress
-        }
-        let key = "pubky" + String(repeating: "y", count: 52)
-        contacts = [PubkyContact(
-            publicKey: key,
-            profile: PubkyProfile(publicKey: key, name: "Contact", bio: "", imageUrl: nil, links: [], status: nil)
-        )]
-        loaded.fulfill()
     }
 }

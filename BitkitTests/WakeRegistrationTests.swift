@@ -99,7 +99,7 @@ final class WakeIdentityResolverTests: XCTestCase {
         XCTAssertEqual(select(profilePublicKey: nil, hasStoredIdentity: { throw ReadFailed() }), .skip)
     }
 
-    func testALocalOrRingIdentityAddsPubky() {
+    func testAnIdentityWhoseKeyBitkitHoldsAddsPubky() {
         for profileKey in ["pubky\(pubkyZ32)", pubkyZ32] {
             for derived in ["pubky\(pubkyZ32)", pubkyZ32] {
                 XCTAssertEqual(
@@ -140,6 +140,34 @@ final class WakeIdentityResolverTests: XCTestCase {
 
     func testAKeyForAnotherPubkyIsNotUsed() {
         XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", derivedPublicKey: otherPubkyZ32), .lightningOnly)
+    }
+
+    func testAPubkyAnotherAppHoldsRegistersNoWake() throws {
+        try Keychain.delete(key: .pubkySecretKey)
+        let previous = AdoptedPubkyReference.current
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: pubkySecret)
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: pubkySecret)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer {
+            AdoptedPubkyReference.current = previous
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+        }
+        XCTAssertNotNil(SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky))
+
+        XCTAssertEqual(WakeIdentityResolver.select(profilePublicKey: pubky), .lightningOnly)
+    }
+
+    func testAKeyLeftBesideAPubkyAnotherAppHoldsRegistersNoWake() throws {
+        let previous = AdoptedPubkyReference.current
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: pubkySecret)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(pubkySecret.utf8))
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        defer {
+            AdoptedPubkyReference.current = previous
+            try? Keychain.delete(key: .pubkySecretKey)
+        }
+
+        XCTAssertEqual(WakeIdentityResolver.select(profilePublicKey: pubky), .lightningOnly)
     }
 
     func testIdentitiesAreCanonical() {
@@ -526,7 +554,16 @@ final class WakeUnregistrarTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
-    private func unregister(failure: Error? = nil) async throws -> Bool {
+    func testAnAnswerAfterAWipeWritesNothingBack() async throws {
+        record = WakeRegistrationRecord(lastTimestamp: 1_790_000_000, sentToGatewayUrl: Self.gatewayUrl)
+
+        let removed = try await unregister { self.record = WakeRegistrationRecord() }
+
+        XCTAssertTrue(removed)
+        XCTAssertEqual(record, WakeRegistrationRecord(), "The next wallet doesn't get the wiped one's record")
+    }
+
+    private func unregister(failure: Error? = nil, whileWaiting: @escaping () -> Void = {}) async throws -> Bool {
         var unregistrar = WakeUnregistrar()
         unregistrar.loadRegistration = { self.record }
         unregistrar.saveRegistration = { self.record = $0 }
@@ -538,6 +575,7 @@ final class WakeUnregistrarTests: XCTestCase {
         }
         unregistrar.unregister = { gatewayUrl, _ in
             self.calls.append(gatewayUrl)
+            whileWaiting()
             if let failure {
                 throw failure
             }

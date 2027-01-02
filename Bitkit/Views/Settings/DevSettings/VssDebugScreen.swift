@@ -19,6 +19,15 @@ struct VssLdkKeyItem: Identifiable {
     let namespace: LdkNamespace
 }
 
+/// The files of the last export. They hold backup data, so they go once they were shared, and with the wallet.
+enum VssExportFiles {
+    static let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vss_exports")
+
+    static func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
 private struct ShareableFileList: Identifiable {
     let id = UUID()
     let urls: [URL]
@@ -88,17 +97,7 @@ struct VssDebugScreen: View {
         .task(id: selectedTab) {
             await loadKeysForCurrentTab()
         }
-        .sheet(item: $shareableFileList, onDismiss: {
-            if let list = shareableFileList {
-                for url in list.urls {
-                    try? FileManager.default.removeItem(at: url)
-                }
-                if let dir = list.urls.first?.deletingLastPathComponent() {
-                    try? FileManager.default.removeItem(at: dir)
-                }
-            }
-            shareableFileList = nil
-        }) { item in
+        .sheet(item: $shareableFileList, onDismiss: VssExportFiles.remove) { item in
             ShareSheet(activityItems: item.urls)
         }
     }
@@ -240,11 +239,11 @@ struct VssDebugScreen: View {
     }
 
     /// Writes export files to a temp directory and returns their URLs.
-    private func writeExportFiles(_ files: [(name: String, data: Data)], subdirectory: String = "vss_exports") throws -> [URL] {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(subdirectory)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    private func writeExportFiles(_ files: [(name: String, data: Data)]) throws -> [URL] {
+        VssExportFiles.remove()
+        try FileManager.default.createDirectory(at: VssExportFiles.directory, withIntermediateDirectories: true)
         return try files.map { name, data in
-            let url = tempDir.appendingPathComponent(name)
+            let url = VssExportFiles.directory.appendingPathComponent(name)
             try data.write(to: url)
             return url
         }
@@ -333,7 +332,8 @@ struct VssDebugScreen: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let keys = try await VssBackupClient.shared.listKeyVersions()
+            // Paykit's store holds its keys, which leave this device only encrypted.
+            let keys = try await VssBackupClient.shared.listKeyVersions().filter { $0.key != BackupCategory.paykitStore.rawValue }
             if keys.isEmpty {
                 app.toast(type: .info, title: "No keys to export", description: "There are no app keys to export.")
                 return

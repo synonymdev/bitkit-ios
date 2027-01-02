@@ -1,0 +1,13 @@
+<journey name="Payment Request Recipient Picker">
+  <description>
+    Verifies that the recipient picker offers only contacts that use a Paykit app, and still offers one whose public files can't be read. Requires a requester with Paykit UI enabled and three saved contacts: another Bitkit instance with Paykit set up; a Pubky identity whose homeserver has no `/pub/pubky-dispatch/v1/identity.json`; and an identity whose homeserver doesn't answer. See README.md.
+  </description>
+  <actions>
+    <action>On the requester, open Receive and tap the contacts button (id "ReceiveRequestPayment")</action>
+    <action>Verify the recipient picker (id "PaymentRequestRecipient") lists the Bitkit contact</action>
+    <action>Verify the contact without a Paykit app is not listed, and that typing its name in the filter (id "PaymentRequestRecipientFilter") shows no match</action>
+    <action>Clear the filter and verify the contact whose homeserver doesn't answer is listed within 15 seconds</action>
+    <action>Tap the Bitkit contact and verify the Payment Request amount screen (id "PaymentRequestAmount") opens, then close the sheet</action>
+    <action>Open Contact Detail of the contact without a Paykit app, tap Pay (id "ContactPay") and verify Request (id "RequestOrPayRequest") is disabled</action>
+  </actions>
+</journey>

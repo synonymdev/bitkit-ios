@@ -193,8 +193,14 @@ final class UsdtWalletUITests: XCTestCase {
     private func openUsdtWallet(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         app.buttons["UsdtWallet"].tap()
         let homeReceive = app.buttons.matching(NSPredicate(format: "identifier == %@", "Receive")).firstMatch
-        XCTAssertTrue(wait(for: homeReceive, toMatch: "exists == false OR hittable == false"), file: file, line: line)
-        XCTAssertTrue(wait(for: app.buttons["UsdtReceive"], toMatch: "hittable == true"), file: file, line: line)
+        XCTAssertTrue(
+            wait(for: homeReceive, toMatch: "exists == false OR hittable == false"), "Home's Receive stays over the wallet's",
+            file: file, line: line
+        )
+        XCTAssertTrue(
+            wait(for: app.buttons["UsdtReceive"], toMatch: "hittable == true"), "The wallet's Receive can't be tapped",
+            file: file, line: line
+        )
     }
 
     /// On CI one accessibility snapshot can take over 4 s right after a push, so a 5 s wait ends before its first answer.
@@ -203,14 +209,62 @@ final class UsdtWalletUITests: XCTestCase {
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
+    /// XCUITest doesn't wait for the amount page to slide in, so a key tapped too early can turn out to be the one beside it.
+    @MainActor
+    private func typeReceiveAmount(
+        _ digit: Int, showing amount: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        app.buttons["SpecifyInvoiceButton"].tap()
+        let key = app.buttons["N\(digit)"]
+        XCTAssertTrue(waitUntilStill(key), "The amount page never came to rest", file: file, line: line)
+        key.tap()
+        let typed = app.staticTexts[amount]
+        // The simulator can cancel a touch before the finger lifts, and a cancelled press types nothing
+        if !typed.waitForExistence(timeout: 10) {
+            key.tap()
+        }
+        XCTAssertTrue(typed.waitForExistence(timeout: 30), "The page doesn't show \(amount)", file: file, line: line)
+    }
+
+    @MainActor
+    private func waitUntilStill(_ element: XCUIElement, timeout: TimeInterval = 30) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        let end = Date(timeIntervalSinceNow: timeout)
+        var frame = element.frame
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.2)
+            let next = element.frame
+            if next == frame {
+                return true
+            }
+            frame = next
+        }
+        return false
+    }
+
     @MainActor
     private func tapBack(in app: XCUIApplication) throws {
-        let buttons = app.buttons.matching(identifier: "NavigationBack")
-        let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            buttons.allElementsBoundByIndex.contains(where: \.isHittable)
-        }, object: app)
-        XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 10), .completed, app.debugDescription)
-        try XCTUnwrap(buttons.allElementsBoundByIndex.first(where: \.isHittable)).tap()
+        let end = Date(timeIntervalSinceNow: 30)
+        var back = restingBack(in: app)
+        while back == nil, Date() < end {
+            back = restingBack(in: app)
+        }
+        try XCTUnwrap(back, app.debugDescription).tap()
+    }
+
+    /// The Back button a tap reaches, nil while one still slides. XCUITest fails a test that asks whether a button outside the screen
+    /// is hittable, as one is while its page slides in or out.
+    @MainActor
+    private func restingBack(in app: XCUIApplication) -> XCUIElement? {
+        let buttons = app.buttons.matching(identifier: "NavigationBack").allElementsBoundByIndex
+        let frames = buttons.map { (try? $0.snapshot())?.frame }
+        Thread.sleep(forTimeInterval: 0.2)
+        guard frames == buttons.map({ (try? $0.snapshot())?.frame }) else { return nil }
+        let screen = app.frame
+        return zip(buttons, frames).first { button, frame in
+            guard let frame, screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+            return button.isHittable
+        }?.0
     }
 
     @MainActor
@@ -233,11 +287,8 @@ final class UsdtWalletUITests: XCTestCase {
     }
 
     @MainActor
-    func testReceiveAndInvalidPaymentStaySeparateFromBitcoin() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
+    private func launchToUsdtWallet(_ app: XCUIApplication) {
         app.launchArguments += ["-appUpdateIgnoreTimestamp", String(Date().timeIntervalSince1970)]
-        app.resetAuthorizationStatus(for: .camera)
         app.launchEnvironment["USDT_RPC_URL"] = rpcURL
         app.launchEnvironment["USDT_BUNDLER_URL"] = bundlerURL
         app.launch()
@@ -255,6 +306,13 @@ final class UsdtWalletUITests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["UsdtWallet"].waitForExistence(timeout: 90), app.debugDescription)
         openUsdtWallet(app)
+    }
+
+    @MainActor
+    func testReceiveStaysSeparateFromBitcoin() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchToUsdtWallet(app)
         app.buttons["UsdtReceive"].tap()
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForExistence(timeout: 30))
         let qr = app.descendants(matching: .any).matching(identifier: "QRCode").firstMatch
@@ -281,19 +339,16 @@ final class UsdtWalletUITests: XCTestCase {
             XCTAssertTrue(qr.waitForExistence(timeout: 5))
             XCTAssertEqual(qr.label, amountlessUri)
         }
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N5"].tap()
+        typeReceiveAmount(5, showing: "$ 5", in: app)
         try tapBack(in: app)
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         XCTAssertEqual(qr.label, amountlessUri)
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N3"].tap()
+        typeReceiveAmount(3, showing: "$ 3", in: app)
         app.buttons["UsdtDepositCreate"].tap()
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         let committedUri = qr.label
         XCTAssertTrue(committedUri.contains("uint256=3000000"))
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N5"].tap()
+        typeReceiveAmount(5, showing: "$ 35", in: app)
         try tapBack(in: app)
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         XCTAssertEqual(qr.label, committedUri)
@@ -305,6 +360,20 @@ final class UsdtWalletUITests: XCTestCase {
         let receiveHeader = app.staticTexts["Receive Dollars"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         receiveHeader.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testInvalidPaymentStaysSeparateFromBitcoin() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .camera)
+        // Exercise recipient entry with Dollars enabled, regardless of other Home prompts.
+        app.launchArguments += [
+            "-usdtPreference", "enabled",
+            "-backupIgnoreTimestamp", String(Date().timeIntervalSince1970),
+            "-hasSeenQuickpayIntro", "YES",
+        ]
+        launchToUsdtWallet(app)
         app.buttons["UsdtSend"].tap()
         let cameraAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts
             .containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
@@ -328,10 +397,13 @@ final class UsdtWalletUITests: XCTestCase {
         XCTAssertFalse(app.buttons["N1"].exists)
         recipient.tap()
         recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "bc1qnotanethereumaddress".count))
-        recipient
-            .typeText(
-                "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
-            )
+        let fixedRequest = "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
+        recipient.typeText(fixedRequest)
+        let keyboard = app.keyboards.firstMatch
+        let usesSoftwareKeyboard = keyboard.exists
+        recipient.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(recipient.value as? String, fixedRequest)
         app.buttons["UsdtRecipientContinue"].tap()
         // A fixed URI opens review. Back is disabled while the quote is being prepared.
         let retryQuote = app.buttons.matching(NSPredicate(
@@ -342,7 +414,7 @@ final class UsdtWalletUITests: XCTestCase {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             reviewDetails.exists || (retryQuote.exists && retryQuote.isEnabled)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 30), .completed, app.debugDescription)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 90), .completed, app.debugDescription)
         XCTAssertTrue(app.staticTexts["$ 1.23"].exists)
         XCTAssertFalse(app.buttons["N1"].exists)
 
@@ -357,9 +429,14 @@ final class UsdtWalletUITests: XCTestCase {
         let back = try XCTUnwrap(headerButtons.first)
         XCTAssertTrue(back.isEnabled, app.debugDescription)
         back.tap()
-        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
-        recipient.tap()
-        recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
+        XCTAssertTrue(recipient.waitForExistence(timeout: 30))
+        XCTAssertTrue(wait(for: recipient, toMatch: "hittable == true"))
+        if usesSoftwareKeyboard {
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        }
+        let previous = try XCTUnwrap(recipient.value as? String)
+        XCTAssertFalse(previous.isEmpty)
+        recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
         recipient.typeText("0x0000000000000000000000000000000000000002")
         app.buttons["UsdtRecipientContinue"].tap()
         XCTAssertTrue(app.buttons["N1"].waitForExistence(timeout: 5))

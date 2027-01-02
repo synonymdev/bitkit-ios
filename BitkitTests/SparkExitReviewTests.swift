@@ -77,6 +77,23 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertEqual(SparkExitManager.notificationOpen(opensProgress: true, showsResult: false, hasLoadedRecord: true), .drop)
     }
 
+    /// An exit started while Spark reconnected after a cancel keeps it off the rail; without one it goes back on.
+    @MainActor func testAnExitStartedDuringTheReconnectKeepsSparkOffTheRail() async {
+        var isExiting = false
+        var attached = 0
+        await SparkExitManager.reattach(
+            reconnect: { isExiting = true },
+            isExiting: { isExiting },
+            canAttach: { true },
+            attach: { attached += 1 }
+        )
+        XCTAssertEqual(attached, 0, "The new exit keeps Spark off the rail")
+
+        isExiting = false
+        await SparkExitManager.reattach(reconnect: {}, isExiting: { isExiting }, canAttach: { true }, attach: { attached += 1 })
+        XCTAssertEqual(attached, 1)
+    }
+
     /// A cancel of an exit that can no longer be cancelled says so, not that the address could not be read.
     @MainActor func testACancelOfAnExitNoLongerCancellableIsNotAFailedRead() async {
         let exit = SparkExitManager(walletIndex: 9999)
@@ -588,15 +605,18 @@ final class SparkExitReviewTests: XCTestCase {
 
     // MARK: Bot review threads
 
-    /// The background connect's timeout returns on time, without waiting for the connect it gives up on.
+    /// The background connect's timeout returns without waiting for the connect it gives up on, which goes on here until then.
     func testTheConnectTimeoutReturnsWithoutWaitingForTheConnect() async {
-        let started = Date()
-        let result: Bool? = await SparkManager.firstOf(timeout: 0.02) {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            return true
+        let connecting = AsyncStream<Void>.makeStream()
+        let result: Bool?? = await withDeadline(.seconds(60)) {
+            await SparkManager.firstOf(timeout: 0.02) {
+                // Detached, so the cancel that comes with the timeout doesn't end it
+                await Task.detached { for await _ in connecting.stream {} }.value
+                return true
+            }
         }
-        XCTAssertNil(result)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3)
+        connecting.continuation.finish()
+        XCTAssertEqual(result, .some(nil))
         let quick: Bool? = await SparkManager.firstOf(timeout: 5) { true }
         XCTAssertEqual(quick, true)
     }

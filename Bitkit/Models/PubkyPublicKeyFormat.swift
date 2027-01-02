@@ -3,9 +3,19 @@ import Foundation
 enum PubkyPublicKeyFormat {
     private static let prefix = "pubky"
     private static let rawKeyLength = 52
-    private static let allowedCharacters = Set("ybndrfg8ejkmcpqxot1uwisza345h769")
+    private static let alphabet = Array("ybndrfg8ejkmcpqxot1uwisza345h769")
+    private static let allowedCharacters = Set(alphabet)
 
     static let maximumInputLength = prefix.count + rawKeyLength
+
+    /// `data` in z-base32, as Pubky writes a public key and the Dispatch an App ID.
+    static func zBase32(_ data: Data) -> String {
+        let bits = data.flatMap { byte in (0 ..< 8).reversed().map { Int(byte >> $0 & 1) } }
+        return String(stride(from: 0, to: bits.count, by: 5).map { start in
+            let group = bits[start ..< min(start + 5, bits.count)]
+            return alphabet[group.reduce(0) { $0 << 1 | $1 } << (5 - group.count)]
+        })
+    }
 
     static func bounded(_ input: String) -> String {
         String(input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(maximumInputLength))

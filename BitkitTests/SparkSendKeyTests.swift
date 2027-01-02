@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BreezSdkSpark
+import LDKNode
 import XCTest
 
 final class SparkSendKeyTests: XCTestCase {
@@ -66,6 +67,38 @@ final class SparkSendKeyTests: XCTestCase {
         XCTAssertEqual(SparkSendAttempts.next(paymentHash: paymentHash, secret: secret, failedIds: failed), 2)
     }
 
+    func testAnAttemptIsSavedBeforeItsSendGoesOut() throws {
+        let suite = "SparkSendKeyTests"
+        let store = try XCTUnwrap(SavingDefaults(suiteName: suite))
+        SparkSendAttempts.store = store
+        defer {
+            SparkSendAttempts.store = .standard
+            store.removePersistentDomain(forName: suite)
+        }
+
+        XCTAssertTrue(SparkSendAttempts.set(paymentHash: paymentHash, attempt: 1, amountSats: 1000, expiresAt: 2000, now: 1000))
+        XCTAssertNotNil(store.savedAttempts)
+        XCTAssertEqual(store.savedAttempts, store.data(forKey: "sparkSendAttempts"))
+
+        store.canSave = false
+        XCTAssertFalse(SparkSendAttempts.set(paymentHash: paymentHash, attempt: 2, amountSats: 1000, expiresAt: 2000, now: 1000))
+    }
+
+    func testTheLatestNumberTellsALaterAttemptFromOneBeforeIt() {
+        XCTAssertEqual(SparkSendAttempts.latestNumber(paymentHash: paymentHash), -1)
+
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 0, amountSats: 1000, expiresAt: 2000, now: 1000)
+        XCTAssertEqual(SparkSendAttempts.latestNumber(paymentHash: paymentHash.uppercased()), 0)
+    }
+
+    func testOnlyASendUnderANewKeyIsRefusedWhenItsAttemptIsntSaved() {
+        XCTAssertThrowsError(try Bitkit.SparkManager.checkAttemptIsSaved(false, isReusedKey: false)) {
+            XCTAssertTrue($0 is Bitkit.ChannelFreeRailSendRefused, "read as submitted, the invoice would stay refused until it expires")
+        }
+        XCTAssertNoThrow(try Bitkit.SparkManager.checkAttemptIsSaved(false, isReusedKey: true), "refusing it would end the first send's hold")
+        XCTAssertNoThrow(try Bitkit.SparkManager.checkAttemptIsSaved(true, isReusedKey: false))
+    }
+
     func testAnExpiredInvoicesAttemptIsDropped() {
         let secret = SparkSendKey.secret(seed: seed)
         SparkSendAttempts.set(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 1500, now: 1000)
@@ -74,15 +107,25 @@ final class SparkSendKeyTests: XCTestCase {
         XCTAssertEqual(SparkSendAttempts.next(paymentHash: paymentHash, secret: secret, failedIds: []), 0)
     }
 
-    func testAShortBalanceUnderAReusedKeyStaysInDoubt() {
+    func testAnAttemptIsKeptUntilItsLatestExpiry() {
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 3000, now: 1000)
+        SparkSendAttempts.set(paymentHash: paymentHash, attempt: 4, amountSats: 1000, expiresAt: 1500, now: 1000)
+        SparkSendAttempts.set(paymentHash: String(repeating: "ab", count: 32), attempt: 0, amountSats: 1000, expiresAt: 5000, now: 2000)
+        XCTAssertEqual(SparkSendAttempts.latest(paymentHash: paymentHash), 4)
+
+        SparkSendAttempts.restore(paymentHash: paymentHash, attempt: 3, amountSats: 1000, expiresAt: 1500)
+        SparkSendAttempts.set(paymentHash: String(repeating: "cd", count: 32), attempt: 0, amountSats: 1000, expiresAt: 5000, now: 2000)
+        XCTAssertEqual(SparkSendAttempts.latest(paymentHash: paymentHash), 3)
+    }
+
+    func testAShortBalanceKeepsTheSendInDoubtUnderAnyKey() {
+        // The SDK selects leaves again after an operator error, so the balance can be short as its transfer goes out.
         let shortBalance = SdkError.InsufficientFunds(tokenIdentifier: nil)
+        for isReusedKey in [false, true] {
+            let failure = Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: isReusedKey)
 
-        // An earlier attempt under the key may have committed a transfer, which Spark returns once it can pick leaves.
-        let reused = Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: true)
-        let fresh = Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: false)
-
-        XCTAssertFalse(reused is Bitkit.ChannelFreeRailSendRefused, "\(reused)")
-        XCTAssertTrue(fresh is Bitkit.ChannelFreeRailSendRefused, "\(fresh)")
+            XCTAssertFalse(failure is Bitkit.ChannelFreeRailSendRefused, "\(failure)")
+        }
     }
 
     func testLeavesSparkCantSelectKeepTheSendInDoubtUnderAnyKey() {
@@ -171,23 +214,6 @@ final class SparkSendKeyTests: XCTestCase {
         }
     }
 
-    func testAShortBalanceOnALeafRetryEndsWithTheLeafFailure() async {
-        var sends = 0
-
-        do {
-            _ = try await Bitkit.SparkManager.sendRetryingLeafSelection(retryDelay: .zero, canRetry: { true }) {
-                sends += 1
-                if sends == 1 {
-                    throw leafSelectionFailure
-                }
-                throw SdkError.InsufficientFunds(tokenIdentifier: nil)
-            }
-            XCTFail("Expected the send to fail")
-        } catch {
-            XCTAssertTrue(Bitkit.SparkManager.isLeafSelectionFailure(error), "\(error)")
-        }
-    }
-
     func testASendRetriesWhileSparkCantSelectItsLeaves() async throws {
         var sends = 0
 
@@ -259,4 +285,16 @@ final class SparkSendKeyTests: XCTestCase {
     }
 
     private let leafSelectionFailure = SdkError.SparkError("Tree service error: generic error: Failed to select leaves after all retries")
+}
+
+/// Keeps what the attempts were when they were last saved.
+private final class SavingDefaults: UserDefaults {
+    private(set) var savedAttempts: Data?
+    var canSave = true
+
+    override func synchronize() -> Bool {
+        guard canSave else { return false }
+        savedAttempts = data(forKey: "sparkSendAttempts")
+        return super.synchronize()
+    }
 }

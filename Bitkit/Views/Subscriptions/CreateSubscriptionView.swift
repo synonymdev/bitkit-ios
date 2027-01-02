@@ -55,6 +55,7 @@ struct CreateSubscriptionView: View {
                             onChooseRecipient()
                         }
                         .buttonBottomPadding(isFocused: isNameFocused || isDescriptionFocused)
+                        .background(Color.gray7)
                         .accessibilityIdentifier("SubscriptionChooseRecipient")
                     }
                     .onChange(of: isDescriptionFocused ? geometry.size.height : nil) { _, focusedHeight in
@@ -106,7 +107,7 @@ struct CreateSubscriptionView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
                     } else {
-                        PaykitAmountText(amount: draft.amount, size: .display)
+                        PaykitAmountText(amount: draft.amount.wire, size: .display)
                     }
                     Image("pencil")
                         .resizable()
@@ -120,8 +121,9 @@ struct CreateSubscriptionView: View {
     }
 
     private var availableEndpoints: [String] {
-        PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(canReceiveLightning: wallet.canReceiveLightning)
-            .filter { settings.isUsdtEnabled || $0 != PublicPaykitService.MethodId.usdtArbitrum.rawValue }
+        PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(
+            canReceiveLightning: wallet.canReceiveLightning, isUsdtEnabled: settings.isUsdtEnabled
+        )
     }
 
     private var acceptedEndpoints: [String] {
@@ -156,12 +158,9 @@ struct CreateSubscriptionView: View {
         VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("subscriptions__frequency").localizedUppercase, textColor: .white64, lineHeight: 18)
             SegmentedControl(
-                selectedTab: Binding(
-                    get: { SubscriptionFrequencyOption.allCases.first { $0.unit == draft.frequency } ?? .month },
-                    set: { draft.frequency = $0.unit }
-                ),
-                tabItems: SubscriptionFrequencyOption.allCases.map {
-                    TabItem($0, accessibilityIdentifier: "Tab-\($0.rawValue)")
+                selectedTab: $draft.frequency,
+                tabItems: SubscriptionFrequency.allCases.map {
+                    TabItem($0, accessibilityIdentifier: "Tab-\($0.unit)")
                 },
                 inactiveColor: .white.opacity(0.5), labelKerning: 0, labelLineHeight: 18
             )
@@ -233,10 +232,10 @@ struct CreateSubscriptionView: View {
         }
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else {
-                throw PaykitPaymentRequestError.requestUnavailable
+                throw PaykitRequestsError.requestUnavailable
             }
             try Task.checkCancellation()
-            let compressed = try PaykitPaymentRequestService.compressedSubscriptionIcon(data)
+            let compressed = try PaykitSubscriptionDraft.compressedIcon(data)
             guard selectedPhotoItem == item else { return }
             draft.iconData = compressed
         } catch is CancellationError {
@@ -272,10 +271,14 @@ struct SubscriptionAmountView: View {
 
 struct SubscriptionRecipientView: View {
     @EnvironmentObject private var app: AppViewModel
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @EnvironmentObject private var network: NetworkMonitor
+    @EnvironmentObject private var settings: SettingsViewModel
+    @EnvironmentObject private var wallet: WalletViewModel
 
     @Binding var draft: PaykitSubscriptionDraft
     @Binding var selectedTarget: PaykitPaymentRequestTarget?
+    /// The sheet's, so going back while the proposal goes out can't send it twice.
+    @Binding var proposalSend: PaykitRequestSend?
     let onBack: () -> Void
     let onSent: (PaykitSubscription) -> Void
 
@@ -284,33 +287,38 @@ struct SubscriptionRecipientView: View {
             selectedTarget: selectedTarget,
             onSelect: { selectedTarget = $0 },
             accessibilityIdentifier: "SubscriptionRecipient",
-            testIdentifierPrefix: "Subscription"
+            testIdentifierPrefix: "Subscription",
+            isLocked: proposalSend != nil
         ) {
             SheetHeader(
                 title: t("subscriptions__choose_recipient"),
                 showBackButton: true,
-                action: AnyView(expirationMenu),
-                onBack: onBack
+                action: AnyView(expirationMenu.disabled(proposalSend != nil)),
+                onBack: {
+                    if $proposalSend.leave() {
+                        onBack()
+                    }
+                }
             )
         } footer: {
             CustomButton(
                 title: t("subscriptions__propose_subscription"),
                 isDisabled: selectedTarget == nil,
-                isLoading: paymentRequests.isCreatingRequest
+                isLoading: proposalSend != nil
             ) {
                 await propose()
             }
             .padding(.bottom, 16)
             .accessibilityIdentifier("SubscriptionPropose")
         }
-        .interactiveDismissDisabled(paymentRequests.isCreatingRequest)
+        .onDisappear { $proposalSend.leave() }
     }
 
     private var expirationMenu: some View {
         Menu {
             ForEach(PaymentRequestExpiration.allCases) { expiration in
                 Button(expiration.description) {
-                    draft.expiresAt = expiration.date(from: Date())
+                    draft.expiration = expiration
                 }
             }
         } label: {
@@ -325,14 +333,32 @@ struct SubscriptionRecipientView: View {
     }
 
     private func propose() async {
-        guard let selectedTarget else { return }
+        guard let selectedTarget, proposalSend == nil else { return }
+        let send = PaykitRequestSend()
+        proposalSend = send
+        defer { $proposalSend.end(send) }
+        let tell: @MainActor (Error) -> Void = { [app] error in
+            // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: send.isTold) else { return }
+            Logger.error("Subscription not proposed: \(PaykitWalletService.describe(error))", context: "SubscriptionRecipientView")
+            app.toast(error)
+        }
+        var draft = draft
+        draft.acceptedPaymentEndpointIdentifiers = PaykitRequestPricing.subscriptionEndpoints(
+            requested: draft.amount.asset,
+            available: PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(
+                canReceiveLightning: wallet.canReceiveLightning, isUsdtEnabled: settings.isUsdtEnabled
+            ),
+            selected: draft.acceptedPaymentEndpointIdentifiers
+        )
         do {
-            let subscription = try await paymentRequests.proposeSubscription(draft, to: selectedTarget)
-            guard paymentRequests.subscriptions.contains(where: { $0.id == subscription.id }) else { return }
-            PushNotificationManager.shared.requestPermissionIfUndecided()
+            let order = try await send.run(offline: network.offline, lateError: tell) { [draft] in
+                try await PaykitWalletRequests.shared.sendSubscription(draft, to: selectedTarget.publicKey, as: send)
+            }
+            guard let order, let subscription = PaykitSubscription(order) else { return }
             onSent(subscription)
         } catch {
-            app.toast(error)
+            tell(error)
         }
     }
 }
@@ -341,37 +367,31 @@ struct SubscriptionProposalSentView: View {
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var sheets: SheetViewModel
 
-    let subscription: PaykitSubscription
+    @State var subscription: PaykitSubscription
 
     private var contact: PubkyContact? {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, subscription.counterparty) }
+        contactsManager.shownContact(subscription.counterparty)
     }
 
     var body: some View {
+        let content = Self.content(for: subscription.deliveryStatus)
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: t(subscription.deliveryStatus == .sent
-                    ? "wallet__payment_request_sent_title"
-                    : "subscriptions__proposal_queued_title"))
+            SheetHeader(title: t(content.title))
             GeometryReader { geometry in
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Image("check")
+                        Image(content.image)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 256, height: 256)
                             .frame(maxWidth: .infinity)
                             .accessibilityHidden(true)
-                        DisplayText(t(subscription.deliveryStatus == .sent
-                                ? "subscriptions__proposal_sent_headline"
-                                : "subscriptions__proposal_queued_headline"), accentColor: .purpleAccent)
-                            .padding(.bottom, 8)
-                        BodyMText(
-                            subscription.deliveryStatus == .sent
-                                ? t("subscriptions__proposal_sent_description")
-                                : t("subscriptions__proposal_queued_description"),
-                            textColor: .white64
-                        )
-                        .padding(.bottom, 16)
+                        DisplayText(t(content.headline), accentColor: .purpleAccent)
+                            .padding(.bottom, content.description == nil ? 16 : 8)
+                        if let description = content.description {
+                            BodyMText(t(description), textColor: .white64)
+                                .padding(.bottom, 16)
+                        }
                         if let contact {
                             PubkyContactRow(contact: contact, verticalPadding: 16, showsDivider: false) {}
                                 .padding(.horizontal, 16)
@@ -381,8 +401,8 @@ struct SubscriptionProposalSentView: View {
                         }
                         SubscriptionRow(
                             subscription: subscription,
-                            now: SubscriptionClock.subscriptionNow(),
-                            subtitle: subscription.recurrence.subscriptionFrequencyLabel
+                            now: Date(),
+                            subtitle: SubscriptionFrequency.title(subscription.recurrence)
                         )
                         .padding(.top, 16)
                         Spacer().frame(height: 24)
@@ -401,59 +421,45 @@ struct SubscriptionProposalSentView: View {
         .navigationBarHidden(true)
         .allowSwipeBack(false)
         .accessibilityIdentifier("SubscriptionProposalSent")
-    }
-}
-
-private enum SubscriptionFrequencyOption: String, CaseIterable, CustomStringConvertible {
-    case day
-    case week
-    case month
-    case year
-
-    var unit: PaykitSubscriptionRecurrence.Unit {
-        switch self {
-        case .day: .day
-        case .week: .week
-        case .month: .month
-        case .year: .year
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .day: t("subscriptions__daily")
-        case .week: t("subscriptions__weekly")
-        case .month: t("subscriptions__monthly")
-        case .year: t("subscriptions__yearly")
-        }
-    }
-}
-
-struct SubscriptionPaymentMethods: View {
-    let title: String
-    let endpoints: [String]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CaptionMText(title, textColor: .white64)
-            HStack(spacing: 16) {
-                if endpoints.contains(PublicPaykitService.MethodId.usdtArbitrum.rawValue) {
-                    BodyMSBText("USDT", textColor: .usdtAccent)
-                }
-                if endpoints.contains(where: { PublicPaykitService.MethodId(rawValue: $0)?.onchainNetwork != nil }) {
-                    BodyMSBText(t("lightning__savings"), textColor: .brandAccent)
-                }
-                if endpoints.contains(PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue) ||
-                    endpoints.contains(PublicPaykitService.MethodId.bitcoinLightningLnurl.rawValue)
-                {
-                    BodyMSBText(t("lightning__spending"), textColor: .purpleAccent)
-                }
-                if endpoints.isEmpty {
-                    BodySText(t("wallet__payment_request_status_unavailable"), textColor: .white64)
-                }
+        .task {
+            // It shows as queued once Paykit has it, and as sent once the payer's inbox does.
+            let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+            await reload()
+            for await _ in changes {
+                await reload()
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("SubscriptionAcceptedMethods")
+    }
+
+    private func reload() async {
+        let orders = try? await PaykitWalletRequests.shared.sentRequests()
+        if let current = orders?.compactMap({ PaykitSubscription($0) }).first(where: { $0.id == subscription.id }) {
+            subscription = current
+        }
+    }
+
+    /// What the screen says and shows of a proposal. One that couldn't be delivered never reads as sent.
+    static func content(for status: PaykitSubscription.DeliveryStatus?) -> PaymentRequestSentView.Content {
+        switch status {
+        case .sent:
+            .init(
+                title: "wallet__payment_request_sent_title", image: "check", headline: "subscriptions__proposal_sent_headline",
+                description: "subscriptions__proposal_sent_description"
+            )
+        case .neverSent, .failed:
+            .init(
+                title: "subscriptions__subscription", image: "cross", headline: "settings__support__title_unsuccess",
+                description: "wallet__payment_request_status_unavailable"
+            )
+        case .queued:
+            .init(
+                title: "subscriptions__proposal_queued_title", image: "hourglass", headline: "subscriptions__proposal_queued_headline",
+                description: "subscriptions__proposal_queued_description"
+            )
+        case .sending, nil:
+            .init(
+                title: "subscriptions__subscription", image: "hourglass", headline: "subscriptions__proposal_sending_headline", description: nil
+            )
+        }
     }
 }

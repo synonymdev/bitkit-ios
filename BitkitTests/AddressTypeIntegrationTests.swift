@@ -334,6 +334,29 @@ final class AddressTypeIntegrationTests: XCTestCase {
         )
     }
 
+    func testATypeAMergeAsksForWhileTheNodeDropsItIsWatchedAgain() async throws {
+        try await setupWalletAndNode()
+        try await addAddressTypeToMonitorWithRetry(.taproot)
+        let lightning = settings.lightningService
+
+        // As after a restore: the removal waits for a sync, and a merge asks for the type meanwhile.
+        let syncEnds = DispatchSemaphore(value: 0)
+        Bitkit.ServiceQueue.ServiceTypes.ldkSync.queue.async { syncEnds.wait() }
+        let removal = Task { try await lightning.removeAddressTypeFromMonitor(.taproot) }
+        try await Task.sleep(for: .milliseconds(200))
+        let addition = Task {
+            await settings.monitorOnRunningNode([.taproot], isCurrent: { true }) {
+                try await Bitkit.LightningService.shared.addAddressTypeToMonitor($0, isCurrent: $1)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        syncEnds.signal()
+        try await removal.value
+        await addition.value
+
+        XCTAssertTrue(lightning.listMonitoredAddressTypes().contains(.taproot))
+    }
+
     // MARK: - Mutex / Concurrency
 
     @MainActor

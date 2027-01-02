@@ -1,3 +1,5 @@
+import Combine
+import os
 import SwiftUI
 import UIKit
 
@@ -41,8 +43,27 @@ class ToastWindowManager: ObservableObject {
         window.toastFrame = convertedFrame
     }
 
+    /// Sends when a toast is gone and no other follows.
+    let becameFree = PassthroughSubject<Void, Never>()
+
+    /// Whether a toast would be on screen at once. One that has to wait is lost when the app closes or a newer one comes.
+    var canShowNow: Bool {
+        ensureWindowExists()
+        return toastWindow != nil && queuedToasts.isEmpty && currentToast?.interruptible != false
+    }
+
     @Published var currentToast: Toast?
-    private var queuedToast: Toast?
+    /// Those that wait, in the order they came: each one that isn't interruptible, and at the end the latest of the others.
+    private var queuedToasts: [Toast] = []
+    private nonisolated static let removals = OSAllocatedUnfairLock(initialState: 0)
+    /// How often `removePaymentToasts` ran, so that one still on its way then doesn't show after it.
+    nonisolated static var paymentToastRemovals: Int {
+        removals.withLock { $0 }
+    }
+
+    /// Sends when `removePaymentToasts` ran.
+    static let paymentToastsRemoved = PassthroughSubject<Void, Never>()
+
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
     private var autoHideDuration: Double = 0
@@ -59,16 +80,22 @@ class ToastWindowManager: ObservableObject {
         ensureWindowExists()
 
         // If window still doesn't exist after trying to set it up, log and return
-        guard let window = toastWindow else {
+        guard toastWindow != nil else {
             Logger.error("ToastWindowManager: Cannot show toast - window not available")
             return
         }
 
-        if let currentToast, !currentToast.interruptible {
-            queuedToast = toast
-            return
+        queuedToasts.removeAll(where: \.interruptible)
+        queuedToasts.append(toast)
+        if currentToast?.interruptible != false {
+            showNextToast()
         }
-        queuedToast = nil
+    }
+
+    private func showNextToast() {
+        ensureWindowExists()
+        guard let window = toastWindow else { return }
+        let toast = queuedToasts.removeFirst()
 
         // Dismiss any existing toast first
         cancelAutoHide()
@@ -98,8 +125,37 @@ class ToastWindowManager: ObservableObject {
         // Clear frame after animation completes to avoid race conditions during animation
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(ToastMotion.exitSettleTime * 1_000_000_000))
-            self?.toastWindow?.toastFrame = .zero
-            self?.showQueuedToast()
+            // The frame is that of a toast shown meanwhile.
+            guard let self, currentToast == nil else { return }
+            toastWindow?.toastFrame = .zero
+            showQueuedToast()
+        }
+    }
+
+    /// Hides `toast`, but not another one that took its place meanwhile.
+    func hideToast(_ toast: Toast) {
+        guard currentToast?.id == toast.id else { return }
+        hideToast()
+    }
+
+    /// Hides the toast with `accessibilityIdentifier`, so the next one that waits behind it shows.
+    func removeToast(_ accessibilityIdentifier: String) {
+        guard currentToast?.accessibilityIdentifier == accessibilityIdentifier else { return }
+        hideToast()
+    }
+
+    /// Drops the messages about payment requests, payments to contacts and Allowances, on screen and waiting, as the identity they
+    /// are for is gone, and the Allowances' notifications with them. The others stay, such as the one that says why it is.
+    func removePaymentToasts() {
+        Self.removals.withLock { $0 += 1 }
+        Self.paymentToastsRemoved.send()
+        PaykitAllowanceNotifier.removeAll()
+        let isForPayment = { (toast: Toast) in
+            ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }
+        }
+        queuedToasts.removeAll(where: isForPayment)
+        if let currentToast, isForPayment(currentToast) {
+            hideToast()
         }
     }
 
@@ -124,9 +180,9 @@ class ToastWindowManager: ObservableObject {
     }
 
     private func showQueuedToast() {
-        guard currentToast == nil, let toast = queuedToast else { return }
-        queuedToast = nil
-        showToast(toast)
+        guard currentToast == nil else { return }
+        guard !queuedToasts.isEmpty else { return becameFree.send() }
+        showNextToast()
     }
 
     private func scheduleAutoHide(after delay: Double) {
@@ -258,7 +314,7 @@ struct ToastWindowView: View {
                 VStack {
                     ToastView(
                         toast: toast,
-                        onDismiss: toastManager.hideToast,
+                        onDismiss: { toastManager.hideToast(toast) },
                         onDragStart: toastManager.pauseAutoHide,
                         onDragEnd: toastManager.resumeAutoHide
                     )

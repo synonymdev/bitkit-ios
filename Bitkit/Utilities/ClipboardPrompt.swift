@@ -44,7 +44,7 @@ struct ClipboardPromptHistory {
 
 enum ClipboardPromptValidator {
     // Mirrors bitkit-core's LNURL_ADDRESS_REGEX and Scanner::find_lnurl, whose matches can trigger network resolution.
-    private static let lightningAddressPattern = #"^[a-z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"#
+    static let lightningAddressPattern = #"^[a-z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"#
     private static let lnurlPattern = #"^(?:(http[^\n]*|bitcoin:[^\n]*)[&?]lightning=|lightning:)?(lnurl1[02-9ac-hj-np-z]+)"#
 
     /// The example address of BIP 173. Nothing is paid to it: the decoded result is dropped.
@@ -54,8 +54,8 @@ enum ClipboardPromptValidator {
 
     static func isSupportedURI(
         _ uri: String,
-        ownPublicKey: String?,
-        contacts: [PubkyContact],
+        ownPublicKey: String? = nil,
+        contacts: [PubkyContact] = [],
         isUsdtEnabled: Bool = Env.isUsdtEnabled && UsdtPreference.isEnabled(),
         decodeURI: (String) async -> Bool = { await (try? ScanPaymentOperations.decodeScanned($0)) != nil }
     ) async -> Bool {
@@ -75,10 +75,7 @@ enum ClipboardPromptValidator {
         if SamRockSetupRequest.parse(uri) != nil {
             return true
         }
-        if PaykitFeatureFlags.isUIEnabled,
-           PubkyAuthRequest.isProtocolURL(uri),
-           (try? PubkyAuthRequest.parse(url: uri)) != nil
-        {
+        if PubkyAuthRequest.isProtocolURL(uri), (try? PubkyAuthRequest.parse(url: uri)) != nil {
             return true
         }
 

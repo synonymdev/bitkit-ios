@@ -7,6 +7,12 @@ enum BiometricAuthResult {
     case failed(message: String)
 }
 
+/// The biometric check of a payment, which tests answer in place of the device.
+struct PaymentBiometrics {
+    var isAvailable: @MainActor () -> Bool = { BiometricAuth.isAvailable }
+    var authenticate: @MainActor () async -> BiometricAuthResult = { await BiometricAuth.authenticate() }
+}
+
 /// Utility for biometric authentication (Face ID / Touch ID)
 enum BiometricAuth {
     /// The display name for the current biometry type

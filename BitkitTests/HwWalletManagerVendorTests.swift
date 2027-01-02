@@ -891,20 +891,21 @@ final class HwWalletManagerVendorTests: XCTestCase {
         XCTAssertTrue(trezor.forgottenWalletIds.isEmpty)
     }
 
-    func testRemovingAJadeKeepingNothingDropsWhatAnOlderVersionKeptUnderItsOtherIds() async throws {
-        let xpubs = ["nativeSegwit": "zJade", "taproot": "zJadeTr"]
+    func testRemovingAJadeKeepingNothingDropsWhatIsKeptUnderItsOtherIds() async throws {
+        let xpubs = ["nativeSegwit": "zJade", "nestedSegwit": "zJadeNested", "taproot": "zJadeTr"]
         jade.storedDevices = [makeJadeEntry(xpubs: xpubs)]
         let deleted = CallLog()
         let manager = makeManager(deleteActivities: { deleted.record($0) })
         let olderIds = HwKnownDeviceMatching.legacyJadeWalletIds(xpubs: xpubs, walletId: jadeWalletId, keptWalletIds: nil)
         XCTAssertEqual(olderIds.count, 2, "the all-accounts id, and the one without taproot")
+        let fundingId = try XCTUnwrap(HwKnownDeviceMatching.jadeFundingWalletId(xpubs: xpubs, vendor: .blockstream))
+        let otherIds = olderIds + [fundingId]
 
         try await manager.removeWallet(walletId: jadeWalletId, keepBackupData: false)
         await manager.drainPendingPersists()
 
-        XCTAssertEqual(jade.droppedNameIds, olderIds)
-        XCTAssertEqual(Set(deleted.entries), Set([jadeWalletId] + olderIds))
-        let fundingId = try XCTUnwrap(HwKnownDeviceMatching.jadeFundingWalletId(xpubs: xpubs, vendor: .blockstream))
+        XCTAssertEqual(jade.droppedNameIds, otherIds)
+        XCTAssertEqual(Set(deleted.entries), Set([jadeWalletId] + otherIds))
         XCTAssertEqual(jade.droppedIds, [fundingId], "a wired connect drops what a QR export could not name")
     }
 
@@ -1030,6 +1031,8 @@ final class HwWalletManagerVendorTests: XCTestCase {
             deleteActivities: deleteActivities,
             readTagMetadata: { _ in [] },
             writeTagMetadata: { _ in },
+            readPaymentContacts: { [:] },
+            replacePaymentContacts: { _, _ in },
             keptTagMoves: SnapshotPersistQueue(),
             retainedSends: .inMemory()
         )

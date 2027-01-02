@@ -1,5 +1,5 @@
+import BitkitCore
 import Foundation
-import Paykit
 
 // MARK: - PubkyProfileData
 
@@ -13,8 +13,14 @@ struct PubkyProfileData: Codable, Equatable {
     var baseRevision: String?
     /// Whether the profile the edit started from lacked the stored tags, as the copy could not be read; never published.
     var baseTagsUnread = false
+    /// The tags that profile showed, for a save to tell whether the edit changed them; never published.
+    var baseTags: [String]?
     /// Identifies the save, so its caller can read back the profile it stored; never part of the published copy.
     var saveId: UUID?
+    /// Whether a new profile gets its photo with a save that follows, which writes the copy; never published.
+    var isPhotoToFollow = false
+    /// Whether a save without a base revision refuses to recreate a profile whose deletion is still open; never published.
+    var keepsDeletion = false
 
     private enum CodingKeys: String, CodingKey {
         case name, bio, image, links, tags
@@ -75,26 +81,6 @@ struct PubkyProfileData: Codable, Equatable {
         )
     }
 
-    static func from(paykitProfile: Paykit.PaykitProfile) -> PubkyProfileData {
-        let extra = paykitProfile.extraJson.flatMap { try? PubkyProfileData.decode(from: $0) }
-        return PubkyProfileData(
-            name: paykitProfile.displayName ?? extra?.name ?? "",
-            bio: extra?.bio ?? "",
-            image: paykitProfile.imageUri ?? extra?.image,
-            links: extra?.links ?? [],
-            tags: extra?.tags ?? []
-        )
-    }
-
-    func toPaykitProfile() throws -> Paykit.PaykitProfile {
-        let extraJson = try String(data: encoded(), encoding: .utf8)
-        return Paykit.PaykitProfile(
-            displayName: name,
-            imageUri: image,
-            extraJson: extraJson
-        )
-    }
-
     func encoded() throws -> Data {
         try JSONEncoder().encode(self)
     }
@@ -141,31 +127,14 @@ struct PubkyProfile {
         Self.truncate(publicKey)
     }
 
-    init(publicKey: String, pubkyProfile: Paykit.PubkyProfile) {
+    init(publicKey: String, pubkyProfile: BitkitCore.PubkyProfile) {
         self.publicKey = publicKey
         name = pubkyProfile.name
         bio = pubkyProfile.bio ?? ""
         imageUrl = pubkyProfile.image
-        links = pubkyProfile.links.map { PubkyProfileLink(label: $0.title, url: $0.url) }
+        links = (pubkyProfile.links ?? []).map { PubkyProfileLink(label: $0.title, url: $0.url) }
         tags = []
         status = pubkyProfile.status
-    }
-
-    init(publicKey: String, paykitProfile: Paykit.PaykitProfile) {
-        self = PubkyProfileData.from(paykitProfile: paykitProfile).toProfile(publicKey: publicKey)
-    }
-
-    init(resolution: Paykit.ProfileResolution) {
-        let publicKey = Self.normalizedPublicKey(resolution.publicKey)
-        if let paykitProfile = resolution.paykitProfile {
-            self.init(publicKey: publicKey, paykitProfile: paykitProfile)
-            return
-        }
-        if let pubkyProfile = resolution.pubkyProfile {
-            self.init(publicKey: publicKey, pubkyProfile: pubkyProfile)
-            return
-        }
-        self = Self.forDisplay(publicKey: publicKey, name: resolution.displayName, imageUrl: resolution.imageUri)
     }
 
     init(publicKey: String, name: String, bio: String, imageUrl: String?, links: [PubkyProfileLink], tags: [String] = [], status: String?) {
@@ -230,11 +199,6 @@ struct PubkyProfile {
 
     private static func truncate(_ key: String) -> String {
         PubkyPublicKeyFormat.displayTruncated(key)
-    }
-
-    private static func normalizedPublicKey(_ key: String) -> String {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return PubkyPublicKeyFormat.normalized(trimmedKey) ?? (trimmedKey.hasPrefix("pubky") ? trimmedKey : "pubky\(trimmedKey)")
     }
 }
 

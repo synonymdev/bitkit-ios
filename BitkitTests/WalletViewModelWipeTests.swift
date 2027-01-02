@@ -1,18 +1,18 @@
 @testable import Bitkit
+import BitkitCore
 import LDKNode
+import os
 import UIKit
 import XCTest
 
 private struct NodeFailure: Error {}
 
-/// Blocks the calling thread the way a VSS library call does: no suspension point, no cancellation.
-private func blockCurrentThread(seconds: TimeInterval) {
-    Thread.sleep(forTimeInterval: seconds)
-}
-
-/// Blocks the calling thread the same way until the test releases it, for at most ten seconds.
+/// Blocks the calling thread the way a VSS library call does, with no suspension point and no cancellation, until the test
+/// releases it. The limit of a minute only ends a test that hangs, and reaching it fails the test.
 private func blockCurrentThread(until released: DispatchSemaphore) {
-    _ = released.wait(timeout: .now() + 10)
+    if released.wait(timeout: .now() + 60) == .timedOut {
+        XCTFail("A blocked thread was never released")
+    }
 }
 
 private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
@@ -27,6 +27,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     var stopReleasesNode = true
     /// Runs inside `setup`, to hold a start in flight.
     var duringSetup: (() async -> Void)?
+    private(set) var onEvent: (@MainActor (Event) -> Void)?
 
     var events: [String] {
         lock.withLock { _events }
@@ -42,8 +43,9 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         hasNode = true
     }
 
-    func start(onEvent _: (@MainActor (Event) -> Void)?) async throws {
+    func start(onEvent: (@MainActor (Event) -> Void)?) async throws {
         record("start")
+        self.onEvent = onEvent
         if let startError {
             throw startError
         }
@@ -81,28 +83,177 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     }
 }
 
+/// Once `blocks` is set, stops the next balance update after it read the node's balances, until the signal.
+private final class BlockedTransferService: Bitkit.TransferService, @unchecked Sendable {
+    let released = DispatchSemaphore(value: 0)
+    let (blocked, block) = AsyncStream<Void>.makeStream()
+    var blocks = false
+
+    override func syncTransferStates() async throws {}
+
+    override func getActiveTransfers() throws -> [Bitkit.Transfer] {
+        if blocks {
+            blocks = false
+            block.yield()
+            released.wait()
+        }
+        return []
+    }
+}
+
+private final class CountingFollowup: OnchainSendLocalFollowupHandling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _count = 0
+    private var _gate: (@Sendable () async -> Void)?
+
+    /// Runs before the save, so a test can hold a settle in flight.
+    var gate: (@Sendable () async -> Void)? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
+
+    var count: Int {
+        lock.withLock { _count }
+    }
+
+    func save(_ attempt: OnchainSendAttempt) async throws -> OnchainActivity {
+        await gate?()
+        lock.withLock { _count += 1 }
+        let txid = try XCTUnwrap(attempt.txid)
+        return OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: attempt.amountSats, fee: 100, feeRate: 1,
+            address: attempt.address, confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: 1, updatedAt: 1, seenAt: 1
+        )
+    }
+}
+
+/// Once `holds` is set, holds each update of the balance until the test releases it.
+@MainActor
+private final class HeldBalanceWallet: WalletViewModel {
+    var holds = false
+    private(set) var updates = 0
+    private var held: CheckedContinuation<Void, Never>?
+
+    override func updateBalanceState() async {
+        guard holds else { return }
+        updates += 1
+        await withCheckedContinuation { held = $0 }
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+}
+
 @MainActor
 final class WalletViewModelWipeTests: XCTestCase {
     private func serviceError(_ error: Error) -> Bitkit.CustomServiceError? {
         (error as? Bitkit.AppError)?.underlyingError as? Bitkit.CustomServiceError
     }
 
-    private func makeWallet(
-        _ node: FakeNodeLifecycle,
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
-    ) -> WalletViewModel {
-        // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
-        // Electrum server the app last reached.
+    /// A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the Electrum
+    /// server the app last reached.
+    private func skipRoutingDataCleanup() {
         let cleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
         snapshotAppDefaults(cleanupDoneKey, ElectrumConfigService.reachedServerKey)
         UserDefaults.standard.set(true, forKey: cleanupDoneKey)
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        keepExitReminders()
+    }
+
+    private func makeWallet(
+        _ node: FakeNodeLifecycle,
+        // In memory, so a start's settle never reads or writes the simulator wallet's saved sends.
+        onchainAttemptService: OnchainSendAttemptService = OnchainSendAttemptService(store: MemoryAttemptStore()),
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        transferService: Bitkit.TransferService = Bitkit.TransferService(lightningService: .shared)
+    ) -> WalletViewModel {
+        skipRoutingDataCleanup()
         return WalletViewModel(
+            nodeLifecycle: node,
+            transferService: transferService,
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            onchainAttemptService: onchainAttemptService,
+            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
+        )
+    }
+
+    func testAPaymentThatEndsHasTheOpenPaykitPaymentsLookedUp() async throws {
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+
+        try await assertLooksUpOpenAttempts("paid") {
+            onEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
+        }
+        try await assertLooksUpOpenAttempts("failed") { onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil)) }
+    }
+
+    /// The update for a payment is held here, as one that runs when the next payments go out.
+    func testSentPaymentsUpdateTheBalanceAtOnceAndThoseOfABurstTogether() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        skipRoutingDataCleanup()
+        let wallet = HeldBalanceWallet(
             nodeLifecycle: node,
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
-            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
+            onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore())
         )
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+        var payments = 0
+        func pay(_ count: Int) {
+            for _ in 0 ..< count {
+                payments += 1
+                onEvent(.paymentSuccessful(paymentId: "\(payments)", paymentHash: "\(payments)", paymentPreimage: nil, feePaidMsat: nil))
+            }
+        }
+        // The start has queued updates of its own, which run before anything queued now. Spark would bring more at any time.
+        SparkManager.shared.onStateChanged = nil
+        await Task {}.value
+        wallet.holds = true
+
+        pay(3)
+        await waitUntil { wallet.updates == 1 }
+        pay(3)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 1, "One update for the three")
+        wallet.release()
+        await waitUntil { wallet.updates == 2 }
+        wallet.release()
+        onEvent(.paymentFailed(paymentId: "failed", paymentHash: "failed", reason: nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 2, "One more for those that went out meanwhile, none for a failed one")
+
+        pay(1)
+        await waitUntil { wallet.updates == 3 }
+        wallet.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 3, "None once all are over")
+    }
+
+    /// Its coins can be spent again, or its payment never arrive.
+    func testATransactionThatWasReplacedOrIsGoneHasTheOpenPaykitPaymentsLookedUp() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+
+        try await assertLooksUpOpenAttempts("replaced") { onEvent(.onchainTransactionReplaced(txid: "aa", conflicts: ["bb"])) }
+        try await assertLooksUpOpenAttempts("reorged") { onEvent(.onchainTransactionReorged(txid: "aa")) }
+        try await assertLooksUpOpenAttempts("evicted") { onEvent(.onchainTransactionEvicted(txid: "aa")) }
     }
 
     func testWipeStopsANodeLeftBuiltByAFailedStartThenWipesItsStorage() async throws {
@@ -119,6 +270,40 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testABalanceReadBeforeAWipeIsNotShownAfterIt() async throws {
+        snapshotAppDefaultsDomain()
+        let reminderRemovals = keepExitReminders()
+        let service = Bitkit.LightningService.shared
+        addTeardownBlock { @MainActor in service.setCachedBalancesForTesting(nil) }
+        service.setCachedBalancesForTesting(BalanceDetails(
+            totalOnchainBalanceSats: 50000, spendableOnchainBalanceSats: 50000, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: 20000, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        ))
+        let transfers = BlockedTransferService(lightningService: service)
+        let wallet = makeWallet(FakeNodeLifecycle(), transferService: transfers)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 50000)
+        transfers.blocks = true
+        let update = Task { await wallet.updateBalanceState() }
+        for await _ in transfers.blocked {
+            break
+        }
+
+        // The node's own wipe forgets what was read from it.
+        service.setCachedBalancesForTesting(nil)
+        try await wallet.wipe()
+        transfers.released.signal()
+        await update.value
+
+        XCTAssertEqual(reminderRemovals(), 1, "The wipe reached the notification center")
+
+        XCTAssertEqual(wallet.totalBalanceSats, 0)
+        XCTAssertEqual(wallet.totalOnchainSats, 0)
+        XCTAssertEqual(wallet.totalLightningSats, 0)
+        // Unknown again, so what the next wallet's Spark holds isn't added to this one's.
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {
@@ -257,6 +442,77 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         XCTAssertEqual(node.events, ["discard", "setup", "start"])
         XCTAssertEqual(wallet.nodeLifecycleState, .running)
+    }
+
+    func testAStartSettlesAnAcceptedRequestSendOnceTheNodeIsUp() async throws {
+        let (wallet, attempts, walletId, followup) = try makeWalletWithAnAcceptedRequestSend()
+
+        try await wallet.start(walletIndex: 0)
+        await wallet.acceptedSendSettle?.value
+
+        XCTAssertEqual(followup.count, 1, "Its sent activity is saved once the node is up")
+        let blocking = try await attempts.unresolvedAttempt(walletId: walletId)
+        XCTAssertNil(blocking, "A new send is no longer sent to Send Pending")
+        try await wallet.stopForWipe()
+        XCTAssertNil(wallet.acceptedSendSettle, "A wipe waits out the settle")
+    }
+
+    func testAWipeWaitsOutASettleInFlightOnlyForItsBoundedTime() async throws {
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let entered = expectation(description: "the settle is in its save")
+        entered.assertForOverFulfill = false
+        let (wallet, _, _, followup) = try makeWalletWithAnAcceptedRequestSend(nodeLifecycleWipeTimeout: .milliseconds(200))
+        // Held the way a save on a busy queue is: cancelling the settle does not end the wait.
+        followup.gate = {
+            entered.fulfill()
+            await Task.detached {
+                for await _ in released {
+                    break
+                }
+            }.value
+        }
+        try await wallet.start(walletIndex: 0)
+        await fulfillment(of: [entered], timeout: 10)
+
+        await assertThrowsAsync { try await wallet.stopForWipe() } _: { error in
+            XCTAssertTrue(error is WipeWaitTimeoutError, "A settle stuck in a save fails the wipe step for Retry: \(error)")
+        }
+        XCTAssertNotNil(wallet.acceptedSendSettle)
+
+        release.yield()
+        // Each try waits the same short time, too little on a busy machine for one try to be sure.
+        var hasRetried = false
+        for _ in 0 ..< 50 where !hasRetried {
+            do {
+                try await wallet.stopForWipe()
+                hasRetried = true
+            } catch let error as WipeWaitTimeoutError where error.wait == "accepted send settle" {}
+        }
+        XCTAssertTrue(hasRetried)
+        XCTAssertNil(wallet.acceptedSendSettle, "The retry waits the settle out")
+    }
+
+    /// A wallet holding an accepted request send whose follow-up is still owed.
+    private func makeWalletWithAnAcceptedRequestSend(
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+    ) throws -> (WalletViewModel, OnchainSendAttemptService, String, CountingFollowup) {
+        snapshotAppDefaultsDomain()
+        let walletId = OnchainSendAttemptService.walletId(index: 0)
+        let txid = String(repeating: "ab", count: 32)
+        let accepted = OnchainSendAttempt(
+            id: UUID(), walletId: walletId,
+            requestId: OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+            orderId: nil, address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .accepted, txid: txid,
+            followupContext: .init(feeSats: 100, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+            recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                   satsPerVbyte: 1, paymentIdentity: "payer", candidateTxids: [txid])
+        )
+        let store = MemoryAttemptStore()
+        try store.save([accepted])
+        let followup = CountingFollowup()
+        let attempts = OnchainSendAttemptService(store: store, localFollowup: followup)
+        let wallet = makeWallet(FakeNodeLifecycle(), onchainAttemptService: attempts, nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout)
+        return (wallet, attempts, walletId, followup)
     }
 
     // MARK: Start
@@ -1053,28 +1309,47 @@ final class WalletViewModelWipeTests: XCTestCase {
     func testAVssCallThatBlocksItsThreadDoesNotHoldTheStartPastTheTimeout() async throws {
         let node = FakeNodeLifecycle()
         var localDeletes = 0
-        let blockedFor: TimeInterval = 2
+        var setUpAt: ContinuousClock.Instant?
+        let enteredAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+        let hasReturned = OSAllocatedUnfairLock(initialState: false)
         let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let released = DispatchSemaphore(value: 0)
+        addTeardownBlock { @MainActor in
+            released.signal()
+            await self.waitUntilRoutingDataCleanupWorkReturned()
+        }
+        node.duringSetup = { setUpAt = .now }
         let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
             vssNetworkGraph: {
                 // The VSS library blocks the thread it is called on and cannot be cancelled.
-                await Task.detached { blockCurrentThread(seconds: blockedFor) }.value
+                await Task.detached {
+                    enteredAt.withLock { $0 = .now }
+                    blockCurrentThread(until: released)
+                    hasReturned.withLock { $0 = true }
+                }.value
                 vssCallReturned.fulfill()
             },
             localNetworkGraph: { localDeletes += 1 },
             vssScorer: {}
         ))
         wallet.routingDataCleanupTimeout = .milliseconds(50)
-        let started = ContinuousClock.now
 
         try await wallet.start()
 
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(blockedFor), "The start must not wait for the blocked call")
+        XCTAssertFalse(hasReturned.withLock { $0 }, "The start must not wait for the blocked call")
+        // Only what lies between the call and the node's setup is the cleanup's to hold up; the rest of a start takes what it takes.
+        let entry = enteredAt.withLock { $0 }
+        let began = try XCTUnwrap(entry, "The cleanup never made the VSS call")
+        let setUp = try XCTUnwrap(setUpAt, "The node was never set up")
+        XCTAssertLessThan(began, setUp, "The call must have been blocking before the start went on")
+        XCTAssertLessThan(setUp - began, .seconds(2), "The blocked call must not hold the start past the timeout")
         XCTAssertEqual(node.events, ["setup", "start"])
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
         XCTAssertTrue(WalletViewModel.isRoutingDataCleanupWorkOut)
 
         // Once the blocked call returns, late, the cleanup that was given up on deletes nothing more.
+        released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
         XCTAssertEqual(localDeletes, 0)

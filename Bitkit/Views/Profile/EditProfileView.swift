@@ -5,9 +5,9 @@ struct EditProfileView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-    @EnvironmentObject var contactsManager: ContactsManager
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var sheets: SheetViewModel
 
-    @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
     @State private var username: String = ""
     @State private var bio: String = ""
     @State private var links: [ProfileLinkInput] = []
@@ -16,35 +16,25 @@ struct EditProfileView: View {
     @State private var tags: [String] = []
     @State private var baseRevision: String?
     @State private var baseTagsUnread = false
+    @State private var baseTags: [String]?
     @State private var loadedBio = ""
     @State private var isSaving = false
     @State private var isDeleting = false
-    @State private var showRemovalConfirmation = false
-    @State private var removalConfirmation: PubkyProfileManager.RemovalConfirmation?
-    @State private var confirmationOwner: PubkyProfileManager.RemovalPresentationOwner?
-    @State private var localDisconnectOwner: PubkyProfileManager.RemovalPresentationOwner?
-    @State private var preparationTask: Task<Void, Never>?
+    @State private var showDeleteConfirmation = false
+    @State private var showDeleteFailureOptions = false
+    @State private var isAskingBeforeDelete = false
+    /// Whether the user is told that the deletion ends the active subscriptions, which it does only then.
+    @State private var endsSubscriptions = false
+    @State private var showActiveSubscriptions = false
+    /// When the last one that keeps the profile ends, where each has an end date.
+    @State private var subscriptionsEndAt: Date?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var avatarImage: UIImage?
 
     var body: some View {
-        let action = removalConfirmation?.action
-        let isUnlink = action == .unlink || (action != .deleteProfile && pubkyProfile.isRingAdoptedIdentity)
-        let copy = isUnlink ? RemovalCopy.unlink : RemovalCopy.delete
+        let copy = pubkyProfile.isRingAdoptedIdentity ? RemovalCopy.unlink : RemovalCopy.delete
 
-        Group {
-            if pubkyProfile.removalRecovery != .ready, !isDeleting {
-                ProfileRemovalRecoveryView()
-            } else {
-                editContent(copy: copy)
-            }
-        }
-    }
-
-    private func editContent(copy: RemovalCopy) -> some View {
-        let isLocalDisconnect = removalConfirmation?.action == .disconnectLocally
-
-        return ZStack {
+        ZStack {
             ProfileEditFormView(
                 navigationTitle: t("profile__edit_nav_title"),
                 name: $username,
@@ -65,27 +55,9 @@ struct EditProfileView: View {
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: {
-                    guard let owner = screenOwner, pubkyProfile.ownsRemovalPresentation(owner) else { return }
-                    preparationTask = Task {
-                        await prepareRemoval(action: pubkyProfile.isRingAdoptedIdentity ? .unlink : .deleteProfile, owner: owner)
-                    }
-                }
+                onDelete: { askBeforeDelete() }
             ) {
                 avatarPicker
-            }
-            .safeAreaInset(edge: .bottom, spacing: 16) {
-                if let owner = localDisconnectOwner, pubkyProfile.ownsRemovalPresentation(owner) {
-                    VStack(spacing: 12) {
-                        CaptionMText(t("profile__disconnect_local_description"), textColor: .white64)
-                        CustomButton(title: t("profile__sign_out"), variant: .secondary) {
-                            preparationTask = Task { await prepareRemoval(action: .disconnectLocally, owner: owner) }
-                        }
-                        .accessibilityIdentifier("ProfileLocalDisconnect")
-                    }
-                    .padding(.horizontal, 16)
-                    .background(Color.customBlack)
-                }
             }
 
             if isDeleting {
@@ -98,11 +70,17 @@ struct EditProfileView: View {
         .navigationBarHidden(true)
         .disabled(isDeleting)
         .task {
-            if screenOwner == nil {
-                screenOwner = pubkyProfile.removalPresentationOwner
-            }
             loadProfileData()
         }
+        .task(id: isDeletionOpen) {
+            if !isDeletionOpen {
+                // The alert slides out first, and what its button starts has begun by then.
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
+            }
+            sheets.isProfileDeletionOpen = isDeletionOpen
+        }
+        .onDisappear { sheets.isProfileDeletionOpen = false }
         .onChange(of: username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 username = capped
@@ -113,23 +91,32 @@ struct EditProfileView: View {
             guard value != loadedBio, let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.bioMaxLength) else { return }
             bio = capped
         }
-        .onDisappear {
-            preparationTask?.cancel()
-            // A confirmed removal finishes even if the screen is left.
-            if !isDeleting {
-                pubkyProfile.cancelRemovalConfirmation(removalConfirmation)
+        .alert(copy.title, isPresented: $showDeleteConfirmation) {
+            Button(endsSubscriptions ? t("profile__delete_subscriptions_confirm") : copy.confirm, role: .destructive) {
+                Task { await deleteProfile() }
             }
-        }
-        .alert(isLocalDisconnect ? t("profile__sign_out_title") : copy.title, isPresented: $showRemovalConfirmation) {
-            Button(isLocalDisconnect ? t("profile__sign_out") : copy.confirm, role: .destructive) {
-                guard !isDeleting else { return }
-                isDeleting = true
-                Task { await confirmRemoval() }
-            }
-            .accessibilityIdentifier(isLocalDisconnect ? "ProfileLocalDisconnectConfirm" : "ProfileRemovalConfirm")
-            Button(t("common__dialog_cancel"), role: .cancel) { pubkyProfile.cancelRemovalConfirmation(removalConfirmation) }
+            Button(t(endsSubscriptions ? "common__cancel" : "common__dialog_cancel"), role: .cancel) {}
         } message: {
-            Text(isLocalDisconnect ? t("profile__disconnect_local_description") : copy.description)
+            Text(endsSubscriptions ? t("profile__delete_subscriptions_description") : copy.description)
+        }
+        .alert(copy.errorTitle, isPresented: $showDeleteFailureOptions) {
+            Button(t("common__retry")) {
+                Task { await deleteProfile() }
+            }
+            Button(t("profile__sign_out"), role: .destructive) {
+                Task { await disconnectAfterFailedDelete() }
+            }
+            Button(t("common__dialog_cancel"), role: .cancel) {}
+        } message: {
+            Text(copy.errorDescription)
+        }
+        .alert(copy.errorTitle, isPresented: $showActiveSubscriptions) {
+            Button(t("profile__manage_subscriptions")) {
+                navigation.navigate(.subscriptions(showPayments: false))
+            }
+            Button(t("common__cancel"), role: .cancel) {}
+        } message: {
+            Text(activeSubscriptionsDescription)
         }
     }
 
@@ -149,8 +136,9 @@ struct EditProfileView: View {
         }
         .accessibilityIdentifier("EditProfileAvatar")
         .accessibilityLabel(t("profile__create_avatar_label"))
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            Task { await loadSelectedImage(newItem) }
+        // A newer pick cancels the load of the one before, so a slower earlier load never replaces it.
+        .task(id: selectedPhotoItem) {
+            await loadSelectedImage(selectedPhotoItem)
         }
         .frame(maxWidth: .infinity)
     }
@@ -184,12 +172,13 @@ struct EditProfileView: View {
     private func loadSelectedImage(_ item: PhotosPickerItem?) async {
         guard let item else { return }
         do {
-            if let data = try await item.loadTransferable(type: Data.self),
-               let uiImage = UIImage(data: data)
-            {
+            let data = try await item.loadTransferable(type: Data.self)
+            guard !Task.isCancelled else { return }
+            if let data, let uiImage = UIImage(data: data) {
                 avatarImage = uiImage
             }
         } catch {
+            guard !Task.isCancelled else { return }
             Logger.error("Failed to load selected image: \(error)", context: "EditProfileView")
         }
         selectedPhotoItem = nil
@@ -208,61 +197,102 @@ struct EditProfileView: View {
         tags = profile.tags
         baseRevision = profile.revision
         baseTagsUnread = profile.tagsUnread
+        baseTags = profile.tags
     }
 
     // MARK: - Delete Profile
 
-    private func prepareRemoval(action: PubkyProfileManager.RemovalAction,
-                                owner presentationOwner: PubkyProfileManager.RemovalPresentationOwner) async
-    {
-        guard !isDeleting, pubkyProfile.ownsRemovalPresentation(presentationOwner) else { return }
+    /// From the tap on Delete until the deletion ended and its last question is answered.
+    private var isDeletionOpen: Bool {
+        isAskingBeforeDelete || isDeleting || showDeleteConfirmation || showActiveSubscriptions || showDeleteFailureOptions
+    }
+
+    private var activeSubscriptionsDescription: String {
+        let expires = subscriptionsEndAt.map {
+            t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
+        }
+        return [t("profile__delete_active_subscription"), expires].compactMap(\.self).joined(separator: "\n")
+    }
+
+    private func askBeforeDelete() {
+        guard !isAskingBeforeDelete, !app.showWalletPaused() else { return }
+        isAskingBeforeDelete = true
+        // In the tap itself, so no sheet opens before the view is updated.
+        sheets.isProfileDeletionOpen = true
+        Task {
+            endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
+            showDeleteConfirmation = !isSaving && !isDeleting
+            isAskingBeforeDelete = false
+            if !isDeletionOpen {
+                // Without a question the view may see no change at all.
+                sheets.isProfileDeletionOpen = false
+            }
+        }
+    }
+
+    private func deleteProfile() async {
+        guard !isDeleting else { return }
+        guard let session = pubkyProfile.currentSession else {
+            showDeleteFailureOptions = true
+            return
+        }
+
         isDeleting = true
         defer { isDeleting = false }
         do {
-            removalConfirmation = try await pubkyProfile.prepareRemoval(
-                action: action, contacts: contactsManager, expectedOwner: presentationOwner
-            )
-            confirmationOwner = presentationOwner
-            showRemovalConfirmation = true
+            try await pubkyProfile.performProfileDeletion {
+                do {
+                    try await performDeleteProfile(session: session)
+                } catch PaykitContactsError.subscriptionsToEnd {
+                    guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
+                    endsSubscriptions = true
+                    showDeleteConfirmation = true
+                } catch let PaykitContactsError.activeSubscription(endsAt) {
+                    guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
+                    subscriptionsEndAt = endsAt
+                    showActiveSubscriptions = true
+                } catch {
+                    guard !Task.isCancelled, pubkyProfile.publicKey == session.publicKey else { return }
+                    showDeleteFailure(error)
+                }
+            }
         } catch {
-            guard !Task.isCancelled, pubkyProfile.ownsRemovalPresentation(presentationOwner) else { return }
-            showRemovalError(error, action: action, owner: presentationOwner)
+            guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
+            showDeleteFailure(error)
         }
     }
 
-    private func confirmRemoval() async {
+    private func showDeleteFailure(_ error: Error) {
+        Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
+        // A retry can't help until the user goes on with this phone.
+        showDeleteFailureOptions = !app.showWalletPaused(error)
+    }
+
+    /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
+    /// created again starts with none, and a failed profile delete keeps them. A failed contact delete doesn't stop the sign-out.
+    private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
+        // Sign-out removes the enrollment. Keep only the ID needed to check this deletion.
+        let appId = pubkyProfile.isRingAdoptedIdentity ? nil : PaykitWalletService.enrollment(of: session.publicKey)?.appId
+        try await pubkyProfile.deleteProfile(expectedSession: session, endsSubscriptions: endsSubscriptions) {
+            await contactsManager.deleteAllContactsBestEffort()
+        }
+        navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
+        guard let appId else { return }
+        let confirmed = await PaykitPublicEndpoints.shared.isTakenDown(identity: session.publicKey, appId: appId)
+        if !confirmed, pubkyProfile.publicKey == nil {
+            app.toast(type: .warning, title: t("profile__delete_addresses_unconfirmed"))
+        }
+    }
+
+    private func disconnectAfterFailedDelete() async {
+        guard !isDeleting else { return }
+        isDeleting = true
         defer { isDeleting = false }
-        guard let confirmation = removalConfirmation, let presentationOwner = confirmationOwner else { return }
         do {
-            let result = try await pubkyProfile.confirmRemoval(confirmation)
-            if pubkyProfile.ownsRemovalCompletion(result) {
-                navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
-            }
+            try await pubkyProfile.signOut()
+            navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
         } catch {
-            pubkyProfile.refreshRemovalRecovery()
-            guard !Task.isCancelled, pubkyProfile.ownsRemovalFailure(confirmation, owner: presentationOwner) else { return }
-            if pubkyProfile.pendingProfileRemovalID != confirmation.id {
-                showRemovalError(error, action: confirmation.action, owner: presentationOwner)
-            }
-        }
-    }
-
-    private func showRemovalError(_ error: Error, action: PubkyProfileManager.RemovalAction,
-                                  owner: PubkyProfileManager.RemovalPresentationOwner)
-    {
-        if case let PubkyServiceError.activeSubscription(endsAt) = error {
-            localDisconnectOwner = owner
-            let description = endsAt.map {
-                t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
-            }
-            app.toast(type: .error, title: t("profile__delete_active_subscription"), description: description)
-        } else {
-            let title: String = switch action {
-            case .deleteProfile: RemovalCopy.delete.title
-            case .unlink: RemovalCopy.unlink.title
-            case .disconnect, .disconnectLocally: t("profile__sign_out_title")
-            }
-            app.toast(type: .error, title: title, description: error.profileErrorDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -272,39 +302,31 @@ struct EditProfileView: View {
     /// or the profile publishes, it stops quietly, with no toast and no navigation.
     private func saveProfile() async {
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty, let screenOwner,
-              pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
+        guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
         let savedLinks = linkData
 
-        let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
-        defer { admission.release(scope) }
         isSaving = true
         defer { isSaving = false }
 
         do {
-            try await admission.withScope(scope) {
-                let isSaved = try await pubkyProfile.saveProfile(
-                    name: trimmedName,
-                    bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
-                    links: links.map { PubkyProfileLink(label: $0.label, url: $0.url) },
-                    tags: tags,
-                    avatarImage: avatarImage,
-                    baseRevision: baseRevision,
-                    baseTagsUnread: baseTagsUnread
-                )
-                try admission.checkCurrent()
-                guard isSaved, pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
-                app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
-                navigation.navigateBack()
-            }
+            let isSaved = try await pubkyProfile.saveProfile(
+                name: trimmedName,
+                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                links: links.map { PubkyProfileLink(label: $0.label, url: $0.url) },
+                tags: tags,
+                avatarImage: avatarImage,
+                baseRevision: baseRevision,
+                baseTagsUnread: baseTagsUnread,
+                baseTags: baseTags
+            )
+            guard isSaved else { return }
+            app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
+            navigation.navigateBack()
         } catch {
-            guard !Task.isCancelled, (try? admission.validate(scope)) != nil,
-                  pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")
             let rejected = PubkyAppProfileStore.rejectedLink(for: error, links: savedLinks)
             let description = rejected.map { t("profile__edit_link_error", variables: ["label": $0.label]) }
-            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? error.localizedDescription)
+            app.toast(type: .error, title: t("profile__edit_error_title"), description: description ?? AppViewModel.toastDescription(for: error))
             if linkData == savedLinks {
                 rejectedLink = rejected
             }
@@ -315,6 +337,12 @@ struct EditProfileView: View {
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 avatarImage = nil
                 baseRevision = revision
+                // The copy can have taken this try, so the next one goes by the tags remembered then.
+                baseTags = nil
+            } else if baseRevision == nil, let stored = pubkyProfile.profile {
+                // A profile that was only in Bitkit's own copy can be stored by now, all but its picture.
+                baseRevision = stored.revision
+                baseTagsUnread = stored.tagsUnread
             }
         }
     }
@@ -328,6 +356,8 @@ private struct RemovalCopy {
     let title: String
     let confirm: String
     let description: String
+    let errorTitle: String
+    let errorDescription: String
 
     static var delete: RemovalCopy {
         RemovalCopy(
@@ -337,7 +367,9 @@ private struct RemovalCopy {
             isSystemIcon: false,
             title: t("profile__delete_title"),
             confirm: t("profile__delete_confirm"),
-            description: t("profile__delete_description")
+            description: t("profile__delete_description"),
+            errorTitle: t("profile__delete_error_title"),
+            errorDescription: t("profile__delete_error_description")
         )
     }
 
@@ -349,7 +381,9 @@ private struct RemovalCopy {
             isSystemIcon: true,
             title: t("profile__unlink_title"),
             confirm: t("profile__unlink_confirm"),
-            description: t("profile__unlink_description")
+            description: t("profile__unlink_description"),
+            errorTitle: t("profile__unlink_error_title"),
+            errorDescription: t("profile__unlink_error_description")
         )
     }
 }
@@ -361,6 +395,7 @@ private struct RemovalCopy {
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ContactsManager())
+            .environmentObject(SheetViewModel())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)

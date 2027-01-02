@@ -18,6 +18,49 @@ class WalletViewModel: ObservableObject {
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
     /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
     @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
+    nonisolated static let satsWithoutSparkKey = "satsWithoutSpark"
+    /// What `totalLightningSats` and `totalBalanceSats` hold besides Spark, as the node last reported it; nil while unknown.
+    /// One stored value, so both are always of the same report.
+    private var satsWithoutSpark: (lightning: Int, all: Int, toSpending: Int)? {
+        get {
+            guard let sats = UserDefaults.standard.array(forKey: Self.satsWithoutSparkKey) as? [Int], sats.count == 3 else { return nil }
+            return (sats[0], sats[1], sats[2])
+        }
+        set {
+            UserDefaults.standard.set(newValue.map { [$0.lightning, $0.all, $0.toSpending] }, forKey: Self.satsWithoutSparkKey)
+        }
+    }
+
+    /// Savings and Spending as last read, also while the totals wait for the node after money moved. Unknown until an update.
+    private var liveSats: (savings: Int, spending: Int)?
+
+    /// Money moves between Savings and Spark. What the node last reported besides Spark's may then hold what Spark's
+    /// balance holds too, or miss what left it, so it is forgotten and the last totals stay until the node reports again.
+    nonisolated static func forgetSatsWithoutSpark() {
+        LightningService.shared.noteSparkMove()
+        UserDefaults.standard.removeObject(forKey: satsWithoutSparkKey)
+    }
+
+    /// Call right before money goes out between Savings and Spark, and `sparkMoveEnds` once that call has ended, however it
+    /// ended. What the node reports in between never counts, also where the app stops before the end.
+    nonisolated static func sparkMoveBegins() {
+        LightningService.shared.sparkMovesUnderWay.withLock { $0 += 1 }
+        forgetSatsWithoutSpark()
+    }
+
+    nonisolated static func sparkMoveEnds() {
+        forgetSatsWithoutSpark()
+        let last = LightningService.shared.sparkMovesUnderWay.withLock {
+            $0 -= 1
+            return $0 == 0
+        }
+        if last {
+            PaykitAutomaticPayments.shared.recheckPostedNotices()
+        }
+    }
+
+    /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.
+    private static var balanceWipes = 0
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -69,11 +112,6 @@ class WalletViewModel: ObservableObject {
         return query.first(where: { $0.name == "lightning" })?.value == bolt11
     }
 
-    @AppStorage("publicPaykitBolt11") var publicPaykitBolt11 = ""
-    @AppStorage("publicPaykitBolt11PaymentHash") var publicPaykitBolt11PaymentHash = ""
-    @AppStorage("publicPaykitBolt11ExpiresAt") var publicPaykitBolt11ExpiresAt = 0.0
-    private(set) var publicPaykitInvoiceRevision = UUID()
-    private var pendingPublicPaykitInvoiceRefresh: (@MainActor () -> Bool)?
     @AppStorage("channelCount") var channelCount: Int = 0 // Keeping a cached version of this so we can better anticipate the receive flow UI
 
     // Send flow
@@ -81,8 +119,15 @@ class WalletViewModel: ObservableObject {
     @Published var selectedFeeRateSatsPerVByte: UInt32?
     /// True once the send flow gave up loading the fee rate, so the confirmation offers a retry instead of waiting forever.
     @Published private(set) var feeRateLoadFailed = false
-    @Published var selectedSpeed: TransactionSpeed = .normal
+    @Published var selectedSpeed: TransactionSpeed = .normal {
+        didSet { speedBeforeChoice = nil }
+    }
+
     private var feeRateChoice: UUID?
+    /// The speed to go back to while choices wait for their rate; setting a speed any other way ends it.
+    private var speedBeforeChoice: TransactionSpeed?
+    /// Whether there was no rate when those choices began, so one that another load wrote since is not the earlier speed's.
+    private var hadNoRateBeforeChoice = false
     @Published var selectedUtxos: [SpendableUtxo]? {
         didSet { selectionPredatesSync = false }
     }
@@ -94,15 +139,6 @@ class WalletViewModel: ObservableObject {
     @Published var isMaxAmountSend: Bool = false
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
     @Published var routingFeeEstimateSats: UInt64 = 0
-
-    /// Shared eligibility check for the unified invoice switch UI.
-    /// - Parameter amountSats: The amount the user intends to send (on-chain invoice amount or current entered amount).
-    /// - Returns: True when the amount is >= dust and can be paid from both on-chain (spendable) and Lightning (max send).
-    func canSwitchWalletForUnifiedInvoice(amountSats: UInt64) -> Bool {
-        guard amountSats >= UInt64(Env.dustLimit), spendableOnchainBalanceSats >= 0, maxSendLightningSats >= 0 else { return false }
-
-        return amountSats <= UInt64(spendableOnchainBalanceSats) && amountSats <= UInt64(maxSendLightningSats)
-    }
 
     /// LNURL withdraw flow
     @Published var lnurlWithdrawAmount: UInt64?
@@ -120,7 +156,10 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
-    @Published var hasSyncedOnchainSinceStart = false
+    @Published var hasSyncedOnchainSinceStart = false {
+        didSet { PaykitContactLists.shared.nodeSynced(hasSyncedOnchainSinceStart) }
+    }
+
     @Published var nodeStatus: NodeStatus?
 
     /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
@@ -144,27 +183,24 @@ class WalletViewModel: ObservableObject {
     @Published var channels: [ChannelDetails]?
     private var eventHandlers: [String: (Event) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
+    private var sentPaymentBalanceUpdate: Task<Void, Never>?
+    private var updatesSentPaymentBalanceAgain = false
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-    @AppStorage(PublicPaykitService.publishingEnabledKey) private var sharesPublicPaykitEndpoints = false
-
-    private static let publicPaykitInvoiceRefreshBufferSeconds: TimeInterval = 30 * 60
-    private static let paykitChannelUsabilityRefreshDelay: UInt64 = 5_000_000_000
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
+    private static let channelUsabilityRefreshDelay: UInt64 = 5_000_000_000
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
-    private let receiveAddressReservations: PrivatePaykitAddressReservationStore
+    private let receiveAddressReservations: ReceiveAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
     private let electrumConfigService: ElectrumConfigService
     private let rgsConfigService: RgsConfigService
     private let balanceManager: BalanceManager
     private let transferService: TransferService
+    private let onchainAttemptService: OnchainSendAttemptService
+    /// The accepted sends' settle after a start, which a wipe cancels and waits out before it touches storage.
+    private(set) var acceptedSendSettle: Task<Void, Never>?
     private let sheetViewModel: SheetViewModel
     private let feeEstimatesManager: FeeEstimatesManager
     private let pubkyProfile: PubkyProfileManager?
@@ -190,6 +226,18 @@ class WalletViewModel: ObservableObject {
     /// Set while a start has been in flight for longer than `nodeStartSlowAfter`.
     @Published private(set) var isNodeStartSlow = false
     private var nodeStartSlowTimer: Task<Void, Never>?
+
+    /// Whether an emergency exit moves Spark's balance to savings; tests pass their own.
+    var isSparkExiting: () -> Bool = { SparkManager.shared.isExiting }
+
+    /// Has the Paykit feed read at once; tests pass their own.
+    var readPaykitFeed: () -> Void = { PaykitWalletService.readFeedNow() }
+    /// What a running exit still brings to Savings; tests pass their own.
+    var sparkExitInTransfer: () -> (transferId: String, sats: UInt64)? = { SparkExitManager.shared.inTransfer }
+
+    /// The public Paykit endpoints a received payment or a closed channel changes; tests pass their own.
+    var publicEndpoints = PaykitPublicEndpoints.shared
+    var publishPublicEndpoints: () async -> Void = { await PaykitWalletService.shared.syncPublicEndpoints() }
 
     /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
     /// that takes long, as a hung one does, no longer counts on the last start's result.
@@ -230,7 +278,7 @@ class WalletViewModel: ObservableObject {
         pubkyProfile: PubkyProfileManager? = nil,
         usdtWallet: UsdtWalletManager? = nil,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
-        receiveAddressReservations: PrivatePaykitAddressReservationStore = .shared,
+        receiveAddressReservations: ReceiveAddressReservationStore = .shared,
         receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true)
     ) {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
@@ -246,42 +294,49 @@ class WalletViewModel: ObservableObject {
             (electrumConfigService.getCurrentServer().fullUrl, rgsConfigService.getCurrentServerUrl())
         }
         self.transferService = transferService
+        self.onchainAttemptService = onchainAttemptService
         self.sheetViewModel = sheetViewModel
         self.feeEstimatesManager = feeEstimatesManager
         self.pubkyProfile = pubkyProfile
-        BackupService.shared.usdtWallet = self.usdtWallet
         balanceManager = BalanceManager(
             lightningService: lightningService,
             transferService: transferService,
             coreService: coreService
         )
-        Task {
-            do {
-                _ = try await onchainAttemptService.resumeAcceptedTransfer(
-                    walletId: OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
-                )
-            } catch {
-                Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
-            }
-        }
         let onchainObservation: @Sendable (String, Bool) async -> Void = { txid, isConfirmed in
+            // Also a transaction that no send waits for can spend the coins of a released one.
+            defer { PaykitAttemptLookups.shared.attemptMayHaveChanged() }
             let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
             do {
                 guard try await onchainAttemptService.observeTransaction(txid: txid, walletId: walletId, isConfirmed: isConfirmed) else { return }
                 _ = try await onchainAttemptService.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: txid)
                 _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
-                await PaykitPaymentProofService.shared.reconcile()
+                try await onchainAttemptService.resolveAcceptedRequestSend(walletId: walletId)
             } catch {
                 Logger.warn("Observed payment local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
         lightningService.onchainTransactionReceived = { await onchainObservation($0, false) }
         lightningService.onchainTransactionConfirmed = { await onchainObservation($0, true) }
+        // The public address may now be used: checked once the activity that says so is stored, so the check sees it.
+        lightningService.onchainActivityStored = { await PaykitPublicEndpoints.shared.markStale() }
+        // A sync stores receives whose event the app missed, such as one that arrived while it was closed.
+        CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
+        // Only a running node's channels say where the public invoice goes, whether or not the rail is ready.
+        lightningService.nodeStarted = {
+            PaykitPublicEndpoints.railBecameReady()
+            // The scene can miss a restart, as one from the settings.
+            PaykitPaymentResumes.shared.nodeStarted()
+        }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
+        lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
+            try await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
+        }
+        lightningService.openQuickPayHashes = { QuickPaySpendStore.shared.openInvoiceHashes }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
         let reservations = ObjectIdentifier(receiveAddressReservations)
-        PrivatePaykitAddressReservationStore.receiveAddressInvalidatedPublisher
+        ReceiveAddressReservationStore.receiveAddressInvalidatedPublisher
             .filter { $0.store == reservations }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] cleared in
@@ -318,20 +373,38 @@ class WalletViewModel: ObservableObject {
         SparkManager.shared.onStateChanged = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                // Paykit may have published without a Lightning endpoint before Spark connected, so republish once
-                // it becomes ready; that refresh also updates the balance and the receive invoice.
+                // The receive invoice made before Spark connected may lack it, so it is made again once Spark is ready.
                 if self.sparkReadiness.becameReady(SparkManager.shared.isReady) {
-                    await self.refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "spark-ready refresh", forceRefreshLightning: true)
+                    // A ready rail can take the public Lightning invoice with no channel event, so one made off it is
+                    // replaced and the endpoints publish now.
+                    PaykitPublicEndpoints.railBecameReady()
+                    await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
                     return
                 }
                 await self.updateBalanceState()
                 try? await self.refreshBip21(reportsError: false)
             }
         }
-        lightningService.onchainActivityWillPersist = { [weak self] in
-            guard let self else { return nil }
-            let isSessionCurrent = publicPaykitPublicationAdmission()
-            return { await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent) }
+    }
+
+    /// Settles accepted sends whose follow-up is still owed once a start brought up the node that can read their fees, so
+    /// after the launch's wipe checks. A start cancels and waits out the settle before it, the settle runs only while no
+    /// wipe is closing the wallet, and a wipe cancels and waits it out.
+    private func settleAcceptedSends(walletId: String) {
+        let previous = acceptedSendSettle
+        let attempts = onchainAttemptService
+        previous?.cancel()
+        acceptedSendSettle = Task { [weak self] in
+            await previous?.value
+            let isAdmitted = { self.map { !$0.isStartAdmissionClosedForWipe && !WipeCoordinator.shared.isGateUp } ?? false }
+            do {
+                guard isAdmitted(), !Task.isCancelled else { return }
+                _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
+                guard isAdmitted(), !Task.isCancelled else { return }
+                try await attempts.resolveAcceptedRequestSend(walletId: walletId)
+            } catch {
+                Logger.warn("Accepted send local follow-up remains guarded: \(error)", context: "WalletViewModel")
+            }
         }
     }
 
@@ -374,6 +447,9 @@ class WalletViewModel: ObservableObject {
         guard didStart else { return }
         // A start that finished late does nothing more once a wipe is under way
         guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else { return }
+        // The settle at launch ran before the node could read the sends' fees; with the node up it can.
+        let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
+        settleAcceptedSends(walletId: walletId)
 
         do {
             try await lightningService.disconnectIdlePeers()
@@ -396,7 +472,7 @@ class WalletViewModel: ObservableObject {
         Task { _ = try? await coreService.blocktank.info(refresh: true) }
 
         Task { @MainActor in
-            try? await refreshBip21(syncPublicPaykit: false)
+            try? await refreshBip21()
         }
 
         // Always sync on start but don't need to wait for this
@@ -483,27 +559,19 @@ class WalletViewModel: ObservableObject {
                     )
                 case let .paymentReceived(_, paymentHash, _, _):
                     self.invalidateReceiveInvoice()
-                    let rotatedPublicInvoice = self.isPaykitUIActive && self.rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
-                    let isSessionCurrent = self.publicPaykitPublicationAdmission()
                     Task {
-                        await self.refreshAfterPaymentReceived(
-                            paymentHash: paymentHash, rotatedPublicInvoice: rotatedPublicInvoice, isSessionCurrent: isSessionCurrent
-                        )
+                        await self.refreshAfterPaymentReceived(paymentHash: paymentHash)
                     }
                 case .channelReady:
                     self.invalidateReceiveInvoice()
                     Task {
-                        await self.refreshAndSyncState()
-                        try? await self.refreshBip21(reportsError: false)
-                        await self.refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "channel-ready refresh")
-                        try? await Task.sleep(nanoseconds: Self.paykitChannelUsabilityRefreshDelay)
+                        // The invoice is replaced once the channels are read again, so the next one carries their hints.
+                        await self.refreshAfterChannelAvailabilityChanged()
+                        await PaykitPublicEndpoints.shared.dropInvoice()
+                        try? await Task.sleep(nanoseconds: Self.channelUsabilityRefreshDelay)
                         guard !Task.isCancelled else { return }
-                        await self.refreshAndSyncState()
-                        try? await self.refreshBip21(reportsError: false)
-                        await self.refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-                            reason: "channel-ready delayed refresh",
-                            forceRefreshLightning: true
-                        )
+                        await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                        await PaykitPublicEndpoints.shared.dropInvoice()
                     }
 
                 case let .channelClosed(channelId, _, _, reason):
@@ -512,36 +580,29 @@ class WalletViewModel: ObservableObject {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
+                case .paymentSuccessful:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+                    self.updateBalanceAfterPaymentSent()
+
+                case .paymentFailed:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+
                 // MARK: Onchain Transaction Events
 
-                case let .onchainTransactionReceived(_, details):
+                case .onchainTransactionReceived:
                     Task {
-                        await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(
-                                receivedAddresses: details.outputs.compactMap(\.scriptpubkeyAddress),
-                                wallet: self
-                            )
-                        }
+                        await self.refreshAfterOnchainTransaction(isConfirmed: false)
                     }
 
-                case let .onchainTransactionConfirmed(_, _, _, _, details):
+                case .onchainTransactionConfirmed:
                     Task {
-                        await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(
-                                receivedAddresses: details.outputs.compactMap(\.scriptpubkeyAddress),
-                                wallet: self
-                            )
-                        }
+                        await self.refreshAfterOnchainTransaction(isConfirmed: true)
                     }
 
                 case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
                     Task {
                         await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
-                        }
                     }
 
                 // MARK: Sync Events
@@ -553,14 +614,12 @@ class WalletViewModel: ObservableObject {
                 case let .syncCompleted(syncType, syncedBlockHeight):
                     self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
                     Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-                    let isSessionCurrent = self.publicPaykitPublicationAdmission()
                     Task {
                         await self.refreshAndSyncState()
                         // Only once the refresh has published the synced Savings balance
                         if syncType == .onchainWallet, self.nodeLifecycleState == .running {
                             self.hasSyncedOnchainSinceStart = true
                         }
-                        await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent)
                     }
 
                 // MARK: Balance Events
@@ -636,6 +695,14 @@ class WalletViewModel: ObservableObject {
     /// it reports: a start that failed leaves a node that is built but not running.
     func stopForWipe() async throws {
         closeStartAdmissionForWipe()
+        if let settle = acceptedSendSettle {
+            settle.cancel()
+            guard await withDeadline(nodeLifecycleWipeTimeout, { await settle.value }) != nil else {
+                Logger.warn("An accepted send's settle held the wipe too long", context: "WalletViewModel")
+                throw WipeWaitTimeoutError(wait: "accepted send settle")
+            }
+            acceptedSendSettle = nil
+        }
         try await withNodeLifecycleLockForWipe {
             if nodeLifecycle.hasNode {
                 try await stopNodeLocked(clearEventCallback: true)
@@ -649,7 +716,6 @@ class WalletViewModel: ObservableObject {
     func closeStartAdmissionForWipe() {
         isStartAdmissionClosedForWipe = true
         invalidateReceiveAddressWork()
-        cancelPaykitPostSync()
     }
 
     private func stopNodeLocked(clearEventCallback: Bool) async throws {
@@ -715,18 +781,12 @@ class WalletViewModel: ObservableObject {
         nodeLifecycleWaiters.removeFirst().continuation.resume(returning: true)
     }
 
-    private var paykitPostSyncTask: Task<Void, Never>?
-    private var pendingPaykitPostSyncSession: (@MainActor () -> Bool)?
-    /// Replaces the Paykit follow-up of a sync in tests, so a pass can be held open without a homeserver.
-    var paykitPostSyncOperationForTesting: (@MainActor (@escaping @MainActor () -> Bool) async -> Void)?
-
-    func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil, isPaykitEndpoint: Bool = false) async throws -> String {
+    func createInvoice(amountSats: UInt64? = nil, note: String, expirySecs: UInt32? = nil) async throws -> String {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
         let invoice = try await lightningService.receive(
             amountSats: amountSats,
             description: note,
-            expirySecs: finalExpirySecs,
-            isPaykitEndpoint: isPaykitEndpoint
+            expirySecs: finalExpirySecs
         )
         return invoice.lowercased()
     }
@@ -796,7 +856,6 @@ class WalletViewModel: ObservableObject {
     }
 
     func sync() async throws {
-        let isSessionCurrent = publicPaykitPublicationAdmission()
         syncState()
 
         if isSyncingWallet {
@@ -826,54 +885,6 @@ class WalletViewModel: ObservableObject {
         isSyncingWallet = false
         syncState()
         QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
-        schedulePaykitPostSync(isSessionCurrent: isSessionCurrent)
-    }
-
-    /// Runs the Paykit follow-up of a node sync off the caller's path: each step can wait on a homeserver write lock,
-    /// so a caller such as pull-to-refresh must not wait for it. A sync that lands while one runs queues one more pass.
-    func schedulePaykitPostSync(isSessionCurrent: @escaping @MainActor () -> Bool) {
-        guard !isPaykitPostSyncBlockedByWipe else { return }
-        pendingPaykitPostSyncSession = isSessionCurrent
-        guard paykitPostSyncTask == nil else { return }
-        paykitPostSyncTask = Task { [weak self] in
-            while let self, !Task.isCancelled, !isPaykitPostSyncBlockedByWipe, let session = pendingPaykitPostSyncSession {
-                pendingPaykitPostSyncSession = nil
-                if let operation = paykitPostSyncOperationForTesting {
-                    await operation(session)
-                } else {
-                    await runPaykitPostSync(isSessionCurrent: session)
-                }
-            }
-            if !Task.isCancelled {
-                self?.paykitPostSyncTask = nil
-            }
-        }
-    }
-
-    private func runPaykitPostSync(isSessionCurrent: @escaping @MainActor () -> Bool) async {
-        await refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent)
-        guard !Task.isCancelled, isPaykitUIActive else { return }
-        await PrivatePaykitService.shared.reconcileReceivedPayments(wallet: self)
-        guard !Task.isCancelled, isPaykitUIActive else { return }
-        await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
-    }
-
-    /// Waits for the Paykit follow-up of earlier syncs, including a pass queued while one ran. For callers that must
-    /// act after it, such as the foreground endpoint refresh, which would otherwise race its publication.
-    func waitForPaykitPostSync() async {
-        while let task = paykitPostSyncTask, !Task.isCancelled {
-            await task.value
-        }
-    }
-
-    private var isPaykitPostSyncBlockedByWipe: Bool {
-        isStartAdmissionClosedForWipe || WipeCoordinator.shared.isGateUp
-    }
-
-    private func cancelPaykitPostSync() {
-        pendingPaykitPostSyncSession = nil
-        paykitPostSyncTask?.cancel()
-        paykitPostSyncTask = nil
     }
 
     /// Sends bitcoin to an on-chain address
@@ -887,12 +898,9 @@ class WalletViewModel: ObservableObject {
         address: String,
         sats: UInt64,
         isMaxAmount: Bool = false,
-        requestId: PaykitPaymentRequest.ID? = nil,
-        paymentIdentity: String? = nil,
         followupContext: OnchainSendFollowupContext? = nil,
         reviewedMiningFeeSats: UInt64? = nil,
         reapprovedCandidateTxid: String? = nil,
-        paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
@@ -913,12 +921,9 @@ class WalletViewModel: ObservableObject {
             satsPerVbyte: selectedFeeRateSatsPerVByte,
             utxosToSpend: selectedUtxos,
             isMaxAmount: isMaxAmount,
-            requestId: requestId,
-            paymentIdentity: paymentIdentity,
             followupContext: followupContext,
             reviewedMiningFeeSats: reviewedMiningFeeSats,
             reapprovedCandidateTxid: reapprovedCandidateTxid,
-            paymentDeadline: paymentDeadline,
             beforeBroadcastAttempt: beforeBroadcastAttempt,
             onPreDispatchFailure: onPreDispatchFailure
         )
@@ -985,6 +990,22 @@ class WalletViewModel: ObservableObject {
                 feeRateLoadFailed = true
             }
             throw error
+        }
+    }
+
+    /// Fills a missing rate at the selected speed for the send that asks, which `isCurrentSend` tells apart. It writes the
+    /// rate, or marks the failure, only while that send is still there, its rate still missing and that speed still selected,
+    /// so a load that ends late replaces nothing chosen since and says nothing about a later send.
+    func loadMissingFeeRate(retryDelay: Duration = WalletViewModel.feeRateRetryDelay, isCurrentSend: @escaping () -> Bool) async {
+        guard selectedFeeRateSatsPerVByte == nil, isCurrentSend() else { return }
+        let speed = selectedSpeed
+        do {
+            try await loadFeeRateWithRetry(speed: speed, retryDelay: retryDelay, isCurrentSend: {
+                isCurrentSend() && self.selectedSpeed == speed && self.selectedFeeRateSatsPerVByte == nil
+            })
+        } catch is CancellationError {
+        } catch {
+            Logger.error("Failed to load the fee rate: \(error)")
         }
     }
 
@@ -1254,28 +1275,48 @@ class WalletViewModel: ObservableObject {
     /// If the payment does not complete within `timeoutSeconds`, throws `PaymentTimeoutError.timedOut`.
     /// The payment continues in the background; caller should navigate to pending screen on timeout.
     /// `onTimeout` is called when the timeout fires (before throwing), so the UI can navigate even if the throw doesn't propagate.
+    /// A send that threw but may still be paid is waited for the same way, so it never reads as failed too early.
     @discardableResult
     func sendWithTimeout(
         bolt11: String,
         sats: UInt64? = nil,
         timeoutSeconds: TimeInterval = 10,
-        paymentDeadline: PaykitPreciseInstant? = nil,
-        recheckBeforeSubmission: @escaping () async throws -> Void = {},
-        afterListening: (@MainActor (String) -> Void)? = nil,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
-        let hash = try await lightningService.send(
-            bolt11: bolt11, sats: sats,
-            recheckBeforeSubmission: recheckBeforeSubmission,
-            beforeSubmission: { try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline) }
-        )
-        let paymentHash = String(hash)
-        afterListening?(paymentHash)
-        return try await waitForLightningPayment(
-            hash: paymentHash,
-            timeoutSeconds: timeoutSeconds,
-            onTimeout: onTimeout
-        )
+        let paymentHash: String
+        let admitted = SubmissionMark()
+        do {
+            paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats, onAdmitted: { _ in admitted.set() }))
+        } catch {
+            let isRepeat = PaykitLivePaymentRails.isDuplicatePayment(error)
+            guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11, isRepeat: isRepeat) else { throw error }
+            if let sats, mayHaveAnotherAmount(than: sats, paymentHash: unsettledHash, leftBy: error, isAdmitted: admitted.isSet) {
+                throw error
+            }
+            Logger.warn("Waiting for the outcome of '\(unsettledHash)', it may still be paid: \(error)", context: "WalletViewModel")
+            return try await waitForLightningPayment(hash: unsettledHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
+        }
+        // This send sent nothing, as an earlier one paid the invoice. It only reads as this one where Spark lists that it paid the
+        // invoice with the same amount.
+        if let sats, !admitted.isSet {
+            let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
+            let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: paymentHash)
+            guard payment?.status == .succeeded, payment?.amountSats == sats else { throw InvoiceAlreadyPaidError() }
+        }
+        return try await waitForLightningPayment(hash: paymentHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
+    }
+
+    /// Whether the payment of an amountless invoice that `error` left unsettled may be an earlier one of another amount. Only
+    /// Spark's amounts are kept, so one the node may have out is told from this send's own only by its error. One whose amount
+    /// isn't known, as after a restore, is this send's own only if this one went out.
+    func mayHaveAnotherAmount(than sats: UInt64, paymentHash: String, leftBy error: Error, isAdmitted: Bool) -> Bool {
+        if case .PersistenceFailed = ((error as? AppError)?.underlyingError ?? error) as? NodeError {
+            return false
+        }
+        if lightningService.railSendHolds[paymentHash.lowercased()] == nil, lightningService.hasLdkAttempt(paymentHash: paymentHash) {
+            return true
+        }
+        return SparkSendAttempts.latestAmountSats(paymentHash: paymentHash).map { $0 != sats } ?? !isAdmitted
     }
 
     func waitForLightningPayment(
@@ -1283,19 +1324,26 @@ class WalletViewModel: ObservableObject {
         timeoutSeconds: TimeInterval = 10,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
-        try await withThrowingTaskGroup(of: SettledLightningPayment.self) { group in
-            group.addTask { try await self.watchSend(hash: hash) }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                if let onTimeout {
-                    await MainActor.run { onTimeout(hash) }
-                }
-                throw PaymentTimeoutError.timedOut
-            }
-            let first = try await group.next()!
-            group.cancelAll()
-            return first
+        let eventId = Self.newWatchSendId()
+        let limit = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+            timeOutWatchSend(id: eventId, hash: hash, onTimeout: onTimeout)
         }
+        defer { limit.cancel() }
+        return try await watchSend(hash: hash, eventId: eventId)
+    }
+
+    /// Ends the watch and calls `onTimeout` in one step: a payment that ended before has its result returned instead, and the
+    /// event of one that ends later finds the screen `onTimeout` opened.
+    func timeOutWatchSend(id: String, hash: String, onTimeout: (@MainActor (String) -> Void)?) {
+        guard watchSendContinuations[id] != nil else { return }
+        // Reported paid meanwhile, its event can still wait for the node to start.
+        if let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
+            finishWatchSend(id: id, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            return
+        }
+        onTimeout?(hash)
+        finishWatchSend(id: id, result: .failure(PaymentTimeoutError.timedOut))
     }
 
     /// Sends a lightning payment and waits for the result using async/await
@@ -1304,15 +1352,18 @@ class WalletViewModel: ObservableObject {
     /// So we need to handle all these cases here.
     func send(bolt11: String, sats: UInt64? = nil) async throws -> SettledLightningPayment {
         let hash = try await lightningService.send(bolt11: bolt11, sats: sats)
-        return try await watchSend(hash: String(hash))
+        return try await watchSend(hash: String(hash), eventId: Self.newWatchSendId())
     }
 
-    /// Observes task cancellation so `waitForLightningPayment`'s task group can unwind after its
-    /// timeout instead of awaiting a continuation that only an LDK event would resume.
-    private func watchSend(hash: String) async throws -> SettledLightningPayment {
-        let eventId = hash
+    /// Of its own for each watch, as a payment can be waited for twice at once.
+    private static func newWatchSendId() -> String {
+        "watch-send-\(UUID().uuidString)"
+    }
 
-        return try await withTaskCancellationHandler {
+    /// Observes task cancellation, so a cancelled caller unwinds instead of awaiting a continuation that only an LDK event
+    /// would resume.
+    private func watchSend(hash: String, eventId: String) async throws -> SettledLightningPayment {
+        try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SettledLightningPayment, Error>) in
                 guard !Task.isCancelled else {
                     continuation.resume(throwing: CancellationError())
@@ -1352,24 +1403,54 @@ class WalletViewModel: ObservableObject {
     /// A Spark-to-Spark payment settles inside the send call, so its completion event can fire before `watchSend`
     /// starts listening; the rail's own payment list still has the outcome.
     private func finishWatchSendIfRailAlreadySettled(hash: String, eventId: String) async {
-        // A send skipped because the node already paid the invoice gets no new event.
-        if let paid = await lightningService.nodePayments()?.first(where: {
-            $0.direction == .outbound && $0.status == .succeeded && $0.id.caseInsensitiveCompare(hash) == .orderedSame
+        // A send skipped because the node already paid the invoice gets no new event. Without a running node its list waits
+        // for the start, which a payment Spark made doesn't.
+        let asksNode = lightningService.isRunning || lightningService.attemptRail(paymentHash: hash) != .channelFree
+        let nodePayments = asksNode ? await lightningService.nodePayments() : nil
+        if let sent = nodePayments?.first(where: {
+            $0.direction == .outbound && $0.status != .failed && $0.id.caseInsensitiveCompare(hash) == .orderedSame
         }) {
-            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: (paid.feePaidMsat ?? 0) / 1000)))
+            // While the node is still paying it, its own event ends the watch.
+            if sent.status == .succeeded {
+                let feeSats = (sent.feePaidMsat ?? 0) / 1000
+                finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            }
             return
         }
         // A retry over a channel settles from LDK; an earlier Spark attempt's outcome doesn't decide it.
-        guard lightningService.attemptRail(paymentHash: hash) != .ldk else { return }
-        let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
-        let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)
+        guard !lightningService.unsavedLdkSends.contains(hash.lowercased()) else { return }
+        // A failure the node reported before this watch began gets no new event, so its list tells it.
+        let hasNodeFailed = nodePayments?.contains {
+            $0.direction == .outbound && $0.status == .failed && $0.id.caseInsensitiveCompare(hash) == .orderedSame
+        } == true
+        let nodeFailure = AppError(paymentFailureReason: lightningService.nodeFailureReason(paymentHash: hash))
+        let attemptRail = lightningService.attemptRail(paymentHash: hash)
+        guard attemptRail != .ldk || hasNodeFailed else { return }
+        let payments = try? await lightningService.channelFreeRailPayments()
+        let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments ?? [], paymentHash: hash)
+        // Asked after the list is read: a success reported before this watch began gets no new event, and the list can still
+        // show only an earlier attempt, or none.
+        if payment?.status != .succeeded, let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
+            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            return
+        }
         switch payment?.status {
         case .succeeded:
             finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: payment?.feeSats ?? 0)))
-        case .failed:
-            finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: nil)))
-        case .pending, nil:
+        case .pending:
             break
+        case .failed where attemptRail != .ldk:
+            // A node that wasn't asked, or can't list its payments, may still be paying the one kept for it. So may one that lists no
+            // end of it, where nothing tells which rail the latest send went out on.
+            guard nodePayments != nil && attemptRail != nil || hasNodeFailed || !lightningService.hasLdkAttempt(paymentHash: hash) else { return }
+            finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: nil)))
+        case .failed, nil:
+            // Spark can have sent it since, also from another phone, so its list has to be read. After a restart nothing tells
+            // which rail the latest send went out on, so a kept one of Spark's has to be listed too.
+            guard hasNodeFailed, payments != nil,
+                  attemptRail == .ldk || attemptRail == nil && !lightningService.hasRailAttempt(paymentHash: hash)
+            else { return }
+            finishWatchSend(id: eventId, result: .failure(nodeFailure))
         }
     }
 
@@ -1757,6 +1838,8 @@ class WalletViewModel: ObservableObject {
 
     /// Sync channels and peers only
     private func syncChannelsAndPeers() {
+        // Nil before the first read since launch, which sets the baseline: a kept invoice already has those channels' hints.
+        let hadChannels = channels
         let hadUsableChannels = channels?.contains(where: \.isUsable) ?? false
         peers = lightningService.peers
         channels = lightningService.channels
@@ -1768,10 +1851,11 @@ class WalletViewModel: ObservableObject {
 
         if hasUsableChannels, !hadUsableChannels {
             Task { [weak self] in
-                await self?.refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-                    reason: "channel-usable refresh",
-                    forceRefreshLightning: true
-                )
+                await self?.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                await PaykitAutomaticPayments.shared.payWaiting()
+                // Channels usable again after a reconnect send no `channelReady`; the public invoice takes their hints too.
+                guard hadChannels != nil else { return }
+                await PaykitPublicEndpoints.shared.dropInvoice()
             }
         }
     }
@@ -1795,9 +1879,11 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
+        let wipes = Self.balanceWipes
+        let beganExiting = isSparkExiting()
         if nodeLifecycleState != .running {
-            // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
-            // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
+            // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit and the totals
+            // is published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(
                 channelSats: &maxSendChannelSats,
@@ -1805,16 +1891,18 @@ class WalletViewModel: ObservableObject {
                 sparkSendableSats: spark.sendableSats,
                 isExiting: spark.isExiting
             )
+            showSparkBalanceWithoutNode()
         }
         // Ensure we have fresh data from LDK before computing balance
         await lightningService.refreshCache()
 
         do {
             try? await transferService.syncTransferStates()
-            let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
+            let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
+            guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
-            balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
-            balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+            // A stopped node leaves its last report, and a read can have begun before the money moved.
+            let isCurrent = state.sparkMove == lightningService.lastSparkMove
             // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what
             // Spark holds beyond them stays in Spending.
             let outsideExitSats = SparkExitManager.shared.record.flatMap {
@@ -1826,10 +1914,27 @@ class WalletViewModel: ObservableObject {
                 outsideExitSats: outsideExitSats
             )
 
+            liveSats = (Int(state.totalOnchainSats), Int(state.totalLightningSats + sparkBalanceSats))
             // Update display values with adjusted balances
-            totalOnchainSats = Int(state.totalOnchainSats)
-            totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
-            totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+            if isCurrent {
+                // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report.
+                // An exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what
+                // isn't Spark's is unknown until an update without one.
+                satsWithoutSpark = beganExiting || state.countsSparkExit || isSparkExiting()
+                    ? nil
+                    : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
+                // A move noted since the check forgot the last report before this one was stored. Checked again instead of
+                // under a lock, so no payment waits for it.
+                if state.sparkMove == lightningService.lastSparkMove {
+                    balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
+                    balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+                    totalOnchainSats = Int(state.totalOnchainSats)
+                    totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
+                    totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+                } else {
+                    satsWithoutSpark = nil
+                }
+            }
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
@@ -1840,8 +1945,12 @@ class WalletViewModel: ObservableObject {
                 selectedType: selectedType,
                 monitoredTypes: monitoredTypes
             ) {
-                channelFundableBalanceSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                let fundableSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
+                guard wipes == Self.balanceWipes else { return }
+                channelFundableBalanceSats = fundableSats
             }
+
+            guard wipes == Self.balanceWipes else { return }
 
             // Get force close timelock from active transfers
             let activeTransfers = try? transferService.getActiveTransfers()
@@ -1853,6 +1962,8 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            // The wipe leaves the channel limit unknown, which this would set to none.
+            guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(
                 channelSats: &maxSendChannelSats,
@@ -1861,6 +1972,38 @@ class WalletViewModel: ObservableObject {
                 isExiting: spark.isExiting
             )
         }
+    }
+
+    /// Shows Spark's balance as it is now while the node isn't running, beside what the node last reported. Always the sum
+    /// of the two rather than a change of the shown total, so nothing counts twice wherever an earlier update stopped.
+    private func showSparkBalanceWithoutNode() {
+        guard !isSparkExiting() else {
+            satsWithoutSpark = nil
+            return
+        }
+        // Before Spark listed its payments in this run it can still read 0
+        guard let sparkSats = SparkManager.shared.listedBalanceSats, let satsWithoutSpark else { return }
+        let pendingSats = Int(SparkManager.shared.pendingDepositSats)
+        liveSats = nil
+        totalLightningSats = satsWithoutSpark.lightning + Int(sparkSats)
+        totalBalanceSats = satsWithoutSpark.all + Int(sparkSats) + pendingSats
+        balanceInTransferToSpending = satsWithoutSpark.toSpending + pendingSats
+    }
+
+    /// The Savings a payment is compared with, as the shown total can still wait for the node.
+    var savingsSats: UInt64 {
+        UInt64(clamping: liveSats?.savings ?? totalOnchainSats)
+    }
+
+    /// The balance a payment of `amountSats` from Spending is compared with. Where Spark alone pays it while the node isn't
+    /// running, that is what Spark holds now, as the shown total can still wait for the node.
+    func spendingSats(paying amountSats: UInt64) -> UInt64 {
+        if nodeLifecycleState != .running, lightningService.sparkAloneCovers(amountSats: amountSats),
+           let sparkSats = SparkManager.shared.listedBalanceSats
+        {
+            return sparkSats
+        }
+        return UInt64(clamping: liveSats?.spending ?? totalLightningSats)
     }
 
     /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
@@ -1911,7 +2054,7 @@ class WalletViewModel: ObservableObject {
         return channels?.contains(where: \.isUsable) ?? false
     }
 
-    /// Whether Lightning can be received, through a usable channel or Spark; Paykit publishes a Lightning endpoint only then.
+    /// Whether Lightning can be received, through a usable channel or Spark.
     var canReceiveLightning: Bool {
         hasUsableChannels || SparkManager.shared.isReady
     }
@@ -1997,7 +2140,7 @@ class WalletViewModel: ObservableObject {
         // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
         // from the node, so it is waited for, and another refresh may have set one meanwhile.
         if nodeLifecycleState != .running {
-            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
+            if !address.isEmpty, try await !isReceiveAddressUsed(address) {
                 try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
                 return address
             }
@@ -2006,7 +2149,7 @@ class WalletViewModel: ObservableObject {
             address = onchainAddress
         }
         let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
-        guard !address.isEmpty, !isUnavailable, try await !coreService.utility.isAddressUsed(address: address) else {
+        guard !address.isEmpty, !isUnavailable, try await !isReceiveAddressUsed(address) else {
             return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
         }
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
@@ -2021,7 +2164,7 @@ class WalletViewModel: ObservableObject {
             let address = try await pending.task.value
             try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
             let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
-            let isUsed = isUnavailable ? false : try await coreService.utility.isAddressUsed(address: address)
+            let isUsed = isUnavailable ? false : try await isReceiveAddressUsed(address)
             try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
             if !isUnavailable, !isUsed {
                 return address
@@ -2036,6 +2179,7 @@ class WalletViewModel: ObservableObject {
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let wipe = WipeCoordinator.shared
         let cancelled = OSAllocatedUnfairLock(initialState: false)
+        // Checked again in the LDK queue, so a refresh retired while its derivation waits there does not advance the index.
         let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
             !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
                 UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
@@ -2045,7 +2189,9 @@ class WalletViewModel: ObservableObject {
                 return try await withTaskCancellationHandler {
                     try Task.checkCancellation()
                     guard isReceiveWorkAvailable else { throw CancellationError() }
-                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(addressType: addressType, isCurrent: canAllocate)
+                    return try await receiveAddressReservations.nextNonReservedReceiveAddress(
+                        addressType: addressType, isCurrent: canAllocate
+                    ) { try await self.deriveReceiveAddress(addressType: $0, isCurrent: $1) }
                 } onCancel: {
                     cancelled.withLock { $0 = true }
                 }
@@ -2062,6 +2208,17 @@ class WalletViewModel: ObservableObject {
         return address
     }
 
+    /// Derives the next receive address; `isCurrent` is checked in the LDK queue right before the index advances.
+    func deriveReceiveAddress(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool
+    ) async throws -> LightningService.AddressDerivationInfo {
+        try await lightningService.newAddressInfoForType(addressType, isCurrent: isCurrent)
+    }
+
+    func isReceiveAddressUsed(_ address: String) async throws -> Bool {
+        try await coreService.utility.isAddressUsed(address: address)
+    }
+
     private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: LDKNode.AddressType) -> Bool {
         receiveRefreshID == refreshID && receiveAddressType == addressType && isReceiveWorkAvailable
     }
@@ -2071,271 +2228,53 @@ class WalletViewModel: ObservableObject {
         guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { throw CancellationError() }
     }
 
-    struct PublicPaykitEndpoints {
-        let onchainSnapshot: PrivatePaykitAddressReservationStore.PublicAddressSnapshot?
-        let bolt11: String
-
-        var onchainAddress: String {
-            onchainSnapshot?.address ?? ""
-        }
-    }
-
-    var publicPaykitSession: PubkyProfileManager.SignedInSession? {
-        pubkyProfile?.currentSession
-    }
-
-    func refreshPublicPaykitEndpoints(
-        forceRefreshBolt11: Bool = false,
-        includeOnchain: Bool = true,
-        includeLightning: Bool = true
-    ) async throws -> PublicPaykitEndpoints {
-        try await ProfileOperationAdmission.shared.withOperation {
-            guard isPaykitUIActive else {
-                return PublicPaykitEndpoints(onchainSnapshot: nil, bolt11: "")
-            }
-
-            let initialInvoiceRevision = publicPaykitInvoiceRevision
-            let session = pubkyProfile?.currentSession
-            let wasSharing = sharesPublicPaykitEndpoints
-            let publicOnchainSnapshot: PrivatePaykitAddressReservationStore.PublicAddressSnapshot?
-            if includeOnchain {
-                guard let session else { throw PubkyServiceError.sessionNotActive }
-                publicOnchainSnapshot = try await publicPaykitOnchainAddressSnapshot(for: session.publicKey)
-                // A reservation committed before cancellation still needs publication or reconciliation.
-                if let scope = ProfileOperationAdmission.current,
-                   (try? ProfileOperationAdmission.shared.validate(scope)) != nil ||
-                   (try? ProfileOperationAdmission.shared.validateCancelledPreference(scope)) != nil,
-                   isPaykitUIActive, sharesPublicPaykitEndpoints, pubkyProfile?.currentSession == session
-                {
-                    PublicPaykitService.setCleanupPending(true)
-                }
-                try ProfileOperationAdmission.shared.checkCurrent()
-            } else {
-                publicOnchainSnapshot = nil
-            }
-
-            for attempt in 0 ..< 2 {
-                let invoiceRevision = attempt == 0 ? initialInvoiceRevision : publicPaykitInvoiceRevision
-                let canCommitInvoice = { () async throws -> Bool in
-                    try ProfileOperationAdmission.shared.checkCurrent()
-                    if attempt > 0 {
-                        guard await !PrivatePaykitService.shared.isDeletingProfile else { throw PubkyServiceError.sessionNotActive }
-                    }
-                    guard !Task.isCancelled, self.isPaykitUIActive,
-                          attempt == 0 || self.pubkyProfile?.isDeletingProfile != true,
-                          self.pubkyProfile?.currentSession == session && self.sharesPublicPaykitEndpoints == wasSharing
-                    else { throw PubkyServiceError.sessionNotActive }
-                    return self.publicPaykitInvoiceRevision == invoiceRevision
-                }
-                if attempt > 0 {
-                    guard try await canCommitInvoice() else { continue }
-                }
-                if includeLightning, canReceiveLightning {
-                    let hasReusableInvoice = await hasReusablePublicPaykitInvoice()
-                    guard try await canCommitInvoice() else { continue }
-                    let shouldRefreshBolt11 = forceRefreshBolt11 || !hasReusableInvoice
-                    if shouldRefreshBolt11 {
-                        do {
-                            guard try await refreshPublicPaykitBolt11(canCommitInvoice: canCommitInvoice) else { continue }
-                        } catch let error as PublicPaykitError {
-                            guard case .routeHintsUnavailable = error else {
-                                throw error
-                            }
-                            Logger.warn(
-                                "Public Paykit Lightning invoice has no route hints; publishing on-chain endpoint only",
-                                context: "WalletViewModel"
-                            )
-                        }
-                    }
-                } else if includeLightning {
-                    guard try await canCommitInvoice() else { continue }
-                    clearPublicPaykitBolt11()
-                }
-
-                return PublicPaykitEndpoints(onchainSnapshot: publicOnchainSnapshot, bolt11: includeLightning ? publicPaykitBolt11 : "")
-            }
-            throw PublicPaykitError.publicationFailed
-        }
-    }
-
-    func publicPaykitOnchainAddressSnapshot(for publicKey: String) async throws -> PrivatePaykitAddressReservationStore.PublicAddressSnapshot {
-        try await PrivatePaykitAddressReservationStore.shared.currentOrRotatedPublicAddressSnapshot(for: publicKey)
-    }
-
-    func needsPublicPaykitAddressRotation(for publicKey: String) async throws -> Bool {
-        try await PrivatePaykitAddressReservationStore.shared.needsPublicAddressRotation(for: publicKey)
-    }
-
-    func refreshPublicPaykitAddressIfNeeded(isSessionCurrent: (@MainActor () -> Bool)? = nil) async {
-        try? await ProfileOperationAdmission.shared.withOperation {
-            let isSessionCurrent = isSessionCurrent ?? publicPaykitPublicationAdmission()
-            let canPublish = {
-                !Task.isCancelled && isSessionCurrent() && self.isPaykitUIActive && self.sharesPublicPaykitEndpoints &&
-                    self.pubkyProfile?.isDeletingProfile != true && PublicPaykitService.isOnchainPaymentOptionEnabled()
-            }
-            guard canPublish(), let session = pubkyProfile?.automaticPaykitSession,
-                  await !PrivatePaykitService.shared.isDeletingProfile
-            else { return }
-            do {
-                guard try await needsPublicPaykitAddressRotation(for: session.publicKey),
-                      canPublish(), pubkyProfile?.automaticPaykitSession == session,
-                      await !PrivatePaykitService.shared.isDeletingProfile
-                else { return }
-                try ProfileOperationAdmission.shared.checkCurrent()
-                PublicPaykitService.setCleanupPending(true)
-                try await syncReceivePublicPaykitEndpoints(isSessionCurrent: canPublish)
-            } catch {
-                guard (try? ProfileOperationAdmission.shared.checkCurrent()) != nil,
-                      canPublish(), pubkyProfile?.automaticPaykitSession == session else { return }
-                PublicPaykitService.setCleanupPending(true)
-                Logger.warn("Failed to refresh public Paykit address: \(error)", context: "WalletViewModel")
-            }
-        }
-    }
-
-    func refreshPublicPaykitEndpointsOnForeground(isSessionCurrent: @escaping @MainActor () -> Bool) async {
-        try? await ProfileOperationAdmission.shared.withOperation {
-            guard !Task.isCancelled, isSessionCurrent(), isPaykitUIActive, sharesPublicPaykitEndpoints else { return }
-            do {
-                try await PublicPaykitService.syncCurrentPublishedEndpoints(wallet: self, isSessionCurrent: {
-                    !Task.isCancelled && isSessionCurrent() && self.isPaykitUIActive && self.sharesPublicPaykitEndpoints
-                })
-            } catch is CancellationError {
-                return
-            } catch PubkyServiceError.sessionNotActive {
-                return
-            } catch {
-                guard (try? ProfileOperationAdmission.shared.checkCurrent()) != nil,
-                      !Task.isCancelled, isSessionCurrent(), isPaykitUIActive, sharesPublicPaykitEndpoints else { return }
-                PublicPaykitService.setCleanupPending(true)
-                Logger.warn("Failed to refresh public Paykit endpoints on foreground: \(error)", context: "WalletViewModel")
-            }
-        }
-    }
-
-    func refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: String, forceRefreshLightning: Bool = false) async {
-        if forceRefreshLightning, !Task.isCancelled, isPaykitUIActive, sharesPublicPaykitEndpoints,
-           PublicPaykitService.isLightningPaymentOptionEnabled()
-        {
-            if pubkyProfile?.authState == .authenticated, pubkyProfile?.currentSession != nil {
-                pendingPublicPaykitInvoiceRefresh = nil
-                invalidatePublicPaykitInvoice()
-                PublicPaykitService.setCleanupPending(true)
-            } else if let profile = pubkyProfile, let isCurrent = profile.storedIdentityGuard() {
-                pendingPublicPaykitInvoiceRefresh = { [weak self, weak profile] in
-                    self?.pubkyProfile === profile && isCurrent()
-                }
-            }
-        }
-        let isSessionCurrent = publicPaykitPublicationAdmission()
+    func refreshAfterChannelAvailabilityChanged(forceRefreshLightning: Bool = false) async {
         await refreshAndSyncState()
-        try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, syncPublicPaykit: false, reportsError: false)
+        await PaykitContactLists.shared.railsChanged()
+        try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
+    }
 
-        guard isPaykitUIActive, await !PrivatePaykitService.shared.isDeletingProfile else { return }
-
-        if sharesPublicPaykitEndpoints {
-            do {
-                try await publishPublicPaykitEndpoints(refreshIfNeeded: canReceiveLightning, isSessionCurrent: isSessionCurrent)
-            } catch {
-                Logger.warn("Failed to refresh public Paykit endpoints after channel availability changed: \(error)", context: "WalletViewModel")
+    /// Shows the balance without a sent payment at once: the node reports a changed balance only after its next on-chain sync,
+    /// which also brings the channels up to date. The payments sent while an update runs share one more after it.
+    private func updateBalanceAfterPaymentSent() {
+        updatesSentPaymentBalanceAgain = true
+        guard sentPaymentBalanceUpdate == nil else { return }
+        sentPaymentBalanceUpdate = Task {
+            while updatesSentPaymentBalanceAgain {
+                updatesSentPaymentBalanceAgain = false
+                await updateBalanceState()
             }
+            sentPaymentBalanceUpdate = nil
         }
-
-        await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(
-            wallet: self,
-            reason: reason,
-            forceRefreshLightning: forceRefreshLightning
-        )
     }
 
-    func preparePendingPublicPaykitInvoiceRefresh() {
-        guard let isCurrent = pendingPublicPaykitInvoiceRefresh else { return }
-        guard isCurrent() else {
-            pendingPublicPaykitInvoiceRefresh = nil
-            return
-        }
-        guard !Task.isCancelled, isPaykitUIActive, sharesPublicPaykitEndpoints,
-              PublicPaykitService.isLightningPaymentOptionEnabled(), pubkyProfile?.automaticPaykitSession != nil
-        else { return }
-        pendingPublicPaykitInvoiceRefresh = nil
-        invalidatePublicPaykitInvoice()
-        PublicPaykitService.setCleanupPending(true)
-    }
-
-    private func hasReusablePublicPaykitInvoice() async -> Bool {
-        guard !publicPaykitBolt11.isEmpty, publicPaykitBolt11ExpiresAt > Date().timeIntervalSince1970 + Self.publicPaykitInvoiceRefreshBufferSeconds,
-              canKeepInvoiceForNodeState(publicPaykitBolt11),
-              case let .lightning(lightningInvoice) = try? await decode(invoice: publicPaykitBolt11) else { return false }
-        return !lightningInvoice.isExpired &&
-            lightningInvoice.amountSatoshis == 0 &&
-            (lightningInvoice.description ?? "").isEmpty &&
-            PublicPaykitService.hasLightningRouteHints(bolt11: publicPaykitBolt11)
-    }
-
-    private func refreshPublicPaykitBolt11(canCommitInvoice: () async throws -> Bool) async throws -> Bool {
-        let invoice = try await createInvoice(amountSats: nil, note: "", isPaykitEndpoint: true)
-        let decodedInvoice = try await decode(invoice: invoice)
-        guard try await canCommitInvoice() else { return false }
-        guard case let .lightning(lightningInvoice) = decodedInvoice else {
-            clearPublicPaykitBolt11()
-            throw PublicPaykitError.invalidPayload
-        }
-        guard PublicPaykitService.hasLightningRouteHints(bolt11: invoice) else {
-            clearPublicPaykitBolt11()
-            throw PublicPaykitError.routeHintsUnavailable
-        }
-
-        PublicPaykitService.setCleanupPending(true)
-        publicPaykitBolt11 = invoice
-        publicPaykitBolt11PaymentHash = lightningInvoice.paymentHash.hex
-        publicPaykitBolt11ExpiresAt = Double(lightningInvoice.timestampSeconds + lightningInvoice.expirySeconds)
-        return true
-    }
-
-    private func clearPublicPaykitBolt11() {
-        publicPaykitBolt11 = ""
-        publicPaykitBolt11PaymentHash = ""
-        publicPaykitBolt11ExpiresAt = 0
-    }
-
-    private func invalidatePublicPaykitInvoice() {
-        publicPaykitInvoiceRevision = UUID()
-        clearPublicPaykitBolt11()
-    }
-
-    @discardableResult
-    func rotatePublicPaykitInvoiceIfNeeded(paymentHash: String) -> Bool {
-        guard !publicPaykitBolt11PaymentHash.isEmpty,
-              publicPaykitBolt11PaymentHash == paymentHash
-        else { return false }
-
-        invalidatePublicPaykitInvoice()
-        if sharesPublicPaykitEndpoints {
-            PublicPaykitService.setCleanupPending(true)
-        }
-        return true
-    }
-
-    func refreshAfterPaymentReceived(
-        paymentHash: String, rotatedPublicInvoice: Bool, isSessionCurrent: @escaping @MainActor () -> Bool
-    ) async {
-        if isPaykitUIActive {
-            await PrivatePaykitService.shared.handleReceivedPayment(paymentHash: paymentHash, wallet: self)
-        }
+    func refreshAfterPaymentReceived(paymentHash: String) async {
+        // A payment request's proof can have been read before its money was recorded, and the next read of the feed can be long after.
+        readPaykitFeed()
         await refreshAndSyncState()
         try? await refreshBip21(reportsError: false)
-        guard rotatedPublicInvoice else { return }
-        try? await syncReceivePublicPaykitEndpoints(isSessionCurrent: isSessionCurrent)
+        // A paid public invoice is dropped once the channels are read again, so the next one goes to the rail their
+        // capacity picks.
+        if await publicEndpoints.paymentReceived(paymentHash: paymentHash) {
+            await publishPublicEndpoints()
+        }
     }
 
-    func refreshBip21(forceRefreshBolt11: Bool = false, syncPublicPaykit: Bool = true, reportsError: Bool = true) async throws {
-        _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, syncPublicPaykit: syncPublicPaykit, reportsError: reportsError)
+    func refreshAfterOnchainTransaction(isConfirmed: Bool) async {
+        if isConfirmed {
+            // The receipt of a paid request waits for the confirmation, and the next read of the feed can be long after it.
+            readPaykitFeed()
+        }
+        await refreshAndSyncState()
+    }
+
+    func refreshBip21(forceRefreshBolt11: Bool = false, reportsError: Bool = true) async throws {
+        _ = try await refreshReceiveRequest(forceRefreshBolt11: forceRefreshBolt11, reportsError: reportsError)
     }
 
     @discardableResult
     func refreshReceiveRequest(
         forceRefreshBolt11: Bool,
-        syncPublicPaykit: Bool = true,
         reportsError: Bool = true,
         resetTags: Bool = false,
         allowsLightning: Bool = true,
@@ -2345,7 +2284,6 @@ class WalletViewModel: ObservableObject {
     ) async throws -> Bool {
         try Task.checkCancellation()
         guard isReceiveWorkAvailable else { return false }
-        let isSessionCurrent = publicPaykitPublicationAdmission()
         let addressType = receiveAddressType
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
         let refreshID = UUID()
@@ -2484,10 +2422,6 @@ class WalletViewModel: ObservableObject {
             receiveCommitID = UUID()
             receiveInvoiceError = lightningError?.localizedDescription
             isReceiveInvoiceUpdating = false
-
-            if syncPublicPaykit, isSessionCurrent() {
-                PublicPaykitService.queueEndpointReconciliation()
-            }
             return true
         } catch {
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else {
@@ -2533,29 +2467,6 @@ class WalletViewModel: ObservableObject {
     /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
     func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
         nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
-    }
-
-    func syncReceivePublicPaykitEndpoints(isSessionCurrent: @escaping @MainActor () -> Bool) async throws {
-        guard await !PrivatePaykitService.shared.isDeletingProfile else { return }
-        try await publishPublicPaykitEndpoints(refreshIfNeeded: false, isSessionCurrent: isSessionCurrent)
-    }
-
-    func publishPublicPaykitEndpoints(refreshIfNeeded: Bool, isSessionCurrent: @escaping @MainActor () -> Bool) async throws {
-        guard isSessionCurrent() else { return }
-        if refreshIfNeeded {
-            try await PublicPaykitService.syncPublishedEndpoints(wallet: self, publish: true, isSessionCurrent: isSessionCurrent)
-        } else {
-            try await PublicPaykitService.syncCurrentPublishedEndpoints(wallet: self, isSessionCurrent: isSessionCurrent)
-        }
-    }
-
-    private func publicPaykitPublicationAdmission() -> @MainActor () -> Bool {
-        let session = pubkyProfile?.automaticPaykitSession
-        return {
-            guard let session else { return false }
-            return !Task.isCancelled && self.isPaykitUIActive && self.sharesPublicPaykitEndpoints &&
-                self.pubkyProfile?.automaticPaykitSession == session
-        }
     }
 
     /// The tags of the request for `invoice` and `address`, looked up as a refresh looks up the shown request's.
@@ -2691,7 +2602,13 @@ class WalletViewModel: ObservableObject {
     /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
     /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
+        let earlier = speedBeforeChoice ?? selectedSpeed
+        if speedBeforeChoice == nil {
+            hadNoRateBeforeChoice = selectedFeeRateSatsPerVByte == nil
+        }
         selectedSpeed = speed
+        // Lightning needs no rate, so it is taken at once
+        speedBeforeChoice = speed == .instant ? nil : earlier
         let choice = UUID()
         feeRateChoice = choice
         return choice
@@ -2700,6 +2617,37 @@ class WalletViewModel: ObservableObject {
     /// The speed is checked too: a screen that sets another speed without a choice, such as the Lightning default, ends it.
     func isCurrentFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) -> Bool {
         feeRateChoice == choice && selectedSpeed == speed
+    }
+
+    /// Keeps a choice whose rate has been written, so leaving the fee pages no longer takes it back. A rate alone does not
+    /// say so, as another load can write one while the choice still waits.
+    func keepFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
+        guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
+        speedBeforeChoice = nil
+    }
+
+    /// Puts the earlier speed back after the choice's rate could not be read, unless something was chosen since.
+    func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
+        guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
+        dropPendingFeeRateChoice()
+    }
+
+    /// Takes back a choice whose rate has not come: the earlier speed returns and a rate that still comes is not written.
+    func dropPendingFeeRateChoice() {
+        guard let speedBeforeChoice else { return }
+        feeRateChoice = nil
+        if hadNoRateBeforeChoice, speedBeforeChoice != selectedSpeed {
+            selectedFeeRateSatsPerVByte = nil
+        }
+        selectedSpeed = speedBeforeChoice
+    }
+
+    /// Only Spending pays at the instant speed, which Fee and Speed selects for it. A rate still here is that of the speed
+    /// picked before Lightning, so the one of `speed` is loaded next.
+    func leaveInstantSpeed(for speed: TransactionSpeed) {
+        guard selectedSpeed == .instant else { return }
+        selectedSpeed = speed
+        selectedFeeRateSatsPerVByte = nil
     }
 
     func resetSendState(speed: TransactionSpeed) {
@@ -2719,7 +2667,14 @@ class WalletViewModel: ObservableObject {
     func refreshAfterChannelClosed(channelId: LDKNode.ChannelId, reason: LDKNode.ClosureReason?) async {
         await refreshAndSyncState()
         await handleChannelClosed(channelId: channelId, reason: reason)
-        await refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: "channel-closed refresh")
+        await refreshAfterChannelAvailabilityChanged()
+        await withdrawUnpayablePublicInvoice(openChannels: lightningService.runningNodesChannelIds())
+    }
+
+    func withdrawUnpayablePublicInvoice(openChannels: Set<UInt64>?) async {
+        if await publicEndpoints.channelClosed(openChannels: openChannels) {
+            await publishPublicEndpoints()
+        }
     }
 
     private func handleChannelClosed(channelId: LDKNode.ChannelId, reason: LDKNode.ClosureReason?) async {
@@ -2816,11 +2771,14 @@ class WalletViewModel: ObservableObject {
         probeOutcomes.removeAll()
 
         // Reset AppStorage display values
+        Self.balanceWipes += 1
         totalBalanceSats = 0
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0
         maxSendChannelSats = -1
+        satsWithoutSpark = nil
+        liveSats = nil
         // Unknown until the node runs, since a restored wallet may have channels
         UserDefaults.standard.removeObject(forKey: "channelCount")
 
@@ -2828,7 +2786,6 @@ class WalletViewModel: ObservableObject {
         invalidateReceiveInvoice()
         bip21 = ""
         replacedReceiveRequest = nil
-        clearPublicPaykitBolt11()
 
         try? await coreService.activity.removeAll()
 
@@ -2838,7 +2795,7 @@ class WalletViewModel: ObservableObject {
     }
 }
 
-/// Tells when Spark goes from not ready to ready, so work that ran without it (Paykit endpoints) runs once more.
+/// Tells when Spark goes from not ready to ready, so work that ran without it (the receive invoice) runs once more.
 struct SparkReadinessTransition {
     private var wasReady = false
 

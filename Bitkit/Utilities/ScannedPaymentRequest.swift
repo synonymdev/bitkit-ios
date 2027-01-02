@@ -118,6 +118,13 @@ enum ScannedPaymentRequest {
         return text
     }
 
+    /// Whether nothing but Lightning can pay `input`, told before decoding it: a BOLT11 invoice, an LNURL or a Lightning
+    /// address. A `bitcoin:` link never counts, whatever it carries.
+    nonisolated static func isPaidByLightningOnly(_ input: String) -> Bool {
+        isBolt11Invoice(input) || input.lowercased().hasPrefix("lnurl1")
+            || input.range(of: ClipboardPromptValidator.lightningAddressPattern, options: .regularExpression) != nil
+    }
+
     /// Whether `value` is a BOLT11 invoice for a network the decoder reads as one (`lnbc`, `lnbcrt`, `lntb`,
     /// `lntbs`): its human-readable part is the network and an optional amount, and its bech32 checksum holds. Checked
     /// without the decoder, which would resolve a Lightning address such as `lnbc@example.com` over the network.

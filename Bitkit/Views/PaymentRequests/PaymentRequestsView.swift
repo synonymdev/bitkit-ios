@@ -1,101 +1,48 @@
+import Paykit
 import SwiftUI
-
-enum PaymentRequestDisplay {
-    static func status(for request: PaykitPaymentRequest, isActionable: Bool, receipt: PaykitUsdtPaymentService.Receipt?) -> String {
-        if request.direction == .outgoing, request.paymentProofKind == .usdt {
-            guard let receipt, receipt.proofEventId == request.paymentProofEventId else {
-                return t("wallet__payment_request_status_pending")
-            }
-            return receipt.statusText
-        }
-        return t(statusKey(for: request, isActionable: isActionable))
-    }
-
-    /// History rows: requests not listed as active, without the pending requests the allowance hides, so none lists as
-    /// unavailable.
-    static func historyRequests(
-        _ history: [PaykitPaymentRequest],
-        activeIds: Set<PaykitPaymentRequest.ID>,
-        pending: [PaykitPaymentRequest],
-        isKeptOffPending: (PaykitPaymentRequest) -> Bool
-    ) -> [PaykitPaymentRequest] {
-        let hiddenIds = Set(pending.filter(isKeptOffPending).map(\.id))
-        return history.filter { !activeIds.contains($0.id) && !hiddenIds.contains($0.id) }
-    }
-
-    static func paymentDirection(for request: PaykitPaymentRequest) -> PaykitPaymentRequest.Direction? {
-        request.lifecycleState == .proofSubmitted ? request.direction : nil
-    }
-
-    static func statusKey(
-        for request: PaykitPaymentRequest,
-        isActionable: Bool,
-        now: Date = Date()
-    ) -> String {
-        if request.isExpired(at: now), request.lifecycleState == .proposed || request.lifecycleState == .activeRecurring {
-            return "wallet__payment_request_status_expired"
-        }
-
-        switch request.lifecycleState {
-        case .proposed:
-            if request.direction == .incoming {
-                return isActionable
-                    ? "wallet__payment_request_waiting"
-                    : "wallet__payment_request_status_unavailable"
-            }
-            return request.deliveryStatus == .sent
-                ? "wallet__payment_request_waiting"
-                : "wallet__payment_request_sending"
-        case .proposalExpired:
-            return "wallet__payment_request_status_expired"
-        case .accepted:
-            return "wallet__payment_request_status_pending"
-        case .rejected:
-            return "wallet__payment_request_status_rejected"
-        case .canceled:
-            return "wallet__payment_request_status_canceled"
-        case .proofSubmitted:
-            return "wallet__payment_request_status_proof_submitted"
-        case .recoveryRequired:
-            return "wallet__payment_request_status_action_required"
-        case .activeRecurring:
-            return request.billingPeriod != nil && request.direction == .incoming && isActionable
-                ? "wallet__payment_request_waiting"
-                : "wallet__payment_request_status_unavailable"
-        case .invalidConflict, .unknown:
-            return "wallet__payment_request_status_unavailable"
-        }
-    }
-}
 
 struct PaymentRequestsSheetItem: SheetItem {
     let id: SheetID = .paymentRequests
     let size: SheetSize = .large
 }
 
+extension ContactsManager {
+    /// The contact's name, or the shortened key; while the first contacts load runs, a saved contact's key doesn't stand
+    /// in for its name. Offline no load runs, so the key shows.
+    func shownName(_ counterparty: String) -> String {
+        if let contact = shownContact(counterparty) {
+            return contact.displayName
+        }
+        return isAwaitingFirstLoad && !hasLoaded ? "" : PubkyPublicKeyFormat.displayTruncated(counterparty)
+    }
+
+    /// The name inside a sentence, which can't be left blank while the contacts load.
+    func nameInText(_ counterparty: String) -> String {
+        let name = shownName(counterparty)
+        return name.isEmpty ? PubkyPublicKeyFormat.displayTruncated(counterparty) : name
+    }
+}
+
 struct PaymentRequestCard: View {
     @EnvironmentObject private var contactsManager: ContactsManager
 
-    let request: PaykitPaymentRequest
+    let request: PaymentRequestEntry
     var titleOverride: String?
     var subtitleOverride: String?
     var status: String?
     var isHighlighted = true
-    var isActionDisabled = false
-    var paymentDirection: PaykitPaymentRequest.Direction?
+    var paymentDirection: PaymentRequestEntry.Direction?
+    var onlyWay: PaykitPaymentOption?
     var amountStatus: String?
+    var isActionDisabled = false
     var onOpen: (() -> Void)?
     var onPay: (() -> Void)?
     var onReject: (() async -> Void)?
 
     @State private var isRejecting = false
 
-    private var receipt: PaykitUsdtPaymentService.Receipt? {
-        PaykitUsdtPaymentService.shared.receipt(for: request)
-    }
-
     private var contact: PubkyContact? {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
+        contactsManager.shownContact(request.counterparty)
     }
 
     private var senderName: String {
@@ -107,8 +54,8 @@ struct PaymentRequestCard: View {
             return subtitleOverride
         }
 
-        if let note = request.note, !note.isEmpty {
-            return note
+        if !request.note.isEmpty {
+            return request.note
         }
 
         return request.createdAt.map(Self.dateFormatter.string) ?? t("wallet__payment_request")
@@ -125,11 +72,11 @@ struct PaymentRequestCard: View {
                     header
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier(rowAccessibilityIdentifier)
+                .accessibilityIdentifier("PaymentRequestRow-\(request.accessibilityId)")
             } else {
                 header
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(rowAccessibilityIdentifier)
+                    .accessibilityIdentifier("PaymentRequestRow-\(request.accessibilityId)")
             }
 
             if let status {
@@ -143,7 +90,7 @@ struct PaymentRequestCard: View {
                 }
                 .padding(16)
             } else if onPay != nil || onReject != nil {
-                HStack(spacing: 16) {
+                StackingButtons {
                     if let onReject {
                         CustomButton(
                             title: t("wallet__payment_request_dismiss"),
@@ -159,19 +106,21 @@ struct PaymentRequestCard: View {
                             await onReject()
                             isRejecting = false
                         }
-                        .accessibilityIdentifier("PaymentRequestDismiss-\(request.paymentRequestId)")
+                        .accessibilityIdentifier("PaymentRequestDismiss-\(request.accessibilityId)")
                     }
 
-                    CustomButton(
-                        title: t("common__pay"),
-                        size: .small,
-                        icon: Image("coins").resizable().frame(width: 16, height: 16),
-                        isDisabled: isActionDisabled || isRejecting,
-                        shouldExpand: true
-                    ) {
-                        onPay?()
+                    if let onPay {
+                        CustomButton(
+                            title: t("common__pay"),
+                            size: .small,
+                            icon: Image("coins").resizable().frame(width: 16, height: 16),
+                            isDisabled: isActionDisabled || isRejecting,
+                            shouldExpand: true
+                        ) {
+                            onPay()
+                        }
+                        .accessibilityIdentifier("PaymentRequestPay-\(request.accessibilityId)")
                     }
-                    .accessibilityIdentifier("PaymentRequestPay-\(request.paymentRequestId)")
                 }
                 .padding(16)
                 .background(Color.gray5)
@@ -217,15 +166,14 @@ struct PaymentRequestCard: View {
 
     @ViewBuilder
     private var amountSummary: some View {
-        if let amountStatus = receipt?.statusText ?? amountStatus ??
-            (request.direction == .outgoing && request.paymentProofKind == .usdt ? t("wallet__payment_request_status_pending") : nil)
-        {
+        if let amountStatus {
             VStack(alignment: .trailing, spacing: 2) {
-                PaykitAmountText(amount: request.amount, prefix: amountPrefix)
+                PaykitAmountText(amount: request.amount, prefix: paymentDirection.amountPrefix)
                 CaptionText(amountStatus, textColor: .white64)
+                    .accessibilityIdentifier("PaymentRequestStatus")
             }
         } else {
-            PaykitAmountText(amount: request.amount, prefix: amountPrefix)
+            PaykitAmountText(amount: request.amount, prefix: paymentDirection.amountPrefix)
         }
     }
 
@@ -233,9 +181,9 @@ struct PaymentRequestCard: View {
     private var avatar: some View {
         if let paymentDirection {
             CircularIcon(
-                icon: paymentDirection == .incoming ? "arrow-up" : "arrow-down",
-                iconColor: request.paymentRailColors.icon,
-                backgroundColor: request.paymentRailColors.background,
+                icon: paymentDirection.icon,
+                iconColor: request.paymentColors(onlyWay: onlyWay).icon,
+                backgroundColor: request.paymentColors(onlyWay: onlyWay).background,
                 size: 40
             )
         } else if let contact {
@@ -243,24 +191,6 @@ struct PaymentRequestCard: View {
         } else {
             ContactAvatarLetter(source: request.counterparty, size: 40)
         }
-    }
-
-    private var amountPrefix: String {
-        switch paymentDirection {
-        case .incoming: "-"
-        case .outgoing: "+"
-        case nil: ""
-        }
-    }
-
-    /// Android tags this `PaymentRequestRow-<paymentRequestId>`, but every period of one recurring
-    /// subscription shares that id and they can list together, so the period keeps rows distinct
-    /// while leaving the shared prefix intact.
-    private var rowAccessibilityIdentifier: String {
-        let period = request.billingPeriod.map {
-            PaykitSubscriptionTimestamp.string(from: $0.startsAt)
-        } ?? "one-time"
-        return "PaymentRequestRow-\(request.paymentRequestId)-\(period)"
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -277,14 +207,31 @@ struct PaymentRequestCard: View {
     }()
 }
 
+private extension PaymentRequestEntry.Direction {
+    var icon: String {
+        self == .incoming ? "arrow-up" : "arrow-down"
+    }
+}
+
+private extension PaymentRequestEntry.Direction? {
+    var amountPrefix: String {
+        switch self {
+        case .incoming: "-"
+        case .outgoing: "+"
+        case nil: ""
+        }
+    }
+}
+
 struct PaymentRequestsSheet: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
-    @Environment(PaykitAllowanceManager.self) private var allowances
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let config: PaymentRequestsSheetItem
+
+    @State private var isShown = false
 
     var body: some View {
         Sheet(id: .paymentRequests, data: config) {
@@ -297,7 +244,7 @@ struct PaymentRequestsSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 16) {
-                        ForEach(allowances.payable(paymentRequests.pendingRequests).sorted(by: Self.newestFirst).prefix(3)) { request in
+                        ForEach(paymentRequests.pending.prefix(3)) { request in
                             requestCard(request)
                         }
                     }
@@ -321,48 +268,30 @@ struct PaymentRequestsSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsSheet")
-        .onChange(of: allowances.payable(paymentRequests.pendingRequests)) { _, requests in
-            if requests.isEmpty {
+        .onChange(of: paymentRequests.pending.isEmpty) { _, isEmpty in
+            if isEmpty {
                 sheets.hideSheetIfActive(.paymentRequests, reason: "No pending payment requests")
             }
         }
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
     }
 
-    private func requestCard(_ request: PaykitPaymentRequest) -> some View {
+    private func requestCard(_ request: PaymentRequestEntry) -> some View {
         PaymentRequestCard(
             request: request,
             onOpen: {
                 sheets.hideSheet(reason: "Opening payment request details")
                 navigation.navigate(.paymentRequestDetail(request.id))
             },
-            onPay: {
-                Task {
-                    // Closing the sheet first would leave nothing on screen behind the toast.
-                    if await allowances.isAutomaticallyHandling(request) {
-                        app.toast(type: .info, title: t("subscriptions__allowance_payment_in_progress"))
-                        return
-                    }
-                    sheets.hideSheetBeforePerforming(reason: "Paying payment request") {
-                        _ = paymentRequests.requestPresentation(request)
-                    }
-                }
-            },
-            onReject: paymentRequests.canDismiss(request) ? {
-                await dismiss(request)
-            } : nil
+            onPay: request.canPay ? { pay(request) } : nil,
+            onReject: { await paymentRequests.dismiss(request, app: app, isShown: { isShown }) }
         )
     }
 
-    private func dismiss(_ request: PaykitPaymentRequest) async {
-        do {
-            try await paymentRequests.dismiss(request)
-        } catch {
-            app.toast(error)
-        }
-    }
-
-    private static func newestFirst(_ lhs: PaykitPaymentRequest, _ rhs: PaykitPaymentRequest) -> Bool {
-        (lhs.createdAt ?? .distantPast) > (rhs.createdAt ?? .distantPast)
+    private func pay(_ entry: PaymentRequestEntry) {
+        guard let request = entry.actionable else { return }
+        paymentRequests.pay(request, app: app, sheets: sheets)
     }
 }
 
@@ -372,11 +301,10 @@ struct PaymentRequestsFooterButton: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var sheets: SheetViewModel
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
 
     var body: some View {
         CustomButton(title: t("wallet__payment_request_request_payment")) {
-            if !pubkyProfile.isAuthenticated || (contactsManager.hasLoaded && contactsManager.contacts.isEmpty) {
+            if Self.asksForContact(pubkyProfile, contactsManager) {
                 await ContactsIntroView.openContacts(
                     app: app,
                     navigation: navigation,
@@ -392,39 +320,121 @@ struct PaymentRequestsFooterButton: View {
         }
         .accessibilityIdentifier("PaymentRequestRequestPayment")
     }
+
+    /// Whether there is nobody to ask, so the user gets to Contacts first. Nothing says so of a profile that waits for its sign-in.
+    static func asksForContact(_ pubkyProfile: PubkyProfileManager, _ contactsManager: ContactsManager) -> Bool {
+        guard pubkyProfile.isAuthenticated else { return !pubkyProfile.isProfileSignInDeferred }
+        return contactsManager.hasLoaded && contactsManager.contacts.isEmpty
+    }
+}
+
+/// The payment requests on a screen of their own.
+struct PaymentRequestsScreen: View {
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NavigationBar(title: t("wallet__payment_requests"))
+
+            GeometryReader { geometry in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        WalletPausedNotice()
+                        PaymentRequestsView()
+                    }
+                    .frame(minHeight: geometry.size.height)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                PaymentRequestsFooterButton()
+            }
+        }
+        .padding(.horizontal, 16)
+        .bottomSafeAreaPadding()
+        .background(Color.customBlack)
+        .navigationBarHidden(true)
+        .task { await paymentRequests.loadIfFailed() }
+    }
+}
+
+/// Shown until the first load ends, which waits for whatever the Paykit wallet is doing, such as a payment.
+struct PaymentRequestsLoadingView: View {
+    var identifier = "PaymentRequestsLoading"
+
+    var body: some View {
+        ActivityIndicator(size: 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier(identifier)
+    }
 }
 
 struct PaymentRequestsView: View {
-    private struct HistorySection: Identifiable {
+    struct HistorySection: Identifiable {
         let title: String
-        var requests: [PaykitPaymentRequest]
+        var requests: [PaymentRequestEntry]
 
         var id: String {
             title
         }
     }
 
+    /// The rows the list builds for `limit`: the open ones first, then the newest of the history under their headings.
+    struct Rows {
+        let active: [PaymentRequestEntry]
+        let history: [HistorySection]
+        let hasMore: Bool
+
+        init(active: [PaymentRequestEntry], history: [PaymentRequestEntry], limit: Int) {
+            self.active = Array(active.prefix(limit))
+            self.history = history.prefix(max(0, limit - active.count)).reduce(into: []) { sections, request in
+                let title = request.createdAt.map { DateFormatterHelpers.getActivityGroupHeader(for: $0) } ?? t("other__earlier")
+                if sections.last?.title == title {
+                    sections[sections.count - 1].requests.append(request)
+                } else {
+                    sections.append(HistorySection(title: title, requests: [request]))
+                }
+            }
+            hasMore = active.count + history.count > limit
+        }
+    }
+
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
-    @Environment(PaykitAllowanceManager.self) private var allowances
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
+
+    @State private var isShown = false
+    /// How many rows are built. It grows as the user nears the last of them.
+    @State private var rowLimit = Self.rowsPerPage
+
+    private static let rowsPerPage = 50
 
     var body: some View {
+        let active = paymentRequests.active
+        let history = paymentRequests.history
+
         Group {
-            if activeRequests.isEmpty, historicalRequests.isEmpty {
-                emptyState
+            if active.isEmpty, history.isEmpty {
+                PaykitEmptyList(
+                    hasLoaded: paymentRequests.hasLoaded && !paymentRequests.isHistoryLoading, isIncomplete: paymentRequests.isIncomplete,
+                    lacksWallet: paymentRequests.lacksWallet, legacyImport: paymentRequests.legacyImport
+                ) {
+                    emptyState
+                }
             } else {
-                // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it.
+                let rows = Rows(active: active, history: history, limit: rowLimit)
+
+                // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it. So only
+                // the newest rows are built, as building them all at once freezes the screen for a long history.
                 VStack(alignment: .leading, spacing: 16) {
-                    if !activeRequests.isEmpty {
+                    if !rows.active.isEmpty {
                         CaptionMText(t("wallet__payment_requests").localizedUppercase, textColor: .white64)
-                        ForEach(activeRequests) { request in
+                        ForEach(rows.active) { request in
                             activeRequestCard(request)
                         }
                     }
 
-                    ForEach(historySections) { section in
+                    ForEach(rows.history) { section in
                         CaptionMText(section.title.localizedUppercase, textColor: .white64)
                             .padding(.top, 8)
                         ForEach(section.requests) { request in
@@ -432,10 +442,15 @@ struct PaymentRequestsView: View {
                                 request: request,
                                 subtitleOverride: historyDate(for: request),
                                 isHighlighted: false,
-                                paymentDirection: PaymentRequestDisplay.paymentDirection(for: request),
+                                paymentDirection: request.paymentDirection,
+                                amountStatus: request.amountStatus,
                                 onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
                             )
                         }
+                    }
+
+                    if rows.hasMore {
+                        nextRowsMarker
                     }
                 }
                 .padding(.top, 24)
@@ -445,6 +460,8 @@ struct PaymentRequestsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestsScreen")
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
     }
 
     private var emptyState: some View {
@@ -468,81 +485,53 @@ struct PaymentRequestsView: View {
         .padding(.bottom, ScreenLayout.floatingFooterClearance)
     }
 
-    private var activeRequests: [PaykitPaymentRequest] {
-        let pending = allowances.payable(paymentRequests.pendingRequests)
-        // A stale proposal stays active unless the allowance hides it, as the pending request it came from.
-        let historical = paymentRequests.historyRequests.filter {
-            ($0.lifecycleState == .proposed && !$0.isExpired(at: Date()) && !allowances.isKeptOffPending($0))
-                || ($0.direction == .outgoing && $0.lifecycleState == .accepted)
-        }
-        var requestIds = Set<PaykitPaymentRequest.ID>()
-        return (pending + historical)
-            .filter { requestIds.insert($0.id).inserted }
-            .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
-    }
-
-    private var historicalRequests: [PaykitPaymentRequest] {
-        PaymentRequestDisplay.historyRequests(
-            paymentRequests.historyRequests,
-            activeIds: Set(activeRequests.map(\.id)),
-            pending: paymentRequests.pendingRequests,
-            isKeptOffPending: allowances.isKeptOffPending
-        )
-    }
-
-    private var historySections: [HistorySection] {
-        historicalRequests
-            .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
-            .reduce(into: [HistorySection]()) { sections, request in
-                let title = request.createdAt.map { DateFormatterHelpers.getActivityGroupHeader(for: $0) } ?? t("other__earlier")
-                if sections.last?.title == title {
-                    sections[sections.count - 1].requests.append(request)
-                } else {
-                    sections.append(HistorySection(title: title, requests: [request]))
+    /// Ends the built rows, and asks for more once it is less than a screen below the visible part.
+    private var nextRowsMarker: some View {
+        Color.clear
+            .frame(height: 1)
+            .accessibilityHidden(true)
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let visible = proxy.bounds(of: .scrollView) else { return false }
+                return visible.maxY > -visible.height
+            } action: { isNear in
+                if isNear {
+                    rowLimit += Self.rowsPerPage
                 }
             }
-    }
-
-    private func isActionable(_ request: PaykitPaymentRequest) -> Bool {
-        allowances.payable(paymentRequests.pendingRequests).contains { $0.id == request.id }
-    }
-
-    private func status(for request: PaykitPaymentRequest) -> String {
-        PaymentRequestDisplay.status(for: request, isActionable: isActionable(request),
-                                     receipt: PaykitUsdtPaymentService.shared.receipt(for: request))
+            // A new one after each page, so it asks again when it is still near.
+            .id(rowLimit)
     }
 
     @ViewBuilder
-    private func activeRequestCard(_ request: PaykitPaymentRequest) -> some View {
-        if isActionable(request) {
+    private func activeRequestCard(_ entry: PaymentRequestEntry) -> some View {
+        if let request = paymentRequests.actionable(entry) {
             PaymentRequestCard(
-                request: request,
-                isActionDisabled: paymentRequests.requestedPresentationId == request.id,
-                onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) },
-                onPay: { _ = paymentRequests.requestPresentation(request) },
-                onReject: paymentRequests.canDismiss(request) ? { await dismiss(request) } : nil
+                request: entry,
+                isActionDisabled: paymentRequests.isOpening(request.id),
+                onOpen: { navigation.navigate(.paymentRequestDetail(entry.id)) },
+                onPay: entry.canPay ? { paymentRequests.pay(request, app: app, sheets: sheets) } : nil,
+                onReject: { await paymentRequests.dismiss(entry, app: app, isShown: { isShown }) }
             )
-        } else if request.direction == .outgoing {
+        } else if case .sent = entry {
             PaymentRequestCard(
-                request: request,
+                request: entry,
                 isHighlighted: false,
-                amountStatus: t("wallet__payment_request_status_pending").localizedLowercase,
-                onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
+                amountStatus: entry.amountStatus,
+                onOpen: { navigation.navigate(.paymentRequestDetail(entry.id)) }
             )
         } else {
             PaymentRequestCard(
-                request: request,
-                status: status(for: request),
-                onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
+                request: entry,
+                status: entry.statusText,
+                onOpen: { navigation.navigate(.paymentRequestDetail(entry.id)) }
             )
         }
     }
 
-    private func historyDate(for request: PaykitPaymentRequest) -> String {
-        guard let createdAt = request.createdAt else { return status(for: request) }
+    private func historyDate(for request: PaymentRequestEntry) -> String {
+        guard let createdAt = request.createdAt else { return request.statusText }
         let date = Self.dateFormatter.string(from: createdAt)
-        guard allowances.autoPaidRequestIds.contains(request.id) else { return date }
-        return date + " · " + t("subscriptions__allowance_auto_paid")
+        return request.isAutoPaid ? date + " · " + t("subscriptions__allowance_auto_paid") : date
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -551,12 +540,32 @@ struct PaymentRequestsView: View {
         formatter.setLocalizedDateFormatFromTemplate("MMMMd")
         return formatter
     }()
+}
 
-    private func dismiss(_ request: PaykitPaymentRequest) async {
+extension PaymentRequestsModel {
+    /// Opens the request to pay it, or says why it can't be. The sheet that lists it closes only for the first, as closing it
+    /// for both would leave nothing on screen behind the toast.
+    func pay(_ request: PaykitIncomingRequest, app: AppViewModel, sheets: SheetViewModel) {
+        if let obstacle = obstacle(toPaying: request.id) {
+            obstacle.toast(in: app)
+        } else {
+            open(request, inPlaceOfSheetIn: sheets, reason: "Paying payment request")
+        }
+    }
+
+    /// Declines the request, but not one that is opening to be paid; false when that failed, which a toast says unless the
+    /// wallet or the screen went away.
+    @discardableResult
+    func dismiss(_ entry: PaymentRequestEntry, app: AppViewModel, isShown: () -> Bool) async -> Bool {
+        guard let request = entry.actionable, !isOpening(request.id) else { return false }
         do {
-            try await paymentRequests.dismiss(request)
+            try await decline(request)
+            return true
         } catch {
-            app.toast(error)
+            if !PaykitRequestsError.isQuietEnd(error, isShown: isShown()) {
+                app.toast(error)
+            }
+            return false
         }
     }
 }
@@ -565,20 +574,26 @@ struct PaymentRequestDetailView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var navigation: NavigationViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var tagManager: TagManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
-    @Environment(PaykitAllowanceManager.self) private var allowances
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
 
-    let id: PaykitPaymentRequest.ID
+    let id: PaymentRequestEntry.ID
     @State private var showAddTagSheet = false
+    @State private var isShown = false
+    @State private var isDismissing = false
 
-    private var request: PaykitPaymentRequest? {
-        (paymentRequests.pendingRequests + paymentRequests.historyRequests).first { $0.id == id }
+    private var request: PaymentRequestEntry? {
+        paymentRequests.entry(id)
+    }
+
+    private var isOpening: Bool {
+        request?.actionable.map { paymentRequests.isOpening($0.id) } ?? false
     }
 
     private var contact: PubkyContact? {
         guard let request else { return nil }
-        return contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
+        return contactsManager.shownContact(request.counterparty)
     }
 
     var body: some View {
@@ -589,19 +604,31 @@ struct PaymentRequestDetailView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 32) {
                         amount(request)
-                        details(request)
+                        if let createdAt = request.createdAt {
+                            details(request, createdAt: createdAt)
+                        }
                         counterparty(request)
-                        if isActionable(request) {
+                        if request.canPay, paymentRequests.actionable(request) != nil {
                             tags
-                                .disabled(paymentRequests.requestedPresentationId == request.id)
+                                .disabled(isOpening)
+                        }
+                        if let reason = request.stopReason {
+                            VStack(alignment: .leading, spacing: 8) {
+                                CaptionMText(request.statusText.localizedUppercase, textColor: .white64)
+                                Text(verbatim: "“\(reason)”")
+                                    .font(Fonts.regular(size: 17))
+                                    .foregroundColor(.textPrimary)
+                                    .lineLimit(6)
+                                    .accessibilityIdentifier("PaymentRequestStopReason")
+                            }
                         }
 
-                        if let note = request.note, !note.isEmpty {
+                        if !request.note.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 CaptionMText(t("wallet__payment_request_note").localizedUppercase, textColor: .white64)
                                 VStack(alignment: .leading, spacing: 0) {
                                     ZigzagDivider()
-                                    TitleText(note)
+                                    TitleText(request.note)
                                         .padding(24)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .background(Color.white10)
@@ -613,13 +640,15 @@ struct PaymentRequestDetailView: View {
                     .padding(.bottom, 120)
                 }
 
-                if isActionable(request) {
-                    actions(request)
+                if let actionable = paymentRequests.actionable(request) {
+                    actions(request, actionable: actionable)
                 }
-            } else {
+            } else if paymentRequests.hasLoaded {
                 Spacer()
                 BodyMText(t("wallet__payment_request_status_unavailable"), textColor: .white64)
                 Spacer()
+            } else {
+                PaymentRequestsLoadingView()
             }
         }
         .padding(.horizontal, 16)
@@ -627,6 +656,8 @@ struct PaymentRequestDetailView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PaymentRequestDetailScreen")
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
         .task {
             tagManager.clearSelectedTags()
         }
@@ -637,25 +668,24 @@ struct PaymentRequestDetailView: View {
         }
     }
 
-    private func amount(_ request: PaykitPaymentRequest) -> some View {
-        let paymentDirection = PaymentRequestDisplay.paymentDirection(for: request)
+    private func amount(_ request: PaymentRequestEntry) -> some View {
+        let paymentDirection = request.paymentDirection
 
         return VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("wallet__payment_request_requested_amount"), textColor: .white64)
-            if request.amount.asset == .btc {
-                MoneyText(sats: Int(clamping: request.amount.atomic), unitType: .secondary, size: .caption,
+            if let sats = PaykitBitcoin.sats(request.amount) ?? PaykitBitcoin.satsRoundedUp(request.amount) {
+                MoneyText(sats: Int(clamping: sats), unitType: .secondary, size: .caption,
                           symbol: true, color: .white64)
             }
             HStack(spacing: 16) {
-                PaykitAmountText(amount: request.amount, size: .display,
-                                 prefix: paymentDirection == .incoming ? "-" : paymentDirection == .outgoing ? "+" : "")
+                PaykitAmountText(amount: request.amount, size: .display, prefix: paymentDirection.amountPrefix)
                     .accessibilityIdentifier("PaymentRequestDetailsAmount")
                 Spacer()
                 if let paymentDirection {
                     CircularIcon(
-                        icon: paymentDirection == .incoming ? "arrow-up" : "arrow-down",
-                        iconColor: request.paymentRailColors.icon,
-                        backgroundColor: request.paymentRailColors.background,
+                        icon: paymentDirection.icon,
+                        iconColor: request.paymentColors.icon,
+                        backgroundColor: request.paymentColors.background,
                         size: 48
                     )
                 } else if let contact {
@@ -664,45 +694,42 @@ struct PaymentRequestDetailView: View {
                     ContactAvatarLetter(source: request.counterparty, size: 48)
                 }
             }
-            BodyMText(
-                PaymentRequestDisplay.status(for: request, isActionable: isPending(request),
-                                             receipt: PaykitUsdtPaymentService.shared.receipt(for: request)),
-                textColor: .white64
-            )
-            .accessibilityIdentifier("PaymentRequestDetailsStatus")
+            BodyMText(request.statusText, textColor: .white64)
+                .accessibilityIdentifier("PaymentRequestDetailsStatus")
         }
     }
 
-    private func details(_ request: PaykitPaymentRequest) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+    private func details(_ request: PaymentRequestEntry, createdAt: Date) -> some View {
+        // As the arrow of a paid one. One nothing was paid for yet is purple.
+        let iconColor = request.paymentDirection == nil ? Color.purpleAccent : request.paymentColors.icon
+
+        return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
             LabeledDetailCell(
                 title: t("wallet__payment_request_date"),
-                value: request.createdAt.map(Self.dateFormatter.string) ?? "–",
+                value: Self.dateFormatter.string(from: createdAt),
                 icon: "calendar",
-                iconColor: request.paymentProofKind == .usdt ? .usdtAccent : .purpleAccent
+                iconColor: iconColor
             )
             LabeledDetailCell(
                 title: t("wallet__payment_request_time"),
-                value: request.createdAt.map(Self.timeFormatter.string) ?? "–",
+                value: Self.timeFormatter.string(from: createdAt),
                 icon: "clock",
-                iconColor: request.paymentProofKind == .usdt ? .usdtAccent : .purpleAccent
+                iconColor: iconColor
             )
         }
     }
 
-    private func counterparty(_ request: PaykitPaymentRequest) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CaptionMText(
-                t(request.isMerchantRequest ? "wallet__send_to" : "wallet__payment_request_contact").localizedUppercase,
-                textColor: .white64
-            )
-            HStack(spacing: 16) {
+    private func counterparty(_ request: PaymentRequestEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(t("wallet__payment_request_contact").localizedUppercase, textColor: .white64)
+            HStack(spacing: 12) {
                 if let contact {
-                    PubkyContactAvatar(contact: contact, size: 48)
+                    PubkyContactAvatar(contact: contact, size: 40)
                 } else {
-                    ContactAvatarLetter(source: request.counterparty, size: 48)
+                    ContactAvatarLetter(source: request.counterparty, size: 40)
                 }
                 BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(request.counterparty))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -710,6 +737,7 @@ struct PaymentRequestDetailView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .frame(maxWidth: .infinity, alignment: .leading)
             CustomDivider()
+                .padding(.top, 8)
         }
     }
 
@@ -728,44 +756,38 @@ struct PaymentRequestDetailView: View {
         }
     }
 
-    private func actions(_ request: PaykitPaymentRequest) -> some View {
-        HStack(spacing: 16) {
-            if paymentRequests.canDismiss(request) {
-                CustomButton(
-                    title: t("wallet__payment_request_dismiss"),
-                    variant: .secondary,
-                    icon: Image("x-mark").resizable().frame(width: 16, height: 16),
-                    isDisabled: paymentRequests.requestedPresentationId == request.id
-                ) {
-                    do {
-                        try await paymentRequests.dismiss(request)
-                        navigation.navigateBack()
-                    } catch {
-                        app.toast(error)
-                    }
+    private func actions(_ request: PaymentRequestEntry, actionable: PaykitIncomingRequest) -> some View {
+        StackingButtons {
+            CustomButton(
+                title: t("wallet__payment_request_dismiss"),
+                variant: .secondary,
+                icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                isDisabled: isOpening,
+                isLoading: isDismissing
+            ) {
+                guard !isDismissing else { return }
+                isDismissing = true
+                defer { isDismissing = false }
+                if await paymentRequests.dismiss(request, app: app, isShown: { isShown }), isShown {
+                    navigation.navigateBack()
                 }
             }
+            .accessibilityIdentifier("PaymentRequestDetailsDismiss")
 
-            CustomButton(
-                title: t("common__pay"),
-                icon: Image("coins").resizable().frame(width: 16, height: 16),
-                isLoading: paymentRequests.requestedPresentationId == request.id
-            ) {
-                guard paymentRequests.requestPresentation(request) else { return }
-                tagManager.preserveSelectedTags(for: request.id)
+            if request.canPay {
+                CustomButton(
+                    title: t("common__pay"),
+                    icon: Image("coins").resizable().frame(width: 16, height: 16),
+                    isDisabled: isDismissing,
+                    isLoading: isOpening
+                ) {
+                    tagManager.preserveSelectedTags(for: actionable.id)
+                    paymentRequests.pay(actionable, app: app, sheets: sheets)
+                }
+                .accessibilityIdentifier("PaymentRequestDetailsPay")
             }
-            .accessibilityIdentifier("PaymentRequestDetailsPay")
         }
         .padding(.bottom, 16)
-    }
-
-    private func isActionable(_ request: PaykitPaymentRequest) -> Bool {
-        allowances.payable(paymentRequests.pendingRequests).contains { $0.id == request.id }
-    }
-
-    /// A request an allowance is handling is still pending, though it offers no Pay or Dismiss.
-    private func isPending(_ request: PaykitPaymentRequest) -> Bool {
-        paymentRequests.pendingRequests.contains { $0.id == request.id }
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -781,24 +803,4 @@ struct PaymentRequestDetailView: View {
         formatter.setLocalizedDateFormatFromTemplate("Hm")
         return formatter
     }()
-}
-
-private extension PaykitPaymentRequest {
-    var paymentRailColors: (icon: Color, background: Color) {
-        switch paymentProofKind {
-        case .usdt: (.usdtAccent, .usdtAccent.opacity(0.16))
-        case .lightning: (.purpleAccent, .purple16)
-        default: (.brandAccent, .brand16)
-        }
-    }
-}
-
-private extension PaykitUsdtPaymentService.Receipt {
-    var statusText: String {
-        let key = !verified ? "wallet__payment_request_status_pending" :
-            beforeRequest == true ? "wallet__payment_request_before_request" :
-            underpaid ? "wallet__payment_request_underpaid" :
-            afterExpiry ? "wallet__payment_request_after_expiry" : "wallet__payment_request_payment_verified"
-        return t(key) + " · " + usdtExactAmount(amount.atomic) + " USDT"
-    }
 }

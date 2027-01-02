@@ -95,9 +95,7 @@ final class UsdtNativeRecoveryIntegrationTests: XCTestCase {
             _ = try await request("\(url)/control", body: ["mode": mode, "advance": 3])
             if phase == "restore" {
                 XCTAssertTrue(try wallet.history().isEmpty)
-                try await store.restore(legacyWallet: nil, legacyPaymentState: nil,
-                                        restoreWallet: { try await wallet.restoreBackup(snapshot: $0) },
-                                        restorePayments: { state in XCTAssertTrue(state.attempts.isEmpty && state.receipts.isEmpty) })
+                try await store.restore(legacyWallet: nil) { try await wallet.restoreBackup(snapshot: $0) }
             } else {
                 XCTAssertEqual(phase, "resume")
             }

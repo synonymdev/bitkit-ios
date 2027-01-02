@@ -1,4 +1,5 @@
 @testable import Bitkit
+import LDKNode
 import XCTest
 
 @MainActor
@@ -36,6 +37,35 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertEqual(replacement.initialRoute, .lnurlPayConfirm)
     }
 
+    func testAWipeThatStartsDuringAReplacementDropsTheScannedSheet() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        sheets.showSheet(.lnurlAuth)
+        XCTAssertTrue(sheets.isReplacingSheet)
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertNil(sheets.activeSheetConfiguration, "A sheet a scan or deep link asked for never opens over a wipe")
+        XCTAssertFalse(sheets.isReplacingSheet)
+    }
+
+    func testAWipeThatStartsDuringTheCloseDropsTheActionAfterIt() async throws {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.showSheet(.scanner)
+        var ran = false
+        var discarded = false
+        sheets.hideSheetBeforePerforming(reason: "Scanner routed a payment", onDiscard: { discarded = true }) { ran = true }
+
+        allowsWalletWork = false
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.3))
+
+        XCTAssertFalse(ran, "Nothing a scan routed runs once a wipe has started")
+        XCTAssertTrue(discarded)
+    }
+
     func testQueuedSendCannotReplaceANewerLnurlConfirmation() async throws {
         let sheets = SheetViewModel()
         sheets.showSheet(.scanner)
@@ -62,19 +92,95 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
+    func testPaymentRequestsWaitWhileDeleteProfileAsks() {
+        let sheets = SheetViewModel()
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+
+        sheets.isProfileDeletionOpen = true
+
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+        XCTAssertFalse(sheets.canPresentReceivedTx)
+
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+        XCTAssertTrue(sheets.canPresentReceivedTx)
+        sheets.showSheet(.receive)
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+    }
+
+    /// The payment counts as seen by then, so nothing shows it later.
+    func testAPaymentReceivedWhileDeleteProfileAsksShowsAfterThat() {
+        let sheets = SheetViewModel()
+        sheets.isProfileDeletionOpen = true
+        for sats: UInt64 in [1000, 2000] {
+            sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats))
+            XCTAssertNil(sheets.activeSheetConfiguration)
+        }
+
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 2000, "The last one, as at any other time")
+        XCTAssertFalse(sheets.canPresentPaymentRequest, "A payment request waits for it")
+        sheets.hideSheet()
+        sheets.isProfileDeletionOpen = true
+        sheets.isProfileDeletionOpen = false
+        XCTAssertNil(sheets.activeSheetConfiguration, "It shows once")
+    }
+
+    func testAPaymentThatIsGoneBeforeItsSheetOpensDoesNotShow() async {
+        for (isAsking, isReady) in [(false, false), (true, false), (true, true), (false, true)] {
+            let name = "Delete Profile asks: \(isAsking), the sheet was ready: \(isReady)"
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.isProfileDeletionOpen = isAsking
+            let (gone, other) = (UUID().uuidString, UUID().uuidString)
+            let showing = app.presentReceivedSheetForOnchainTransaction(txid: gone, amountSats: 1000)
+            if isReady {
+                await showing?.value
+            }
+
+            app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: gone))
+            await showing?.value
+            sheets.isProfileDeletionOpen = false
+
+            let shown: UInt64? = isReady && !isAsking ? 1000 : nil
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "\(name): only one that shows already stays")
+            sheets.hideSheet()
+            sheets.isProfileDeletionOpen = isAsking
+            let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 2000)
+            app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: gone))
+            await showingOther?.value
+            sheets.isProfileDeletionOpen = false
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 2000, name)
+        }
+    }
+
+    func testAPaymentThatWaitsForDeleteProfileDoesNotShowOverAWipe() {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.isProfileDeletionOpen = true
+        sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: 1000))
+
+        allowsWalletWork = false
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
+    }
+
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
         let sheets = SheetViewModel()
 
         sheets.showSheet(.quickpay)
         sheets.hideSheet(reason: "Quickpay later")
-        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .create))
+        sheets.showSheet(.receive)
 
         // SwiftUI runs the quickpay sheet's onDismiss after its dismiss animation,
-        // by which time the subscription sheet is already active.
+        // by which time the receive sheet is already active.
         sheets.hideSheetIfActive(.quickpay, reason: "Quickpay sheet dismissed")
 
-        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .subscription)
-        XCTAssertNotNil(sheets.subscriptionSheetItem)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
+        XCTAssertNotNil(sheets.receiveSheetItem)
     }
 
     func testDismissOfActiveSheetHidesIt() {

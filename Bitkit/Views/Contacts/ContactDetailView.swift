@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct ContactDetailView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var navigation: NavigationViewModel
@@ -10,21 +8,18 @@ struct ContactDetailView: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var sheets: SheetViewModel
-    @EnvironmentObject var wallet: WalletViewModel
     @Environment(HwWalletManager.self) private var hwWalletManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
 
     let publicKey: String
     var showsDeleteAction = false
 
-    @State private var screenSession: ContactScreenSession?
     @State private var profile: PubkyProfile?
     @State private var isLoading = true
     @State private var showAddTagSheet = false
     @State private var hasResolvedContactFromContacts = false
     @State private var showDeleteConfirmation = false
-    @State private var deleteSession: PubkyProfileManager.SignedInSession?
-    @State private var deleteGeneration: ProfileOperationAdmission.Generation?
+    /// Whether the session the delete confirmation opened in is still the signed-in one.
+    @State private var isDeleteSessionCurrent: (@MainActor () -> Bool)?
     @State private var isDeleting = false
     @State private var isPayLoading = false
     @State private var payTask: Task<Void, Never>?
@@ -45,7 +40,6 @@ struct ContactDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .contactScreenSession($screenSession, profile: pubkyProfile)
         .disabled(isDeleting)
         .allowSwipeBack(!isDeleting)
         .task {
@@ -57,11 +51,7 @@ struct ContactDetailView: View {
             isLoading = false
             await contactsManager.resolvePendingContactProfile(publicKey: publicKey)
         }
-        .task {
-            if isPaymentRequestAvailable {
-                paymentRequests.startEligibleTargetRefresh(publicKey: publicKey)
-            }
-        }
+        .task { contactsManager.refreshPaymentRequestReach(of: publicKey) }
         .onDisappear {
             payTask?.cancel()
         }
@@ -82,8 +72,7 @@ struct ContactDetailView: View {
             isPresented: $showDeleteConfirmation
         ) {
             Button(t("contacts__delete_confirm"), role: .destructive) {
-                guard let session = deleteSession, let generation = deleteGeneration else { return }
-                Task { await deleteContact(session: session, generation: generation) }
+                Task { await deleteContact() }
             }
             Button(t("common__dialog_cancel"), role: .cancel) {}
         } message: {
@@ -136,12 +125,12 @@ struct ContactDetailView: View {
 
     private var contactActions: some View {
         HStack(spacing: 16) {
-            GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send"), isLoading: isPayLoading) {
-                payTask = Task {
-                    await onPayTapped()
+            if PaykitFeatureFlags.isUIEnabled {
+                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send"), isLoading: isPayLoading) {
+                    onPayTapped()
                 }
+                .accessibilityIdentifier("ContactPay")
             }
-            .accessibilityIdentifier("ContactPay")
 
             GradientCircleButton(icon: "activity-regular", accessibilityLabel: t("wallet__activity")) {
                 navigation.navigate(.contactActivity(publicKey: publicKey))
@@ -164,10 +153,11 @@ struct ContactDetailView: View {
                 accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit"),
                 isLoading: isDeleting
             ) {
+                guard let check = app.sessionForContactChange(pubkyProfile) else { return }
                 if showsDeleteAction {
-                    prepareDelete()
+                    isDeleteSessionCurrent = check.isCurrent
+                    showDeleteConfirmation = true
                 } else {
-                    guard screenSession?.current(in: pubkyProfile, app: app) != nil else { return }
                     navigation.navigate(.editContact(publicKey: publicKey))
                 }
             }
@@ -175,24 +165,18 @@ struct ContactDetailView: View {
         }
     }
 
-    private var isPaymentRequestAvailable: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
-
-    private func onPayTapped() async {
+    private func onPayTapped() {
         guard !isPayLoading, !isDeleting else { return }
         isPayLoading = true
-        defer { isPayLoading = false }
-
-        let target = isPaymentRequestAvailable
-            ? await paymentRequests.eligibleTarget(publicKey: publicKey, waitingAtMost: .seconds(2))
-            : nil
-        guard !Task.isCancelled else { return }
-
-        if target != nil {
-            sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
-        } else {
-            await payContact()
+        payTask = Task {
+            defer { isPayLoading = false }
+            let canRequest = PaykitFeatureFlags.canPayWithoutRequest ? await contactsManager.canRequestPayment(from: publicKey) : true
+            guard !Task.isCancelled else { return }
+            if canRequest {
+                sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
+            } else {
+                await payContact()
+            }
         }
     }
 
@@ -240,7 +224,8 @@ struct ContactDetailView: View {
     // MARK: - Tag Persistence
 
     private func addTag(_ newTag: String) {
-        updateTags { $0 + [newTag] }
+        guard profile?.tags.contains(newTag) == false else { return }
+        updateTags { $0.contains(newTag) ? $0 : $0 + [newTag] }
     }
 
     private func removeTag(_ tag: String) {
@@ -250,78 +235,50 @@ struct ContactDetailView: View {
     /// Shows the change at once, then saves it, one tag change at a time, over the contact's latest profile, after the
     /// lookup of a profile the row is still waiting for. The save is dropped quietly once this Pubky session ends.
     private func updateTags(_ transform: @escaping ([String]) -> [String]) {
-        let pubkyProfile = pubkyProfile
-        guard let current = profile, let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
-        guard let generation = try? ProfileOperationAdmission.shared.snapshot() else {
-            app.showContactChangeRefused(pubkyProfile)
-            return
-        }
+        guard let current = profile, let check = app.sessionForContactChange(pubkyProfile) else { return }
         profile = current.withTags(transform(current.tags))
         let change = contactsManager.updateContactTags(
             publicKey: publicKey,
             shownProfile: current,
-            expectedIdentity: session.publicKey,
-            isSessionCurrent: {
-                screenSession?.owns(session, in: pubkyProfile) == true && (try? ProfileOperationAdmission.shared.validate(generation)) != nil
-            },
+            expectedIdentity: check.session.publicKey,
+            isSessionCurrent: check.isCurrent,
             transform: transform
         )
         Task {
             do {
                 try await change.value
             } catch {
-                guard screenSession?.owns(session, in: pubkyProfile) == true, !Task.isCancelled else { return }
                 Logger.error("Failed to persist contact tags: \(error)", context: "ContactDetailView")
                 app.toast(type: .error, title: t("contacts__error_saving"))
             }
         }
     }
 
-    private func prepareDelete() {
-        guard !isDeleting,
-              let session = screenSession?.current(in: pubkyProfile, app: app) else { return }
-        guard let generation = try? ProfileOperationAdmission.shared.snapshot() else {
-            app.showContactChangeRefused(pubkyProfile)
-            return
-        }
-        deleteSession = session
-        deleteGeneration = generation
-        showDeleteConfirmation = true
-    }
-
-    private func deleteContact(session: PubkyProfileManager.SignedInSession, generation: ProfileOperationAdmission.Generation) async {
-        let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else {
-            app.showContactChangeRefused(pubkyProfile)
-            return
-        }
-        defer { admission.release(scope) }
-        guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(generation)) != nil, !isDeleting else { return }
+    private func deleteContact() async {
+        guard !isDeleting, isDeleteSessionCurrent?() == true else { return }
         payTask?.cancel()
         isDeleting = true
         defer { isDeleting = false }
         do {
-            try await admission.withScope(scope) {
-                try await contactsManager.removeContact(publicKey: publicKey) { key in
-                    await PrivatePaykitService.shared.refreshSavedContactEndpoints(for: [key], savedPublicKeys: [key], wallet: wallet)
-                }
-            }
-            guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
+            try await contactsManager.removeContact(publicKey: publicKey)
             app.toast(
                 type: .success,
                 title: t("contacts__delete_success"),
                 accessibilityIdentifier: "ContactDeletedToast"
             )
-        } catch let PubkyServiceError.activeSubscription(endsAt) {
-            guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
+        } catch is CancellationError {
+            // A sign-out or reset overtook the delete, so this screen's contact belongs to a session that ended.
+            return
+        } catch let PaykitContactsError.activeSubscription(endsAt) {
             let description = endsAt.map {
                 t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
             }
             app.toast(type: .error, title: t("contacts__delete_active_subscription"), description: description)
         } catch {
-            guard screenSession?.owns(session, in: pubkyProfile) == true, (try? admission.validate(scope)) != nil, !Task.isCancelled else { return }
             Logger.error("Failed to delete contact: \(error)", context: "ContactDetailView")
-            app.toast(type: .error, title: t("contacts__delete_error"))
+            if !app.showWalletPaused(error), !app.showContactUnconfirmed(error) {
+                app.toast(type: .error, title: t("contacts__delete_error"), description: AppViewModel.toastDescription(for: error))
+            }
         }
         // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
         if !contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
@@ -350,7 +307,13 @@ struct ContactDetailView: View {
 
                 if let contact = contactsManager.contacts.first(where: { $0.publicKey == publicKey }) {
                     profile = contact.profile
-                } else if let fetched = await contactsManager.fetchContactProfile(publicKey: publicKey, retryTransient: true) {
+                    hasResolvedContactFromContacts = true
+                } else if let check = pubkyProfile.sessionCheck(),
+                          let fetched = await contactsManager.fetchContactProfile(publicKey: publicKey, retryTransient: true),
+                          !Task.isCancelled, check.isCurrent(), !hasResolvedContactFromContacts
+                {
+                    // A sign-out or identity change during the lookup ends this screen's contact; and the contacts list
+                    // may have listed the contact, with its own edits, while the lookup ran: it wins.
                     profile = fetched
                 }
             }
@@ -388,7 +351,8 @@ struct ContactDetailView: View {
             currency: currency,
             settings: settings,
             alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-            resolvePayment: { try await PrivatePaykitService.shared.beginSavedContactPayment(to: publicKey, wallet: wallet) }
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled, agreed: $0) }
         ) { route, _ in
             sheets.showSheet(.send, data: SendConfig(view: route))
         }
@@ -405,7 +369,6 @@ struct ContactDetailView: View {
             .environmentObject(PubkyProfileManager())
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(SheetViewModel())
-            .environmentObject(WalletViewModel())
             .environment(HwWalletManager())
     }
     .preferredColorScheme(.dark)

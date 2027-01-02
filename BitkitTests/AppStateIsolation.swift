@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import os
 import XCTest
 
 /// Helpers that keep a test suite off the host app's own state.
@@ -20,6 +21,22 @@ import XCTest
 /// So a `tearDown` that also clears the same key wins, and silently defeats the restore — if a suite
 /// has one, delete it and let the restore be the cleanup.
 extension XCTestCase {
+    /// A wallet made here takes over the callbacks the app's own wallet set.
+    @MainActor
+    func restoreSharedCallbacks() {
+        let (node, spark) = (Bitkit.LightningService.shared, SparkManager.shared)
+        let (received, confirmed, activity) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
+        let (started, urls, supported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
+        let (sparkAlone, stateChanged) = (node.sparkPaysWithoutNode, spark.onStateChanged)
+        addTeardownBlock { @MainActor in
+            (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, activity)
+            (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, supported)
+            (node.sparkPaysWithoutNode, spark.onStateChanged) = (sparkAlone, stateChanged)
+            // As the app's wallet set it, which can't be read back.
+            Bitkit.CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
+        }
+    }
+
     /// A `UserDefaults` suite unique to this test, emptied before it runs and removed afterwards.
     func makeIsolatedDefaults(_ label: String = #function, file: StaticString = #filePath, line: UInt = #line) throws -> UserDefaults {
         let suiteName = "\(type(of: self)).\(label).\(UUID().uuidString)"
@@ -41,6 +58,83 @@ extension XCTestCase {
         let defaults = UserDefaults.standard
         let snapshot = defaults.persistentDomain(forName: domain) ?? [:]
         addTeardownBlock { defaults.setPersistentDomain(snapshot, forName: domain) }
+    }
+
+    /// Runs the test without the Paykit store this app keeps, and puts that back when the test ends.
+    func isolatePaykitStorage() throws {
+        let (storage, aside) = (Env.paykitStorage, Env.paykitStorage.appendingPathExtension("aside"))
+        let fileManager = FileManager.default
+        let isKept = fileManager.fileExists(atPath: storage.path)
+        if isKept {
+            try fileManager.moveItem(at: storage, to: aside)
+        }
+        // What a new approval or the end of an app leaves beside it.
+        let left = [PaykitRingWallet.pendingStorage, PaykitRingRemoval.endedStorage].filter { !fileManager.fileExists(atPath: $0.path) }
+        addTeardownBlock {
+            for directory in left + [storage] {
+                try? fileManager.removeItem(at: directory)
+            }
+            if isKept {
+                try fileManager.moveItem(at: aside, to: storage)
+            }
+        }
+    }
+
+    /// Runs the test without the keychain entries this app keeps under `keys`, and puts them back when the test ends.
+    func isolateKeychain(_ keys: KeychainEntryType...) throws {
+        let saved = try keys.map { try (key: $0, data: Keychain.load(key: $0)) }
+        addTeardownBlock {
+            for entry in saved {
+                if let data = entry.data {
+                    try Keychain.upsert(key: entry.key, data: data)
+                } else {
+                    try Keychain.delete(key: entry.key)
+                }
+            }
+        }
+        for key in keys {
+            try Keychain.delete(key: key)
+        }
+    }
+
+    /// Puts back, when the test ends, what this app keeps about its own Spark payments, which `SparkManager.wipe`
+    /// deletes: its records in the preferences and the files of its sends and of an emergency exit.
+    func keepSparkRecords() throws {
+        snapshotAppDefaults(
+            "sparkOptimizationActivityAt", "sparkSentDeposits", "sparkSendAttempts", "sparkPendingContactWithdrawal",
+            "sparkContactWithdrawalTxIds", "sparkKeptWithdrawals", "sparkExitReminders"
+        )
+        let network = Env.appStorageUrl.appendingPathComponent(Env.networkName)
+        let directories = [network, network.appendingPathComponent("wallet0")]
+        let records: @Sendable () -> [URL] = {
+            directories.flatMap {
+                (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            }.filter {
+                $0.lastPathComponent.hasPrefix("spark-") && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }
+        }
+        let saved = try records().map { try (url: $0, data: Data(contentsOf: $0)) }
+        addTeardownBlock {
+            for url in records() {
+                try FileManager.default.removeItem(at: url)
+            }
+            for file in saved {
+                try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.data.write(to: file.url, options: .atomic)
+            }
+        }
+    }
+
+    /// Keeps a wipe in a test from removing the reminders in the app's notification center, until the test ends.
+    /// Returns how often it tried.
+    @MainActor
+    @discardableResult
+    func keepExitReminders() -> () -> Int {
+        let remove = SparkExitManager.removePendingReminders
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        SparkExitManager.removePendingReminders = { tries.withLock { $0 += 1 } }
+        addTeardownBlock { @MainActor in SparkExitManager.removePendingReminders = remove }
+        return { tries.withLock { $0 } }
     }
 
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent

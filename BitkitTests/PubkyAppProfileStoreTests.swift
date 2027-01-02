@@ -1,37 +1,34 @@
 @testable import Bitkit
-import Paykit
+import BitkitCore
 import XCTest
 
 final class PubkyAppProfileStoreTests: XCTestCase {
-    func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
-        let ownersKey = "pubky_app_profile_owners"
-        let avatarPendingKey = "pubky_app_avatar_pending"
-        let defaults = UserDefaults.standard
-        let previousOwners = defaults.object(forKey: ownersKey)
-        let previousPendingAvatars = defaults.object(forKey: avatarPendingKey)
-        defer {
-            defaults.set(previousOwners, forKey: ownersKey)
-            defaults.set(previousPendingAvatars, forKey: avatarPendingKey)
-        }
+    /// Also cleared: an owner an earlier test recorded would keep a Bitkit-only profile from moving.
+    override func setUp() {
+        super.setUp()
+        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey, "pubky_profile_deletion")
+        UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
+        UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        UserDefaults.standard.removeObject(forKey: "pubky_profile_deletion")
+    }
 
+    func testSavingOriginalRestoreFormAfterRefreshPublishesExistingAndNewTags() async throws {
         let publicKey = String(repeating: "b", count: 52)
         let existingTags = ["friend", "work"]
-        let paykitCopy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: existingTags)
-        let profile = Paykit.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil)
-        let snapshot = Paykit.PubkyProfileSnapshot(publicKey: publicKey, profile: profile, revision: "original", fetchedAt: "")
-        let paykit = try RestoreProfileCopyStub(record: .init(
-            publicKey: publicKey,
-            profile: paykitCopy.toPaykitProfile(),
-            path: "/pub/paykit/profile.json",
-            revision: "copy",
-            updatedAt: ""
-        ))
+        let bitkitCopy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: existingTags)
+        let profile = BitkitCore.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil)
+        let snapshot = PubkyProfileSnapshot(publicKey: publicKey, profile: profile, revision: "original", fetchedAt: "")
+        let copyStore = RestoreProfileCopyStub(copy: bitkitCopy)
         let store = PubkyAppProfileStore(profileIO: .init(
             currentPublicKey: { publicKey },
-            fetchPaykitProfile: { _ in try await paykit.fetch() },
             fetchPubkyProfile: { _ in snapshot },
             publishPubkyProfile: { _, _, _ in snapshot },
-            publishPaykitProfile: { profile, _ in await paykit.publish(profile) }
+            fetchBitkitProfile: { _ in try await copyStore.fetch() },
+            publishBitkitProfile: { data, _, _ in await copyStore.publish(data) },
+            deletePubkyProfile: { _, _ in XCTFail("A save deletes nothing") },
+            deleteBitkitProfile: { _ in XCTFail("A save deletes nothing") },
+            reauthenticate: { _ in XCTFail("The session has not ended") },
+            admitSignIn: { 0 }
         ))
 
         let original = try await store.load(publicKey: publicKey)
@@ -42,7 +39,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let refreshed = try await store.load(publicKey: publicKey)
         XCTAssertFalse(refreshed.tagsUnread)
         XCTAssertEqual(refreshed.tags, existingTags)
-        let writesBeforeSave = await paykit.publishedTags.count
+        let writesBeforeSave = await copyStore.publishedTags.count
 
         var form = PubkyProfileData.from(profile: original)
         form.baseRevision = revision
@@ -50,16 +47,864 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         form.tags.append("vip")
         try await store.save(form, expectedIdentity: publicKey)
 
-        let writesFromSave = await paykit.publishedTags.dropFirst(writesBeforeSave)
+        let writesFromSave = await copyStore.publishedTags.dropFirst(writesBeforeSave)
         XCTAssertEqual(Array(writesFromSave), [existingTags + ["vip"]])
     }
 
-    private let base = PubkyProfile(
+    private let newKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+    private func newProfile() -> PubkyProfileData {
+        var data = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: [])
+        data.saveId = UUID()
+        return data
+    }
+
+    private func newProfileStore(_ io: ProfileIOStub) -> PubkyAppProfileStore {
+        return PubkyAppProfileStore(profileIO: io.profileIO(signedIn: newKey))
+    }
+
+    func testANewProfileWithoutTagsIsSavedBeforeItsCopyIsWritten() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let copyWrite = await io.holdNextCopyWrite()
+        let store = newProfileStore(io)
+        let data = newProfile()
+
+        let saved = expectation(description: "The save returns while the copy is being written")
+        let saving = Task {
+            try await store.save(data, expectedIdentity: newKey)
+            saved.fulfill()
+        }
+        await fulfillment(of: [saved], timeout: 2)
+        let profileReads = await io.profileReads
+        XCTAssertEqual(profileReads, 0, "Creating asks no one whether a profile is there")
+        let writesAtReturn = await io.copyWrites
+        XCTAssertTrue(writesAtReturn.isEmpty)
+
+        copyWrite.open()
+        try await saving.value
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), ["Alice"])
+    }
+
+    func testTheCopyOfANewProfileIsNotWrittenAfterASignOut() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let copyWrite = await io.holdNextCopyWrite()
+        let store = newProfileStore(io)
+
+        try await store.save(newProfile(), expectedIdentity: newKey)
+        await io.signOut()
+        copyWrite.open()
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testTheTagsOfAnEarlierCopyDontComeBackWhileTheNewCopyIsWritten() async throws {
+        var earlier = newProfile()
+        earlier.tags = ["friend"]
+        let io = ProfileIOStub(copy: .success(earlier))
+        let copyWrite = await io.holdNextCopyWrite()
+        let store = newProfileStore(io)
+        try await store.save(newProfile(), expectedIdentity: newKey)
+
+        let loaded = try await store.load(publicKey: newKey)
+
+        XCTAssertEqual(loaded.tags, [])
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alicia"
+        let form = edit
+        // The edit reads the copy only once the write of it has landed
+        let waiting = expectation(description: "The edit waits for the copy write")
+        await store.observeCopyWriteWait { waiting.fulfill() }
+        let saving = Task { try await store.save(form, expectedIdentity: newKey) }
+        await fulfillment(of: [waiting], timeout: 2)
+        copyWrite.open()
+        try await saving.value
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [[], []])
+    }
+
+    func testALeftoverCopyKeepsItsTagsOnceTheNewCopyFailedToBeWritten() async throws {
+        var leftover = newProfile()
+        leftover.tags = ["friend"]
+        let io = ProfileIOStub(copy: .success(leftover))
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        try await store.save(newProfile(), expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let loaded = try await store.load(publicKey: newKey)
+
+        XCTAssertEqual(loaded.tags, ["friend"])
+        // The load may write the copy, to follow pubky.app
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.allSatisfy { $0.tags == ["friend"] })
+    }
+
+    func testALoadWritesTheCopyOfANewProfileThatFailedToBeWritten() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        try await store.save(newProfile(), expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        _ = try await store.load(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), [newProfile().name])
+    }
+
+    func testTagsAddedElsewhereStayAfterTheNewCopyFailedToBeWritten() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        let data = newProfile()
+        try await store.save(data, expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        await io.changeCopyElsewhere(to: newer)
+
+        let loaded = try await store.load(publicKey: newKey)
+
+        XCTAssertEqual(loaded.tags, ["friend"])
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testAProfileRestoredFromTheCopyKeepsItsTagsWhenItsOwnWriteFails() async throws {
+        var stored = newProfile()
+        stored.tags = ["friend"]
+        let io = ProfileIOStub(copy: .success(stored))
+        // Stays Bitkit's alone, as the move to pubky.app fails.
+        await io.failNextPublish(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        let shown = try await store.load(publicKey: newKey)
+
+        var form = PubkyProfileData.from(profile: shown)
+        form.tags.append("vip")
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        do {
+            try await store.save(form, expectedIdentity: newKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch PubkyAppProfileError.tagsNotSaved {}
+
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.tags, ["friend"])
+    }
+
+    func testAPhotosCopyWhoseAnswerIsLostIsNotWrittenOverWithoutThePhoto() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+
+        let photo = "pubky://\(newKey.dropFirst(5))/pub/pubky.app/files/photo"
+        var form = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        form.baseRevision = saved?.revision
+        form.image = photo
+        await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+        try await store.save(form, expectedIdentity: newKey)
+        await store.writeHeldCopy(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.image), [photo])
+    }
+
+    /// A photo can fail after long enough for another device to have saved tags.
+    func testTheCopyHeldForAPhotoIsNotWrittenOverTagsAddedElsewhere() async throws {
+        for isReadable in [true, false] {
+            let io = ProfileIOStub(copy: .success(nil))
+            let store = newProfileStore(io)
+            var data = newProfile()
+            data.isPhotoToFollow = true
+            try await store.save(data, expectedIdentity: newKey)
+            let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+            var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+            newer.tags = ["friend"]
+            await io.changeCopyElsewhere(to: newer)
+            if !isReadable {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            }
+
+            await store.writeHeldCopy(publicKey: newKey)
+            await store.waitForCopyWrites(publicKey: newKey)
+
+            let writes = await io.copyWrites
+            XCTAssertTrue(writes.isEmpty, "readable: \(isReadable)")
+            let loaded = try await store.load(publicKey: newKey)
+            XCTAssertEqual(loaded.tags, ["friend"], "readable: \(isReadable)")
+        }
+    }
+
+    /// The write of the held copy can find another device's and give up while a load is under way.
+    func testALoadUnderWayAsTheHeldCopyIsGivenUpLeavesTagsAddedElsewhere() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        await io.changeCopyElsewhere(to: newer)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await store.writeHeldCopy(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        profileRead.answer.open()
+        let loadedMeanwhile = try await loading.value
+
+        XCTAssertEqual(loadedMeanwhile.tags, ["friend"])
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.tags, ["friend"])
+    }
+
+    /// Restored from Bitkit's copy, which the failed photo writes over only while it is the one shown.
+    func testTagsAddedElsewhereStayWhenTheRestoredProfilesPhotoFails() async throws {
+        for isChanged in [true, false] {
+            // The profile the pass before published
+            UserDefaults.standard.removeObject(forKey: PubkyAppProfileStore.pubkyAppProfileOwnersKey)
+            let io = ProfileIOStub(copy: .success(newProfile()))
+            // Stays Bitkit's alone, as the move to pubky.app fails.
+            await io.failNextPublish(URLError(.notConnectedToInternet))
+            let store = newProfileStore(io)
+            let shown = try await store.load(publicKey: newKey)
+            var form = PubkyProfileData.from(profile: shown)
+            form.isPhotoToFollow = true
+            try await store.save(form, expectedIdentity: newKey)
+            if isChanged {
+                var newer = newProfile()
+                newer.tags = ["friend"]
+                await io.changeCopyElsewhere(to: newer)
+            }
+
+            await store.writeHeldCopy(publicKey: newKey)
+            await store.waitForCopyWrites(publicKey: newKey)
+
+            let writes = await io.copyWrites
+            XCTAssertEqual(writes.map(\.tags), isChanged ? [] : [[]], "changed: \(isChanged)")
+        }
+    }
+
+    func testALoadWritesTheMissingCopyAfterTheReadForAFailedPhotoFailed() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        await store.writeHeldCopy(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writesBeforeLoad = await io.copyWrites
+        XCTAssertTrue(writesBeforeLoad.isEmpty)
+
+        _ = try await store.load(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), [data.name])
+    }
+
+    func testALoadThatFoundNoCopyWritesNoneOverOneWrittenMeanwhile() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        let data = newProfile()
+        try await store.save(data, expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: newer)
+        profileRead.answer.open()
+        let loadedMeanwhile = try await loading.value
+
+        XCTAssertEqual(loadedMeanwhile.tags, ["friend"])
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.tags, ["friend"])
+    }
+
+    func testAnEditFromALoadBeforeTheHeldCopyIsGivenUpKeepsTagsAddedElsewhere() async throws {
+        for readFails in [false, true] {
+            let io = ProfileIOStub(copy: .success(nil))
+            let store = newProfileStore(io)
+            var data = newProfile()
+            data.isPhotoToFollow = true
+            try await store.save(data, expectedIdentity: newKey)
+            let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+            var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+            newer.tags = ["friend"]
+            await io.changeCopyElsewhere(to: newer)
+
+            if readFails {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            }
+
+            let loaded = try await store.load(publicKey: newKey)
+            XCTAssertTrue(loaded.tagsUnread, "read fails: \(readFails)")
+            await store.writeHeldCopy(publicKey: newKey)
+            await store.waitForCopyWrites(publicKey: newKey)
+            var edit = PubkyProfileData.from(profile: loaded)
+            edit.baseRevision = loaded.revision
+            edit.baseTagsUnread = loaded.tagsUnread
+            edit.name = "Alicia"
+            try await store.save(edit, expectedIdentity: newKey)
+
+            let writes = await io.copyWrites
+            XCTAssertEqual(writes.map(\.tags), [["friend"]], "read fails: \(readFails)")
+        }
+    }
+
+    func testAnEditFromALoadThatFoundNoCopyKeepsTagsAddedWhileItRan() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var newer = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        newer.tags = ["friend"]
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: newer)
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, [])
+        XCTAssertTrue(loaded.tagsUnread)
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alicia"
+        try await store.save(edit, expectedIdentity: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [["friend"]])
+    }
+
+    func testAnEditBeforeANewProfilesPhotoLeavesItsCopyAsTheOnlyOne() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let store = newProfileStore(io)
+        var data = newProfile()
+        data.isPhotoToFollow = true
+        try await store.save(data, expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writesBeforeEdit = await io.copyWrites
+        XCTAssertTrue(writesBeforeEdit.isEmpty, "Held back for the photo")
+
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        var edit = try PubkyProfileData.from(profile: XCTUnwrap(saved))
+        edit.baseRevision = saved?.revision
+        edit.name = "Alicia"
+        try await store.save(edit, expectedIdentity: newKey)
+        await store.writeHeldCopy(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), ["Alicia"])
+    }
+
+    func testASaveDuringASignOutPublishesNothing() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        await io.beginSignOut()
+        let store = newProfileStore(io)
+
+        do {
+            try await store.save(newProfile(), expectedIdentity: newKey)
+            XCTFail("Expected identityChanged")
+        } catch PubkyServiceError.identityChanged {}
+
+        let published = await io.published
+        XCTAssertTrue(published.isEmpty)
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testTheLastTagRemovedFromAProfileHeldOnlyByBitkitIsWrittenBeforeTheSaveReturns() async throws {
+        var stored = newProfile()
+        stored.tags = ["friend"]
+        let io = ProfileIOStub(copy: .success(stored))
+        await io.failNextPublish(URLError(.notConnectedToInternet))
+        let store = newProfileStore(io)
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertNil(loaded.revision, "The move to pubky.app failed")
+        XCTAssertEqual(loaded.tags, ["friend"])
+
+        try await assertSaveWaitsForItsCopy(store, io, newProfile())
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [[]])
+    }
+
+    func testTheCopyOfADeletedProfileWithTagsIsReplacedBeforeTheSaveReturns() async throws {
+        var earlier = newProfile()
+        earlier.tags = ["friend"]
+        let existing = PubkyProfileSnapshot(
+            publicKey: newKey,
+            profile: BitkitCore.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil),
+            revision: "r0",
+            fetchedAt: ""
+        )
+        let io = ProfileIOStub(copy: .success(earlier), pubkyProfile: existing)
+        let store = newProfileStore(io)
+        _ = try await store.load(publicKey: newKey)
+        await io.changeElsewhere(to: nil)
+        do {
+            _ = try await store.load(publicKey: newKey)
+            XCTFail("Expected profileNotFound")
+        } catch PubkyServiceError.profileNotFound {}
+        // The first load wrote the copy once itself.
+        let writesBeforeSave = await io.copyWrites.count
+
+        try await assertSaveWaitsForItsCopy(store, io, newProfile())
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.dropFirst(writesBeforeSave).map(\.tags), [[]])
+    }
+
+    func testAProfileCreatedAfterItsTaggedCopyWasDeletedIsSavedBeforeItsCopyIsWritten() async throws {
+        var earlier = newProfile()
+        earlier.tags = ["friend"]
+        let existing = PubkyProfileSnapshot(
+            publicKey: newKey,
+            profile: BitkitCore.PubkyProfile(name: "Alice", bio: nil, image: nil, links: [], status: nil),
+            revision: "r0",
+            fetchedAt: ""
+        )
+        let io = ProfileIOStub(copy: .success(earlier), pubkyProfile: existing)
+        let store = newProfileStore(io)
+        _ = try await store.load(publicKey: newKey)
+        try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        let writesBeforeSave = await io.copyWrites.count
+        let copyWrite = await io.holdNextCopyWrite()
+
+        let data = newProfile()
+
+        let saved = expectation(description: "The save returns while the copy is being written")
+        let saving = Task {
+            try await store.save(data, expectedIdentity: newKey)
+            saved.fulfill()
+        }
+        await fulfillment(of: [saved], timeout: 2)
+
+        copyWrite.open()
+        try await saving.value
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.dropFirst(writesBeforeSave).map(\.tags), [[]])
+    }
+
+    private actor Returned {
+        private(set) var isSet = false
+        func set() {
+            isSet = true
+        }
+    }
+
+    private func assertSaveWaitsForItsCopy(_ store: PubkyAppProfileStore, _ io: ProfileIOStub, _ data: PubkyProfileData) async throws {
+        let copyWrite = await io.holdNextCopyWrite()
+        let returned = Returned()
+        let saving = Task {
+            try await store.save(data, expectedIdentity: newKey)
+            await returned.set()
+        }
+        for _ in 0 ..< 200 {
+            if await !io.published.isEmpty {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Time for a save that didn't wait to return.
+        try await Task.sleep(for: .milliseconds(200))
+        let returnedWhileHeld = await returned.isSet
+        XCTAssertFalse(returnedWhileHeld, "The save waits for the copy")
+        copyWrite.open()
+        try await saving.value
+    }
+
+    func testAnEditRightAfterCreationIsNotOverwrittenByTheOlderCopy() async throws {
+        let io = ProfileIOStub(copy: .success(nil))
+        let firstWrite = await io.holdNextCopyWrite()
+        let store = newProfileStore(io)
+        let data = newProfile()
+        try await store.save(data, expectedIdentity: newKey)
+        let saved = try await store.savedProfile(saveId: XCTUnwrap(data.saveId))
+        let created = try XCTUnwrap(saved)
+
+        var edit = PubkyProfileData.from(profile: created)
+        edit.baseRevision = created.revision
+        edit.name = "Alicia"
+        let form = edit
+        let editing = Task { try await store.save(form, expectedIdentity: newKey) }
+        for _ in 0 ..< 200 {
+            if await io.published.count == 2 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Time for an edit that didn't wait to write its copy.
+        try await Task.sleep(for: .milliseconds(200))
+        let writesWhileHeld = await io.copyWrites
+        XCTAssertTrue(writesWhileHeld.isEmpty, "The edit's copy waits for the older one")
+
+        firstWrite.open()
+        try await editing.value
+        await store.waitForCopyWrites(publicKey: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), ["Alice", "Alicia"])
+    }
+
+    func testCreatingOverAnExistingProfileIsRefusedAndItsReloadedFormSaves() async throws {
+        let existing = PubkyProfileSnapshot(
+            publicKey: newKey,
+            profile: BitkitCore.PubkyProfile(name: "Bob", bio: nil, image: nil, links: [], status: nil),
+            revision: "r0",
+            fetchedAt: ""
+        )
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: existing)
+        let store = newProfileStore(io)
+
+        do {
+            try await store.save(newProfile(), expectedIdentity: newKey)
+            XCTFail("Expected changedElsewhere")
+        } catch PubkyAppProfileError.changedElsewhere {}
+        let profileReads = await io.profileReads
+        XCTAssertEqual(profileReads, 1, "Only the reload after the refusal")
+        let refusedWrites = await io.copyWrites
+        XCTAssertTrue(refusedWrites.isEmpty)
+
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.name, "Bob")
+        var form = PubkyProfileData.from(profile: loaded)
+        form.baseRevision = loaded.revision
+        form.name = "Alice"
+        try await store.save(form, expectedIdentity: newKey)
+        let published = await io.published
+        XCTAssertEqual(published.map(\.revision), ["r0"])
+    }
+
+    private func renamedElsewhere() -> PubkyProfileSnapshot {
+        PubkyProfileSnapshot(
+            publicKey: newKey,
+            profile: BitkitCore.PubkyProfile(name: "Alicia", bio: nil, image: nil, links: [], status: nil),
+            revision: "r0",
+            fetchedAt: ""
+        )
+    }
+
+    private func copy(name: String = "Alice", tags: [String]) -> PubkyProfileData {
+        PubkyProfileData(name: name, bio: "", image: nil, links: [], tags: tags)
+    }
+
+    func testALoadKeepsTheTagsAnotherDeviceSavesBetweenItsReads() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["new"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.name, "Alicia")
+        XCTAssertEqual(loaded.tags, ["new"])
+        XCTAssertFalse(loaded.tagsUnread)
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testALoadWhoseCopyKeepsChangingWritesNoneAndHasItsTagsUnread() async throws {
+        let profile = renamedElsewhere()
+        let copyStore = ChangingProfileCopyStub()
+        let key = newKey
+        let store = PubkyAppProfileStore(profileIO: .init(
+            currentPublicKey: { key },
+            fetchPubkyProfile: { _ in profile },
+            publishPubkyProfile: { _, _, _ in profile },
+            fetchBitkitProfile: { _ in await copyStore.fetch() },
+            publishBitkitProfile: { _, _, _ in XCTFail("A changed copy is not written over") },
+            deletePubkyProfile: { _, _ in XCTFail("A load deletes nothing") },
+            deleteBitkitProfile: { _ in XCTFail("A load deletes nothing") },
+            reauthenticate: { _ in XCTFail("The session has not ended") },
+            admitSignIn: { 0 }
+        ))
+
+        let loaded = try await store.load(publicKey: key)
+
+        XCTAssertEqual(loaded.tags, [])
+        XCTAssertTrue(loaded.tagsUnread)
+    }
+
+    func testALoadUpdatesACopyThatIsUnchanged() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+
+        let loaded = try await store.load(publicKey: newKey)
+
+        XCTAssertEqual(loaded.tags, ["old"])
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), ["Alicia"])
+        XCTAssertEqual(writes.map(\.tags), [["old"]])
+    }
+
+    func testALoadWritesNoCopyWhenItCannotReadItAgain() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, [])
+        XCTAssertTrue(loaded.tagsUnread)
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testARenameAfterACopyThatCouldNotBeReadAgainKeepsTagsAddedElsewhere() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        // Another device saves a new tag in place of the old one with its name, and the second read fails
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["new"]))
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alice B"
+        try await store.save(edit, expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.name), ["Alice B"])
+        XCTAssertEqual(writes.map(\.tags), [["new"]])
+    }
+
+    func testARemovedTagThatWasNotSavedIsReportedThoughALaterLoadCouldNotReadTheTags() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let shown = try await store.load(publicKey: newKey)
+        var edit = PubkyProfileData.from(profile: shown)
+        edit.baseRevision = shown.revision
+        edit.baseTagsUnread = shown.tagsUnread
+        edit.baseTags = shown.tags
+        XCTAssertEqual(edit.tags, ["old"])
+
+        // The form is open while another load can't read the copy again.
+        await io.changeCopyElsewhere(to: copy(tags: ["old"]))
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        profileRead.answer.open()
+        let unread = try await loading.value
+        XCTAssertTrue(unread.tagsUnread)
+
+        edit.tags = []
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        do {
+            try await store.save(edit, expectedIdentity: newKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch PubkyAppProfileError.tagsNotSaved {}
+
+        // The next save takes it out.
+        try await store.save(edit, expectedIdentity: newKey)
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.last?.tags, [])
+    }
+
+    func testATagPutBackAfterItsRemovalWasTakenIsReportedWhenNotSaved() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let shown = try await store.load(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        var edit = PubkyProfileData.from(profile: shown)
+        edit.baseRevision = shown.revision
+        edit.baseTagsUnread = shown.tagsUnread
+        edit.baseTags = shown.tags
+
+        edit.tags = []
+        await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+        do {
+            try await store.save(edit, expectedIdentity: newKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+            edit.baseRevision = revision
+            edit.baseTags = nil
+        }
+        let read = try await store.load(publicKey: newKey)
+        XCTAssertEqual(read.tags, [])
+
+        // The form puts the tag back, and that save fails for good.
+        edit.tags = ["old"]
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        do {
+            try await store.save(edit, expectedIdentity: newKey)
+            XCTFail("Expected tagsNotSaved")
+        } catch PubkyAppProfileError.tagsNotSaved {}
+    }
+
+    func testARenameDoesNotReportTagsThatALaterLoadRead() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        profileRead.answer.open()
+        let shown = try await loading.value
+        XCTAssertTrue(shown.tagsUnread)
+        var edit = PubkyProfileData.from(profile: shown)
+        edit.baseRevision = shown.revision
+        edit.baseTagsUnread = shown.tagsUnread
+        edit.baseTags = shown.tags
+
+        // The form is open while another load reads them.
+        let read = try await store.load(publicKey: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+        XCTAssertEqual(read.tags, ["old"])
+        XCTAssertFalse(read.tagsUnread)
+
+        edit.name = "Alice B"
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        try await store.save(edit, expectedIdentity: newKey)
+
+        // The next load still has them.
+        let later = try await store.load(publicKey: newKey)
+        XCTAssertEqual(later.tags, ["old"])
+    }
+
+    func testARenameOfAProfileWithoutTagsDoesNotReportTagsThoughALaterLoadCouldNotReadThem() async throws {
+        let io = ProfileIOStub(copy: .success(copy(tags: [])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let shown = try await store.load(publicKey: newKey)
+        var edit = PubkyProfileData.from(profile: shown)
+        edit.baseRevision = shown.revision
+        edit.baseTagsUnread = shown.tagsUnread
+        edit.baseTags = shown.tags
+
+        // The form is open while another load can't read the copy.
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        let unread = try await store.load(publicKey: newKey)
+        XCTAssertTrue(unread.tagsUnread)
+
+        edit.name = "Alice B"
+        await io.failNextCopyWrite(URLError(.notConnectedToInternet))
+        try await store.save(edit, expectedIdentity: newKey)
+    }
+
+    func testALoadShowsTheTagsOfACopySavedAfterItFoundNone() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["work"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, ["work"])
+        XCTAssertFalse(loaded.tagsUnread)
+    }
+
+    func testARenameKeepsTheTagsOfACopySavedAfterALoadThatFoundNone() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertTrue(loaded.tagsUnread)
+
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["work"]))
+        var edit = PubkyProfileData.from(profile: loaded)
+        edit.baseRevision = loaded.revision
+        edit.baseTagsUnread = loaded.tagsUnread
+        edit.name = "Alice B"
+        try await store.save(edit, expectedIdentity: newKey)
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        let writes = await io.copyWrites
+        XCTAssertEqual(writes.map(\.tags), [["work"]])
+    }
+
+    func testALoadDoesNotWriteOverACopyThatOnlyItsSecondLookFound() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: copy(name: "Newer", tags: ["work"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, ["work"])
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testALoadLooksAgainThoughAnOverlappingLoadRememberedTheRevision() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        _ = try await store.load(publicKey: newKey)
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["work"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, ["work"])
+    }
+
+    func testAProfileWithoutACopyHasItsTagsReadOnceLoadedAgain() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let first = try await store.load(publicKey: newKey)
+        XCTAssertTrue(first.tagsUnread)
+
+        let second = try await store.load(publicKey: newKey)
+        XCTAssertFalse(second.tagsUnread)
+    }
+
+    private let base = Bitkit.PubkyProfile(
         publicKey: "pubkytest",
         name: "Alice",
         bio: "Bio",
         imageUrl: "pubky://test/pub/pubky.app/files/0000000000000",
-        links: [PubkyProfileLink(label: "X", url: "https://x.com/alice")],
+        links: [Bitkit.PubkyProfileLink(label: "X", url: "https://x.com/alice")],
         status: "away"
     )
 
@@ -173,27 +1018,64 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertEqual(fitted.links.map(\.url), ["https://example.com", "https://example.com", "http://example.com/path"])
         XCTAssertTrue(links.filter(\.url.isWebLink).allSatisfy { link in fitted.links.contains { $0.label == link.label } })
     }
+
+    func testATagSaveWithoutRevisionDoesNotRecreateProfileWhileDeletionIsOpen() async throws {
+        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
+        let io = ProfileIOStub(copy: .success(newProfile()))
+        let store = newProfileStore(io)
+
+        var tagEdit = newProfile()
+        tagEdit.tags = ["friend"]
+        tagEdit.keepsDeletion = true
+
+        do {
+            try await store.save(tagEdit, expectedIdentity: newKey)
+            XCTFail("Expected identityChanged")
+        } catch PubkyServiceError.identityChanged {}
+
+        let publishedAfterTag = await io.published
+        XCTAssertTrue(publishedAfterTag.isEmpty)
+        let copyWritesAfterTag = await io.copyWrites
+        XCTAssertTrue(copyWritesAfterTag.isEmpty)
+
+        // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
+        var explicitSave = newProfile()
+        explicitSave.tags = ["friend"]
+        try await store.save(explicitSave, expectedIdentity: newKey)
+
+        let publishedAfterExplicitSave = await io.published
+        XCTAssertEqual(publishedAfterExplicitSave.count, 1)
+    }
 }
 
 private actor RestoreProfileCopyStub {
-    let record: Paykit.PaykitProfileRecord
+    let copy: PubkyProfileData
     private var isFirstRead = true
     private(set) var publishedTags: [[String]] = []
 
-    init(record: Paykit.PaykitProfileRecord) {
-        self.record = record
+    init(copy: PubkyProfileData) {
+        self.copy = copy
     }
 
-    func fetch() throws -> Paykit.PaykitProfileRecord {
+    func fetch() throws -> PubkyProfileData? {
         if isFirstRead {
             isFirstRead = false
             throw URLError(.notConnectedToInternet)
         }
-        return record
+        return copy
     }
 
-    func publish(_ profile: Paykit.PaykitProfile) {
-        publishedTags.append(PubkyProfileData.from(paykitProfile: profile).tags)
+    func publish(_ data: PubkyProfileData) {
+        publishedTags.append(data.tags)
+    }
+}
+
+private actor ChangingProfileCopyStub {
+    private var reads = 0
+
+    func fetch() -> PubkyProfileData? {
+        reads += 1
+        return PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["tag\(reads)"])
     }
 }
 

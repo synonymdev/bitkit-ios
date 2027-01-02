@@ -1,47 +1,23 @@
 <journey name="profile cleanup failure">
   <description>
     Requires a disposable test identity with saved contacts and a controlled homeserver proxy.
-    Never use a personal profile. Inject a private-endpoint withdrawal failure, then in a fresh
-    fixture inject an unknown contact-removal response or a partial removal acknowledging only some contacts.
-    Separately prepare an active recurring subscription in each role (payer and payee), with an
-    unrelated saved contact, and record endpoint/contact state before confirming removal. Verify
-    the subscription warning appears before cleanup; cancel or expire the subscription in the
-    disposable fixture and confirm removal again to verify it can proceed.
-    Also make profile DELETE return HTTP 404 while a fresh read still confirms the profile exists.
-    The pinned SDK normalizes this to a thrown HTTP 404 error; it must not count as confirmed deletion.
-    With the pinned Paykit release, also return a cleared private list without a positive acknowledgement,
-    including a pending handshake and an empty outgoing queue, or an acknowledgement for another
-    peer or outbound message. These must remain incomplete; only the exact intended withdrawals
-    with positive acknowledgements may advance cleanup. In another fresh fixture, disable Pay Contacts
-    after establishing a saved linked contact and verify the own app registry has privatePayments=false.
-    Retain the saved contact and encrypted link, then test first-attempt profile deletion both with
-    an acknowledged empty list and with its acknowledgement withheld. Sharing must stay disabled.
-    Separately attempt to delete a saved linked contact with a published private list while its
-    withdrawal fails or lacks the exact acknowledgement. Deletion must stop before blocking or removal,
-    preserving the contact, linked peer, local published-list flag and any pending cleanup key.
-    Later profile removal must withdraw from that peer and require exact acknowledgements
-    from all intended linked peers.
-    Failures before grant logout remain local-only. A confirmed logout retry requires the captured
-    original live grant and must not adopt a replacement grant, identity, client or signer.
-    These controls are not available in standard staging. This journey covers stopping on incomplete
-    cleanup, not cross-device conditional deletion or safe manual replay of an uncertain operation.
+    Never use a personal profile. The profile is deleted first, then the contacts as far as possible,
+    then Bitkit signs out. A subscription that runs with a contact, paid by either side, refuses the deletion before
+    anything goes; prepare one and end it in the disposable fixture. Then refuse the profile deletion, also with an
+    error whose message contains 404 Not Found. Then, in a fresh fixture, let the profile deletion through and refuse the removal of some contacts.
+    These controls are not available in standard staging. This journey covers stopping on a failed
+    profile deletion, not cross-device conditional deletion or safe manual replay of an uncertain operation.
   </description>
   <actions>
-    <action>With an active subscription, confirm profile deletion or unlink and verify the localized refusal; show the latest expiry only when all blocking subscriptions have known finite ends, and no date for open-ended or unknown terms</action>
-    <action>Verify there is no generic Retry dialog, endpoint withdrawal, contact removal or profile deletion, including for the unrelated contact</action>
-    <action>After ending the subscription, explicitly confirm removal again and verify acknowledged cleanup succeeds</action>
-    <action>Open Edit Profile and confirm deletion with the cleanup fault enabled</action>
+    <action>With an active subscription, confirm profile deletion or unlink and verify the notification "Active subscriptions prevent removing this profile."; it shows the latest expiry only when every active subscription has an end</action>
+    <action>Verify no failure dialog appears and the profile, the contacts and the session are kept</action>
+    <action>End the subscription</action>
+    <action>Open Edit Profile and confirm deletion with the profile deletion refused</action>
     <action>Verify failure options appear without a success notification or onboarding navigation</action>
-    <action>Verify a failed private withdrawal or a missing or mismatched positive acknowledgement is followed by no contact or profile deletion</action>
-    <action>Verify unknown contact removal keeps local contact data and prevents profile deletion</action>
-    <action>Verify partial contact removal preserves contacts and overrides not acknowledged as removed</action>
-    <action>Verify an uncertain profile-deletion error preserves required safety state and shows local recovery without success feedback or automatic publication</action>
-    <action>Cancel the local Disconnect confirmation and verify the app starts no second deletion</action>
+    <action>Verify no contact was removed and the session is kept</action>
+    <action>Cancel the failure dialog and verify the app starts no second deletion</action>
     <action>Restart the app and verify no profile deletion is automatically replayed</action>
-    <action>In the fresh sharing-disabled fixture, confirm profile deletion and verify an empty private list is acknowledged before contact or profile deletion; verify no app registration or sharing re-enable occurs</action>
-    <action>Repeat with another fresh sharing-disabled fixture and withhold the exact withdrawal acknowledgement; verify contact and profile deletion stop and only local recovery remains available</action>
-    <action>In a fresh fixture, attempt to delete a saved linked contact with a published private list while its withdrawal fails or lacks the exact acknowledgement; verify the deletion error, retained contact and linked peer, and unchanged local published-list flag and any pending cleanup key</action>
-    <action>Confirm profile deletion and verify withdrawal is attempted for the retained linked peer; withhold its exact acknowledgement and verify contact and profile deletion stop</action>
-    <action>Repeat in fresh fixtures with another linked contact; withholding either peer's exact withdrawal acknowledgement must stop profile deletion, while acknowledging both allows cleanup to finish</action>
+    <action>In the fresh fixture, confirm deletion with the removal of some contacts refused</action>
+    <action>Verify the profile is deleted and profile onboarding is shown without failure options</action>
   </actions>
 </journey>

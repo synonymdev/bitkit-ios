@@ -1,15 +1,13 @@
 import SwiftUI
 
 struct ReceiveQr: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var tagManager: TagManager
     @Environment(UsdtWalletManager.self) private var usdt
     @Environment(HwWalletManager.self) private var hwWalletManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @EnvironmentObject private var contactsManager: ContactsManager
     @Binding var navigationPath: [ReceiveRoute]
     let tab: ReceiveTab?
     let hardwareWalletId: String?
@@ -225,7 +223,7 @@ struct ReceiveQr: View {
     var body: some View {
         if selectedTab == .usdt, !settings.isUsdtEnabled {
             UsdtIntroContent(isEnablePrompt: true, onDecline: { selectedTabBinding.wrappedValue = .savings },
-                             onEnable: { settings.usdtPreference = .enabled })
+                             onEnable: { settings.setUsdtPreference(.enabled) })
         } else if selectedTab == .usdt {
             UsdtReceiveView(tabs: availableTabItems, onSelectTab: { selectedTabBinding.wrappedValue = $0 }, contactAction: paymentRequestAction)
         } else {
@@ -395,10 +393,7 @@ struct ReceiveQr: View {
     }
 
     private var paymentRequestAction: AnyView? {
-        guard PaykitFeatureFlags.isUIAvailable,
-              isPaykitUIEnabled,
-              !paymentRequests.eligibleTargets.isEmpty
-        else { return nil }
+        guard PaykitFeatureFlags.isUIEnabled, !contactsManager.paymentRequestTargets.isEmpty else { return nil }
 
         return AnyView(
             Button {

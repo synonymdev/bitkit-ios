@@ -10,7 +10,7 @@ enum ReceiveRoute: Hashable {
     case paymentRequestRecipient(PaykitPaymentRequestDraft)
     case paymentRequestAmount(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
     case paymentRequestDetails(PaykitPaymentRequestDraft, PaykitPaymentRequestTarget)
-    case paymentRequestSent(PaykitPaymentRequest)
+    case paymentRequestSent(PaykitSentRequest)
 
     var requiresInvoiceRefresh: Bool {
         switch self {
@@ -47,9 +47,6 @@ struct ReceiveSheetItem: SheetItem {
 
 struct ReceiveSheet: View {
     @EnvironmentObject private var tagManager: TagManager
-    @EnvironmentObject private var contactsManager: ContactsManager
-    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @EnvironmentObject private var wallet: WalletViewModel
     @Environment(TrezorManager.self) private var trezorManager
 
@@ -57,8 +54,8 @@ struct ReceiveSheet: View {
 
     @State private var navigationPath: [ReceiveRoute] = []
     @State private var isUsdtSelected: Bool?
-    @State private var paymentRequestPickerOpenCount = 0
     @State private var presentationIsReady = false
+    @State private var requestSend: PaykitRequestSend?
 
     private var usesUsdtHeader: Bool {
         switch navigationPath.last ?? config.initialRoute {
@@ -82,24 +79,11 @@ struct ReceiveSheet: View {
         .sheet(isPresented: reconnectPairingBinding) {
             HardwarePairingSheet(config: HardwarePairingSheetItem())
         }
-        .onChange(of: navigationPath) { oldPath, newPath in
-            guard newPath.count > oldPath.count, case .paymentRequestRecipient? = newPath.last else { return }
-            paymentRequestPickerOpenCount += 1
-        }
-        .task(id: paymentRequestPickerOpenCount) {
-            guard paymentRequestPickerOpenCount > 0 else { return }
-            await paymentRequests.refreshEligibleTargets(contactsManager: contactsManager,
-                                                         profilePublicKey: pubkyProfile.publicKey,
-                                                         isProfileSignInPending: pubkyProfile.isProfileSignInPending)
-        }
         .onAppear {
             navigationPath = []
             wallet.invoiceAmountSats = 0
             wallet.invoiceNote = ""
             tagManager.clearSelectedTags()
-            if case .paymentRequestRecipient = config.initialRoute {
-                paymentRequestPickerOpenCount += 1
-            }
             presentationIsReady = true
         }
         .task(id: presentationIsReady ? config.id : nil) {
@@ -161,15 +145,18 @@ struct ReceiveSheet: View {
                 }
             }
         case let .paymentRequestAmount(draft, target):
-            PaymentRequestAmountView(initialDraft: draft, target: target) { updatedDraft in
-                navigationPath.append(.paymentRequestDetails(updatedDraft, target))
-            }
+            PaymentRequestAmountView(
+                initialDraft: draft,
+                target: target,
+                onContinue: { updatedDraft in navigationPath.append(.paymentRequestDetails(updatedDraft, target)) }
+            )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("PaymentRequestAmount")
         case let .paymentRequestDetails(draft, target):
             PaymentRequestDetailsView(
                 initialDraft: draft,
                 target: target,
+                requestSend: $requestSend,
                 onEditAmount: { updatedDraft in
                     if let route = navigationPath.last, case .paymentRequestDetails = route {
                         navigationPath.removeLast()
@@ -184,7 +171,7 @@ struct ReceiveSheet: View {
                 }
             )
         case let .paymentRequestSent(request):
-            PaymentRequestSentView(request: request)
+            PaymentRequestSentView(sentRequest: request, presentationID: config.id)
         }
     }
 

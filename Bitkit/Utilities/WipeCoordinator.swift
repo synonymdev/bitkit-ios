@@ -51,7 +51,7 @@ enum WipeStep: String, CaseIterable {
 @MainActor
 protocol WipeStepExecutor {
     /// Runs `steps` with uploads, node starts and Paykit work shut out.
-    func withWipeScope(permitsRemoteCleanup: Bool, _ steps: () async throws -> Void) async throws
+    func withWipeScope(_ steps: () async throws -> Void) async throws
     func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws
     /// Every step is idempotent: a resumed wipe runs all of them again.
     func run(_ step: WipeStep) async throws
@@ -103,13 +103,15 @@ final class WipeCoordinator: ObservableObject {
     /// Whether the last launch stopped at an unreadable lockout state. Only such a launch starts over when the block
     /// lifts: one raised later lifts over a session that is already running.
     private(set) var didHoldLaunch = false
+    /// Whether the wipe goes on from one asked for before this launch, or before its request could be read.
+    private(set) var isResumed = false
+    private var mayTakePaykitBack = false
 
     private let store: PinLockoutStore
     private let makeExecutor: () -> WipeStepExecutor?
     private let retryDelays: [Duration]
     private var reason: WipeReason?
     private var isIntentDurable = false
-    private var permitsRemoteCleanup = false
     private var attempt: Task<Void, Never>?
     private var scheduledRetry: Task<Void, Never>?
     private var scheduledRetryCount = 0
@@ -166,7 +168,6 @@ final class WipeCoordinator: ObservableObject {
 
         try writeIntent(reason)
         enterWipe(reason: reason)
-        permitsRemoteCleanup = true
         isIntentDurable = true
         startAttempt()
     }
@@ -176,7 +177,6 @@ final class WipeCoordinator: ObservableObject {
     func lockOutAfterExhaustedPinAttempts() {
         guard gate != .wiping else { return }
         enterWipe(reason: .pinAttemptsExceeded)
-        permitsRemoteCleanup = true
         writeIntentAndStart()
     }
 
@@ -193,7 +193,6 @@ final class WipeCoordinator: ObservableObject {
         guard gate == .blocked else { return }
         try writeIntent(.forgotPin)
         enterWipe(reason: .forgotPin)
-        permitsRemoteCleanup = true
         isIntentDurable = true
         startAttempt()
     }
@@ -219,6 +218,13 @@ final class WipeCoordinator: ObservableObject {
 
     func waitForCurrentAttempt() async {
         await attempt?.value
+    }
+
+    /// Whether the attempt that closes the Paykit wallet now takes back what that shares. True once in a wipe, for the first attempt that
+    /// gets there, and never in one that goes on after a relaunch.
+    func claimPaykitWithdrawal() -> Bool {
+        defer { mayTakePaykitBack = false }
+        return mayTakePaykitBack
     }
 
     // MARK: - Intent
@@ -250,7 +256,7 @@ final class WipeCoordinator: ObservableObject {
                 "Resuming wipe, reason: \(intent?.reason.rawValue ?? "unreadable"), last step: \(intent?.lastStep ?? "none")",
                 context: "WipeCoordinator"
             )
-            enterWipe(reason: intent?.reason)
+            enterWipe(reason: intent?.reason, isResumed: true)
             isIntentDurable = true
             startAttempt()
         case .unknown:
@@ -331,10 +337,11 @@ final class WipeCoordinator: ObservableObject {
 
     // MARK: - Attempts
 
-    private func enterWipe(reason: WipeReason?) {
+    private func enterWipe(reason: WipeReason?, isResumed: Bool = false) {
         self.reason = reason
+        self.isResumed = isResumed
+        mayTakePaykitBack = !isResumed
         isIntentDurable = false
-        permitsRemoteCleanup = false
         scheduledRetryCount = 0
         gate = .wiping
     }
@@ -369,10 +376,8 @@ final class WipeCoordinator: ObservableObject {
             }
         }
 
-        let mayRemoveEndpoints = permitsRemoteCleanup
-        permitsRemoteCleanup = false
         do {
-            try await executor.withWipeScope(permitsRemoteCleanup: mayRemoveEndpoints) {
+            try await executor.withWipeScope {
                 let prefix = WipeStep.allCases.prefix { $0 != .resetLocalServices }
                 try await runSteps(prefix)
                 currentStep = .resetLocalServices

@@ -19,6 +19,7 @@ struct SendContactSelectView: View {
     /// Reports the context this picker claimed, so the sheet can release it when the user comes back.
     var onContextClaimed: (UUID) -> Void = { _ in }
     @State private var selectedContactKey: String?
+    @State private var lookup: Task<PaykitContactPayment, Error>?
 
     private var contacts: [PubkyContact] {
         contactsManager.contacts.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
@@ -60,72 +61,74 @@ struct SendContactSelectView: View {
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .sheetBackground()
+        .onDisappear { lookup?.cancel() }
     }
 
     private func pay(_ contact: PubkyContact) async {
         guard selectedContactKey == nil else { return }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
-        let visit = currentVisit()
+        let isCurrent = PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: currentVisit)
         selectedContactKey = contact.publicKey
-        defer { selectedContactKey = nil }
+        defer {
+            selectedContactKey = nil
+            lookup = nil
+        }
 
         do {
-            let result = try await PrivatePaykitService.shared.beginSavedContactPayment(to: contact.publicKey, wallet: wallet)
-
-            switch result {
-            case let .opened(paymentRequest, privatePaymentContext, endpoints):
-                _ = await openContactPayment(
-                    paymentRequest: paymentRequest,
-                    publicKey: contact.publicKey,
-                    privatePaymentContext: privatePaymentContext,
-                    endpoints: endpoints,
-                    presentationID: presentationID,
-                    visit: visit
-                )
-            case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
-                if let messageKey = result.contactPaymentFailureMessageKey {
-                    app.toast(
-                        type: .warning,
-                        title: t("slashtags__error_pay_title"),
-                        description: t(messageKey)
-                    )
+            // A hardware wallet's own Send only offers what it can pay
+            let includesUsdt = settings.isUsdtEnabled && !hwSend.isActive
+            guard let (payment, payAgain) = try await PaymentNavigationHelper.askingToPayAgain(in: app, isCurrent: isCurrent, { agreed in
+                let lookup = Task {
+                    try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: includesUsdt, agreed: agreed)
                 }
+                self.lookup = lookup
+                return try await lookup.value
+            }) else { return }
+            switch payment {
+            case let .open(destinations):
+                _ = await openContactPayment(
+                    publicKey: contact.publicKey, destinations: destinations, payAgain: payAgain, presentationID: presentationID,
+                    isCurrent: isCurrent
+                )
+            case let .failure(messageKey):
+                PaymentNavigationHelper.tellContactNotOpened(.warning, t(messageKey), in: app)
+            case .earlierOpen:
+                return
             }
+        } catch is CancellationError {
+            // The user left the picker.
+            return
         } catch {
             Logger.error("Failed to pay contact \(PubkyPublicKeyFormat.redacted(contact.publicKey)): \(error)", context: "SendContactSelectView")
-            if let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
+            if isCurrent(), !app.showWalletPaused(error), let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
+                PaymentNavigationHelper.tellContactNotOpened(.error, description, in: app)
             }
         }
     }
 
     @MainActor
     private func openContactPayment(
-        paymentRequest: String,
         publicKey: String,
-        privatePaymentContext: PrivatePaykitPaymentContext?,
-        endpoints: [PublicPaykitService.Endpoint],
+        destinations: [PaykitDestination],
+        payAgain: PaykitPayAgainConsent?,
         presentationID: UUID?,
-        visit: Int?
+        isCurrent: () -> Bool
     ) async -> Bool {
-        guard let presentationID, sheets.activeSheetConfiguration?.presentationID == presentationID,
-              let visit, currentVisit() == visit else { return false }
-        let contactPaymentContext = ContactPaymentContext(
-            publicKey: publicKey,
-            privatePaymentContext: privatePaymentContext,
-            endpoints: endpoints
-        )
+        guard let presentationID, currentVisit() != nil else { return false }
+        var contactPaymentContext = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+        contactPaymentContext.payAgain = payAgain
         onBeforeClaim()
         guard app.claimContactPaymentContext(contactPaymentContext) else { return false }
         onContextClaimed(contactPaymentContext.id)
 
         do {
             try await app.handleScannedData(
-                paymentRequest,
+                PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: contactPaymentContext,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-                sendPresentationID: presentationID
+                sendPresentationID: presentationID,
+                isCurrentScan: isCurrent
             )
         } catch is CancellationError {
             if app.ownsContactPaymentContext(contactPaymentContext) {
@@ -136,17 +139,14 @@ struct SendContactSelectView: View {
             guard app.ownsContactPaymentContext(contactPaymentContext) else { return false }
             app.resetSendState(ownerID: presentationID)
             Logger.warn("Failed to decode contact payment request: \(error)", context: "SendContactSelectView")
-            app.toast(
-                type: .warning,
-                title: t("slashtags__error_pay_title"),
-                description: t("slashtags__error_pay_not_opened_msg")
-            )
+            guard isCurrent() else { return false }
+            PaymentNavigationHelper.tellContactUnread(error, in: app)
             return false
         }
 
         guard sheets.activeSheetConfiguration?.presentationID == presentationID,
               app.ownsContactPaymentContext(contactPaymentContext) else { return false }
-        guard currentVisit() == visit,
+        guard isCurrent(),
               let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
         else {
             app.resetSendState(ownerID: presentationID)

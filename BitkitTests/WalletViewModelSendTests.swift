@@ -44,12 +44,59 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
 
         try await wallet.setFeeRate(speed: .fast) { wallet.isCurrentFeeRateChoice(second, speed: .fast) }
+        wallet.keepFeeRateChoice(second, speed: .fast)
         XCTAssertNotNil(wallet.selectedFeeRateSatsPerVByte)
 
         // Picking the same speed again on the same payment replaces the choice too.
         let third = wallet.beginFeeRateChoice(.fast)
         XCTAssertFalse(wallet.isCurrentFeeRateChoice(second, speed: .fast))
         XCTAssertTrue(wallet.isCurrentFeeRateChoice(third, speed: .fast))
+
+        // A choice whose rate cannot be read takes back its speed and that of one still waiting, to the rate that stands.
+        let waiting = wallet.beginFeeRateChoice(.slow)
+        let failed = wallet.beginFeeRateChoice(.normal)
+        wallet.dropFeeRateChoice(waiting, speed: .slow)
+        XCTAssertEqual(wallet.selectedSpeed, .normal, "A later choice stands")
+        wallet.dropFeeRateChoice(failed, speed: .normal)
+        XCTAssertEqual(wallet.selectedSpeed, .fast)
+
+        // A speed set without a choice is the one the next failed choice goes back to.
+        _ = wallet.beginFeeRateChoice(.slow)
+        wallet.selectedSpeed = .instant
+        let afterInstant = wallet.beginFeeRateChoice(.normal)
+        wallet.dropFeeRateChoice(afterInstant, speed: .normal)
+        XCTAssertEqual(wallet.selectedSpeed, .instant)
+    }
+
+    /// A load nobody picked, such as the sheet's own, can write the rate while a pick still waits for it.
+    func testARateLoadedWhileAPickWaitsLeavesThePickToBeTakenBack() async throws {
+        snapshotAppDefaultsDomain()
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        let wallet = WalletViewModel()
+        wallet.resetSendState(speed: .normal)
+
+        // The same speed as before keeps the rate
+        let same = wallet.beginFeeRateChoice(.normal)
+        try await wallet.setFeeRate(speed: .normal)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertFalse(wallet.isCurrentFeeRateChoice(same, speed: .normal))
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 7)
+
+        // Another speed's rate goes with its pick
+        wallet.selectedFeeRateSatsPerVByte = nil
+        _ = wallet.beginFeeRateChoice(.fast)
+        try await wallet.setFeeRate(speed: .fast)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertEqual(wallet.selectedSpeed, .normal)
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+
+        // A pick whose own rate came is kept
+        let kept = wallet.beginFeeRateChoice(.slow)
+        try await wallet.setFeeRate(speed: .slow) { wallet.isCurrentFeeRateChoice(kept, speed: .slow) }
+        wallet.keepFeeRateChoice(kept, speed: .slow)
+        wallet.dropPendingFeeRateChoice()
+        XCTAssertEqual(wallet.selectedSpeed, .slow)
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 3)
     }
 
     func testFeeRateChoiceEndsWhenTheSpeedIsSetWithoutAChoice() async throws {
@@ -71,6 +118,25 @@ final class WalletViewModelSendTests: XCTestCase {
         }
         XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
         XCTAssertEqual(wallet.selectedSpeed, .instant)
+    }
+
+    /// Fee and Speed selects the instant speed for Spending, also when it is left without a pick, and the rate of the speed
+    /// before it stays.
+    func testASourceThatPaysOnchainPickedOnAmountTakesTheDefaultSpeedAndItsRate() async {
+        snapshotAppDefaultsDomain()
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        SettingsViewModel.shared.defaultTransactionSpeed = .normal
+        for source in [SendFundingSource.savings, .hardware(walletId: "trezor")] {
+            let (app, wallet) = (AppViewModel(), WalletViewModel())
+            app.selectedWalletToPayFrom = .lightning
+            wallet.selectedSpeed = .instant
+            wallet.selectedFeeRateSatsPerVByte = 10
+
+            SendAmountView.selectWallet(of: source, app: app, wallet: wallet)
+
+            XCTAssertEqual(wallet.selectedSpeed, .normal, "\(source)")
+            await eventually("the rate of the default speed is there: \(source)") { wallet.selectedFeeRateSatsPerVByte == 7 }
+        }
     }
 
     func testUtxoSelectionDoesNotOverwriteAnExpiredSendAfterAwait() async throws {
@@ -306,6 +372,28 @@ final class WalletViewModelSendTests: XCTestCase {
 
         await fulfillment(of: [unwound], timeout: 2)
         XCTAssertEqual(timedOutHash, "unwatched-hash")
+    }
+
+    /// The end can come while the main thread is busy as the time runs out.
+    func testAPaymentThatEndedAsItsTimeRanOutOpensNoPendingScreen() async throws {
+        let wallet = WalletViewModel()
+        let hash = "ended-hash"
+        var pending: [String] = []
+        // Its own time limit never ends it here.
+        let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 3600) }
+        await eventually("the wait began") { !wallet.watchSendContinuations.isEmpty }
+        let id = try XCTUnwrap(wallet.watchSendContinuations.keys.first)
+
+        wallet.notifyEventHandlers(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .retriesExhausted))
+        wallet.timeOutWatchSend(id: id, hash: hash) { pending.append($0) }
+
+        do {
+            _ = try await wait.value
+            XCTFail("Expected the payment's failure")
+        } catch {
+            XCTAssertFalse(error is Bitkit.PaymentTimeoutError, "\(error)")
+        }
+        XCTAssertEqual(pending, [])
     }
 
     func testWaitForLightningPaymentUnwindsOnCancel() async {

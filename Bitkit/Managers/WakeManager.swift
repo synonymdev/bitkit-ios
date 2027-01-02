@@ -53,7 +53,7 @@ enum WakeIdentityResolver {
     static func select(
         profilePublicKey: String?,
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
-        readSecretKeyHex: () throws -> String? = readActiveSecretKeyHex,
+        readSecretKeyHex: () throws -> String? = readLocalSecretKeyHex,
         derivePublicKey: (String) throws -> String = { try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
     ) -> WakeIdentitySelection {
         guard let profilePublicKey else {
@@ -82,14 +82,11 @@ enum WakeIdentityResolver {
         return identities
     }
 
-    /// Bitkit's own key, or else the adopted app's, read on demand from `pubky.shared`. Unlike
-    /// `PubkyProfileManager.activeSecretKeyHex`, a keychain that cannot be read throws rather than reading as no key.
-    static func readActiveSecretKeyHex() throws -> String? {
-        if let local = try Keychain.loadString(key: .pubkySecretKey), !local.isEmpty {
-            return local
-        }
-        guard let adopted = AdoptedPubkyReference.current else { return nil }
-        return try SharedPubkyKeychain.readSecret(sourceApp: adopted.sourceApp, pubky: adopted.pubky)
+    /// Bitkit's own key only: a pubky Pubky Ring holds registers `ln:` alone, since no wake opens its wallet. A keychain that
+    /// cannot be read throws rather than reading as no key.
+    static func readLocalSecretKeyHex() throws -> String? {
+        guard AdoptedPubkyReference.current == nil else { return nil }
+        return try Keychain.loadString(key: .pubkySecretKey)
     }
 }
 
@@ -300,6 +297,8 @@ struct WakeUnregistrar {
         } catch WakeError.GatewayRejected(401, _, _, _, _) {
             Logger.info("Wake gateway no longer knows this device", context: "Wake")
         }
+        // A wipe that stopped waiting has cleared the record; a late answer writes the old one nowhere.
+        guard try loadRegistration().registeredGatewayUrl != nil else { return true }
         record.device = nil
         record.sentToGatewayUrl = nil
         try saveRegistration(record)

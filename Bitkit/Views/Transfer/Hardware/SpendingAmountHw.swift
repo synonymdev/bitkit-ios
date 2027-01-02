@@ -160,7 +160,7 @@ struct SpendingAmountHw: View {
         flow.hwSend.endRetainedSendConsent()
         do {
             let address = try await SparkManager.shared.depositAddress()
-            retainedRetrySats = await flow.hwSend.retainedRetrySats(address: address, hasIncomingRequest: false)
+            retainedRetrySats = await flow.hwSend.retainedRetrySats(address: address)
             guard let feeRates = await feeEstimatesManager.getEstimates(refresh: false) else {
                 throw AppError(message: t("lightning__spending_amount__error_fee"), debugMessage: "No fee estimates")
             }

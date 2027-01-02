@@ -41,7 +41,7 @@ final class SparkCrossChainTests: XCTestCase {
             XCTAssertNil(SparkCrossChain.route(in: routes, for: destination), "\(destination)")
         }
         XCTAssertEqual(SparkCrossChain.usdtToken(for: .base)?.chainId, 8453)
-        XCTAssertEqual(SparkCrossChain.usdtToken(for: .arbitrum)?.contract, PaykitUsdt.token)
+        XCTAssertEqual(SparkCrossChain.usdtToken(for: .arbitrum)?.contract, Self.usdt0.lowercased())
     }
 
     // MARK: - Amounts

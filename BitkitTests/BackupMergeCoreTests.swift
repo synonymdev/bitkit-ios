@@ -1,5 +1,7 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
+import SQLite3
 import VssRustClientFfi
 import XCTest
 
@@ -22,6 +24,21 @@ final class BackupMergeCoreTests: XCTestCase {
         await repointCoreToAppStorage()
         try? FileManager.default.removeItem(at: database)
         try await super.tearDown()
+    }
+
+    func testAPaykitPaymentThatWasNotMadeLeavesTheEarlierPaymentsTags() async throws {
+        let (activity, tags) = (Bitkit.CoreService.shared.activity, PaykitPaymentTags.live)
+        let none = tags.save(["Rent"], "aa")
+        XCTAssertNil(none)
+
+        let earlier = tags.save(["Food"], "aa")
+        await tags.restore(earlier, "aa")
+        let kept = try await activity.getPreActivityMetadata(searchKey: "aa")
+        XCTAssertEqual(kept?.tags, ["Rent"])
+
+        await tags.restore(nil, "aa")
+        let dropped = try await activity.getPreActivityMetadata(searchKey: "aa")
+        XCTAssertNil(dropped)
     }
 
     func testPreActivityTagResetRequiresOwnershipOnTheCoreQueue() async throws {
@@ -54,6 +71,43 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(first.message, "lunch")
         XCTAssertEqual(first.status, .succeeded)
         XCTAssertEqual(second.message, "tea")
+    }
+
+    /// The node of this phone stores a payment the other phone made, but only that one knows whom it paid.
+    func testAPaymentWithoutAContactTakesTheOneAnotherPhoneBackedUp() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let removed = "ln-removed"
+        defer { activity.setContactDetached(false, activityId: removed, walletId: WalletScope.default) }
+        try await activity.upsertList([
+            paid(lightning(id: "ln1", message: "", status: .succeeded)), paid(receipt(id: "tx1", address: "bc1q1", timestamp: 1)),
+            paid(lightning(id: "ln2", message: "", status: .succeeded), contact: "pubkyown"),
+            paid(lightning(id: removed, message: "", status: .succeeded)), paid(lightning(id: "ln3", message: "", status: .succeeded)),
+        ])
+        activity.setContactDetached(true, activityId: removed, walletId: WalletScope.default)
+        let stored = ActivityBackupV1(version: 1, createdAt: 1, activities: [
+            paid(lightning(id: "ln1", message: "", status: .pending), contact: "pubkya"),
+            paid(receipt(id: "tx1", address: "bc1q1", timestamp: 1), id: "payment", contact: "pubkyb"),
+            paid(lightning(id: "ln2", message: "", status: .succeeded), contact: "pubkyother"),
+            paid(lightning(id: removed, message: "", status: .succeeded), contact: "pubkyother"),
+            paid(lightning(id: "ln3", message: "", status: .succeeded)),
+        ], activityTags: [], closedChannels: [])
+
+        let hasChanged = try await BackupMerge.mergeActivities(stored, activity: activity)
+        let changesAgain = try await BackupMerge.mergeActivities(stored, activity: activity)
+
+        XCTAssertTrue(hasChanged)
+        XCTAssertFalse(changesAgain)
+        for (id, contact) in [("ln1", "pubkya"), ("tx1", "pubkyb"), ("ln2", "pubkyown"), (removed, nil), ("ln3", nil)] as [(String, String?)] {
+            switch try await activity.getActivity(id: id) {
+            case let .lightning(payment):
+                XCTAssertEqual(payment.contact, contact, id)
+                XCTAssertEqual(payment.status, .succeeded, id)
+            case let .onchain(payment): XCTAssertEqual(payment.contact, contact, id)
+            case nil: XCTFail("Missing \(id)")
+            }
+        }
+        let count = try await activity.get().count
+        XCTAssertEqual(count, 5)
     }
 
     func testMetadataMergeBuildsOnTheRowsReadInTheSameStep() async throws {
@@ -464,27 +518,51 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
-    func testAMetadataWriteStopsForAProfileRemovalThatRunsDuringItsActivityUpload() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let removals = ProfileRemovalStore(url: directory.appendingPathComponent("pending.json"))
+    func testAMetadataWriteStopsForASessionChangeDuringItsActivityUpload() async throws {
         let writes = WriteLog()
         let store = FakeStore(mergesCopy: false)
-        let service = try mergingService(
-            stored: [], writes: writes, store: store, profileAdmission: ProfileOperationAdmission(store: removals)
-        )
-        // Started and finished before the write goes on, so only the admission snapshot taken before the build sees it.
+        let service = try mergingService(stored: [], writes: writes, store: store)
         store.afterActivityUpload = {
-            let id = UUID()
-            try? removals.begin(id: id)
-            try? removals.complete(id: id)
+            try? await PubkyProfileManager.restoreSessionBackupState(
+                nil, deleteKeychainValue: { _ in }, removeOwnSharedRecords: {}, forgetSessionAccess: {}
+            )
         }
 
         let outcome = await service.triggerBackup(category: .metadata)
 
-        XCTAssertEqual(outcome, .temporarilyUnavailable)
+        XCTAssertEqual(outcome, .temporarilyUnavailable, "The write is tried again with the profile as it is then")
         let written = await writes.keys
-        XCTAssertEqual(written, [BackupCategory.activity.rawValue], "The snapshot taken before the removal must not be uploaded")
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue], "The snapshot taken before the change must not be uploaded")
+        await service.stopObservingBackups()
+    }
+
+    func testAMetadataWriteDuringASessionChangeWaitsForItsEnd() async throws {
+        let writes = WriteLog()
+        let service = try mergingService(stored: [], writes: writes, store: FakeStore(mergesCopy: false))
+        let (changes, change) = AsyncStream<Void>.makeStream()
+        let (starts, start) = AsyncStream<Void>.makeStream()
+        let sessionChange = Task {
+            try await PubkyProfileManager.restoreSessionBackupState(
+                nil, deleteKeychainValue: { _ in }, removeOwnSharedRecords: {},
+                forgetSessionAccess: {
+                    start.finish()
+                    for await _ in changes {}
+                }
+            )
+        }
+        for await _ in starts {}
+
+        let during = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(during, .temporarilyUnavailable)
+        let written = await writes.keys
+        XCTAssertFalse(written.contains(BackupCategory.metadata.rawValue), "The profile the change removes may still be there")
+
+        change.finish()
+        try await sessionChange.value
+        let after = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(after, .completed)
+        service.setWiping(true)
         await service.stopObservingBackups()
     }
 
@@ -631,6 +709,387 @@ final class BackupMergeCoreTests: XCTestCase {
         await restarted.stopObservingBackups()
     }
 
+    func testAContactDeletedOnAnotherPhoneIsKnownHereAndStaysInTheBackup() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let server = DigestStore()
+        let (mine, theirs) = (["pubkyme": ["pubkyalice"]], ["pubkyme": ["pubkybob"], "pubkyother": ["pubkyalice"]])
+        let both = ["pubkyme": ["pubkyalice", "pubkybob"], "pubkyother": ["pubkyalice"]]
+        DeletedContacts().merge(mine)
+        try await server.replaceKeepingVersion(
+            key: BackupCategory.metadata.rawValue, value: metadataCopy([], createdAt: 5, deletedContacts: theirs)
+        )
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        let merged = await service.mergeStoredCopies(generation: 0)
+
+        XCTAssertTrue(merged)
+        XCTAssertEqual(DeletedContacts().all, both)
+        let outcome = await service.triggerBackup(category: .metadata)
+        XCTAssertTrue(outcome == .completed)
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        XCTAssertEqual(try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).pubkyDeletedContacts, both)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAnotherPhonesContactEditsAndRingContactsAreKnownHereAndStayInTheBackup() async throws {
+        let keys = [ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity"]
+        snapshotAppDefaults(keys)
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+        let profile = { PubkyProfileData(name: $0, bio: "", image: nil, links: [], tags: []) }
+        ContactEdits().save(profile("Mine"), of: "pubkyalice", by: "pubkyme", now: Date(timeIntervalSince1970: 1))
+        let mine = try XCTUnwrap(ContactEdits().all["pubkyme"]?["pubkyalice"])
+        let theirs = PubkyContactEdit(profile: profile("Theirs"), updatedAt: 5)
+        let ringContacts = ["pubkyring": [RingContact(publicKey: "pubkybob", name: "Bob")]]
+        let server = DigestStore()
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, edits: ["pubkyme": ["pubkyalice": theirs], "pubkyring": ["pubkybob": theirs]], ringContacts: ringContacts
+        ))
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        // The second write no longer merges the copy the first one did.
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            let written = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value))
+            XCTAssertEqual(written.pubkyContactEdits, ["pubkyme": ["pubkyalice": mine], "pubkyring": ["pubkybob": theirs]])
+            XCTAssertEqual(written.pubkyContactProfileOverrides, ["pubkyalice": profile("Mine")])
+            XCTAssertEqual(written.pubkyRingContacts, ringContacts)
+        }
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAContactsPhotoFollowsItsEditIntoTheBackupAndTheLaterEditOfTwoPhonesDecidesWhichOneStays() async throws {
+        snapshotAppDefaults(contactPhotoKeys)
+        contactPhotoKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = DigestStore()
+        let photoServer = PhotoServer()
+        photoServer.metadata = { await server.value(BackupCategory.metadata.rawValue) }
+        let photos = photoServer.photos(directory: directory, defaults: .standard)
+        let service = try digestService(
+            defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true, contactPhotos: photos
+        )
+        let profile = { PubkyProfileData(name: "Alice", bio: "", image: $0, links: [], tags: []) }
+        let mine = ContactPhotos.reference(to: Data("mine".utf8))
+        try photos.save(Data("mine".utf8)) { ContactEdits().save(profile($0), of: "pubkyalice", by: "pubkyme", now: Date(timeIntervalSince1970: 1)) }
+
+        photoServer.isDown = true
+        let failed = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(failed, .temporarilyUnavailable)
+        XCTAssertTrue(service.getBackupStatus(category: .metadata).isRequired, "The photo is still to come")
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        let edits = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).pubkyContactEdits
+        XCTAssertEqual(edits?["pubkyme"]?["pubkyalice"]?.profile.image, mine, "The edits are backed up without waiting for it")
+
+        photoServer.isDown = false
+        let retried = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(retried, .completed)
+        XCTAssertEqual(photoServer.entries, [mine: Data("mine".utf8)])
+
+        let theirs = ContactPhotos.reference(to: Data("theirs".utf8))
+        photoServer.entries[theirs] = Data("theirs".utf8)
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, edits: ["pubkyme": ["pubkyalice": PubkyContactEdit(profile: profile(theirs), updatedAt: 2000)]]
+        ))
+        let merged = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(merged, .completed)
+        XCTAssertEqual(ContactEdits().all["pubkyme"]?["pubkyalice"]?.profile.image, theirs)
+        XCTAssertEqual(photoServer.entries, [theirs: Data("theirs".utf8)])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAPhotoOfARestoredOrMergedCopyGoesFromTheBackupWhenNoEditUsesItAnyMore() async throws {
+        snapshotAppDefaults(contactPhotoKeys)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let photo = ContactPhotos.reference(to: Data("photo".utf8))
+        let edits = ["pubkyme": ["pubkyalice": PubkyContactEdit(
+            profile: PubkyProfileData(name: "Alice", bio: "", image: photo, links: [], tags: []), updatedAt: 5
+        )]]
+        let copy = try metadataCopy([], createdAt: 5, edits: edits)
+
+        for isRestored in [true, false] {
+            contactPhotoKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+            UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+            let server = DigestStore()
+            await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: copy)
+            let photoServer = PhotoServer()
+            photoServer.metadata = { await server.value(BackupCategory.metadata.rawValue) }
+            photoServer.entries = [photo: Data("photo".utf8)]
+            let service = try digestService(
+                defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true,
+                contactPhotos: photoServer.photos(directory: directory, defaults: .standard)
+            )
+            if isRestored {
+                ContactEdits().merge(edits)
+                try await service.recordRestoredCopy(copy, version: 1, category: .metadata)
+                ContactEdits().remove(["pubkyalice"], of: "pubkyme")
+            } else {
+                // The later edit, which has no photo, stays.
+                ContactEdits().save(PubkyProfileData(name: "Al", bio: "", image: nil, links: [], tags: []), of: "pubkyalice", by: "pubkyme")
+            }
+
+            let outcome = await service.triggerBackup(category: .metadata)
+
+            XCTAssertEqual(outcome, .completed)
+            XCTAssertEqual(ContactEdits().all["pubkyme"]?["pubkyalice"]?.profile.name, isRestored ? nil : "Al")
+            XCTAssertEqual(photoServer.entries, [:], isRestored ? "restored" : "merged")
+            service.setWiping(true)
+            await service.stopObservingBackups()
+        }
+    }
+
+    func testTheContactsOfBothPhonesHardwarePaymentsStayInTheBackup() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        pairHardwareWallet()
+        for id in ["both", "assigned", "removed"] {
+            try await activity.insert(hardwarePayment(id))
+        }
+        try await activity.setContact("pubkyalice", forActivity: "both", walletId: hardwareWallet)
+        try await activity.setContact("pubkyalice", forActivity: "removed", walletId: hardwareWallet)
+        try await activity.setContact(nil, forActivity: "removed", walletId: hardwareWallet)
+        let theirs = ["both", "assigned", "removed", "waiting"].map { ("\(hardwareWallet):\($0)", "pubkybob") }
+        let server = DigestStore()
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, hwActivityContacts: Dictionary(uniqueKeysWithValues: theirs)
+        ))
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            let written = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value))
+            XCTAssertEqual(written.cache.hwActivityContacts, [
+                "\(hardwareWallet):both": "pubkyalice",
+                "\(hardwareWallet):assigned": "pubkybob",
+                "\(hardwareWallet):waiting": "pubkybob",
+            ])
+        }
+        let shown = try await contacts(of: ["both", "assigned", "removed"])
+        XCTAssertEqual(shown, ["pubkyalice", "pubkybob", nil])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAContactAnotherPhoneRemovedIsKeptNoLongerButOneAPaymentShowsStays() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        pairHardwareWallet()
+        try await activity.insert(hardwarePayment("shown"))
+        try await activity.keepHardwareContacts(Dictionary(uniqueKeysWithValues: ["shown", "removed", "waiting"].map {
+            ("\(hardwareWallet):\($0)", "pubkyalice")
+        }))
+        let server = DigestStore()
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, detachedContacts: ["\(hardwareWallet):shown", "\(hardwareWallet):removed"]
+        ))
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertTrue(outcome == .completed)
+        let value = await server.value(BackupCategory.metadata.rawValue)
+        let written = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value))
+        XCTAssertEqual(written.cache.hwActivityContacts, ["\(hardwareWallet):shown": "pubkyalice", "\(hardwareWallet):waiting": "pubkyalice"])
+        let isChanged = try await activity.keepHardwareContacts([:], removed: ["\(hardwareWallet):shown"])
+        XCTAssertFalse(isChanged, "One that stays needs no new backup")
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testWithoutAHardwareWalletAMetadataBackupReadsNoPaymentsForTheirContacts() async throws {
+        snapshotAppDefaults(hwContactKeys + [knownDevicesKey])
+        (hwContactKeys + [knownDevicesKey]).forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(hardwarePayment("shown"))
+        try await activity.setContact("pubkyalice", forActivity: "shown", walletId: hardwareWallet)
+        try await activity.keepHardwareContacts(["\(hardwareWallet):waiting": "pubkybob"])
+
+        let server = DigestStore()
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+        let written = {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            return try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value)).cache.hwActivityContacts
+        }
+
+        let kept = try await written()
+        XCTAssertEqual(kept, ["\(hardwareWallet):waiting": "pubkybob"])
+
+        pairHardwareWallet()
+        let withPayments = try await written()
+        XCTAssertEqual(withPayments, ["\(hardwareWallet):waiting": "pubkybob", "\(hardwareWallet):shown": "pubkyalice"])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAKeptContactIsSetOnceTheHardwareWalletShowsItsPayment() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.keepHardwareContacts(["jade:older:paid": "pubkyalice", "jade:older:cleared": "pubkyalice", "jade:other:paid": "pubkybob"])
+        try await activity.moveHardwareContacts(fromWalletId: "jade:older", toWalletId: hardwareWallet)
+        let show = {
+            try await activity.replaceHwSnapshot(
+                walletId: self.hardwareWallet, activities: [self.hardwarePayment("paid"), self.hardwarePayment("cleared")],
+                transactionDetails: [], pruneMissing: true
+            )
+        }
+
+        try await show()
+        try await activity.setContact(nil, forActivity: "cleared", walletId: hardwareWallet)
+        try await show()
+
+        let shown = try await contacts(of: ["paid", "cleared"])
+        XCTAssertEqual(shown, ["pubkyalice", nil])
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkyalice", "jade:other:paid": "pubkybob"])
+
+        try await activity.replaceHardwareContacts(ofWallet: hardwareWallet, with: [:])
+        try await activity.deleteByWalletId(hardwareWallet)
+        let left = try await activity.hardwareContacts()
+        XCTAssertEqual(left, ["jade:other:paid": "pubkybob"], "Removing a wallet drops its payments' contacts")
+    }
+
+    func testAKeptContactThatCoreCouldNotStoreIsSetWhenItComesAgain() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(hardwarePayment("paid"))
+        let theirs = ["\(hardwareWallet):paid": "pubkyalice"]
+
+        try executeInCore("CREATE TRIGGER refuse BEFORE INSERT ON activities BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        do {
+            try await activity.keepHardwareContacts(theirs)
+            XCTFail("Core refuses the write")
+        } catch {}
+        try executeInCore("DROP TRIGGER refuse")
+        let isChanged = try await activity.keepHardwareContacts(theirs)
+
+        XCTAssertTrue(isChanged)
+        let shown = try await contacts(of: ["paid"])
+        XCTAssertEqual(shown, ["pubkyalice"])
+    }
+
+    func testAPaymentThatShowsAgainHasTheContactTheUserSetLast() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        let show = { (ids: [String]) in
+            try await activity.replaceHwSnapshot(
+                walletId: self.hardwareWallet, activities: ids.map(self.hardwarePayment), transactionDetails: [], pruneMissing: true
+            )
+        }
+        try await activity.keepHardwareContacts(["\(hardwareWallet):kept": "pubkyalice"])
+        try await show(["kept", "own"])
+        for id in ["kept", "own"] {
+            try await activity.setContact("pubkybob", forActivity: id, walletId: hardwareWallet)
+        }
+        // Another phone has someone else on the payment.
+        try await activity.keepHardwareContacts(["\(hardwareWallet):own": "pubkyalice"])
+
+        try await show([])
+        try await show(["kept", "own"])
+
+        let shown = try await contacts(of: ["kept", "own"])
+        XCTAssertEqual(shown, ["pubkybob", "pubkybob"])
+    }
+
+    func testMovingContactsOntoOnesKeptAlreadyStillNeedsABackup() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.keepHardwareContacts(["jade:older:paid": "pubkyalice", "\(hardwareWallet):paid": "pubkybob"])
+        var changes = 0
+        let observing = activity.metadataChangedPublisher.sink { changes += 1 }
+        defer { observing.cancel() }
+
+        try await activity.moveHardwareContacts(fromWalletId: "jade:older", toWalletId: hardwareWallet)
+
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkybob"])
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testAWalletRemovedWithItsDataKeepsTheContactsItShowed() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        // Another phone holds the same Jade under its newer id, with someone else on the payment.
+        try await activity.keepHardwareContacts(["jade:funding:paid": "pubkybob", "\(hardwareWallet):waiting": "pubkybob"])
+
+        try await activity.replaceHardwareContacts(ofWallet: hardwareWallet, with: ["jade:funding:paid": "pubkyalice"])
+
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["jade:funding:paid": "pubkyalice"])
+    }
+
+    func testAJadesOlderIdIsFoundByAKeptContactAlone() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+
+        try await Bitkit.CoreService.shared.activity.keepHardwareContacts(["jade:older:paid": "pubkyalice"])
+
+        XCTAssertTrue(JadeKnownDeviceStore().keptWalletIds().contains("jade:older"))
+    }
+
+    func testTheShopImportReadsTheDeletionsStoredNow() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let server = DigestStore()
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server)
+
+        try await service.mergeStoredDeletedContacts()
+        XCTAssertTrue(DeletedContacts().all.isEmpty, "Without a stored copy there is nothing to add")
+        try await server.replaceKeepingVersion(
+            key: BackupCategory.metadata.rawValue, value: metadataCopy([], createdAt: 5, deletedContacts: ["pubkyme": ["pubkybob"]])
+        )
+        try await service.mergeStoredDeletedContacts()
+
+        XCTAssertEqual(DeletedContacts().all, ["pubkyme": ["pubkybob"]])
+    }
+
+    func testAWipeDuringTheReadLeavesTheStoredDeletionsOut() async throws {
+        snapshotAppDefaults(DeletedContacts.key)
+        UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        let copy = try metadataCopy([], createdAt: 5, deletedContacts: ["pubkyme": ["pubkybob"]])
+        let fetching = expectation(description: "read under way")
+        let (wiped, wipe) = AsyncStream<Void>.makeStream()
+        let service = try BackupService(defaults: isolatedDefaults(UUID().uuidString), fetchBackup: { _ in
+            fetching.fulfill()
+            for await _ in wiped {}
+            return copy
+        })
+
+        let read = Task { try await service.mergeStoredDeletedContacts() }
+        await fulfillment(of: [fetching], timeout: 5)
+        service.setWiping(true)
+        service.setWiping(false)
+        wipe.finish()
+
+        do {
+            try await read.value
+            XCTFail("The read belongs to the wiped wallet")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(DeletedContacts().all.isEmpty)
+    }
+
     func testAfterARestartAWriteMeetingAnotherPhonesCopyBeforeTheStartupMergeKeepsIt() async throws {
         let run = UUID().uuidString
         let defaults = try isolatedDefaults(run)
@@ -719,17 +1178,17 @@ final class BackupMergeCoreTests: XCTestCase {
 
     /// A service on `defaults` whose merged calls follow the VSS client's rule against `server`: a stored copy merges
     /// unless its digest is the one this phone saved, whatever its version.
-    private func digestService(defaults: UserDefaults, server: DigestStore) -> BackupService {
+    /// `backsUpAppData` writes the app's own metadata snapshot rather than one with only the tag rows.
+    private func digestService(
+        defaults: UserDefaults, server: DigestStore, backsUpAppData: Bool = false, contactPhotos: ContactPhotos = .shared
+    ) -> BackupService {
         BackupService(
             defaults: defaults,
-            // Its own removal marker, so the host app's profile state cannot reach these tests.
-            profileAdmission: ProfileOperationAdmission(store: ProfileRemovalStore(
-                url: FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeCoreTests-\(UUID().uuidString).json")
-            )),
-            backupData: { [self] category in
+            backupData: backsUpAppData ? nil : { [self] category in
                 guard category == .metadata else { return Data() }
                 return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
             },
+            contactPhotos: contactPhotos,
             uploadBackup: { _, _ in },
             putMerged: { key, seen, merge, build in
                 if let stored = await server.copy(key), stored.digest != seen.digest {
@@ -755,16 +1214,11 @@ final class BackupMergeCoreTests: XCTestCase {
         writes: WriteLog,
         store: FakeStore = FakeStore(),
         getStoredBackup: @escaping (String) async throws -> VssItem? = { _ in nil },
-        defaults: UserDefaults? = nil,
-        profileAdmission: ProfileOperationAdmission? = nil
+        defaults: UserDefaults? = nil
     ) throws -> BackupService {
         let copy = try metadataCopy(stored, createdAt: 1)
         return try BackupService(
             defaults: defaults ?? isolatedDefaults(UUID().uuidString),
-            // Its own removal marker, so the host app's profile state cannot reach these tests.
-            profileAdmission: profileAdmission ?? ProfileOperationAdmission(store: ProfileRemovalStore(
-                url: FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeCoreTests-\(UUID().uuidString).json")
-            )),
             backupData: { [self] category in
                 guard category == .metadata else { return Data() }
                 let snapshot = try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
@@ -801,11 +1255,63 @@ final class BackupMergeCoreTests: XCTestCase {
         )
     }
 
-    private func metadataCopy(_ rows: [PreActivityMetadata], createdAt: UInt64) throws -> Data {
-        let cache = try JSONDecoder().decode(AppCacheData.self, from: Data("{}".utf8))
+    private func metadataCopy(
+        _ rows: [PreActivityMetadata], createdAt: UInt64, deletedContacts: [String: [String]]? = nil, edits: PubkyContactEdits? = nil,
+        ringContacts: [String: [RingContact]]? = nil, hwActivityContacts: [String: String] = [:], detachedContacts: [String] = []
+    ) throws -> Data {
+        var cache = try JSONDecoder().decode(
+            AppCacheData.self, from: JSONEncoder().encode(["detachedActivityContacts": detachedContacts])
+        )
+        cache.hwActivityContacts = hwActivityContacts
         return try JSONEncoder().encode(MetadataBackupV1(
-            version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil
+            version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil,
+            pubkyContactEdits: edits, pubkyRingContacts: ringContacts, pubkyDeletedContacts: deletedContacts
         ))
+    }
+
+    private let contactPhotoKeys = [
+        ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity", "contactPhotosInBackup",
+    ]
+    private let hardwareWallet = "jade:wallet"
+    private let hwContactKeys = ["hwActivityContacts", "activityDetachedContacts"]
+    private let knownDevicesKey = "trezor.knownDevices"
+
+    private func pairHardwareWallet() {
+        snapshotAppDefaults(knownDevicesKey)
+        HwKnownDeviceStorage.save(HwKnownDevice(
+            id: "jade:device", name: "Jade", path: "ble:jade", transportType: "bluetooth", lastConnectedAt: Date(timeIntervalSince1970: 0),
+            xpubs: ["nativeSegwit": "zpub"], walletId: hardwareWallet, vendor: .blockstream
+        ))
+    }
+
+    private func hardwarePayment(_ id: String) -> Activity {
+        .onchain(OnchainActivity(
+            walletId: hardwareWallet, id: id, txType: .received, txId: id, value: 1000, fee: 1, feeRate: 1,
+            address: "bc1qhw", confirmed: true, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        ))
+    }
+
+    private func executeInCore(_ statement: String) throws {
+        let files = try FileManager.default.contentsOfDirectory(at: database, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("activity") && $0.pathExtension == "db" }, "\(files)")
+        var connection: OpaquePointer?
+        defer { sqlite3_close(connection) }
+        XCTAssertEqual(sqlite3_open(file.path, &connection), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(connection)))
+    }
+
+    private func contacts(of hardwarePayments: [String]) async throws -> [String?] {
+        var contacts: [String?] = []
+        for id in hardwarePayments {
+            guard case let .onchain(payment) = try await Bitkit.CoreService.shared.activity.getActivity(id: id, walletId: hardwareWallet) else {
+                XCTFail("Missing payment \(id)")
+                continue
+            }
+            contacts.append(payment.contact)
+        }
+        return contacts
     }
 
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {
@@ -839,6 +1345,17 @@ final class BackupMergeCoreTests: XCTestCase {
             doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
             updatedAt: nil, seenAt: nil
         ))
+    }
+
+    private func paid(_ activity: Activity, id: String? = nil, contact: String? = nil) -> Activity {
+        switch activity {
+        case var .lightning(lightning):
+            (lightning.txType, lightning.id, lightning.contact) = (.sent, id ?? lightning.id, contact)
+            return .lightning(lightning)
+        case var .onchain(onchain):
+            (onchain.txType, onchain.id, onchain.contact) = (.sent, id ?? onchain.id, contact)
+            return .onchain(onchain)
+        }
     }
 
     private func lightning(id: String, message: String, status: PaymentState) -> Activity {

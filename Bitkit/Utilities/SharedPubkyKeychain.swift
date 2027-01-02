@@ -18,6 +18,8 @@ enum SharedPubkyKeychain {
     }
 
     private static let pubkyPrefix = "pubky"
+    /// Held while Bitkit's own record is published, from the read of its key on, and while its records are removed.
+    private static let ownRecords = NSLock()
 
     private static func account(sourceApp: String, pubky: String) -> String {
         "\(sourceApp):\(pubky)"
@@ -30,19 +32,29 @@ enum SharedPubkyKeychain {
     ]
 
     private static func accounts(withPrefix prefix: String) -> [String] {
+        (try? readAccounts(withPrefix: prefix)) ?? []
+    }
+
+    /// Throws where the records can't be read, which `accounts` answers like none.
+    private static func readAccounts(withPrefix prefix: String) throws -> [String] {
         var query = baseQuery
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
 
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]]
-        else {
-            return []
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status != errSecItemNotFound else { return [] }
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            throw KeychainError.failedToLoad
         }
 
         return items.compactMap { $0[kSecAttrAccount as String] as? String }
             .filter { $0.hasPrefix(prefix) }
+    }
+
+    static func readRingIdentities() throws -> [String] {
+        let prefix = "\(ringSourceApp):"
+        return try readAccounts(withPrefix: prefix).map { String($0.dropFirst(prefix.count)) }
     }
 
     /// Bare z32 pubkys published by Pubky Ring.
@@ -102,6 +114,25 @@ enum SharedPubkyKeychain {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound
     }
 
+    /// Publishes the record of the key that `loadSecretKey` reads and removes Bitkit's others, which a sign-out couldn't. Without a key
+    /// it removes all of Bitkit's. Whoever takes the records out for good deletes the key first, so one published before that goes with
+    /// them.
+    static func publishOwn(delete: (CFDictionary) -> OSStatus = SecItemDelete, loadSecretKey: () throws -> String?) throws {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
+        guard let secretKeyHex = try loadSecretKey(), !secretKeyHex.isEmpty else {
+            try removeOwnRecords(delete: delete)
+            return
+        }
+        let pubky = try derivedPubky(fromSecretKeyHex: secretKeyHex)
+        publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        do {
+            try removeOwnRecords(keeping: pubky, delete: delete)
+        } catch {
+            Logger.warn("Failed to remove the earlier shared pubky records: \(error)", context: "SharedPubkyKeychain")
+        }
+    }
+
     static func publishOwn(pubky: String, secretKeyHex: String) {
         var query = baseQuery
         query[kSecAttrAccount as String] = account(sourceApp: ownSourceApp, pubky: pubky)
@@ -123,16 +154,19 @@ enum SharedPubkyKeychain {
     }
 
     static func removeOwn(pubky: String) {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
         var query = baseQuery
         query[kSecAttrAccount as String] = account(sourceApp: ownSourceApp, pubky: pubky)
         SecItemDelete(query as CFDictionary)
     }
 
+    /// Best effort: `publishOwn` removes what is left at the next start.
     static func removeAllOwn() {
-        for account in accounts(withPrefix: "\(ownSourceApp):") {
-            var query = baseQuery
-            query[kSecAttrAccount as String] = account
-            SecItemDelete(query as CFDictionary)
+        do {
+            try removeAllOwnOrThrow()
+        } catch {
+            Logger.warn("Failed to remove the shared pubky records: \(error)", context: "SharedPubkyKeychain")
         }
     }
 
@@ -141,9 +175,16 @@ enum SharedPubkyKeychain {
         copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
         delete: (CFDictionary) -> OSStatus = SecItemDelete
     ) throws {
-        #if DEBUG
-            try ProfileRemovalTestFault.check("shared-own:enumerate")
-        #endif
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
+        try removeOwnRecords(copyMatching: copyMatching, delete: delete)
+    }
+
+    private static func removeOwnRecords(
+        keeping pubky: String? = nil,
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
+        delete: (CFDictionary) -> OSStatus = SecItemDelete
+    ) throws {
         var query = baseQuery
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
@@ -159,22 +200,22 @@ enum SharedPubkyKeychain {
             guard let account = item[kSecAttrAccount as String] as? String else { throw KeychainError.failedToLoad }
             return account
         }
-        for account in accounts where account.hasPrefix("\(ownSourceApp):") {
-            #if DEBUG
-                try ProfileRemovalTestFault.check("shared-own:delete")
-            #endif
+        let kept = pubky.map { account(sourceApp: ownSourceApp, pubky: $0) }
+        var areRemoved = true
+        for account in accounts where account.hasPrefix("\(ownSourceApp):") && account != kept {
             var item = baseQuery
             item[kSecAttrAccount as String] = account
             let result = delete(item as CFDictionary)
-            guard result == errSecSuccess || result == errSecItemNotFound else { throw KeychainError.failedToDelete }
+            areRemoved = areRemoved && (result == errSecSuccess || result == errSecItemNotFound)
         }
+        guard areRemoved else { throw KeychainError.failedToDelete }
     }
 }
 
 /// The pubky Bitkit adopted from another app. Only the reference is stored; the secret stays in its owner's store.
 enum AdoptedPubkyReference {
-    static let sourceAppKey = "adoptedPubkySourceApp"
-    static let pubkyKey = "adoptedPubkyPubky"
+    private static let sourceAppKey = "adoptedPubkySourceApp"
+    private static let pubkyKey = "adoptedPubkyPubky"
 
     static var current: (sourceApp: String, pubky: String)? {
         get {

@@ -13,6 +13,8 @@ protocol TimedSheetItem {
     var id: SheetID { get }
     var priority: TimedSheetPriority { get }
     var sheetItem: any SheetItem { get }
+    /// Whether it shows again each time `shouldShow` says so. The others show once until the app starts anew.
+    var canShowAgain: Bool { get }
 
     /// Check if this sheet should be shown based on current app state
     func shouldShow() async -> Bool
@@ -24,12 +26,18 @@ protocol TimedSheetItem {
     func onDismissed()
 }
 
+extension TimedSheetItem {
+    var canShowAgain: Bool {
+        false
+    }
+}
+
 /// Manager for handling timed sheets with priority queue
 @MainActor
 class TimedSheetManager: ObservableObject {
     static let shared = TimedSheetManager()
 
-    private let checkDelay: TimeInterval = 2.0 // 2 seconds delay
+    private let checkDelay: TimeInterval
     private var settleTimer: Timer?
     private var queuedSheets: [any TimedSheetItem] = []
     private var isOnPrimaryScreen = false
@@ -37,7 +45,10 @@ class TimedSheetManager: ObservableObject {
 
     private weak var sheetViewModel: SheetViewModel?
 
-    private init() {}
+    init(sheetViewModel: SheetViewModel? = nil, checkDelay: TimeInterval = 2) {
+        self.sheetViewModel = sheetViewModel
+        self.checkDelay = checkDelay
+    }
 
     /// Configure the manager and register all timed sheets
     func setup(
@@ -45,8 +56,7 @@ class TimedSheetManager: ObservableObject {
         appViewModel: AppViewModel,
         settingsViewModel: SettingsViewModel,
         walletViewModel: WalletViewModel,
-        currencyViewModel: CurrencyViewModel,
-        paykitPaymentRequestManager: PaykitPaymentRequestManager
+        currencyViewModel: CurrencyViewModel
     ) {
         // Configure the manager
         self.sheetViewModel = sheetViewModel
@@ -54,6 +64,8 @@ class TimedSheetManager: ObservableObject {
         // Register all timed sheets
         let appUpdateSheet = AppUpdateTimedSheet(appViewModel: appViewModel)
         registerSheet(appUpdateSheet)
+
+        registerSheet(ContactRestartTimedSheet())
 
         let backupSheet = BackupTimedSheet(appViewModel: appViewModel, walletViewModel: walletViewModel)
         registerSheet(backupSheet)
@@ -69,7 +81,7 @@ class TimedSheetManager: ObservableObject {
             appViewModel: appViewModel,
             settingsViewModel: settingsViewModel,
             hasActiveSubscription: {
-                paykitPaymentRequestManager.subscriptions.contains { $0.isActive(at: Date()) }
+                await (try? PaykitWalletRequests.shared.subscriptions())?.contains { $0.isActive(at: Date()) } == true
             }
         )
         registerSheet(notificationsSheet)
@@ -187,7 +199,8 @@ class TimedSheetManager: ObservableObject {
 
         // Find the highest priority sheet that should be shown
         for sheet in queuedSheets {
-            if await sheet.shouldShow() {
+            // A check can wait for Paykit, and the user may have moved on meanwhile.
+            if await sheet.shouldShow(), isOnPrimaryScreen, !sheetViewModel.isAnySheetOpen {
                 Logger.debug("Showing timed sheet: \(sheet.id.rawValue) with priority: \(sheet.priority.rawValue)")
 
                 // Show the sheet
@@ -197,8 +210,9 @@ class TimedSheetManager: ObservableObject {
                 // Show the sheet using the SheetID directly
                 sheetViewModel.showSheet(sheet.id, data: sheet.sheetItem)
 
-                // Remove from queue (one-time show)
-                removeSheet(withId: sheet.id)
+                if !sheet.canShowAgain {
+                    removeSheet(withId: sheet.id)
+                }
                 return
             }
         }

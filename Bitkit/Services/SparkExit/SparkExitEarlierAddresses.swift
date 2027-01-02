@@ -118,7 +118,7 @@ struct SparkExitEarlierAddressStore {
     @discardableResult
     func add(_ entry: SparkExitEarlierAddress) throws -> [SparkExitEarlierAddress] {
         let stored = (try? load()) ?? []
-        if let index = stored.firstIndex(where: { $0.address == entry.address }) {
+        if let index = stored.firstIndex(where: { OnchainAddress.isSame($0.address, entry.address) }) {
             guard entry.kind == .keptChange, stored[index].kind != .keptChange else { return stored }
             var entries = stored
             entries[index] = entry

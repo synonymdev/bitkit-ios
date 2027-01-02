@@ -239,13 +239,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         quickpayAmount = 5
         quickpayDailyLimitMultiplier = 5
         enableNotifications = false
-        UserDefaults.standard.set(PaykitFeatureFlags.uiEnabledByDefault, forKey: PaykitFeatureFlags.uiEnabledKey)
-        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.cleanupPendingKey)
-        UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         ignoresSwitchUnitToast = false
         ignoresHideBalanceToast = false
         requirePinForPayments = false
@@ -391,8 +384,25 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     func protectUsdtFunds(_ hasProtectedFunds: Bool) {
         if hasProtectedFunds {
-            usdtPreference = .enabled
+            setUsdtPreference(.enabled)
         }
+    }
+
+    /// Turns USDT on, or off where none of it can be left.
+    func switchUsdt(on isOn: Bool, wallet: UsdtWalletManager) async throws {
+        if !isOn {
+            try await wallet.checkCanDisable()
+        }
+        setUsdtPreference(isOn ? .enabled : .disabled)
+    }
+
+    /// Turns USDT on or off. The public endpoints read the setting when they sync, so one that changes it syncs them, and
+    /// the USDT endpoint is published or withdrawn now.
+    func setUsdtPreference(_ preference: UsdtPreference) {
+        let wasEnabled = isUsdtEnabled
+        usdtPreference = preference
+        guard isUsdtEnabled != wasEnabled else { return }
+        Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
     }
 
     var electrumHasEdited: Bool {
@@ -497,33 +507,41 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> Bool {
+    /// - Parameters:
+    ///   - balance: Reads the balance of the type to switch off. Defaults to the node's.
+    ///   - changeOnNode: Has the node begin or stop watching the type. Defaults to the running node.
+    func setMonitoring(
+        _ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil,
+        balance: ((AddressScriptType) async throws -> UInt64)? = nil, changeOnNode: (() async throws -> Void)? = nil
+    ) async -> Bool {
         guard !isChangingAddressType, enabled || addressType != .nativeSegwit else { return false }
 
         isChangingAddressType = true
         lastAddressTypeError = nil
         defer { isChangingAddressType = false }
 
-        let previousAddressTypesToMonitor = addressTypesToMonitor
-        var current = addressTypesToMonitor
-
+        // Another device's backup may add types during each wait, so only this one enters or leaves the list as it is then.
         if enabled {
-            if !current.contains(addressType) {
-                current.append(addressType)
-                addressTypesToMonitor = current
-
+            if !isMonitoring(addressType) {
                 do {
-                    try await lightningService.addAddressTypeToMonitor(addressType)
+                    if let changeOnNode {
+                        try await changeOnNode()
+                    } else {
+                        try await lightningService.addAddressTypeToMonitor(addressType)
+                    }
                 } catch {
                     guard Self.nodeAlreadyInDesiredState(error, enabled: true) else {
                         Logger.error("Failed to add address type to monitor: \(error)")
                         lastAddressTypeError = error
-                        addressTypesToMonitor = previousAddressTypesToMonitor
                         return false
                     }
-                    Logger.info("Node already monitors \(addressType); keeping it in the persisted list")
+                    Logger.info("Node already monitors \(addressType); adding it to the persisted list")
                 }
+                ensureMonitoring(addressType)
 
+                // A newly monitored type's reserved addresses may lie past its gap limit, as after a restore: revealed first,
+                // the sync below sees their funds.
+                await ReceiveAddressReservationStore.revealReservedForWallet()
                 // The type is monitored at this point, so a failed sync only delays balances.
                 do {
                     try await lightningService.sync()
@@ -537,7 +555,11 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
 
             do {
-                let balance = try await getBalanceForAddressType(addressType)
+                let balance = if let balance {
+                    try await balance(addressType)
+                } else {
+                    try await getBalanceForAddressType(addressType)
+                }
                 if balance > 0 {
                     return false
                 }
@@ -547,20 +569,25 @@ class SettingsViewModel: NSObject, ObservableObject {
                 return false
             }
 
-            current.removeAll { $0 == addressType }
-            addressTypesToMonitor = current
+            addressTypesToMonitor.removeAll { $0 == addressType }
 
             do {
-                try await lightningService.removeAddressTypeFromMonitor(addressType)
+                if let changeOnNode {
+                    try await changeOnNode()
+                } else {
+                    try await lightningService.removeAddressTypeFromMonitor(addressType)
+                }
             } catch {
                 guard Self.nodeAlreadyInDesiredState(error, enabled: false) else {
                     Logger.error("Failed to remove address type from monitor: \(error)")
                     lastAddressTypeError = error
-                    addressTypesToMonitor = previousAddressTypesToMonitor
+                    ensureMonitoring(addressType)
                     return false
                 }
                 Logger.info("Node already stopped monitoring \(addressType); keeping it out of the persisted list")
             }
+            // A public on-chain endpoint of this type would no longer be watched, so a new one is published.
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
 
             // The type is no longer monitored at this point, so a failed sync only delays balances.
             do {
@@ -571,14 +598,14 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         wallet?.syncState()
-        if !enabled, let wallet {
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
-            await wallet.refreshPublicPaykitAddressIfNeeded()
-        }
         return true
     }
 
+    /// Types asked for since `pruneEmptyAddressTypesAfterRestore` last began, as a merge does before it saves its reservations.
+    private var ensuredAddressTypes: Set<AddressScriptType> = []
+
     func ensureMonitoring(_ addressType: AddressScriptType) {
+        ensuredAddressTypes.insert(addressType)
         if !addressTypesToMonitor.contains(addressType) {
             var current = addressTypesToMonitor
             current.append(addressType)
@@ -586,17 +613,35 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func monitorAllAddressTypes() {
-        addressTypesToMonitor = AddressScriptType.allAddressTypes
+    func ensureMonitoring(_ addressTypes: Set<AddressScriptType>) {
+        addressTypes.forEach(ensureMonitoring)
     }
 
-    /// Syncs monitored address types from ldk-node's runtime state into UserDefaults.
-    func syncMonitoredTypesFromNode() {
-        let nodeMonitored = lightningService.listMonitoredAddressTypes()
-        var combined = Set(nodeMonitored)
-        combined.insert(selectedAddressType)
-        combined.insert(.nativeSegwit)
-        addressTypesToMonitor = AddressScriptType.allAddressTypes.filter { combined.contains($0) }
+    typealias MonitorOnNode = @Sendable (AddressScriptType, _ isCurrent: @escaping @Sendable () -> Bool) async throws -> Void
+
+    /// Has the running node watch types `ensureMonitoring` just added, until `isCurrent` says their wallet is gone. One that
+    /// isn't running does from its next start.
+    func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>, isCurrent: @escaping @Sendable () -> Bool, monitor: MonitorOnNode) async {
+        for addressType in addressTypes {
+            guard isCurrent() else { return }
+            // Also for one the node still watches, as its removal may be queued: this waits behind it.
+            do {
+                try await monitor(addressType, isCurrent)
+            } catch {
+                guard isCurrent() else { return }
+                guard !Self.nodeAlreadyInDesiredState(error, enabled: true) else { continue }
+                Logger.warn("\(addressType) is monitored only from the node's next start: \(error)", context: "SettingsViewModel")
+            }
+        }
+    }
+
+    /// After a restore, watches every type with an address someone else holds, whatever the backed up settings say.
+    func monitorReservedAddressTypes(reservations: ReceiveAddressReservationStore = .shared) async {
+        await ensureMonitoring(reservations.reservedAddressTypes())
+    }
+
+    func monitorAllAddressTypes() {
+        addressTypesToMonitor = AddressScriptType.allAddressTypes
     }
 
     private static let pendingRestoreAddressTypePruneKey = "pendingRestoreAddressTypePrune"
@@ -638,25 +683,26 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// After restore, disables monitoring for address types with zero balance.
-    /// Keeps nativeSegwit as primary and monitored; only types with funds stay monitored.
-    func pruneEmptyAddressTypesAfterRestore() async {
+    /// Keeps nativeSegwit as primary and monitored; only types with funds, or with an address someone else holds, stay
+    /// monitored.
+    func pruneEmptyAddressTypesAfterRestore(
+        reservations: ReceiveAddressReservationStore = .shared, balance: ((AddressScriptType) async throws -> UInt64)? = nil
+    ) async {
         guard !isChangingAddressType else { return }
 
-        var newMonitored = addressTypesToMonitor
-        var changed = false
-
-        for type in addressTypesToMonitor {
-            // Always keep nativeSegwit (primary, required for Lightning)
-            if type == .nativeSegwit {
-                continue
-            }
-
+        ensuredAddressTypes = []
+        var emptyTypes: Set<AddressScriptType> = []
+        // Always keep nativeSegwit (primary, required for Lightning)
+        let keptTypes = await reservations.reservedAddressTypes().union([.nativeSegwit])
+        for type in addressTypesToMonitor where !keptTypes.contains(type) {
             do {
-                let balance = try await getBalanceForAddressType(type)
+                let balance = if let balance {
+                    try await balance(type)
+                } else {
+                    try await getBalanceForAddressType(type)
+                }
                 if balance == 0 {
-                    newMonitored.removeAll { $0 == type }
-                    changed = true
-                    Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
+                    emptyTypes.insert(type)
                 }
             } catch {
                 Logger.warn("Could not check balance for \(type), keeping monitored: \(error)")
@@ -664,26 +710,28 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
-        if !newMonitored.contains(.nativeSegwit) {
-            newMonitored.append(.nativeSegwit)
-            changed = true
-        }
+        // Another device's backup may have joined during the checks, so only the types found empty leave the list as it is now.
+        let reservedTypes = await reservations.reservedAddressTypes()
+        let toRemove = emptyTypes.intersection(addressTypesToMonitor).subtracting(reservedTypes).subtracting(ensuredAddressTypes)
+        guard !toRemove.isEmpty || !isMonitoring(.nativeSegwit) else { return }
 
-        guard changed else { return }
-
-        let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
-        addressTypesToMonitor = newMonitored
-        for type in toRemove {
+        addressTypesToMonitor.removeAll { toRemove.contains($0) }
+        ensureMonitoring(.nativeSegwit)
+        for type in toRemove where !isMonitoring(type) {
             do {
                 try await lightningService.removeAddressTypeFromMonitor(type)
+                Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
         }
+        if !toRemove.isEmpty {
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
+        }
         do {
             try await lightningService.sync()
             Logger.info(
-                "Pruned empty address types after restore: \(newMonitored.map(\.stringValue).joined(separator: ","))",
+                "Pruned empty address types after restore: \(addressTypesToMonitor.map(\.stringValue).joined(separator: ","))",
                 context: "SettingsViewModel"
             )
         } catch {
@@ -705,7 +753,10 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func updateAddressType(_ addressType: AddressScriptType, wallet: WalletViewModel? = nil) async -> Bool {
+    /// - Parameter changeOnNode: Makes the type the node's primary one. Defaults to the running node.
+    func updateAddressType(
+        _ addressType: AddressScriptType, wallet: WalletViewModel? = nil, changeOnNode: (() async throws -> Void)? = nil
+    ) async -> Bool {
         guard !isChangingAddressType else { return false }
         guard addressType != selectedAddressType else { return true }
 
@@ -718,20 +769,21 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         let previousSelectedAddressType = selectedAddressType
-        let previousAddressTypesToMonitor = addressTypesToMonitor
         let previousOnchainAddress = UserDefaults.standard.string(forKey: "onchainAddress") ?? ""
         let previousBip21 = UserDefaults.standard.string(forKey: "bip21") ?? ""
 
         selectedAddressType = addressType
-        ensureMonitoring(addressType)
 
         do {
-            try await lightningService.setPrimaryAddressType(addressType)
+            if let changeOnNode {
+                try await changeOnNode()
+            } else {
+                try await lightningService.setPrimaryAddressType(addressType)
+            }
         } catch {
             Logger.error("Failed to set primary address type: \(error)")
             lastAddressTypeError = error
             selectedAddressType = previousSelectedAddressType
-            addressTypesToMonitor = previousAddressTypesToMonitor
             UserDefaults.standard.set(previousOnchainAddress, forKey: "onchainAddress")
             UserDefaults.standard.set(previousBip21, forKey: "bip21")
             if let wallet {
@@ -742,7 +794,11 @@ class SettingsViewModel: NSObject, ObservableObject {
             return false
         }
 
-        syncMonitoredTypesFromNode()
+        // The node goes on watching the type selected before. Only added to the list, which another device's backup may have
+        // added to meanwhile.
+        ensureMonitoring([addressType, previousSelectedAddressType, .nativeSegwit])
+        // A type monitored only now may hold reserved addresses past its gap limit; revealed first, the sync sees them.
+        await ReceiveAddressReservationStore.revealReservedForWallet()
 
         // The node's primary type is already changed, so a failed sync only delays balances.
         do {
@@ -759,7 +815,9 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await ReceiveAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType) {
+                try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+            }
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue): \(newAddress)")
                 return
@@ -1095,10 +1153,11 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// Restores app cache data from backup
     func restoreAppCacheData(_ cache: AppCacheData) {
+        // The restored receive address may have been published as a Paykit endpoint, so Receive must not hand it out again.
         if let address = cache.onchainAddress, !address.isEmpty {
-            var addresses = Set(defaults.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey) ?? [])
+            var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
             addresses.insert(address)
-            defaults.set(addresses.sorted(), forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
+            defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
         }
 
         defaults.set(cache.hasSeenContactsIntro, forKey: "hasSeenContactsIntro")

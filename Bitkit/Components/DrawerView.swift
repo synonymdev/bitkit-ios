@@ -72,8 +72,6 @@ enum DrawerMenuItem: Int, CaseIterable, Identifiable, Hashable {
 }
 
 struct DrawerView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var settings: SettingsViewModel
@@ -85,9 +83,7 @@ struct DrawerView: View {
     @State private var showMenu = false
 
     private var mainMenuItems: [DrawerMenuItem] {
-        DrawerMenuItem.allCases.filter { item in
-            item.isMainMenuItem && (item != .subscriptions || PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled)
-        }
+        DrawerMenuItem.allCases.filter { $0.isMainMenuItem && ($0 != .subscriptions || PaykitFeatureFlags.isUIEnabled) }
     }
 
     private func closeMenu() {

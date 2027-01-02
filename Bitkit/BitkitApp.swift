@@ -6,65 +6,6 @@ import SwiftUI
 extension Notification.Name {
     static let quickActionSelected = Notification.Name("quickActionSelected")
     static let deepLinkReceived = Notification.Name("deepLinkReceived")
-    static let paykitSubscriptionPaymentDue = Notification.Name("paykitSubscriptionPaymentDue")
-}
-
-struct PaykitSubscriptionNotificationTarget: Codable, Equatable {
-    let payerIdentity: String
-    let paymentRequestId: String
-    let counterparty: String
-    let billingPeriodStartsAt: String
-
-    init?(userInfo: [AnyHashable: Any]) {
-        guard let payerIdentity = userInfo["payer_identity"] as? String,
-              let paymentRequestId = userInfo["payment_request_id"] as? String,
-              let counterparty = userInfo["counterparty"] as? String,
-              let billingPeriodStartsAt = userInfo["billing_period_starts_at"] as? String
-        else { return nil }
-
-        self.payerIdentity = payerIdentity
-        self.paymentRequestId = paymentRequestId
-        self.counterparty = counterparty
-        self.billingPeriodStartsAt = billingPeriodStartsAt
-    }
-
-    func matches(_ request: PaykitPaymentRequest) -> Bool {
-        paymentRequestId == request.paymentRequestId &&
-            PubkyPublicKeyFormat.matches(counterparty, request.counterparty) &&
-            request.billingPeriod.map {
-                PaykitSubscriptionTimestamp.string(from: $0.startsAt) == billingPeriodStartsAt
-            } == true
-    }
-
-    func matches(_ requestId: PaykitPaymentRequest.ID) -> Bool {
-        paymentRequestId == requestId.paymentRequestId &&
-            PubkyPublicKeyFormat.matches(counterparty, requestId.counterparty) &&
-            requestId.billingPeriodStartsAt.map {
-                PaykitSubscriptionTimestamp.string(from: $0) == billingPeriodStartsAt
-            } == true
-    }
-
-    func matches(identity: String) -> Bool {
-        PubkyPublicKeyFormat.matches(payerIdentity, identity)
-    }
-}
-
-enum PaykitSubscriptionNotificationTargetStore {
-    private static let key = "paykitSubscriptionNotificationTarget"
-
-    static func save(_ target: PaykitSubscriptionNotificationTarget) {
-        guard let data = try? JSONEncoder().encode(target) else { return }
-        UserDefaults.standard.set(data, forKey: key)
-    }
-
-    static func load() -> PaykitSubscriptionNotificationTarget? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(PaykitSubscriptionNotificationTarget.self, from: data)
-    }
-
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: key)
-    }
 }
 
 class AppDelegate: NSObject, UIApplicationDelegate {
@@ -78,13 +19,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         BackgroundTime.endTask = { UIApplication.shared.endBackgroundTask($0) }
         UNUserNotificationCenter.current().delegate = self
         SparkExitManager.registerBackgroundTask()
+        Self.removeLegacyPaykitNotifications(from: .current())
 
         // Check notification authorization status at launch and re-register with APN if granted
         UNUserNotificationCenter.current().getNotificationSettings { settings in
-            if settings.authorizationStatus == .authorized {
-                DispatchQueue.main.async {
-                    UIApplication.shared.registerForRemoteNotifications()
-                }
+            DispatchQueue.main.async {
+                PushNotificationManager.registerIfEnabled(authorized: settings.authorizationStatus == .authorized)
             }
         }
 
@@ -148,6 +88,22 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Notifications 3.2.0's Paykit v0.1 scheduled or showed, its subscription reminders and allowance notices: iOS keeps
+    /// them across the update, and a tap on one would open a payment that no longer exists. A v0.1 reminder's id names its
+    /// identity, counterparty and request separated by `|`; Paykit v0.2's reminders share the prefix but not that.
+    static func legacyPaykitNotificationIds(_ ids: [String]) -> [String] {
+        ids.filter { $0.hasPrefix("paykit-allowance-") || $0.hasPrefix("paykit-subscription-") && $0.contains("|") }
+    }
+
+    private static func removeLegacyPaykitNotifications(from center: UNUserNotificationCenter) {
+        center.getPendingNotificationRequests { requests in
+            center.removePendingNotificationRequests(withIdentifiers: legacyPaykitNotificationIds(requests.map(\.identifier)))
+        }
+        center.getDeliveredNotifications { notifications in
+            center.removeDeliveredNotifications(withIdentifiers: legacyPaykitNotificationIds(notifications.map(\.request.identifier)))
+        }
+    }
+
     /// Foreground notification presentation
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -157,15 +113,20 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         let userInfo = notification.request.content.userInfo
 
         Logger.debug("🔔 AppDelegate: willPresent notification called")
-        Logger.debug("🔔 AppDelegate: UserInfo: \(userInfo)")
-        Logger.debug("🔔 AppDelegate: Notification content: \(notification.request.content)")
 
         completionHandler(Self.foregroundPresentationOptions(for: userInfo))
     }
 
-    /// The app already shows a due subscription payment in-app while in the foreground, so its notification stays silent.
+    /// The app already opens a due subscription payment while in the foreground, so its notification stays silent.
     static func foregroundPresentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
-        guard userInfo["bitkit_action"] as? String != "paykit_subscription_due" else { return [] }
+        guard userInfo["bitkit_action"] as? String != PaykitSubscriptionReminders.action,
+              userInfo[PaykitPushContext.requestKey] == nil else { return [] }
+        if Env.paykitPushRelayOrigin != nil, PaykitPushWake.isRelayAlert(userInfo) {
+            return []
+        }
+        if userInfo["bitkit_action"] as? String == PaykitPushContext.insufficientBalanceAction {
+            return [.banner, .list, .badge, .sound]
+        }
         return [.banner, .badge, .sound]
     }
 
@@ -175,21 +136,39 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let userInfo = response.notification.request.content.userInfo
-
-        if userInfo["bitkit_action"] as? String == "paykit_subscription_due" {
-            if let target = PaykitSubscriptionNotificationTarget(userInfo: userInfo) {
-                PaykitSubscriptionNotificationTargetStore.save(target)
-            }
-            NotificationCenter.default.post(name: .paykitSubscriptionPaymentDue, object: nil, userInfo: userInfo)
-        } else if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
-            Task { @MainActor in SparkExitManager.shared.opensProgress = true }
-        } else {
-            PushNotificationManager.shared.handleNotification(userInfo)
-        }
+        Self.handleNotificationResponse(
+            userInfo: response.notification.request.content.userInfo,
+            actionIdentifier: response.actionIdentifier
+        )
 
         // TODO: if user tapped on an incoming tx we should open it on that tx view
         completionHandler()
+    }
+
+    static func handleNotificationResponse(
+        userInfo: [AnyHashable: Any],
+        actionIdentifier: String,
+        onUnhandled: ([AnyHashable: Any]) -> Void = { PushNotificationManager.shared.handleNotification($0) }
+    ) {
+        if userInfo["bitkit_action"] as? String == PaykitPushContext.insufficientBalanceAction {
+            // Strictly informational notice: consume tap without logging payload or navigating to a payment prompt.
+            return
+        }
+
+        if userInfo[PaykitPushContext.requestKey] != nil {
+            if Env.paykitPushRelayOrigin != nil, actionIdentifier == UNNotificationDefaultActionIdentifier,
+               let tap = PaykitPushTap(userInfo: userInfo)
+            {
+                Task { @MainActor in PaykitPushTap.Pending.shared.tap = tap }
+            }
+        } else if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
+            Task { @MainActor in SparkExitManager.shared.opensProgress = true }
+        } else if userInfo["bitkit_action"] as? String == PaykitSubscriptionReminders.action {
+            let due = PaykitSubscriptionReminders.Reminder(userInfo: userInfo)
+            Task { @MainActor in PaykitSubscriptionReminders.Tap.shared.due = due }
+        } else {
+            onUnhandled(userInfo)
+        }
     }
 }
 
@@ -200,12 +179,28 @@ struct BitkitApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     init() {
+        // Before Paykit or the node opens anything.
+        OpenFileLimit.raise()
         UIWindow.appearance().overrideUserInterfaceStyle = .dark
         if Env.shouldResetTrezorEmulatorState {
             HwKnownDeviceStorage.removeAll()
             try? TrezorCredentialStorage.deleteAll()
         }
         _ = ToastWindowManager.shared
+        ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
+        ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
+        ActivityService.paidRequestNote = { PaykitMethodJournal.live.note(forPaymentHash: $0) }
+        ActivityService.paymentsMadeAgain = {
+            PaykitMethodJournal.live.paymentsMadeAgain().compactMapValues { attempt in
+                attempt.nodeRecordMsBefore.map {
+                    ActivityService.PaymentMadeAgain(earlierRecordMs: $0, msats: attempt.msats, createdAtMs: attempt.createdAtMs)
+                }
+            }
+        }
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: PaykitWalletRequests.shared.requestsWithPayers()) }
+        ActivityService.sentRequestPayerForAddresses = {
+            PaykitSentRequest.payer(forAddresses: $0, in: PaykitWalletRequests.shared.requestsWithPayers())
+        }
     }
 
     var body: some Scene {
@@ -213,6 +208,8 @@ struct BitkitApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-contact-import-ui-test") {
                     ContactImportUITestFixture()
+                } else if ProcessInfo.processInfo.arguments.contains("-allowances-ui-test") {
+                    AllowancesUITestFixture()
                 } else if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
                     ProfileRecoveryUITestFixture()
                 } else {

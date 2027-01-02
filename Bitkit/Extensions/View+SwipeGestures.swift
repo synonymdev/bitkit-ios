@@ -64,11 +64,15 @@ extension View {
 
 private struct AllowSwipeBackModifier: ViewModifier {
     let allowed: Bool
+    @State private var screen = SwipeBackScreen()
 
     func body(content: Content) -> some View {
         content
-            .onAppear { SwipeBackState.allowSwipeBack = allowed }
-            .onChange(of: allowed) { _, allowed in SwipeBackState.allowSwipeBack = allowed }
-            .onDisappear { SwipeBackState.allowSwipeBack = true }
+            .onAppear {
+                screen.allowsSwipeBack = allowed
+                SwipeBackState.shownScreens.add(screen)
+            }
+            .onChange(of: allowed) { _, allowed in screen.allowsSwipeBack = allowed }
+            .onDisappear { SwipeBackState.shownScreens.remove(screen) }
     }
 }

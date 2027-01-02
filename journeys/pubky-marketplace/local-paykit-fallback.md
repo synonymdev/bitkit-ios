@@ -1,6 +1,12 @@
 # Local-only Paykit fallback
 
-Status: **unrun**. The default is a purchase on `https://shop.staging.pubky.app` with its deployed
+Status: **unrun**. On Paykit v0.2 this fixture cannot pair: the pinned server below runs Paykit v0.1,
+and a v0.2 wallet, which accepts only `watch-only-account-v1` with capabilities exactly `/pub/paykit/:rw`,
+refuses its setup claim with the "Invalid auth request" toast (`PubkyAuthInvalidRequestToast`) and
+does not receive its requests. Keep it for when a Paykit v0.2
+server release exists; the pins below are the v0.1 ones.
+
+The default is a purchase on `https://shop.staging.pubky.app` with its deployed
 Paykit service. Run this companion only after an actual staging Paykit pairing attempt fails and
 its URL, timestamp, HTTP outcome and wallet error have been recorded. A pending signup prerequisite,
 unknown server version, invoice-delivery failure or unpaid Shop order does not trigger fallback.
@@ -93,13 +99,13 @@ requires updating the fixture URL; do not restart the server or reset identities
 Open the tunnel's `/setup?return_to=<percent-encoded-allowed-return-URL>&state=<fresh-state>` in the
 fixture page. Upstream rc11 initial setup accepts only `return_to` and `state`, not `creator`.
 The page supplies the real Pubky Auth QR/deep link and polls `POST /setup/{flow_id}/complete`.
-Approve its Paykit and watch-only account claims in the seller wallet. Existing stored bindings use
+Approve its claims in the seller wallet (on v0.2 this is where the refusal shows). Existing stored bindings use
 `/setup/reconnect` with `creator`, `return_to` and `state`; do not replace or reset the binding.
 Do not change the deployed Shop configuration to point at this tunnel.
 
 ## Payment and evidence
 
-Enable contact payments and save both contacts as in `wallet-leg.xml`. Fund only the fresh buyer's
+Save both wallets as each other's contacts as in `wallet-leg.xml`. Fund only the fresh buyer's
 verified staging-regtest savings address. The sibling Android checkout's staging-default `lsp` helper supports:
 
 ```sh

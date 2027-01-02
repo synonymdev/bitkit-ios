@@ -25,11 +25,10 @@ enum PaykitPaymentOption: String, CaseIterable {
 
     func endpoints(in available: [String]) -> [String] {
         available.filter {
-            guard let method = PublicPaykitService.MethodId(rawValue: $0) else { return false }
             switch self {
-            case .savings: return method.onchainNetwork != nil
-            case .spending: return method == .bitcoinLightningBolt11 || method == .bitcoinLightningLnurl
-            case .usdt: return method == .usdtArbitrum
+            case .savings: PaykitBitcoin.isOnchain($0)
+            case .spending: PaykitBitcoin.isLightning($0)
+            case .usdt: $0 == PaykitUsdt.identifier
             }
         }
     }

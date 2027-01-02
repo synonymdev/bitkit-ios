@@ -4,7 +4,6 @@ struct ProfileDestinationView: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let hasSeenIntro: Bool
-    var automaticallyDismissCopyPopup = true
 
     /// Adopting a Pubky Ring key counts as an existing identity before sign-in finishes, so the choice screen stays up
     /// until adoption settles instead of swapping to an empty profile mid-sign-in.
@@ -19,17 +18,13 @@ struct ProfileDestinationView: View {
     }
 
     var body: some View {
-        if pubkyProfile.removalRecovery != .ready {
-            ProfileRemovalRecoveryView()
-        } else {
-            switch Self.destination(for: pubkyProfile, hasSeenIntro: hasSeenIntro) {
-            case .profile:
-                ProfileView(automaticallyDismissCopyPopup: automaticallyDismissCopyPopup)
-            case .pubkyChoice:
-                PubkyChoiceView()
-            default:
-                ProfileIntroView()
-            }
+        switch Self.destination(for: pubkyProfile, hasSeenIntro: hasSeenIntro) {
+        case .profile:
+            ProfileView()
+        case .pubkyChoice:
+            PubkyChoiceView()
+        default:
+            ProfileIntroView()
         }
     }
 }
@@ -47,27 +42,39 @@ extension EnvironmentValues {
 }
 
 struct ProfileView: View {
-    var automaticallyDismissCopyPopup = true
-
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @Environment(\.copiedPopupDuration) private var copiedPopupDuration
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
     @State private var isRefreshing = true
     @State private var showSignOutConfirmation = false
-    @State private var signOutConfirmation: PubkyProfileManager.RemovalConfirmation?
-    @State private var signOutOwner: PubkyProfileManager.RemovalPresentationOwner?
-    @State private var signOutPreparation: Task<Void, Never>?
     @State private var showAddTagSheet = false
     @State private var isUpdatingTags = false
     @State private var isSigningOut = false
     @State private var copiedPublicKey: String?
     @State private var hideCopiedPopupTask: Task<Void, Never>?
+    /// Whether the key the Paykit wallet opens with can be read; Pubky Ring can stop sharing it.
+    @State private var hasPaykitKey = false
+    /// One showing of the screen, during which Ring may open.
+    @State private var visit = PaykitOpenAttempt()
 
     private var canEditProfile: Bool {
         pubkyProfile.currentSession != nil && pubkyProfile.profile != nil
+    }
+
+    /// A tag change alone never recreates a profile whose deletion is still open.
+    static func canEditTags(canEditProfile: Bool, profile: PubkyProfile?, isDeletionOpen: Bool) -> Bool {
+        canEditProfile && !(isDeletionOpen && profile?.revision == nil)
+    }
+
+    private var canEditTags: Bool {
+        Self.canEditTags(
+            canEditProfile: canEditProfile,
+            profile: pubkyProfile.profile,
+            isDeletionOpen: pubkyProfile.isProfileDeletionOpen
+        )
     }
 
     var body: some View {
@@ -88,16 +95,6 @@ struct ProfileView: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .onChange(of: pubkyProfile.isRestoringSession ? nil : pubkyProfile.currentSession) {
-            restoreScreenOwner()
-        }
-        .onDisappear {
-            signOutPreparation?.cancel()
-            // A confirmed sign-out finishes even if the screen is left.
-            if !isSigningOut {
-                pubkyProfile.cancelRemovalConfirmation(signOutConfirmation)
-            }
-        }
         .alert(
             t("profile__sign_out_title"),
             isPresented: $showSignOutConfirmation
@@ -107,7 +104,7 @@ struct ProfileView: View {
                 isSigningOut = true
                 Task { await performSignOut() }
             }
-            Button(t("common__dialog_cancel"), role: .cancel) { pubkyProfile.cancelRemovalConfirmation(signOutConfirmation) }
+            Button(t("common__dialog_cancel"), role: .cancel) {}
         } message: {
             Text(t("profile__sign_out_description"))
         }
@@ -115,9 +112,7 @@ struct ProfileView: View {
 
     private var content: some View {
         Group {
-            if pubkyProfile.removalRecovery != .ready, !isSigningOut {
-                ProfileRemovalRecoveryView()
-            } else if let profile = pubkyProfile.profileForDisplay {
+            if let profile = pubkyProfile.profileForDisplay {
                 profileContent(profile)
             } else if pubkyProfile.isLoadingProfile || !pubkyProfile.isAuthenticated, let cachedProfile = pubkyProfile.cachedProfilePreview {
                 cachedProfileContent(cachedProfile)
@@ -133,12 +128,21 @@ struct ProfileView: View {
                 }
             }
         }
+        .onAppear {
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+            visit = PaykitOpenAttempt()
+        }
+        .onDisappear {
+            visit.end()
+            // As on the choice screen, leaving ends the wait for Ring that a retry started.
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+        }
         .task {
-            if screenOwner == nil {
-                screenOwner = pubkyProfile.removalPresentationOwner
-            }
             await refreshProfile()
-            restoreScreenOwner()
         }
     }
 
@@ -172,6 +176,10 @@ struct ProfileView: View {
                     .padding(.bottom, 16)
 
                 CustomDivider()
+
+                if Self.showsAuthorizedApps(isPaykitEnabled: PaykitFeatureFlags.isUIEnabled, hasPaykitKey: hasPaykitKey) {
+                    authorizedAppsRow
+                }
 
                 VStack(alignment: .leading, spacing: 0) {
                     if !profile.links.isEmpty {
@@ -224,6 +232,22 @@ struct ProfileView: View {
         }
     }
 
+    /// Only the Paykit wallet lists the apps, with the key of the pubky.
+    static func showsAuthorizedApps(isPaykitEnabled: Bool, hasPaykitKey: Bool) -> Bool {
+        isPaykitEnabled && hasPaykitKey
+    }
+
+    private var authorizedAppsRow: some View {
+        Button {
+            navigation.navigate(.authorizedApps)
+        } label: {
+            SettingsRow(title: t("authorized_apps__title"))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ProfileAuthorizedApps")
+    }
+
     // MARK: - QR Code
 
     private func copyPublicKey(_ publicKey: String) {
@@ -232,7 +256,6 @@ struct ProfileView: View {
         copiedPublicKey = publicKey
 
         hideCopiedPopupTask?.cancel()
-        guard automaticallyDismissCopyPopup else { return }
         hideCopiedPopupTask = Task {
             try? await Task.sleep(for: copiedPopupDuration)
             guard !Task.isCancelled else { return }
@@ -294,7 +317,7 @@ struct ProfileView: View {
             if !profile.tags.isEmpty {
                 WrappingHStack(spacing: 8) {
                     ForEach(profile.tags, id: \.self) { tag in
-                        Tag(tag, icon: .close, onDelete: !canEditProfile ? nil : {
+                        Tag(tag, icon: .close, onDelete: !canEditTags ? nil : {
                             updateTags(profile.tags.filter { $0 != tag }, profile: profile)
                         })
                     }
@@ -309,7 +332,7 @@ struct ProfileView: View {
                 showAddTagSheet = true
             }
         }
-        .disabled(isUpdatingTags || !canEditProfile || isSigningOut)
+        .disabled(isUpdatingTags || !canEditTags || isSigningOut)
     }
 
     private func addTag(_ tag: String, to profile: PubkyProfile) {
@@ -318,32 +341,25 @@ struct ProfileView: View {
     }
 
     private func updateTags(_ tags: [String], profile: PubkyProfile) {
-        guard canEditProfile, !isUpdatingTags, let screenOwner,
-              pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
-        let admission = ProfileOperationAdmission.shared
-        guard let scope = try? admission.capture() else { return }
+        guard canEditTags, !isUpdatingTags else { return }
         isUpdatingTags = true
 
         Task {
-            defer { isUpdatingTags = false; admission.release(scope) }
+            defer { isUpdatingTags = false }
 
             do {
-                try await admission.withScope(scope) {
-                    guard pubkyProfile.ownsRemovalPresentation(screenOwner) else { throw PubkyServiceError.identityChanged }
-                    try await pubkyProfile.saveProfile(
-                        name: profile.name,
-                        bio: profile.bio,
-                        links: profile.links,
-                        tags: tags,
-                        baseRevision: profile.revision,
-                        baseTagsUnread: profile.tagsUnread
-                    )
-                }
+                try await pubkyProfile.saveProfile(
+                    name: profile.name,
+                    bio: profile.bio,
+                    links: profile.links,
+                    tags: tags,
+                    baseRevision: profile.revision,
+                    baseTagsUnread: profile.tagsUnread,
+                    keepsDeletion: true
+                )
             } catch {
-                guard !Task.isCancelled, (try? admission.validate(scope)) != nil,
-                      pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
                 Logger.error("Failed to update profile tags: \(error)", context: "ProfileView")
-                app.toast(type: .error, title: t("profile__edit_error_title"), description: error.localizedDescription)
+                app.toast(type: .error, title: t("profile__edit_error_title"), description: AppViewModel.toastDescription(for: error))
                 if case PubkyAppProfileError.changedElsewhere = error {
                     await pubkyProfile.loadProfile()
                 }
@@ -351,24 +367,29 @@ struct ProfileView: View {
         }
     }
 
-    private func restoreScreenOwner() {
-        if let owner = screenOwner, let restored = pubkyProfile.restoredRemovalPresentationOwner(from: owner) {
-            screenOwner = restored
-        }
-    }
-
-    private func refreshProfile() async {
+    /// `isAsked` on the user's tap.
+    private func refreshProfile(isAsked: Bool = false) async {
         isRefreshing = true
         defer { isRefreshing = false }
         guard pubkyProfile.profile == nil else {
             await pubkyProfile.loadProfile()
             return
         }
-        async let restoration: Void = pubkyProfile.restoreSessionIfNeeded()
+        async let restoration: Void = restoreSession(isAsked: isAsked)
         await pubkyProfile.loadProfile()
         await restoration
+        // A tap goes on in Ring then.
+        guard !(isAsked && pubkyProfile.isRemovedByRing) else { return }
         if pubkyProfile.profileForDisplay == nil {
             await pubkyProfile.loadProfile()
+        }
+    }
+
+    private func restoreSession(isAsked: Bool) async {
+        if isAsked {
+            await pubkyProfile.restoreSessionOnTap()
+        } else {
+            await pubkyProfile.restoreSessionIfNeeded()
         }
     }
 
@@ -448,44 +469,47 @@ struct ProfileView: View {
             isDisabled: isSigningOut,
             isLoading: isRefreshing || pubkyProfile.isRestoringSession || pubkyProfile.isLoadingProfile
         ) {
-            await refreshProfile()
+            await retryLoad()
         }
         .accessibilityIdentifier("ProfileRetry")
+    }
+
+    /// Asks Pubky Ring to approve Bitkit again after it removed Bitkit, also when only this tap finds that out; otherwise loads the
+    /// profile again.
+    private func retryLoad() async {
+        if !pubkyProfile.isRemovedByRing {
+            await refreshProfile(isAsked: true)
+        }
+        guard pubkyProfile.isRemovedByRing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            try await pubkyProfile.reconnectRemovedIdentity(visit: visit)
+        } catch is CancellationError {
+            return
+        } catch {
+            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
+        }
     }
 
     // MARK: - Sign Out & Share
 
     private var signOutButton: some View {
         Button(t("profile__sign_out")) {
-            guard signOutPreparation == nil, let owner = screenOwner, pubkyProfile.ownsRemovalPresentation(owner) else { return }
-            signOutPreparation = Task {
-                defer { signOutPreparation = nil }
-                do {
-                    signOutConfirmation = try await pubkyProfile.prepareRemoval(action: .disconnect, expectedOwner: owner)
-                    signOutOwner = owner
-                    showSignOutConfirmation = true
-                } catch {
-                    guard !Task.isCancelled, pubkyProfile.ownsRemovalPresentation(owner) ||
-                        pubkyProfile.restoredRemovalPresentationOwner(from: owner) != nil else { return }
-                    app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
-                }
-            }
+            showSignOutConfirmation = true
         }
         .font(Fonts.regular(size: 17))
         .foregroundColor(.white64)
         .accessibilityLabel(t("profile__sign_out"))
-        .disabled(isSigningOut || signOutPreparation != nil)
+        .disabled(isSigningOut)
     }
 
     private func performSignOut() async {
         defer { isSigningOut = false }
-        guard let owner = signOutOwner, let confirmation = signOutConfirmation else { return }
         do {
-            _ = try await pubkyProfile.confirmRemoval(confirmation)
+            try await pubkyProfile.signOut()
         } catch {
-            pubkyProfile.refreshRemovalRecovery()
-            guard !Task.isCancelled, pubkyProfile.ownsRemovalFailure(confirmation, owner: owner) else { return }
-            app.toast(type: .error, title: t("profile__sign_out_title"), description: error.profileErrorDescription)
+            app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 

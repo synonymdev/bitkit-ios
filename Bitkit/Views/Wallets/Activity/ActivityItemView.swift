@@ -4,7 +4,6 @@ import SwiftUI
 
 struct ActivityItemView: View {
     let item: Activity
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
 
     @EnvironmentObject var activityList: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
@@ -18,14 +17,12 @@ struct ActivityItemView: View {
     @StateObject private var viewModel: ActivityItemViewModel
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
+    @State private var isDetachingContact = false
+    @State private var needsPaykitCheck = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
     @State private var crossChain: SparkCrossChainRecord?
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
-    }
 
     init(item: Activity) {
         self.item = item
@@ -110,7 +107,7 @@ struct ActivityItemView: View {
     }
 
     private var assignedContact: PubkyContact? {
-        guard isPaykitUIActive else { return nil }
+        guard PaykitFeatureFlags.isUIEnabled else { return nil }
         return viewModel.activity.contact(in: contactsManager.contacts)
     }
 
@@ -265,6 +262,7 @@ struct ActivityItemView: View {
                         ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
                     }
                     contactTagsSection
+                    PaykitPaymentCheckNote(isShown: needsPaykitCheck)
                     note
                     buttons
 
@@ -275,6 +273,7 @@ struct ActivityItemView: View {
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
+        .paykitPaymentCheck(activityId: paykitActivityId, needsCheck: $needsPaykitCheck)
         .onChange(of: sheets.addTagSheetItem) { _, item in
             if item == nil {
                 // Add tag sheet was closed, reload tags in case they were modified
@@ -471,6 +470,14 @@ struct ActivityItemView: View {
         }
     }
 
+    /// The id Paykit keeps a payment check under: the payment hash, or the txid.
+    private var paykitActivityId: String {
+        switch viewModel.activity {
+        case let .lightning(lightning): lightning.id
+        case let .onchain(onchain): onchain.txId
+        }
+    }
+
     @ViewBuilder
     private var contactTagsSection: some View {
         if assignedContact != nil, !viewModel.tags.isEmpty {
@@ -563,26 +570,26 @@ struct ActivityItemView: View {
     }
 
     private var buttons: some View {
-        VStack(spacing: 16) {
+        let hasAssignedContact = viewModel.activity.hasAssignedContact
+        return VStack(spacing: 16) {
             HStack(spacing: 16) {
-                if isPaykitUIActive {
+                if PaykitFeatureFlags.isUIEnabled {
                     CustomButton(
-                        title: assignedContact == nil ? t("wallet__activity_assign") : t("wallet__activity_detach"), size: .small,
-                        icon: Image(assignedContact == nil ? "user-plus" : "user-minus")
+                        title: hasAssignedContact ? t("wallet__activity_detach") : t("wallet__activity_assign"), size: .small,
+                        icon: Image(hasAssignedContact ? "user-minus" : "user-plus")
                             .foregroundColor(accentColor),
+                        isLoading: isDetachingContact,
                         shouldExpand: true
                     ) {
-                        if assignedContact == nil {
+                        if hasAssignedContact {
+                            await detachContact()
+                        } else {
                             navigation.navigate(
                                 .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
                             )
-                        } else {
-                            Task {
-                                await detachContact()
-                            }
                         }
                     }
-                    .accessibilityIdentifier(assignedContact == nil ? "ActivityAssignContact" : "ActivityDetachContact")
+                    .accessibilityIdentifier(hasAssignedContact ? "ActivityDetachContact" : "ActivityAssignContact")
                 }
 
                 CustomButton(
@@ -647,11 +654,17 @@ struct ActivityItemView: View {
     }
 
     private func detachContact() async {
+        guard !isDetachingContact else { return }
+        isDetachingContact = true
+        defer { isDetachingContact = false }
+        let visit = navigation.pathGeneration
         do {
             try await activityList.setContact(nil, forPaymentId: viewModel.activityId, walletId: viewModel.activity.walletId)
             await viewModel.refreshActivity()
         } catch {
             Logger.error("Failed to detach contact from activity \(viewModel.activityId): \(error)", context: "ActivityItemView")
+            // A user who left meanwhile, or a wipe that cancelled it, sees nothing over the next screen.
+            guard !(error is CancellationError), navigation.pathGeneration == visit else { return }
             app.toast(type: .error, title: t("contacts__error_saving"), description: error.localizedDescription)
         }
     }
@@ -746,6 +759,7 @@ struct ActivityItemView_Previews: PreviewProvider {
             .previewDisplayName("Onchain Payment")
         }
         .environmentObject(AppViewModel())
+        .environmentObject(ContactsManager())
         .environmentObject(FeeEstimatesManager())
         .preferredColorScheme(.dark)
     }

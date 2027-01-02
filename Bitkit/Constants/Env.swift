@@ -323,6 +323,53 @@ enum Env {
             .appendingPathComponent("wallet\(walletIndex)/ldk")
     }
 
+    /// Paykit v0.2's wallet store, in the app group so a background wake can open it.
+    static var paykitStorage: URL {
+        appStorageUrl
+            .appendingPathComponent(networkName)
+            .appendingPathComponent("paykit")
+    }
+
+    /// The Pubky Dispatch the wallet enrolls at, and the relay that alerts of payment requests come through, if any. A relay is never
+    /// used with another Dispatch than its own.
+    struct PaykitOrigins: Equatable {
+        let dispatch: String?
+        let relay: String?
+    }
+
+    /// Staging off mainnet, none on mainnet until production is deployed. Only debug builds on regtest have a relay. End-to-end test
+    /// builds, unit tests and previews have none, except with `PAYKIT_PUSH_TEST`, which can route the names of its pair to local services.
+    static func paykitOrigins(
+        network: LDKNode.Network, isDebug: Bool, isPushTest: Bool, isE2E: Bool, isUnitTest: Bool, isPreview: Bool
+    ) -> PaykitOrigins {
+        let hasRelay = isDebug && network == .regtest
+        if hasRelay, isPushTest {
+            return PaykitOrigins(dispatch: "https://dispatch.test", relay: "https://push.test")
+        }
+        return PaykitOrigins(
+            dispatch: network == .bitcoin ? nil : "https://dispatch.staging.pubky.app",
+            relay: hasRelay && !isE2E && !isUnitTest && !isPreview ? "https://push.staging.pubky.app" : nil
+        )
+    }
+
+    private static let currentPaykitOrigins = paykitOrigins(
+        network: network, isDebug: isDebug, isPushTest: isPaykitPushTest, isE2E: isE2E, isUnitTest: isUnitTest, isPreview: isPreview
+    )
+
+    #if PAYKIT_PUSH_TEST
+        private static let isPaykitPushTest = true
+    #else
+        private static let isPaykitPushTest = false
+    #endif
+
+    static var paykitDispatchOrigin: String? {
+        currentPaykitOrigins.dispatch
+    }
+
+    static var paykitPushRelayOrigin: String? {
+        currentPaykitOrigins.relay
+    }
+
     static func sparkStorage(walletIndex: Int) -> URL {
         appStorageUrl
             .appendingPathComponent(networkName)

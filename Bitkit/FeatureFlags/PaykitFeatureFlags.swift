@@ -1,11 +1,19 @@
 import Foundation
+import Observation
 
 enum PaykitFeatureFlags {
-    static let uiEnabledKey = "paykitUiEnabled"
-    static let uiEnabledByDefault = true
     /// Only the Dev Settings switch stores this key, and it counts only while dev mode is on.
     static let allowancesEnabledKey = "allowancesEnabled"
     static let allowancesEnabledByDefault = true
+
+    /// Whether Allowances show and pay automatically.
+    static var areAllowancesEnabled: Bool {
+        let defaults = UserDefaults.standard
+        return areAllowancesEnabled(
+            isDevModeEnabled: defaults.object(forKey: "showDevSettings") as? Bool ?? Env.isDebug,
+            override: defaults.object(forKey: allowancesEnabledKey) as? Bool
+        )
+    }
 
     /// A dev flag: the Dev Settings `override` counts only while dev mode is on.
     static func areAllowancesEnabled(
@@ -17,48 +25,54 @@ enum PaykitFeatureFlags {
     }
 
     static var isUIAvailable: Bool {
+        isUIAvailable(dispatchOrigin: Env.paykitDispatchOrigin)
+    }
+
+    /// The Paykit wallet everything needs opens only with a Dispatch, which mainnet has none of.
+    static func isUIAvailable(dispatchOrigin: String?) -> Bool {
         #if FEATURE_PAYKIT_UI_DISABLED
             false
         #else
-            true
+            dispatchOrigin != nil
         #endif
     }
 
+    /// Off keeps payments, requests and contacts away; the profile stays. A view that reads it follows the switch.
     static var isUIEnabled: Bool {
-        isUIAvailable && (UserDefaults.standard.object(forKey: uiEnabledKey) as? Bool ?? uiEnabledByDefault)
+        isUIAvailable && uiSwitch.isOn
     }
 
-    static func hasPublicPublishedState(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: PublicPaykitService.publishingEnabledKey) ||
-            !(defaults.string(forKey: "publicPaykitBolt11") ?? "").isEmpty
+    /// The Dev Settings switch, on until the user turns it off.
+    static let uiSwitch = PaykitUISwitch()
+
+    /// Whether a contact can be paid without a request.
+    static var canPayWithoutRequest: Bool {
+        canPayWithoutRequest(dispatchOrigin: Env.paykitDispatchOrigin, isSwitchOn: uiSwitch.isOn)
     }
 
-    static func hasPrivatePublishedState(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: PrivatePaykitService.publishingEnabledKey)
+    static func canPayWithoutRequest(dispatchOrigin: String?, isSwitchOn: Bool) -> Bool {
+        isUIAvailable(dispatchOrigin: dispatchOrigin) && isSwitchOn
+    }
+}
+
+/// Stored under the key Bitkit 3.2 used, so whoever turned Paykit off there keeps it off.
+@Observable
+final class PaykitUISwitch: @unchecked Sendable {
+    static let key = "paykitUiEnabled"
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
     }
 
-    static func enforceBuildAvailability(defaults: UserDefaults = .standard, isUIEnabled: Bool = Self.isUIEnabled) {
-        let hasPublicPublishedState = Self.hasPublicPublishedState(defaults: defaults)
-        let hasPrivatePublishedState = Self.hasPrivatePublishedState(defaults: defaults)
-        let hasPublishedState = hasPublicPublishedState ||
-            hasPrivatePublishedState ||
-            defaults.bool(forKey: PublicPaykitService.cleanupPendingKey) ||
-            defaults.bool(forKey: PrivatePaykitService.cleanupPendingKey)
-        guard !isUIEnabled, hasPublishedState else { return }
-
-        defaults.set(false, forKey: uiEnabledKey)
-        defaults.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        defaults.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        defaults.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        defaults.removeObject(forKey: "publicPaykitBolt11")
-        defaults.removeObject(forKey: "publicPaykitBolt11PaymentHash")
-        defaults.removeObject(forKey: "publicPaykitBolt11ExpiresAt")
-
-        if hasPublicPublishedState {
-            defaults.set(true, forKey: PublicPaykitService.cleanupPendingKey)
+    var isOn: Bool {
+        get {
+            access(keyPath: \.isOn)
+            return defaults.object(forKey: Self.key) as? Bool ?? true
         }
-        if hasPrivatePublishedState {
-            defaults.set(true, forKey: PrivatePaykitService.cleanupPendingKey)
+        set {
+            withMutation(keyPath: \.isOn) { defaults.set(newValue, forKey: Self.key) }
         }
     }
 }

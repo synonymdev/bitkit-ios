@@ -15,6 +15,7 @@ enum KeychainEntryType {
     case hwRetainedSend(walletId: String)
     case paykitUsdtPayments
     case paykitPresentedPaymentRequests
+    case paykitShownPaymentRequests
     case paykitAcceptedPaymentRequests
     case paykitSubscriptionState
     case paykitKeyGeneration(publicKey: String)
@@ -23,8 +24,14 @@ enum KeychainEntryType {
     case usdtPendingBackupRestore
     case paykitAllowanceState
     case paykitAllowancesPausedAfterRestore
-    case paykitImportedAllowanceHistory
     case pubkySecretKey
+    case paykitEnrollment
+    case paykitRingNote
+    case paykitRingSignIn
+    case paykitRingShop
+    case legacyPaykitWalletBackup
+    case paykitWalletBackup
+    case paykitDeletedProfileBackups
     case connectionRecovery
 
     var storageKey: String {
@@ -42,6 +49,7 @@ enum KeychainEntryType {
         case let .hwRetainedSend(walletId): "hw_retained_send_\(walletId)"
         case .paykitUsdtPayments: "paykit_usdt_payments"
         case .paykitPresentedPaymentRequests: "paykit_presented_payment_requests"
+        case .paykitShownPaymentRequests: "paykit_shown_payment_requests"
         case .paykitAcceptedPaymentRequests: "paykit_accepted_payment_requests"
         case .paykitSubscriptionState: "paykit_subscription_state"
         case let .paykitKeyGeneration(publicKey): "paykit_key_generation_\(publicKey)"
@@ -50,8 +58,14 @@ enum KeychainEntryType {
         case .usdtPendingBackupRestore: "usdt_pending_backup_restore"
         case .paykitAllowanceState: "paykit_allowance_state"
         case .paykitAllowancesPausedAfterRestore: "paykit_allowances_paused_after_restore"
-        case .paykitImportedAllowanceHistory: "paykit_imported_allowance_history"
         case .pubkySecretKey: "pubky_secret_key"
+        case .paykitEnrollment: "paykit_enrollment"
+        case .paykitRingNote: "paykit_ring_note"
+        case .paykitRingSignIn: "paykit_ring_sign_in"
+        case .paykitRingShop: "paykit_ring_shop"
+        case .legacyPaykitWalletBackup: "legacy_paykit_wallet_backup"
+        case .paykitWalletBackup: "paykit_wallet_backup"
+        case .paykitDeletedProfileBackups: "paykit_deleted_profile_backups"
         case .connectionRecovery: "connection_recovery"
         }
     }
@@ -183,9 +197,6 @@ class Keychain {
 
     class func delete(key: KeychainEntryType) throws {
         #if DEBUG
-            try ProfileRemovalTestFault.check("\(key.storageKey):delete")
-        #endif
-        #if DEBUG
             try ConnectionRecoveryTestFault.checkKeychain(key: key, operation: "delete")
         #endif
 
@@ -302,6 +313,8 @@ class Keychain {
         return nil
     }
 
+    /// Throws rather than returning an empty list when the keychain cannot be read (before first unlock, for one), so a
+    /// wipe never mistakes an unreadable keychain for an empty one.
     class func getAllKeyChainStorageKeys(
         copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
     ) throws -> [String] {
@@ -397,48 +410,6 @@ class Keychain {
         return query as CFDictionary
     }
 }
-
-#if DEBUG
-    /// Opt-in failures at real local teardown boundaries on a disposable regtest simulator.
-    enum ProfileRemovalTestFault {
-        static let allowed: Set<String> = [
-            "paykit_session:delete", "pubky_secret_key:delete",
-            "shared-own:enumerate", "shared-own:delete",
-            "preferences:flush", "reservations:acknowledge", "marker:persist", "marker:complete",
-        ]
-
-        private static func selected() -> String? {
-            #if targetEnvironment(simulator)
-                guard Env.isE2E, Env.network == .regtest, !Env.isUnitTest,
-                      ProcessInfo.processInfo.arguments.contains("-E2E_PROFILE_REMOVAL_FAULTS") else { return nil }
-                let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("profile-removal-test-fault")
-                guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
-                defer { try? file.close() }
-                guard let data = try? file.read(upToCount: 129), data.count <= 128,
-                      let value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      allowed.contains(value) else { return nil }
-                return value
-            #else
-                return nil
-            #endif
-        }
-
-        static func check(_ point: String) throws {
-            try check(point, selected: selected())
-        }
-
-        static func check(_ point: String, selected: String?) throws {
-            guard allowed.contains(point), selected == point else { return }
-            Logger.warn("Injected local profile cleanup failure: \(point)", context: "ProfileRemovalTestFault")
-            throw NSError(
-                domain: "ProfileRemovalTestFault",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Local profile cleanup storage unavailable (\(point))"]
-            )
-        }
-    }
-#endif
 
 #if DEBUG
     /// Disposable simulator acceptance only. The control never changes a stored value or reports success.

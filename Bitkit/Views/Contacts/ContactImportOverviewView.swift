@@ -3,15 +3,19 @@ import SwiftUI
 struct ContactImportOverviewView: View {
     let profile: PubkyProfile
     let contacts: [PubkyContact]
-    let importGeneration: UUID
-    let owner: PubkyProfileManager.RemovalPresentationOwner
+    /// Redraws the screen as names and pictures come, which `contacts`' equality doesn't see.
+    private let looks: [PubkyContact.Look]
+
+    init(profile: PubkyProfile, contacts: [PubkyContact]) {
+        self.profile = profile
+        self.contacts = contacts
+        looks = contacts.map(\.look)
+    }
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-
-    @State private var isImporting = false
 
     private enum AvatarLayout {
         static let size: CGFloat = 32
@@ -78,6 +82,7 @@ struct ContactImportOverviewView: View {
             }
             .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ContactImportOverviewProfile")
     }
 
@@ -91,6 +96,7 @@ struct ContactImportOverviewView: View {
 
             avatarStack
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ContactImportOverviewSummary")
     }
 
@@ -154,16 +160,14 @@ struct ContactImportOverviewView: View {
     private var buttonBar: some View {
         HStack(spacing: 16) {
             CustomButton(title: t("contacts__import_select"), variant: .secondary) {
-                guard contactsManager.importGeneration == importGeneration,
-                      pubkyProfile.ownsRemovalPresentation(owner) else { return }
                 navigation.navigate(.contactImportSelect)
             }
-            .disabled(isImporting)
+            .disabled(contactsManager.isImportingContacts)
             .accessibilityIdentifier("ContactImportOverviewSelect")
 
             CustomButton(
                 title: t("contacts__import_all"),
-                isLoading: isImporting
+                isLoading: contactsManager.isImportingContacts
             ) {
                 await importAllContacts()
             }
@@ -174,32 +178,21 @@ struct ContactImportOverviewView: View {
     // MARK: - Actions
 
     private func importAllContacts() async {
-        let admission = ProfileOperationAdmission.shared
-        guard !isImporting, contactsManager.importGeneration == importGeneration,
-              pubkyProfile.ownsRemovalPresentation(owner) else { return }
-        guard let scope = try? admission.capture() else {
-            app.showContactChangeRefused(pubkyProfile)
-            return
-        }
-        defer { admission.release(scope) }
-        isImporting = true
-        defer { isImporting = false }
-        let selected = contacts
+        guard !contactsManager.isImportingContacts, app.sessionForContactChange(pubkyProfile) != nil else { return }
+        let token = contactsManager.importGeneration
+
         do {
-            try await admission.withScope(scope) {
-                if !selected.isEmpty {
-                    try await contactsManager.importContacts(contacts: selected)
-                }
-                try admission.checkCurrent()
-                guard pubkyProfile.ownsRemovalPresentation(owner) else { return }
-                if contactsManager.completePendingImport(expectedGeneration: importGeneration) {
-                    navigation.path = [.payContacts]
-                }
+            try await contactsManager.importContacts(contacts: contacts)
+            if contactsManager.completePendingImport(token: token) {
+                navigation.path = [.payContacts]
             }
+        } catch is CancellationError {
+            // A sign-out or reset stopped the import; it failed nothing the user can retry.
+            return
         } catch {
-            guard !Task.isCancelled, (try? admission.validate(scope)) != nil,
-                  contactsManager.importGeneration == importGeneration, pubkyProfile.ownsRemovalPresentation(owner) else { return }
-            app.toast(type: .error, title: t("contacts__import_error"))
+            if !app.showWalletPaused(error) {
+                app.toast(type: .error, title: t("contacts__import_error"))
+            }
         }
     }
 }
@@ -233,16 +226,11 @@ private extension View {
     ]
 
     NavigationStack {
-        ContactImportOverviewView(
-            profile: profile,
-            contacts: contacts,
-            importGeneration: UUID(),
-            owner: PubkyProfileManager().removalPresentationOwner
-        )
-        .environmentObject(AppViewModel())
-        .environmentObject(NavigationViewModel())
-        .environmentObject(ContactsManager())
-        .environmentObject(PubkyProfileManager())
+        ContactImportOverviewView(profile: profile, contacts: contacts)
+            .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(ContactsManager())
+            .environmentObject(PubkyProfileManager())
     }
     .preferredColorScheme(.dark)
 }

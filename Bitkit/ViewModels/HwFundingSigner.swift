@@ -1,12 +1,6 @@
 import BitkitCore
 import Observation
 
-struct RetainedHardwareOnchainPayment {
-    let signedTx: HwFundingSignedTx
-    let hasAttemptedBroadcast: Bool
-    var isRefusedForNavigation: Bool = false
-}
-
 /// What an ordinary hardware send must do about the wallet's retained send before any device contact.
 enum HwRetainedSendStatus: Equatable {
     case none
@@ -89,12 +83,14 @@ struct HwFundingSigner {
     /// Reconnects, composes and signs a normal on-chain payment without broadcasting it.
     /// `onConnectingDevice` brackets every reconnect (true before it, false once it returns or throws),
     /// including the one before a sign retry: the phases a caller may abandon because nothing is on the
-    /// device to sign yet.
+    /// device to sign yet. `beforeSigning` runs right before each request for a signature, so also after such a
+    /// reconnect, and an error of it ends the payment there.
     func prepareSignedPayment(
         walletId: String,
         address: String,
         sats: UInt64,
         satsPerVByte: UInt64,
+        beforeSigning: () async throws -> Void = {},
         onComposed: (HwFundingTransaction) -> Void = { _ in },
         onConnectingDevice: (Bool) -> Void = { _ in }
     ) async throws -> HwFundingSignedTx {
@@ -105,16 +101,15 @@ struct HwFundingSigner {
         }
         let tx = try await compose(walletId: walletId, address: address, sats: sats, satsPerVByte: satsPerVByte)
         onComposed(tx)
-        return try await signStep(walletId: walletId, funding: tx, onConnectingDevice: onConnectingDevice)
+        return try await signStep(walletId: walletId, funding: tx, beforeSigning: beforeSigning, onConnectingDevice: onConnectingDevice)
     }
 
     /// Broadcasts a signed funding transaction without requiring the hardware device.
     func broadcastSignedFunding(
         _ signed: HwFundingSignedTx,
-        paymentDeadline: PaykitPreciseInstant? = nil,
         beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void = {}
     ) async throws -> HwFundingBroadcastResult {
-        let txId = try await broadcastStep(serializedTx: signed.serializedTx, paymentDeadline: paymentDeadline, beforeDispatch: beforeDispatch)
+        let txId = try await broadcastStep(serializedTx: signed.serializedTx, beforeDispatch: beforeDispatch)
         return HwFundingBroadcastResult(
             txId: txId,
             miningFeeSats: signed.miningFeeSats,
@@ -211,8 +206,10 @@ struct HwFundingSigner {
     private func signStep(
         walletId: String,
         funding tx: HwFundingTransaction,
-        onConnectingDevice: (Bool) -> Void = { _ in }
+        beforeSigning: () async throws -> Void,
+        onConnectingDevice: (Bool) -> Void
     ) async throws -> HwFundingSignedTx {
+        try await beforeSigning()
         do {
             return try await signOnce(walletId: walletId, funding: tx)
         } catch is CancellationError {
@@ -230,6 +227,7 @@ struct HwFundingSigner {
                 try await ensureConnected(walletId: walletId)
             }
 
+            try await beforeSigning()
             do {
                 return try await signOnce(walletId: walletId, funding: tx)
             } catch is Timeout {
@@ -260,12 +258,11 @@ struct HwFundingSigner {
     /// device session.
     private func broadcastStep(
         serializedTx: String,
-        paymentDeadline: PaykitPreciseInstant?,
         beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void
     ) async throws -> String {
         do {
             return try await withTimeout(timeouts.broadcast) {
-                try await funding.broadcastFunding(serializedTx: serializedTx, paymentDeadline: paymentDeadline, beforeDispatch: beforeDispatch)
+                try await funding.broadcastFunding(serializedTx: serializedTx, beforeDispatch: beforeDispatch)
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -523,8 +520,7 @@ final class HwSendCoordinator {
         manager: HwWalletManager,
         address: String,
         sats: UInt64,
-        satsPerVByte: UInt64,
-        hasIncomingRequest: Bool
+        satsPerVByte: UInt64
     ) async throws -> UInt64? {
         guard let walletId else { return nil }
         previewRequestId += 1
@@ -548,9 +544,9 @@ final class HwSendCoordinator {
             previewFeeSats = 0
         }
         // The signed bytes already fix the fee, so a composition at today's fee could only block a valid retry.
-        let status = await retainedSendStatus(address: address, sats: sats, hasIncomingRequest: hasIncomingRequest)
+        let status = await retainedSendStatus(address: address, sats: sats)
         // Only an observed record for another payment gets here with an attempted send, and that first payment is resolved.
-        if status == .none, !hasIncomingRequest, pendingPayment?.isAttemptedOrdinarySend == true {
+        if status == .none, pendingPayment?.isAttemptedOrdinarySend == true {
             pendingPayment = nil
         }
         if let retained = status.retrySignedTx {
@@ -585,37 +581,30 @@ final class HwSendCoordinator {
         }
     }
 
+    /// `beforeSigning` runs before the device is contacted for a new signature and again right before each request for one, as the
+    /// device can take minutes to connect. It doesn't run for a transaction that only goes out again, and an error of it ends the
+    /// send there. `broadcast` sends the signed transaction in the signer's place, told whether a server may have had it before,
+    /// and throws `PreparedOnchainSendNotSubmitted` when it never went out.
     func signAndBroadcast(
         manager: HwWalletManager,
         address: String,
         sats: UInt64,
         satsPerVByte: UInt64,
-        paymentDeadline: PaykitPreciseInstant? = nil,
-        paymentRequestId: PaykitPaymentRequest.ID? = nil,
-        loadSignedPayment: @escaping () async throws -> RetainedHardwareOnchainPayment? = { nil },
+        beforeSigning: @escaping () async throws -> Void = {},
         beforeFirstBroadcast: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
         beforeBroadcastAttempt: @escaping () async throws -> Void = {},
-        retainSignedPayment: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
-        markSignedPaymentRefused: @escaping (HwFundingSignedTx, Bool) async throws -> Void = { _, _ in },
-        clearSignedPaymentBeforeDispatch: @escaping (HwFundingSignedTx) async -> Bool = { _ in true },
-        afterBroadcast: @escaping (HwFundingBroadcastResult) async -> Void = { _ in },
-        afterFailure: @escaping (PrivatePaymentListSendOutcome) async -> Void = { _ in }
+        broadcast: ((HwFundingSignedTx, _ wasHandedOver: Bool) async throws -> HwFundingBroadcastResult)? = nil,
+        afterBroadcast: @escaping (HwFundingBroadcastResult) async -> Void = { _ in }
     ) async throws -> HwFundingBroadcastResult {
         guard let walletId else {
             throw AppError(message: "Unknown hardware wallet", debugMessage: "The send flow has no wallet id")
         }
         let request = PaymentRequest(address: address, sats: sats, satsPerVByte: satsPerVByte)
-        if let pendingPayment, isBroadcastUnresolved || pendingPayment.hasBroadcastAttempted {
-            if pendingPayment.paymentRequestId == nil, paymentRequestId == nil {
-                if !pendingPayment.request.isSamePayment(address: address, sats: sats) {
-                    guard await (try? retainedSends.record(walletId: walletId))?.observed == true else {
-                        throw HwTransferError.broadcastUncertain
-                    }
-                }
-            } else {
-                guard pendingPayment.request == request, pendingPayment.paymentRequestId == paymentRequestId else {
-                    throw PaykitPaymentRequestError.operationInProgress
-                }
+        if let pendingPayment, isBroadcastUnresolved || pendingPayment.hasBroadcastAttempted,
+           !pendingPayment.request.isSamePayment(address: address, sats: sats)
+        {
+            guard await (try? retainedSends.record(walletId: walletId))?.observed == true else {
+                throw HwTransferError.broadcastUncertain
             }
         }
         if let operationTask {
@@ -624,7 +613,7 @@ final class HwSendCoordinator {
         }
 
         // A different request ends it. Otherwise it lasts until this attempt's new transaction has been signed and retained below.
-        let consent = paymentRequestId == nil && holdsRetainedSendConsent(address: address, sats: sats) ? retainedSendConsent : nil
+        let consent = holdsRetainedSendConsent(address: address, sats: sats) ? retainedSendConsent : nil
         retainedSendConsent = consent
 
         signingAttempt += 1
@@ -640,14 +629,8 @@ final class HwSendCoordinator {
                 }
             }
 
-            if pendingPayment == nil, let restored = try await loadSignedPayment() {
-                pendingPayment = PendingPayment(request: request, signedTx: restored.signedTx, paymentRequestId: paymentRequestId)
-                pendingPayment?.isPreparedForBroadcast = true
-                pendingPayment?.hasBroadcastAttempted = restored.hasAttemptedBroadcast
-                isBroadcastUnresolved = restored.hasAttemptedBroadcast && !restored.isRefusedForNavigation
-            }
             var replacement = HwRetainedSendReplacement.none
-            let heldReplacement = paymentRequestId == nil ? replacementOverRestoredRecord(address: address, sats: sats) : nil
+            let heldReplacement = replacementOverRestoredRecord(address: address, sats: sats)
             if let heldReplacement {
                 // Retrying bytes already signed under that decision, so it needs no new warning. The retain below replaces the old record again.
                 replacement = heldReplacement
@@ -657,13 +640,12 @@ final class HwSendCoordinator {
                 do {
                     _ = try await retainedSends.record(walletId: walletId)
                 } catch HwRetainedSendError.corruptStore {}
-            } else if paymentRequestId == nil, let retained = try await retainedSends.record(walletId: walletId) {
+            } else if let retained = try await retainedSends.record(walletId: walletId) {
                 if retained.isSamePayment(address: address, sats: sats) {
                     try Task.checkCancellation()
                     pendingPayment = PendingPayment(
                         request: request,
                         signedTx: retained.signedTx,
-                        paymentRequestId: nil,
                         isPreparedForBroadcast: true,
                         hasBroadcastAttempted: true
                     )
@@ -685,11 +667,14 @@ final class HwSendCoordinator {
             {
                 signed = pendingPayment.signedTx
             } else {
+                try await beforeSigning()
+                try Task.checkCancellation()
                 signed = try await signer.prepareSignedPayment(
                     walletId: walletId,
                     address: address,
                     sats: sats,
                     satsPerVByte: satsPerVByte,
+                    beforeSigning: beforeSigning,
                     onComposed: { [weak self] composed in
                         guard let self, signingAttempt == attempt else { return }
                         previewFeeSats = composed.miningFeeSats
@@ -700,7 +685,7 @@ final class HwSendCoordinator {
                     }
                 )
                 try Task.checkCancellation()
-                pendingPayment = PendingPayment(request: request, signedTx: signed, paymentRequestId: paymentRequestId)
+                pendingPayment = PendingPayment(request: request, signedTx: signed)
             }
 
             if pendingPayment?.isPreparedForBroadcast != true {
@@ -713,24 +698,19 @@ final class HwSendCoordinator {
             var restoreOutcome: HwRestoreOutcome?
 
             func retainBeforeDispatch() async throws {
-                if paymentRequestId == nil {
-                    retainOutcome = try await retainedSends.retain(HwRetainedSend(
-                        walletId: walletId,
-                        address: address,
-                        sats: sats,
-                        serializedTx: signed.serializedTx,
-                        miningFeeSats: signed.miningFeeSats,
-                        feeRate: signed.feeRate,
-                        totalSpent: signed.totalSpent
-                    ), replacing: replacement)
-                } else {
-                    try await retainSignedPayment(signed)
-                }
+                retainOutcome = try await retainedSends.retain(HwRetainedSend(
+                    walletId: walletId,
+                    address: address,
+                    sats: sats,
+                    serializedTx: signed.serializedTx,
+                    miningFeeSats: signed.miningFeeSats,
+                    feeRate: signed.feeRate,
+                    totalSpent: signed.totalSpent
+                ), replacing: replacement)
             }
 
             func clearBeforeDispatch() async -> Bool {
                 // Undoes only what this attempt wrote. A record from an earlier payment still guards that payment.
-                guard paymentRequestId == nil else { return await clearSignedPaymentBeforeDispatch(signed) }
                 switch retainOutcome {
                 case .stored:
                     return await releaseRetainedSend(walletId: walletId)
@@ -755,7 +735,6 @@ final class HwSendCoordinator {
                     try await beforeBroadcastAttempt()
                     try Task.checkCancellation()
                     guard signingAttempt == attempt else { throw CancellationError() }
-                    try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
                 } catch {
                     guard signingAttempt == attempt else { throw error }
                     if !broadcastWasAttempted {
@@ -777,7 +756,7 @@ final class HwSendCoordinator {
                         if !hadPriorBroadcastAttempt {
                             let cleared = await clearBeforeDispatch()
                             if !cleared {
-                                isBroadcastUnresolved = paymentRequestId != nil
+                                isBroadcastUnresolved = false
                                 broadcastWasAttempted = true
                                 pendingPayment?.hasBroadcastAttempted = true
                             }
@@ -791,17 +770,27 @@ final class HwSendCoordinator {
                 broadcastWasAttempted = true
                 pendingPayment?.hasBroadcastAttempted = true
                 pendingPayment?.replacementOverRestoredRecord = nil
+                // Signing anew can give bytes identical to the held record, and those may already be out.
+                let isRetry = hadPriorBroadcastAttempt || retainOutcome == .alreadyHeld
                 do {
-                    let result = try await signer.broadcastSignedFunding(signed, paymentDeadline: paymentDeadline) { [self] in
-                        try Task.checkCancellation()
-                        guard signingAttempt == attempt else { throw CancellationError() }
-                        try await markSignedPaymentRefused(signed, false)
+                    @MainActor func checkCurrent() throws {
                         try Task.checkCancellation()
                         guard signingAttempt == attempt else { throw CancellationError() }
                     }
-                    if paymentRequestId == nil {
-                        await releaseRetainedSend(walletId: walletId)
+                    let result: HwFundingBroadcastResult
+                    if let broadcast {
+                        do { try checkCurrent() } catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
+                        // A record that couldn't be read may have held these bytes too.
+                        result = try await broadcast(signed, isRetry || retainOutcome == .replacedCorruptEntry)
+                    } else {
+                        /// `beforeBroadcastAttempt` may answer otherwise by the time Core's queue gets to the broadcast.
+                        @MainActor func checkAgain() async throws {
+                            try await beforeBroadcastAttempt()
+                            try checkCurrent()
+                        }
+                        result = try await signer.broadcastSignedFunding(signed) { try await checkAgain() }
                     }
+                    await releaseRetainedSend(walletId: walletId)
                     await afterBroadcast(result)
                     return result
                 } catch {
@@ -809,16 +798,8 @@ final class HwSendCoordinator {
                     let underlying = (error as? AppError)?.underlyingError ?? error
                     let notSubmitted = underlying as? PreparedOnchainSendNotSubmitted
                     let failure = notSubmitted?.underlying ?? error
-                    let refused = failure.isHardwareBroadcastRefusal()
-                    if notSubmitted == nil, paymentRequestId != nil, refused {
-                        try? await markSignedPaymentRefused(signed, true)
-                    }
-                    let dispatchIsUncertain = notSubmitted == nil
-                    isBroadcastUnresolved = dispatchIsUncertain ? paymentRequestId != nil && !refused : priorBroadcastWasUnresolved
+                    isBroadcastUnresolved = notSubmitted == nil ? false : priorBroadcastWasUnresolved
                     if notSubmitted != nil {
-                        if hadPriorBroadcastAttempt, !priorBroadcastWasUnresolved, paymentRequestId != nil {
-                            try? await markSignedPaymentRefused(signed, true)
-                        }
                         // A queued retry can expire without changing the uncertainty of an earlier attempt.
                         let cleared: Bool = if hadPriorBroadcastAttempt {
                             false
@@ -830,7 +811,7 @@ final class HwSendCoordinator {
                         )
                         // Regranted consent signs anew, so no held bytes may stay to rebroadcast without a device prompt.
                         let retainsBroadcastAttempt = hadPriorBroadcastAttempt || (!cleared && !consentRegranted)
-                        isBroadcastUnresolved = hadPriorBroadcastAttempt ? priorBroadcastWasUnresolved : !cleared && paymentRequestId != nil
+                        isBroadcastUnresolved = hadPriorBroadcastAttempt ? priorBroadcastWasUnresolved : false
                         broadcastWasAttempted = retainsBroadcastAttempt
                         pendingPayment?.hasBroadcastAttempted = retainsBroadcastAttempt
                         if !retainsBroadcastAttempt {
@@ -838,31 +819,26 @@ final class HwSendCoordinator {
                         }
                         throw failure
                     }
-                    if paymentRequestId == nil {
-                        if let result = await completeObservedSend(walletId: walletId, signed: signed, failure: failure) {
-                            await afterBroadcast(result)
-                            return result
-                        }
-                        throw await settleRetainedSend(
-                            walletId: walletId,
-                            address: address,
-                            sats: sats,
-                            failure: failure,
-                            // Signing anew can give bytes identical to the held record, and those may already be out.
-                            isRetry: hadPriorBroadcastAttempt || retainOutcome == .alreadyHeld,
-                            signed: signed,
-                            retainOutcome: retainOutcome,
-                            replacement: replacement
-                        )
+                    if let result = await completeObservedSend(walletId: walletId, signed: signed, failure: failure) {
+                        await afterBroadcast(result)
+                        return result
                     }
-                    throw failure
+                    throw await settleRetainedSend(
+                        walletId: walletId,
+                        address: address,
+                        sats: sats,
+                        failure: failure,
+                        isRetry: isRetry,
+                        signed: signed,
+                        retainOutcome: retainOutcome,
+                        replacement: replacement
+                    )
                 }
             } catch {
                 guard signingAttempt == attempt else { throw error }
                 if !broadcastWasAttempted {
                     pendingPayment = nil
                 }
-                await afterFailure(broadcastWasAttempted ? .uncertain : .definitePreBroadcastFailure)
                 throw error
             }
         }
@@ -882,8 +858,8 @@ final class HwSendCoordinator {
     /// Whether the selected wallet's retained send lets this ordinary payment go out. Unreadable storage counts as blocking,
     /// because treating it as no record would allow a second signature. A Shop payment keeps its own retained receipt, so an
     /// incoming request never consults the store.
-    func retainedSendStatus(address: String, sats: UInt64, hasIncomingRequest: Bool) async -> HwRetainedSendStatus {
-        guard !hasIncomingRequest, let walletId else { return .none }
+    func retainedSendStatus(address: String, sats: UInt64) async -> HwRetainedSendStatus {
+        guard let walletId else { return .none }
         return await retainedSendStatus(
             walletId: walletId, address: address, sats: sats, holdsConsent: holdsRetainedSendConsent(address: address, sats: sats)
         )
@@ -924,8 +900,8 @@ final class HwSendCoordinator {
     /// The bytes `signAndBroadcast` would rebroadcast for this payment from the sign screen. Unlike `retainedSendStatus`, which
     /// decides what the review warns about, this ignores `observed` and `retryWasRefused`: a Retry skips the review and always
     /// reuses the same bytes, so it needs no current fee rate and must keep reading Retry. A payment holding consent signs anew.
-    func retainedRebroadcastTx(address: String, sats: UInt64, hasIncomingRequest: Bool) async -> HwFundingSignedTx? {
-        guard !hasIncomingRequest, let walletId, !holdsRetainedSendConsent(address: address, sats: sats) else { return nil }
+    func retainedRebroadcastTx(address: String, sats: UInt64) async -> HwFundingSignedTx? {
+        guard let walletId, !holdsRetainedSendConsent(address: address, sats: sats) else { return nil }
         if replacementOverRestoredRecord(address: address, sats: sats) != nil {
             return pendingPayment?.signedTx
         }
@@ -940,8 +916,8 @@ final class HwSendCoordinator {
 
     /// The amount a retry to this address would rebroadcast. It was fundable when signed, so the amount screen must accept it
     /// even above the maximum at today's fee.
-    func retainedRetrySats(address: String, hasIncomingRequest: Bool) async -> UInt64? {
-        guard !hasIncomingRequest, let walletId else { return nil }
+    func retainedRetrySats(address: String) async -> UInt64? {
+        guard let walletId else { return nil }
         let attemptedSats = pendingPayment?.isAttemptedOrdinarySend == true ? pendingPayment?.request.sats : nil
         guard let sats = await (try? retainedSends.record(walletId: walletId))?.sats ?? attemptedSats else { return nil }
         // Asks about the retained amount rather than the payment being sent, so it must not cost that payment its consent.
@@ -958,9 +934,7 @@ final class HwSendCoordinator {
         guard let walletId, operationTask == nil else { return }
         retainedSendConsent = RetainedSendConsent(walletId: walletId, address: address, sats: sats)
         isRetainedSendConsentEnded = false
-        if pendingPayment?.paymentRequestId == nil {
-            pendingPayment = nil
-        }
+        pendingPayment = nil
     }
 
     /// False once the payment changes, and a different payment ends the consent, so changing back warns again.
@@ -1021,39 +995,6 @@ final class HwSendCoordinator {
 
     func dismissPassphrase() {
         isPassphraseRequired = false
-    }
-
-    func completionRoute(
-        result: HwFundingBroadcastResult,
-        walletId: String,
-        requestId: PaykitPaymentRequest.ID?,
-        paymentIdentity: String?,
-        completeContactPayment: (String) async -> Bool
-    ) async -> SendRoute {
-        let verified = await completeContactPayment(result.txId)
-        if let requestId, !verified {
-            return .hardwarePending(requestId: requestId, walletId: walletId, transactionId: result.txId, paymentIdentity: paymentIdentity)
-        }
-        return .success(paymentId: result.txId, walletId: walletId)
-    }
-
-    func resolveObservedShopPayment(
-        _ resolution: PaykitOnchainPaymentResolution,
-        paymentIdentity: String?,
-        currentIdentity: String?
-    ) -> SendRoute? {
-        guard !isSigning, isBroadcastUnresolved,
-              let pendingPayment,
-              pendingPayment.hasBroadcastAttempted,
-              pendingPayment.paymentRequestId == resolution.requestId,
-              walletId == resolution.walletId,
-              PubkyPublicKeyFormat.matches(resolution.identity, paymentIdentity),
-              PubkyPublicKeyFormat.matches(resolution.identity, currentIdentity),
-              let txid = try? SignedTransactionId.fromHex(pendingPayment.signedTx.serializedTx),
-              txid.caseInsensitiveCompare(resolution.transactionId) == .orderedSame
-        else { return nil }
-        completeBroadcast()
-        return .success(paymentId: txid, walletId: resolution.walletId)
     }
 
     func completeBroadcast() {
@@ -1206,8 +1147,12 @@ final class HwSendCoordinator {
         let sats: UInt64
         let satsPerVByte: UInt64
 
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.isSamePayment(address: rhs.address, sats: rhs.sats) && lhs.satsPerVByte == rhs.satsPerVByte
+        }
+
         func isSamePayment(address: String, sats: UInt64) -> Bool {
-            self.address == address && self.sats == sats
+            OnchainAddress.isSame(self.address, address) && self.sats == sats
         }
     }
 
@@ -1218,7 +1163,7 @@ final class HwSendCoordinator {
         let sats: UInt64
 
         func matches(walletId: String?, address: String, sats: UInt64) -> Bool {
-            self.walletId == walletId && self.address == address && self.sats == sats
+            self.walletId == walletId && OnchainAddress.isSame(self.address, address) && self.sats == sats
         }
     }
 
@@ -1232,14 +1177,13 @@ final class HwSendCoordinator {
     private struct PendingPayment {
         let request: PaymentRequest
         let signedTx: HwFundingSignedTx
-        let paymentRequestId: PaykitPaymentRequest.ID?
         var isPreparedForBroadcast = false
         var hasBroadcastAttempted = false
         /// Set when these bytes failed to connect and the record they replaced was put back, so a Retry may replace it again.
         var replacementOverRestoredRecord: HwRetainedSendReplacement?
 
         var isAttemptedOrdinarySend: Bool {
-            paymentRequestId == nil && hasBroadcastAttempted
+            hasBroadcastAttempted
         }
     }
 
@@ -1256,7 +1200,7 @@ private extension HwRetainedSend {
 
     /// Fee is deliberately not compared: a changed fee on the same payee and amount is the sharpest double-pay case.
     func isSamePayment(address: String, sats: UInt64) -> Bool {
-        self.address == address && self.sats == sats
+        OnchainAddress.isSame(self.address, address) && self.sats == sats
     }
 }
 
@@ -1312,7 +1256,6 @@ protocol HwTransferFunding: Sendable {
     func signFunding(walletId: String, funding: HwFundingTransaction) async throws -> HwFundingSignedTx
     func broadcastFunding(
         serializedTx: String,
-        paymentDeadline: PaykitPreciseInstant?,
         beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void
     ) async throws -> String
 }

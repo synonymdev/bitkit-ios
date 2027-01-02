@@ -40,9 +40,9 @@ private struct StatusItemView: View {
 struct DataBackupsScreen: View {
     @StateObject private var viewModel = BackupViewModel()
 
-    /// Spark's exit data shows only where Spark runs.
+    /// Spark's exit data shows only where Spark runs, and Paykit's store with the wallet.
     private var categories: [BackupCategory] {
-        BackupCategory.allCases.filter { $0 != .sparkExit || SparkManager.shared.isSupported }
+        BackupCategory.allCases.filter { $0 != .paykitStore && ($0 != .sparkExit || SparkManager.shared.isSupported) }
     }
 
     private var allSynced: Bool {

@@ -32,8 +32,7 @@ node and cannot settle a payment.
 Everything after the capacity check needs a Lightning spending balance: a channel to the LSP, which
 the journey environment does not provide on an isolated stack. The failing and recovering invoice
 callback (the send failure screen with a retry that succeeds once the callback is healthy) therefore
-has no journey here yet. `payment-requests/definite-pre-broadcast-retry.xml` covers it for a
-Payment Request on a wallet that has that balance.
+has no journey here yet.
 
 ## Scanner presentation lifecycle
 

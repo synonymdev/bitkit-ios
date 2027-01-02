@@ -27,7 +27,9 @@ struct OrphanedKeychainGuard {
         hasOrphanedRNKeychain: { try MigrationsService.shared.checkOrphanedRNKeychain() },
         hasRNMnemonic: { try MigrationsService.shared.hasRNMnemonic() },
         wipeKeychain: {
+            // Ahead of the key, unlike elsewhere: nothing publishes a record this early, and a wipe that is cut off is run again.
             SharedPubkyKeychain.removeAllOwn()
+            SharedRingEntry.removeAll()
             try Keychain.wipeEntireKeychain()
         },
         removeRNKeychain: { MigrationsService.shared.cleanupRNKeychain() }

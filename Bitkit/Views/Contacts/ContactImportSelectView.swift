@@ -2,8 +2,8 @@ import SwiftUI
 
 struct ContactImportSelectView: View {
     let contacts: [PubkyContact]
-    let importGeneration: UUID
-    let owner: PubkyProfileManager.RemovalPresentationOwner
+    /// Redraws the rows as names and pictures come, which `contacts`' equality doesn't see.
+    private let looks: [PubkyContact.Look]
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
@@ -11,7 +11,19 @@ struct ContactImportSelectView: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
     @State private var selectedKeys: Set<String> = []
-    @State private var isImporting = false
+    /// The order the screen opened with. Names that come later move no row, so nobody taps the wrong one.
+    @State private var rowOrder: [String]
+
+    init(contacts: [PubkyContact]) {
+        self.contacts = contacts
+        looks = contacts.map(\.look)
+        _rowOrder = State(initialValue: contacts.map(\.publicKey))
+    }
+
+    private var rows: [PubkyContact] {
+        let byKey = Dictionary(contacts.map { ($0.publicKey, $0) }) { first, _ in first }
+        return rowOrder.compactMap { byKey[$0] }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,7 +48,7 @@ struct ContactImportSelectView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     CustomDivider()
 
-                    ForEach(contacts) { contact in
+                    ForEach(rows) { contact in
                         contactSelectRow(contact)
                         CustomDivider()
                     }
@@ -69,7 +81,7 @@ struct ContactImportSelectView: View {
             }
         } label: {
             HStack(spacing: 16) {
-                contactAvatar(name: contact.displayName, imageUrl: contact.profile.imageUrl)
+                PubkyContactAvatar(contact: contact, size: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
                     CaptionText(contact.profile.truncatedPublicKey.localizedUppercase)
@@ -84,6 +96,7 @@ struct ContactImportSelectView: View {
             }
             .padding(.vertical, 24)
         }
+        .disabled(contactsManager.isImportingContacts)
         .accessibilityLabel(contact.displayName)
         .accessibilityIdentifier("ContactImportSelect_\(contact.publicKey)")
     }
@@ -96,19 +109,6 @@ struct ContactImportSelectView: View {
             .foregroundColor(isSelected ? .pubkyGreen : .clear)
             .frame(width: 24, height: 24)
             .accessibilityHidden(true)
-    }
-
-    // MARK: - Contact Avatar
-
-    private func contactAvatar(name: String, imageUrl: String?) -> some View {
-        Group {
-            if let imageUrl {
-                PubkyImage(uri: imageUrl, size: 48)
-            } else {
-                ContactAvatarLetter(source: name, size: 48)
-            }
-        }
-        .accessibilityHidden(true)
     }
 
     // MARK: - Footer Bar
@@ -126,11 +126,13 @@ struct ContactImportSelectView: View {
                     pillButton(title: t("contacts__import_select_all"), isActive: selectedKeys.count == contacts.count) {
                         selectedKeys = Set(contacts.map(\.publicKey))
                     }
+                    .disabled(contactsManager.isImportingContacts)
                     .accessibilityIdentifier("ContactImportSelectAll")
 
                     pillButton(title: t("contacts__import_select_none"), isActive: selectedKeys.isEmpty) {
                         selectedKeys = []
                     }
+                    .disabled(contactsManager.isImportingContacts)
                     .accessibilityIdentifier("ContactImportSelectNone")
                 }
                 .padding(.horizontal, 16)
@@ -138,7 +140,7 @@ struct ContactImportSelectView: View {
 
                 CustomButton(
                     title: t("common__continue"),
-                    isLoading: isImporting
+                    isLoading: contactsManager.isImportingContacts
                 ) {
                     await importSelectedContacts()
                 }
@@ -171,32 +173,30 @@ struct ContactImportSelectView: View {
     // MARK: - Actions
 
     private func importSelectedContacts() async {
-        let admission = ProfileOperationAdmission.shared
-        guard !isImporting, contactsManager.importGeneration == importGeneration,
-              pubkyProfile.ownsRemovalPresentation(owner) else { return }
-        guard let scope = try? admission.capture() else {
-            app.showContactChangeRefused(pubkyProfile)
+        guard !contactsManager.isImportingContacts else { return }
+        let selected = contacts.filter { selectedKeys.contains($0.publicKey) }
+
+        guard !selected.isEmpty else {
+            contactsManager.clearPendingImport()
+            navigation.path = [.payContacts]
             return
         }
-        defer { admission.release(scope) }
-        isImporting = true
-        defer { isImporting = false }
-        let selected = contacts.filter { selectedKeys.contains($0.publicKey) }
+        guard app.sessionForContactChange(pubkyProfile) != nil else { return }
+
+        let token = contactsManager.importGeneration
+
         do {
-            try await admission.withScope(scope) {
-                if !selected.isEmpty {
-                    try await contactsManager.importContacts(contacts: selected)
-                }
-                try admission.checkCurrent()
-                guard pubkyProfile.ownsRemovalPresentation(owner) else { return }
-                if contactsManager.completePendingImport(expectedGeneration: importGeneration) {
-                    navigation.path = [.payContacts]
-                }
+            try await contactsManager.importContacts(contacts: selected)
+            if contactsManager.completePendingImport(token: token) {
+                navigation.path = [.payContacts]
             }
+        } catch is CancellationError {
+            // A sign-out or reset stopped the import; it failed nothing the user can retry.
+            return
         } catch {
-            guard !Task.isCancelled, (try? admission.validate(scope)) != nil,
-                  contactsManager.importGeneration == importGeneration, pubkyProfile.ownsRemovalPresentation(owner) else { return }
-            app.toast(type: .error, title: t("contacts__import_error"))
+            if !app.showWalletPaused(error) {
+                app.toast(type: .error, title: t("contacts__import_error"))
+            }
         }
     }
 }
@@ -221,7 +221,7 @@ struct ContactImportSelectView: View {
     ]
 
     NavigationStack {
-        ContactImportSelectView(contacts: contacts, importGeneration: UUID(), owner: PubkyProfileManager().removalPresentationOwner)
+        ContactImportSelectView(contacts: contacts)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())

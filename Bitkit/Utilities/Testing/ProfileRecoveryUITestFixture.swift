@@ -2,19 +2,12 @@
     import SwiftUI
 
     struct ProfileRecoveryUITestFixture: View {
-        @StateObject private var profile: ProfileRecoveryTestManager
-        @StateObject private var local: ProfileRecoveryLocalState
+        @StateObject private var profile = ProfileRecoveryTestManager()
         @StateObject private var app = AppViewModel()
         @StateObject private var navigation = NavigationViewModel()
         @StateObject private var contacts = ContactsManager()
         @State private var clipboard = ""
         @State private var clipboardEvents: [String] = []
-
-        init() {
-            let local = ProfileRecoveryLocalState()
-            _local = StateObject(wrappedValue: local)
-            _profile = StateObject(wrappedValue: ProfileRecoveryTestManager(local: local))
-        }
 
         var body: some View {
             VStack(spacing: 8) {
@@ -22,9 +15,9 @@
                     Button("Restore") { profile.restoreSession() }
                         .accessibilityIdentifier("ProfileFixtureRestore")
                         .accessibilityValue(profile.currentSession == nil ? "Unavailable" : "Restored")
-                    Button("Fail") { finish(success: false) }
+                    Button("Fail") { profile.finish(success: false) }
                         .accessibilityIdentifier("ProfileFixtureFail")
-                    Button("Load") { finish(success: true) }
+                    Button("Load") { profile.finish(success: true) }
                         .accessibilityIdentifier("ProfileFixtureLoad")
                     PasteButton(payloadType: String.self) { values in
                         clipboard = values.first ?? ""
@@ -43,36 +36,17 @@
                 CaptionText(clipboard)
                     .accessibilityIdentifier("ProfileFixtureClipboardValue")
                     .accessibilityValue(clipboardEvents.joined(separator: "\n"))
-                CaptionText(profile.isLoadingProfile ? "Loading" : local.isPending ? "Disconnecting" : "Idle")
+                CaptionText(profile.isLoadingProfile ? "Loading" : profile.isDisconnectPending ? "Disconnecting" : "Idle")
                     .accessibilityIdentifier("ProfileFixtureStatus")
                     .accessibilityValue(profile.events.joined(separator: "\n"))
-                CaptionText(
-                    "Credentials: \(local.credentialsPresent ? "present" : "cleared"), watermark: \(local.watermark), remote: \(local.remoteCalls)"
-                )
-                .accessibilityIdentifier("ProfileFixtureLocalState")
-                CaptionText(profile.pendingProfileRemovalID?.uuidString ?? "None")
-                    .accessibilityIdentifier("ProfileFixturePendingID")
                 NavigationStack(path: $navigation.path) {
-                    Group {
-                        if !local.credentialsPresent, profile.removalRecovery == .ready {
-                            CaptionText("Waiting for profile navigation")
-                                .accessibilityIdentifier("ProfileFixtureAwaitingCompletion")
-                        } else {
-                            // The UI test dismisses the popup after inspecting it, independent of accessibility query latency.
-                            ProfileDestinationView(hasSeenIntro: true, automaticallyDismissCopyPopup: false)
+                    ProfileDestinationView(hasSeenIntro: true)
+                        .navigationDestination(for: Route.self) { route in
+                            if route == .editProfile {
+                                CaptionText("Edit profile")
+                                    .accessibilityIdentifier("ProfileFixtureEditing")
+                            }
                         }
-                    }
-                    .navigationDestination(for: Route.self) { route in
-                        if route == .editProfile {
-                            CaptionText("Edit profile")
-                                .accessibilityIdentifier("ProfileFixtureEditing")
-                        } else if route == .pubkyChoice || route == .profileIntro, !local.credentialsPresent,
-                                  profile.removalRecovery == .ready
-                        {
-                            CaptionText("Local cleanup complete")
-                                .accessibilityIdentifier("ProfileFixtureCompleted")
-                        }
-                    }
                 }
             }
             .environmentObject(profile as PubkyProfileManager)
@@ -81,6 +55,7 @@
             .environmentObject(contacts)
             .environment(\.copiedPopupDuration, .seconds(120))
             .preferredColorScheme(.dark)
+            .task { await profile.restoreUnderAlert() }
             .onReceive(ToastWindowManager.shared.$currentToast) { toast in
                 guard toast != nil else { return }
                 // Holds each toast until the test drags it away, since one query on CI can outlast its auto-hide.
@@ -97,43 +72,6 @@
                 clipboardEvents.removeFirst()
             }
         }
-
-        private func finish(success: Bool) {
-            if local.isPending {
-                local.finish(success: success)
-            } else {
-                profile.finish(success: success)
-            }
-        }
-    }
-
-    @MainActor
-    private final class ProfileRecoveryLocalState: ObservableObject {
-        @Published private(set) var isPending = false
-        @Published private(set) var credentialsPresent = true
-        @Published private(set) var watermark = 42
-        @Published private(set) var remoteCalls = 0
-        private var pendingResult: CheckedContinuation<Bool, Never>?
-
-        func complete() async throws {
-            isPending = true
-            defer { isPending = false }
-            let success = await withCheckedContinuation { pendingResult = $0 }
-            guard success else { throw KeychainError.failedToDelete }
-            credentialsPresent = false
-            watermark = 0
-        }
-
-        func finish(success: Bool) {
-            let result = pendingResult
-            pendingResult = nil
-            result?.resume(returning: success)
-        }
-
-        func rejectRemote() throws {
-            remoteCalls += 1
-            throw PubkyServiceError.sessionNotActive
-        }
     }
 
     @MainActor
@@ -143,64 +81,30 @@
             imageUrl: nil, links: [], tags: ["public-tag"], status: nil
         )
 
-        private let local: ProfileRecoveryLocalState
+        @Published private(set) var isDisconnectPending = false
         @Published private(set) var events: [String] = []
         private var nextOperation = 0
         private var pendingOperation: String?
         private var hasLoaded = false
         private var pendingResult: CheckedContinuation<Bool, Never>?
 
-        init(local: ProfileRecoveryLocalState) {
-            self.local = local
-            let store = ProfileRemovalStore(url: FileManager.default.temporaryDirectory
-                .appendingPathComponent("profile-ui-\(UUID().uuidString)/pending.json"))
-            let services = RemovalServices(
-                readProfile: { _ in try await local.rejectRemote(); return nil },
-                deleteProfile: { _, _ in try await local.rejectRemote() },
-                withdrawPrivate: { try local.rejectRemote() },
-                withdrawPublic: { try local.rejectRemote() },
-                syncApp: { try local.rejectRemote() },
-                validateSubscriptions: { _ in try local.rejectRemote() },
-                captureRevocation: { _ in try local.rejectRemote(); throw PubkyServiceError.sessionNotActive },
-                completeLocal: { try await local.complete() },
-                completeRevokedLocal: { _ in try local.rejectRemote() },
-                pause: { _ in }, resume: { _ in }
-            )
-            super.init(removalServices: services, removalStore: store, removalAdmission: ProfileOperationAdmission(store: store))
-        }
-
         override var hasExistingIdentity: Bool {
-            local.credentialsPresent
+            true
         }
 
         /// Shows the cached name until the session is back, and brings it back while the Disconnect alert is open.
         private let restoresUnderAlert = ProcessInfo.processInfo.arguments.contains("-profile-restore-under-alert")
 
         override var cachedProfilePreview: PubkyProfile? {
-            restoresUnderAlert && local.credentialsPresent ? Self.savedProfile : nil
-        }
-
-        override func prepareRemoval(action: RemovalAction, contacts: ContactsManager? = nil,
-                                     expectedOwner: RemovalPresentationOwner? = nil) async throws -> RemovalConfirmation
-        {
-            let confirmation = try await super.prepareRemoval(action: action, contacts: contacts, expectedOwner: expectedOwner)
-            if restoresUnderAlert, currentSession == nil {
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    restoreSession()
-                    profile = Self.savedProfile
-                }
-            }
-            return confirmation
+            restoresUnderAlert ? Self.savedProfile : nil
         }
 
         override var profileForDisplay: PubkyProfile? {
-            guard !restoresUnderAlert else { return profile }
-            return local.credentialsPresent ? profile ?? Self.savedProfile : nil
+            profile ?? (restoresUnderAlert ? nil : Self.savedProfile)
         }
 
         override var publicKeyForDisplay: String? {
-            local.credentialsPresent ? Self.savedProfile.publicKey : nil
+            Self.savedProfile.publicKey
         }
 
         override func restoreSessionIfNeeded(
@@ -230,8 +134,41 @@
             record("\(operation) ended")
         }
 
+        override func signOut() async throws {
+            let operation = beginOperation("disconnect")
+            isDisconnectPending = true
+            _ = await withCheckedContinuation {
+                record("\(operation) installed; previous=\(pendingOperation ?? "none")")
+                pendingOperation = operation
+                pendingResult = $0
+            }
+            record("\(operation) resumed")
+            isDisconnectPending = false
+            record("\(operation) ended")
+            throw PubkyServiceError.sessionNotActive
+        }
+
+        func restoreUnderAlert() async {
+            guard restoresUnderAlert else { return }
+            while !Self.isAlertOpen {
+                guard await (try? Task.sleep(for: .milliseconds(200))) != nil else { return }
+            }
+            guard await (try? Task.sleep(for: .seconds(2))) != nil else { return }
+            restoreSession()
+            profile = Self.savedProfile
+        }
+
+        private static var isAlertOpen: Bool {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
+                var controller = window.rootViewController
+                while let presented = controller?.presentedViewController {
+                    controller = presented
+                }
+                return controller is UIAlertController
+            }
+        }
+
         func restoreSession() {
-            guard removalRecovery == .ready else { return }
             record("restore action")
             publicKey = Self.savedProfile.publicKey
             authState = .authenticated

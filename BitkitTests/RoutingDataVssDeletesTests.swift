@@ -42,8 +42,10 @@ final class RoutingDataVssDeletesTests: XCTestCase {
     func testACancelledCleanupSendsNoDelete() async {
         let recorder = Recorder()
         let cleanup = Task {
-            // Cancelled before it runs: the caller gave up, and the node may be built by now.
-            await Task.yield()
+            // Cancelled before it deletes: the caller gave up, and the node may be built by now.
+            while !Task.isCancelled {
+                await Task.yield()
+            }
             try await VssBackupClient.deleteLdkDefaultKeys(VssBackupClient.ldkScorerKeys) { key, namespace in
                 await recorder.record(key, namespace)
                 return true

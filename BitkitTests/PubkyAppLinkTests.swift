@@ -1,5 +1,5 @@
 @testable import Bitkit
-import Paykit
+import BitkitCore
 import XCTest
 
 final class PubkyAppLinkTests: XCTestCase {
@@ -69,7 +69,7 @@ final class PubkyAppLinkTests: XCTestCase {
             PubkyProfileData.Link(label: "Local", url: "https://localhost"),
             PubkyProfileData.Link(label: "Email", url: "mailto:me@example.com"),
         ]
-        let rejection: PaykitError = .Protocol(code: "protocol_error", context: PubkyAppProfileStore.paykitNonWebLinkContext)
+        let rejection: PubkyError = .InvalidInput(reason: PubkyAppProfileStore.nonWebLinkReason)
         XCTAssertEqual(PubkyAppProfileStore.rejectedLink(for: rejection, links: links), links[1])
     }
 
@@ -129,14 +129,14 @@ final class PubkyAppLinkTests: XCTestCase {
         XCTAssertTrue(PubkyAppProfileStore.linkErrors(links: links, storedLinks: stored).isEmpty)
     }
 
-    func testOnlyTheNonWebLinkContextOfPaykit011rc9MarksARow() {
-        // Paykit 0.1.1-rc9, paykit-sdk/src/domain/contacts/pubky_app.rs; update with the Paykit version.
+    func testOnlyTheNonWebLinkReasonOfBitkitCoreMarksARow() {
+        // bitkit-core src/modules/pubky/profile_json.rs; update with the bitkit-core version.
         XCTAssertEqual(
-            PubkyAppProfileStore.paykitNonWebLinkContext,
+            PubkyAppProfileStore.nonWebLinkReason,
             "Pubky profile link URL must be a canonical http or https URL"
         )
         let links = [PubkyProfileData.Link(label: "Email", url: "mailto:me@example.com")]
-        let invalidUri: PaykitError = .Protocol(code: "protocol_error", context: "Pubky profile link URL must be a valid URI")
+        let invalidUri: PubkyError = .InvalidInput(reason: "Pubky profile link URL must be a valid URI")
         XCTAssertNil(PubkyAppProfileStore.rejectedLink(for: invalidUri, links: links))
     }
 
@@ -192,12 +192,9 @@ final class PubkyAppLinkTests: XCTestCase {
             PubkyProfileData.Link(label: "Site", url: "https://example.com"),
             PubkyProfileData.Link(label: "Email", url: "mailto:me@example.com"),
         ]
-        let rejection: PaykitError = .Protocol(
-            code: "protocol_error",
-            context: "Pubky profile link URL must be a canonical http or https URL"
-        )
+        let rejection: PubkyError = .InvalidInput(reason: "Pubky profile link URL must be a canonical http or https URL")
         XCTAssertEqual(PubkyAppProfileStore.rejectedLink(for: rejection, links: links), links[1])
-        let other: PaykitError = .Protocol(code: "protocol_error", context: "Pubky profile name must be 3 to 50 characters")
+        let other: PubkyError = .InvalidInput(reason: "Pubky profile name must be 3 to 50 characters")
         XCTAssertNil(PubkyAppProfileStore.rejectedLink(for: other, links: links))
         XCTAssertEqual(
             PubkyAppProfileStore.linkErrors(links: links + [], storedLinks: [], rejectedLink: links[1])[1],

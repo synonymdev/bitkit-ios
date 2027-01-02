@@ -20,6 +20,6 @@ struct SendContactHeaderAvatar: View {
             return nil
         }
 
-        return contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
+        return contactsManager.shownContact(publicKey)
     }
 }

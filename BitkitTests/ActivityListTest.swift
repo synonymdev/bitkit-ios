@@ -450,6 +450,15 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(activity.txId, replacementTxId)
     }
 
+    func testAnActivityKeepsItsAssignmentAfterTheContactIsDeleted() {
+        for walletId in [WalletScope.default, "trezor:contact-scope"] {
+            let assigned = makeOnchainActivity(id: "assigned", txId: "assigned", contact: "deleted", walletId: walletId)
+            XCTAssertNil(assigned.contact(in: []))
+            XCTAssertTrue(assigned.hasAssignedContact, "The activity offers Detach")
+            XCTAssertFalse(makeOnchainActivity(id: "other", txId: "other", contact: nil, walletId: walletId).hasAssignedContact)
+        }
+    }
+
     /// A contact can be assigned to a hardware activity, so the contact's screen has to show it.
     /// Scoping the query to the default wallet let the assignment succeed and then hid the row.
     func testGetContactActivitiesIncludesHardwareWallets() async throws {

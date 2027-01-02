@@ -1,7 +1,7 @@
 import LDKNode
 import SwiftUI
 
-/// Another invoice with the same payment hash was already paid, so paying this one would send nothing to its payee.
+/// The invoice, or another one with its payment hash, was already paid, so paying it now would send nothing to its payee.
 struct InvoiceAlreadyPaidError: Error {}
 
 func sendFailureMessage(for error: Error) -> String {
@@ -19,12 +19,16 @@ func sendFailureMessage(for error: Error) -> String {
         return t("wallet__send_quickpay__already_paid")
     }
 
+    if error is LnurlPayInvoiceMismatchError {
+        return t("wallet__payment_request_mismatch")
+    }
+
     if let reason = (error as? AppError)?.paymentFailureReason {
         return PaymentFailureReason.userMessage(for: reason)
     }
 
-    if let requestError = error as? PaykitPaymentRequestError {
-        return requestError.localizedDescription
+    if let refused = error as? PaykitSendRefused {
+        return refused.message
     }
 
     return fallbackMessage
@@ -60,8 +64,8 @@ func sendFailureType(for error: Error) -> String {
         return compactFailureType(String(describing: reason))
     }
 
-    if let requestError = error as? PaykitPaymentRequestError {
-        return compactFailureType(String(describing: requestError))
+    if let refused = error as? PaykitSendRefused {
+        return refused.reason
     }
 
     if let appError = error as? AppError, let underlyingError = appError.underlyingError {
@@ -96,16 +100,18 @@ struct SendFailure: View {
     @EnvironmentObject var wallet: WalletViewModel
 
     let context: SendFailureContext
+    /// Whether it is the payment a subscription started with, which goes on without it.
+    var isFirstPayment = false
     let onRetryReady: (Bool) async -> Void
-    let onSecondaryAction: (() -> Void)?
 
     private var title: String {
-        if context.isInitialSubscriptionPayment {
+        if isFirstPayment {
             return t("subscriptions__first_payment_failed")
         }
         switch context.retryRoute {
         case .confirm:
-            return app.selectedWalletToPayFrom == .lightning ? t("wallet__send_instant_failed") : t("wallet__send_error_tx_failed")
+            let isLightning = !app.paykitUsesUsdt && app.selectedWalletToPayFrom == .lightning
+            return t(isLightning ? "wallet__send_instant_failed" : "wallet__send_error_tx_failed")
         case .amount, .quickpay, .lnurlPayConfirm:
             return t("wallet__send_instant_failed")
         }
@@ -118,9 +124,13 @@ struct SendFailure: View {
                     SheetHeader(title: title, showBackButton: false)
                         .accessibilityIdentifier("SendFailure")
 
-                    BodyMText(context.message ?? t("wallet__payment_failed_description"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("SendFailureMessage")
+                    BodyMText(
+                        isFirstPayment
+                            ? t("subscriptions__first_payment_failed_description")
+                            : context.message ?? t("wallet__payment_failed_description")
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("SendFailureMessage")
 
                     Spacer()
 
@@ -135,20 +145,20 @@ struct SendFailure: View {
 
                     VStack(spacing: 16) {
                         CustomButton(
-                            title: context.isInitialSubscriptionPayment ? t("wallet__payment_requests_not_now") : t("wallet__send_error_support"),
+                            title: isFirstPayment ? t("wallet__payment_requests_not_now") : t("wallet__send_error_support"),
                             variant: .secondary,
                             isDisabled: wallet.isRetryingLightningPayment
                         ) {
-                            if let onSecondaryAction {
-                                onSecondaryAction()
+                            if isFirstPayment {
+                                sheets.hideSheet(reason: "First subscription payment deferred")
                             } else {
                                 contactSupport()
                             }
                         }
-                        .accessibilityIdentifier(context.isInitialSubscriptionPayment ? "NotNow" : "Support")
+                        .accessibilityIdentifier(isFirstPayment ? "NotNow" : "Support")
 
                         CustomButton(
-                            title: context.isInitialSubscriptionPayment ? t("subscriptions__retry_payment") : t("common__try_again"),
+                            title: isFirstPayment ? t("subscriptions__retry_payment") : t("common__try_again"),
                             isLoading: wallet.isRetryingLightningPayment
                         ) {
                             retryPayment()
@@ -205,21 +215,31 @@ struct SendFailure: View {
         navigation.navigate(.reportIssue(ReportIssuePrefill(message: supportMessage())))
     }
 
+    /// The Bitcoin wallet picked before USDT stays selected.
+    static func paymentMethod(in app: AppViewModel) -> String {
+        app.paykitUsesUsdt ? "usdt" : "\(app.selectedWalletToPayFrom)"
+    }
+
     private func supportMessage() -> String {
         return """
         I need help with a failed send payment.
 
         Failure type: \(context.failureType)
-        Payment method: \(app.selectedWalletToPayFrom)
+        Payment method: \(Self.paymentMethod(in: app))
         Routing cache reset attempted: \(context.routingCacheResetAttempted ? "Yes" : "No")
 
-        Payment request: \(context.paymentRequest ?? supportPaymentRequest())
+        Payment request: \(context.paymentRequest ?? Self.supportPaymentRequest(in: app))
 
         Please investigate this payment failure.
         """
     }
 
-    private func supportPaymentRequest() -> String {
+    /// The invoice or LNURL of a contact that takes other ways too stays set when one of those is paid.
+    static func supportPaymentRequest(in app: AppViewModel) -> String {
+        if app.paykitUsesUsdt || app.contactPaymentContext != nil && app.paykitPaymentMethod == .onchain {
+            return app.paykitDestination?.value ?? "Unavailable"
+        }
+
         if let invoice = app.scannedLightningInvoice {
             return invoice.bolt11
         }

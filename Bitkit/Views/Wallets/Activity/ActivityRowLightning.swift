@@ -4,11 +4,14 @@ import SwiftUI
 struct ActivityRowLightning: View {
     let item: LightningActivity
     let contact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
     let titleOverride: String?
 
     init(item: LightningActivity, contact: PubkyContact? = nil, titleOverride: String? = nil) {
         self.item = item
         self.contact = contact
+        contactLook = contact?.look
         self.titleOverride = titleOverride
     }
 
@@ -48,7 +51,7 @@ struct ActivityRowLightning: View {
     }
 
     var body: some View {
-        ActivityRowContent(title: status, subtitle: description, receiptPaymentId: item.txType == .received ? item.id : nil) {
+        ActivityRowContent(title: status, subtitle: description, receiptPayment: item.txType == .received ? item.id : nil) {
             if let contact {
                 PubkyContactAvatar(contact: contact, size: 40)
             } else {

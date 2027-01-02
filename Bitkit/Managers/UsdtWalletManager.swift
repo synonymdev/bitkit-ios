@@ -7,6 +7,7 @@ import Observation
 enum UsdtWalletError: Error {
     case selfSend
     case cannotDisable
+    case balanceOutdated
 }
 
 @Observable @MainActor
@@ -60,11 +61,14 @@ final class UsdtWalletManager {
     }
 
     private var core: UsdtWallet?
-    private var paymentEndpointCache: (fingerprint: SHA256.Digest, endpoint: PublicPaykitService.Endpoint)?
+    /// Core gives a quote once, so those given since the app started are kept for a payment made on one later.
+    private var quotes: [String: UsdtQuote] = [:]
+    private var receiveAddressCache: (fingerprint: SHA256.Digest, address: String)?
     private let storageDirectory: URL
     private let rpcUrl: String?
     private let bundlerUrl: String?
     private let loadCredentials: @MainActor () async throws -> (String, String?)
+    private let depositClient: @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient
     private var wiping = false
     private var recoveryPaused = false
     private var activeOperations = 0
@@ -72,7 +76,15 @@ final class UsdtWalletManager {
     private var wipeTask: Task<Void, Error>?
     private var nextHistoryRefresh = Date.distantPast
     private var historyRefreshRequested = false
+    /// The confirmed payments the balance was read for, so none has it read again.
+    private var balanceReadFor: Set<String> = []
+    /// Counts the balance reads asked for, so one that ends after a later one did shows nothing.
+    private var balanceReads = 0
+    /// Which of them `balance` was last set by.
+    private var balanceRead = 0
     private var nextRefresh = Date.distantPast
+    /// When a payment was last sent here, by this phone's clock. A block can be dated by another one.
+    private var lastSentAt = Date.distantPast
     private let now: () -> Date
     private var rateLimitedUntil = Date.distantPast
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
@@ -90,7 +102,7 @@ final class UsdtWalletManager {
     }
 
     func shouldRefresh(enabled: Bool) -> Bool {
-        enabled || hasProtectedFunds || (balance == nil && (try? hasStoredWallet) == true)
+        enabled || hasProtectedFunds || (balanceIsStale && (try? hasStoredWallet) == true)
     }
 
     var hasProtectedFunds: Bool {
@@ -106,9 +118,10 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         guard !isSendPresented else { throw UsdtWalletError.cannotDisable }
         let wallet = try await wallet()
-        balance = try await wallet.balance()
         transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
-        guard !UsdtPreference.protectsFunds(balance: balance, transfers: transfers) else { throw UsdtWalletError.cannotDisable }
+        // Read after them, so it counts the payments they show as confirmed.
+        try await updateBalance(from: wallet)
+        try requireEmpty(!UsdtPreference.protectsFunds(balance: balance, transfers: transfers))
         if depositsConfigured {
             var offset: UInt32 = 0
             repeat {
@@ -122,8 +135,16 @@ final class UsdtWalletManager {
                 guard let next = page.nextOffset, next > offset else { break }
                 offset = next
             } while true
+            // One can have ended since the read above and brought its money.
+            try await updateBalance(from: wallet)
         }
-        guard !hasProtectedFunds else { throw UsdtWalletError.cannotDisable }
+        try requireEmpty(!hasProtectedFunds)
+    }
+
+    private func requireEmpty(_ isEmpty: Bool) throws {
+        guard isEmpty else { throw UsdtWalletError.cannotDisable }
+        // Money can have just come in, which only the read asked for it shows.
+        guard balanceRead == balanceReads else { throw UsdtWalletError.balanceOutdated }
     }
 
     func recordDepositStatus(id: String, status: String) {
@@ -151,6 +172,9 @@ final class UsdtWalletManager {
                 guard let mnemonic = try Keychain.loadString(key: .bip39Mnemonic(index: 0)) else { throw UsdtError.InvalidCredentials }
                 return try (mnemonic, Keychain.loadString(key: .bip39Passphrase(index: 0)))
             }
+        },
+        depositClient: @escaping @Sendable (_ address: String, _ serviceUrl: String) throws -> UsdtDepositClient = {
+            try UsdtDepositClient(address: $0, serviceUrl: $1)
         }
     ) {
         self.now = now
@@ -161,19 +185,31 @@ final class UsdtWalletManager {
         self.rpcUrl = rpcUrl
         self.bundlerUrl = bundlerUrl
         self.loadCredentials = loadCredentials
+        self.depositClient = depositClient
     }
 
     func loadCachedBalance() async {
         guard !wiping else { return }
         do {
-            let endpoint = try await paymentEndpoint()
+            let address = try await receiveAddress()
             try Task.checkCancellation()
             guard !wiping else { return }
-            cachedBalance = displayBalanceCache.balance(for: endpoint.value)
+            cachedBalance = displayBalanceCache.balance(for: address)
         } catch is CancellationError {
         } catch {
             cachedBalance = nil
         }
+    }
+
+    /// A refresh that runs now, for a screen that needs the current balance: it waits for one already running, then
+    /// refreshes before the usual interval. A rate limit still holds it off.
+    func refreshNow() async {
+        while refreshing, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled else { return }
+        nextRefresh = now()
+        await refresh()
     }
 
     func refresh(includeHistory: Bool = false) async {
@@ -191,15 +227,27 @@ final class UsdtWalletManager {
             let wallet = try await wallet()
             let previousTransfers = historyComplete ? transfers : nil
             let epoch = receiptEpoch
-            transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            var sending = Self.pendingSends(transfers)
+            defer {
+                if !sending.isSubset(of: Self.pendingSends(transfers)) {
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+                }
+            }
+            let saved = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            transfers = saved
+            // Also those of before the app started.
+            sending.formUnion(Self.pendingSends(transfers))
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
             }
+            // A sync that was cut short can have stored some, and the next one may have to wait.
+            announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil)
             var settlementError: Error?
             do {
-                balance = try await wallet.balance()
-                transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+                try await updateBalance(from: wallet)
+                // The balance above can be from before some were confirmed, also of those sent since.
+                try await refreshTransfers(of: wallet, confirmed: Self.confirmedSends(saved).subtracting(sending))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -209,22 +257,17 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            if historyRefreshRequested, !isSendPresented, now() >= nextHistoryRefresh {
+            // With those from before the refresh, as the block that has just confirmed one can be dated after the phone's time.
+            if historyRefreshRequested, !isSendPresented, !hasJustSent(saved + transfers), now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
                 historyComplete = historyComplete || complete
+                // Not the older ones that the history only now brings.
+                let pending = Self.pendingSends(transfers)
                 transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
-                let received = Self.newIncomingTransfers(
-                    previous: epoch == receiptEpoch ? previousTransfers : nil,
-                    current: transfers,
-                    since: receiptsSince ?? 0,
-                    announced: announcedReceiptIds
-                )
-                announcedReceiptIds.formUnion(received.map(\.id))
-                for transfer in received {
-                    receivedTxPublisher.send(transfer)
-                }
+                let received = announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil).map(\.id)
+                readBalance(after: Self.confirmedSends(transfers).intersection(pending).union(received))
             }
             if let settlementError {
                 throw settlementError
@@ -238,6 +281,39 @@ final class UsdtWalletManager {
             errorMessage = Self.message(for: error)
             Logger.warn("Failed to refresh USDT: \(Self.message(for: error))", context: "UsdtWalletManager")
         }
+    }
+
+    /// Whether a payment was made in the last minute, also one in `transfers` from before the app started. A sync keeps core busy
+    /// for up to 20 seconds, and until it ends the payment can't be looked up and gets no proof, also once it is confirmed.
+    private func hasJustSent(_ transfers: [UsdtTransfer]) -> Bool {
+        let sentAt = [lastSentAt.timeIntervalSince1970] + transfers.filter { !$0.isIncoming }.map { Double($0.timestamp) }
+        return sentAt.contains { (0 ..< 60).contains(now().timeIntervalSince1970 - $0) }
+    }
+
+    private static func pendingSends(_ transfers: [UsdtTransfer]) -> Set<String> {
+        Set(transfers.filter { !$0.isIncoming && $0.status == .pending }.map(\.id))
+    }
+
+    private static func confirmedSends(_ transfers: [UsdtTransfer]) -> Set<String> {
+        Set(transfers.filter { !$0.isIncoming && $0.status == .confirmed }.map(\.id))
+    }
+
+    /// Asks how the pending payments ended, and has the balance read when more than those of `confirmed` are confirmed now.
+    private func refreshTransfers(of wallet: UsdtWallet, confirmed: Set<String>) async throws {
+        transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+        readBalance(after: Self.confirmedSends(transfers).subtracting(confirmed))
+    }
+
+    @discardableResult
+    private func announceReceipts(after previous: [UsdtTransfer]?) -> [UsdtTransfer] {
+        let received = Self.newIncomingTransfers(
+            previous: previous, current: transfers, since: receiptsSince ?? 0, announced: announcedReceiptIds
+        )
+        announcedReceiptIds.formUnion(received.map(\.id))
+        for transfer in received {
+            receivedTxPublisher.send(transfer)
+        }
+        return received
     }
 
     /// Without `previous` (history not yet complete), only receipts with a block time at or after `since` are new.
@@ -277,10 +353,22 @@ final class UsdtWalletManager {
         restoreReceiptWindowOpen = false
     }
 
+    /// The quote given under `id` since the app started, nil for an unknown one.
+    func quoted(_ id: String) -> UsdtQuote? {
+        quotes[id]
+    }
+
+    private func keep(_ quote: UsdtQuote) -> UsdtQuote {
+        let seconds = UInt64(max(0, now().timeIntervalSince1970))
+        quotes = quotes.filter { $0.value.expiresAt > seconds }
+        quotes[quote.id] = quote
+        return quote
+    }
+
     func quote(recipient: String, amount: String, destination: UsdtDestination) async throws -> UsdtQuote {
         try beginOperation()
         defer { finishOperation() }
-        return try await withRateLimit {
+        return try await keep(withRateLimit {
             let value = try usdtParseAmount(value: amount.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
             let wallet = try await wallet()
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
@@ -289,13 +377,13 @@ final class UsdtWalletManager {
             return try await BackgroundTime.during("usdt quoteTransfer") {
                 try await wallet.quoteTransfer(recipient: recipient, amount: value, destination: destination)
             }
-        }
+        })
     }
 
     func quoteMaximum(recipient: String, destination: UsdtDestination) async throws -> UsdtQuote {
         try beginOperation()
         defer { finishOperation() }
-        return try await withRateLimit {
+        return try await keep(withRateLimit {
             let wallet = try await wallet()
             if recipient.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wallet.receiveAddress()) == .orderedSame {
                 throw UsdtWalletError.selfSend
@@ -303,7 +391,7 @@ final class UsdtWalletManager {
             return try await BackgroundTime.during("usdt quoteMaxTransfer") {
                 try await wallet.quoteMaxTransfer(recipient: recipient, destination: destination)
             }
-        }
+        })
     }
 
     func backupSnapshot() async throws -> String? {
@@ -332,27 +420,34 @@ final class UsdtWalletManager {
         announcedReceiptIds.formUnion(Self.receiptIds(transfers))
     }
 
-    func paymentEndpoint() async throws -> PublicPaykitService.Endpoint {
+    func receiveAddress() async throws -> String {
         try beginOperation()
         defer { finishOperation() }
         let credentials = try await loadCredentials()
         try Task.checkCancellation()
         let fingerprint = SHA256.hash(data: Data("\(credentials.0.utf8.count):\(credentials.0)\(credentials.1 ?? "")".utf8))
-        if let cached = paymentEndpointCache, cached.fingerprint == fingerprint {
-            return cached.endpoint
+        if let cached = receiveAddressCache, cached.fingerprint == fingerprint {
+            return cached.address
         }
-        paymentEndpointCache = nil
-        let endpoint = try await ServiceQueue.background(.core, wrapErrors: false) {
-            try PaykitUsdt.endpoint(address: usdtAddress(mnemonic: credentials.0, passphrase: credentials.1))
+        receiveAddressCache = nil
+        let address = try await ServiceQueue.background(.core, wrapErrors: false) {
+            try usdtAddress(mnemonic: credentials.0, passphrase: credentials.1)
         }
         try Task.checkCancellation()
-        paymentEndpointCache = (fingerprint, endpoint)
-        return endpoint
+        receiveAddressCache = (fingerprint, address)
+        return address
     }
 
     /// Pays `quote` once for the sheet opening `sendID` (see `UsdtSendAttempts`): another send for it is refused as
     /// pending, unless the first one surely left no transfer.
-    func send(_ quote: UsdtQuote, sendID: UUID? = nil, submissionDeadline: PaykitPreciseInstant? = nil,
+    ///
+    /// `recheckBeforeSubmission` runs after the last await before the core queue, where the caller's task and its
+    /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission. Core never
+    /// submits the transfer after `submissionDeadline`, also not when it tries a stored one again.
+    func send(_ quote: UsdtQuote,
+              sendID: UUID? = nil,
+              submissionDeadline: Date? = nil,
+              recheckBeforeSubmission: @MainActor () async throws -> Void = {},
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
@@ -367,13 +462,15 @@ final class UsdtWalletManager {
         return try await withRateLimit {
             let wallet = try await wallet()
             let credentials = try await loadCredentials()
+            try await recheckBeforeSubmission()
             mayHaveSent = true
+            lastSentAt = now()
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()
                     return try await wallet.sendWithDeadline(
                         quoteId: quote.id, mnemonic: credentials.0, passphrase: credentials.1,
-                        submissionDeadline: submissionDeadline?.timestamp
+                        submissionDeadline: submissionDeadline?.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
                     )
                 }
                 transfers.removeAll { $0.id == transfer.id }
@@ -392,10 +489,12 @@ final class UsdtWalletManager {
     func paymentProof(quoteId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
         try beginOperation()
         defer { finishOperation() }
-        let core = try await wallet()
-        let credentials = try await loadCredentials()
-        return try await BackgroundTime.during("usdt createPaymentProof") {
-            try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+        return try await withRateLimit {
+            let core = try await wallet()
+            let credentials = try await loadCredentials()
+            return try await BackgroundTime.during("usdt createPaymentProof") {
+                try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+            }
         }
     }
 
@@ -417,17 +516,22 @@ final class UsdtWalletManager {
             let history = try BackgroundTime.during("usdt history") { try wallet.history() }
             guard let transfer = history.first(where: { $0.id == id }) else { throw UsdtError.InvalidBackup }
             guard transfer.status == .pending else { return }
-            transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
+            try await refreshTransfers(of: wallet, confirmed: Self.confirmedSends(history))
         }
     }
 
     func verifyPayment(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
         try beginOperation()
         defer { finishOperation() }
-        return try await wallet().verifyPaymentProof(binding: binding, proof: proof)
+        let verified = try await wallet().verifyPaymentProof(binding: binding, proof: proof)
+        if let verified {
+            readBalance(after: [verified.transferId])
+        }
+        return verified
     }
 
-    func waitForTransfer(_ id: String) async {
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
+    func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
         guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
@@ -436,8 +540,8 @@ final class UsdtWalletManager {
             defer { finishOperation() }
             let wallet = try await wallet()
             let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(5))
-            while clock.now < deadline {
+            let deadline = clock.now.advanced(by: limit)
+            repeat {
                 try Task.checkCancellation()
                 let transfer = try await Task
                     .detached { try await BackgroundTime.during("usdt checkRecentExecution") { try await wallet.checkRecentExecution(id: id) } }.value
@@ -446,11 +550,12 @@ final class UsdtWalletManager {
                 transfers.removeAll { $0.id == transfer.id }
                 transfers.insert(transfer, at: 0)
                 errorMessage = nil
-                if transfer.status != .pending {
-                    return
+                if transfer.status == .confirmed {
+                    readBalance(after: [transfer.id])
                 }
+                guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
-            }
+            } while clock.now < deadline
         } catch is CancellationError {
         } catch {
             if let error = error as? UsdtError, case .RateLimited = error {
@@ -460,6 +565,47 @@ final class UsdtWalletManager {
             guard !Task.isCancelled else { return }
             errorMessage = Self.message(for: error)
             Logger.warn("Failed to check USDT payment: \(Self.message(for: error))", context: "UsdtWalletManager")
+        }
+    }
+
+    /// Reads the balance once after the payments `ids`, sent or received, were confirmed, unless it was read for each of them.
+    /// Nothing waits for it.
+    private func readBalance(after ids: Set<String>) {
+        let ids = ids.subtracting(balanceReadFor)
+        guard !ids.isEmpty else { return }
+        // What shows is from before the payments until this read or a later one ends.
+        balanceIsStale = true
+        do { try beginOperation() } catch { return }
+        balanceReadFor.formUnion(ids)
+        balanceReads += 1
+        let read = balanceReads
+        Task {
+            defer { finishOperation() }
+            do {
+                let wallet = try await wallet()
+                try await withRateLimit { try await updateBalance(from: wallet, read: read) }
+            } catch {
+                balanceReadFor.subtract(ids)
+                nextRefresh = max(nextRefresh, rateLimitedUntil)
+                let message = Self.message(for: error)
+                Logger.warn("Failed to read the USDT balance after '\(ids.sorted())': \(message)", context: "UsdtWalletManager")
+            }
+        }
+    }
+
+    private func updateBalance(from wallet: UsdtWallet) async throws {
+        balanceReads += 1
+        try await updateBalance(from: wallet, read: balanceReads)
+    }
+
+    private func updateBalance(from wallet: UsdtWallet, read: Int) async throws {
+        let current = try await wallet.balance()
+        // A later one can still be under way, or have failed.
+        if read > balanceRead {
+            balance = current
+            balanceRead = read
+            // And it can know of a payment this one doesn't.
+            balanceIsStale = read != balanceReads
         }
     }
 
@@ -517,9 +663,9 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         guard depositsConfigured, let url = Env.usdtDepositsUrl else { throw UsdtError.NotConfigured }
         let credentials = try await loadCredentials()
-        return try await ServiceQueue.background(.core, wrapErrors: false) {
+        return try await ServiceQueue.background(.core, wrapErrors: false) { [depositClient] in
             let owner = try usdtAddress(mnemonic: credentials.0, passphrase: credentials.1)
-            let client = try UsdtDepositClient(address: owner, serviceUrl: url)
+            let client = try depositClient(owner, url)
             return try await operation(client, credentials.0, credentials.1)
         }
     }
@@ -542,7 +688,6 @@ final class UsdtWalletManager {
     func pauseForRecoveryRestore() async {
         recoveryPaused = true
         startRestoreReceiptWindow()
-        PaykitUsdtPaymentService.shared.pauseForRecoveryRestore()
         if activeOperations > 0 {
             await withCheckedContinuation { idleWaiters.append($0) }
         }
@@ -558,11 +703,14 @@ final class UsdtWalletManager {
             await withCheckedContinuation { idleWaiters.append($0) }
         }
         core = nil
+        quotes = [:]
         recoveryPaused = false
-        paymentEndpointCache = nil
+        receiveAddressCache = nil
         displayBalanceCache.clear()
         cachedBalance = nil
         balance = nil
+        balanceReadFor.removeAll()
+        (balanceReads, balanceRead) = (0, 0)
         address = ""
         receiveUri = ""
         transfers = []
@@ -739,7 +887,7 @@ extension String {
 
     func formattedUsdCents(locale: Locale = .current) -> String {
         guard let value = UInt64(self) else { return "—" }
-        return "$" + usdDisplayAmount(value, locale: locale)
+        return "$" + formatFiatAmount(Decimal(value) / 100, locale: locale)
     }
 }
 
@@ -759,7 +907,7 @@ final class UsdtVssBackup: UsdtBackup, @unchecked Sendable {
             try await persistSnapshot(snapshot)
             await onAcknowledged()
         } catch {
-            Logger.error(PaykitResolutionFailureDiagnostics.reason(for: error), context: "USDT recovery backup failed")
+            Logger.error("unknown/\(String(reflecting: type(of: error)))", context: "USDT recovery backup failed")
             throw UsdtError.BackupUnavailable
         }
     }

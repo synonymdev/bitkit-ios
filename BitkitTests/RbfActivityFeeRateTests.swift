@@ -192,6 +192,90 @@ final class RbfActivityFeeRateTests: XCTestCase {
         XCTAssertEqual(stored?.feeRate, 7)
     }
 
+    /// A replacement of the same amount gets no sheet of its own, so the first one's has to open.
+    @MainActor
+    func testAReplacedPaymentStillShowsAsReceivedAndADroppedOneDoesNot() async throws {
+        enum Wait: CaseIterable { case activity, anotherSheet, deleteProfile }
+        for wait in Wait.allCases {
+            for replacementValue in [10000, 12000, nil] as [UInt64?] {
+                let (first, second) = (UUID().uuidString, UUID().uuidString)
+                let sheets = SheetViewModel()
+                let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+                var shown: [UInt64] = []
+                let watch = sheets.$activeSheetConfiguration.sink {
+                    guard let details = $0?.data as? ReceivedTxSheetDetails else { return }
+                    shown.append(details.sats)
+                }
+                defer { watch.cancel() }
+                if wait == .anotherSheet {
+                    sheets.showSheet(.receive)
+                }
+                sheets.isProfileDeletionOpen = wait == .deleteProfile
+                try await activity.insert(.onchain(received(txid: first)))
+                let showing = app.presentReceivedSheetForOnchainTransaction(txid: first, amountSats: 10000)
+                if wait != .activity {
+                    await showing?.value
+                }
+
+                // As LDK reports it: the replacement first, and a replaced transaction as evicted too.
+                var showingReplacement: Task<Void, Never>?
+                if let replacementValue {
+                    try await activity.insert(.onchain(received(txid: second, value: replacementValue)))
+                    if wait != .activity {
+                        showingReplacement = app.presentReceivedSheetForOnchainTransaction(txid: second, amountSats: Int64(replacementValue))
+                    }
+                    app.handleLdkNodeEvent(.onchainTransactionReplaced(txid: first, conflicts: [second]))
+                }
+                app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: first))
+                if replacementValue != nil {
+                    try await activity.handleOnchainTransactionReplaced(txid: first, conflicts: [second])
+                }
+                try await activity.handleOnchainTransactionEvicted(txid: first)
+                await showing?.value
+                // Two sheets that wait for their activity have no order between them, so this one is asked for after the first opened.
+                if let replacementValue, wait == .activity {
+                    showingReplacement = app.presentReceivedSheetForOnchainTransaction(txid: second, amountSats: Int64(replacementValue))
+                }
+                await showingReplacement?.value
+                sheets.isProfileDeletionOpen = false
+                while sheets.isReplacingSheet || sheets.replacingSheetID != nil {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+
+                let expected: [UInt64] = switch (replacementValue, wait) {
+                case (nil, _): []
+                case (10000, _): [10000]
+                case (_, .activity), (_, .anotherSheet): [10000, 12000]
+                case (_, .deleteProfile): [12000]
+                }
+                let message = "waits for \(wait), replaced by \(replacementValue ?? 0)"
+                // A sheet that waits for the closing one and a replacement's own have no order between them.
+                if wait == .anotherSheet {
+                    XCTAssertEqual(shown.count, expected.count, message)
+                    XCTAssertEqual(Set(shown), Set(expected), message)
+                } else {
+                    XCTAssertEqual(shown, expected, message)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testAPaymentDroppedBeforeItCountsAsSeenShowsOnceItIsBack() async throws {
+        let sheets = SheetViewModel()
+        let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+        let txid = UUID().uuidString
+        try await activity.insert(.onchain(received(txid: txid)))
+        let showing = app.presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: 10000)
+        app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: txid))
+        await showing?.value
+        XCTAssertNil(sheets.activeSheetConfiguration)
+
+        await app.presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: 10000)?.value
+
+        XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 10000)
+    }
+
     private func makeService(
         bump: ((String, UInt32) async throws -> String)? = nil
     ) -> Bitkit.ActivityService {
@@ -233,6 +317,13 @@ final class RbfActivityFeeRateTests: XCTestCase {
             isTransfer: false, doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil,
             createdAt: timestamp, updatedAt: timestamp, seenAt: nil
         )
+    }
+
+    private func received(txid: String, value: UInt64 = 10000) -> OnchainActivity {
+        var received = onchain(txid: txid)
+        received.txType = .received
+        received.value = value
+        return received
     }
 
     private enum TestError: Error {

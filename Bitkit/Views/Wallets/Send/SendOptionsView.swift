@@ -2,8 +2,6 @@ import PhotosUI
 import SwiftUI
 
 struct SendOptionsView: View {
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var currency: CurrencyViewModel
@@ -25,10 +23,6 @@ struct SendOptionsView: View {
 
     private var scanScope: ScanHandlingScope {
         hwSend.isActive ? .onchainPayments : .unrestricted
-    }
-
-    private var isPaykitUIActive: Bool {
-        PaykitFeatureFlags.isUIAvailable && isPaykitUIEnabled
     }
 
     var body: some View {
@@ -174,7 +168,7 @@ struct SendOptionsView: View {
     }
 
     func handleContact() {
-        navigationPath.append(isPaykitUIActive ? .contact : .comingSoon)
+        navigationPath.append(PaykitFeatureFlags.isUIEnabled && PaykitFeatureFlags.canPayWithoutRequest ? .contact : .comingSoon)
     }
 
     private func handleRoute(_ route: SendRoute) {

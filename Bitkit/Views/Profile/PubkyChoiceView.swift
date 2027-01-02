@@ -5,11 +5,8 @@ struct PubkyChoiceView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var contactsManager: ContactsManager
-    @EnvironmentObject var wallet: WalletViewModel
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
-    @State private var screenGeneration: ProfileOperationAdmission.Generation?
     @State private var ringPubkys: [String] = []
     @State private var ringProfiles: [String: PubkyProfile] = [:]
     @State private var didLoad = false
@@ -17,6 +14,8 @@ struct PubkyChoiceView: View {
     /// Bumped to look the rows up again. The `.task` keyed on it stops the previous lookup, and SwiftUI stops it when the
     /// screen goes away.
     @State private var ringLoadGeneration = 0
+    /// One showing of the screen, during which Ring may open.
+    @State private var visit = PaykitOpenAttempt()
 
     private var hasRingIdentities: Bool {
         !ringPubkys.isEmpty
@@ -47,54 +46,129 @@ struct PubkyChoiceView: View {
         isLookingUp && !hasProfile && !isAdoptingRow
     }
 
+    /// The row being adopted can be tapped too: that opens Ring again for a user who closed it without an answer.
+    nonisolated static func isRowEnabled(_ pubky: String, adopting: String?, hasIdentity: Bool) -> Bool {
+        !hasIdentity && (adopting == nil || adopting == pubky)
+    }
+
     /// Only the other rows' lookups stop, since they would compete with sign-in while the tapped row's can still land in
     /// time to be reused. A failed adopt reloads the rows so none is left on a bare key.
     @MainActor
     static func adoptRingIdentity(
         _ pubky: String,
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        isShown: @escaping @MainActor @Sendable () -> Bool = { true },
         pubkyProfile: PubkyProfileManager,
+        shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
     ) async throws -> PubkyProfile? {
-        let admission = ProfileOperationAdmission.shared
-        return try await admission.withSessionTransition {
-            pubkyProfile.cancelRingIdentityLookups(except: pubky)
-            do {
-                return try await pubkyProfile.adoptRingIdentity(pubky: pubky)
-            } catch {
-                if !Task.isCancelled, (try? admission.checkCurrent()) != nil {
-                    reloadRows()
-                }
-                throw error
-            }
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        (shops ?? .shared).signInEnded()
+        pubkyProfile.cancelRingIdentityLookups(except: pubky)
+        do {
+            return try await pubkyProfile.signInWithRingIdentity(
+                pubky: pubky, visit: visit, check: { guard isShown() else { throw CancellationError() } }
+            )
+        } catch {
+            reloadRows()
+            throw error
         }
     }
 
-    /// Contact discovery can outlast the refresh of a reused row profile. When that refresh finds the profile removed,
-    /// Create Profile opens while discovery runs, so this returns no route then and the discovered one does not replace it.
+    /// Whether `route` is this screen's or one that follows a sign-in. Without an identity, Profile and Contacts show this screen.
+    static func isShown(at route: Route?) -> Bool {
+        switch route {
+        case .pubkyChoice, .profile, .contacts, .createProfile, .contactImportOverview, .payContacts: true
+        default: false
+        }
+    }
+
+    /// When the refresh of a reused row profile finds the profile removed, Create Profile is already open.
+    @MainActor
+    static func destinationAfterAdoption(pubkyProfile: PubkyProfileManager) -> Route? {
+        pubkyProfile.isProfileSetupPending ? nil : .profile
+    }
+
+    /// With contacts on, the adopted identity's follows are offered for import first. Discovery can outlast the refresh of a
+    /// reused row profile; when that refresh finds the profile removed, Create Profile is open and the import is dropped.
     @MainActor
     static func destinationAfterAdoption(
         of adopted: PubkyProfile,
         pubkyProfile: PubkyProfileManager,
-        contactsManager: ContactsManager
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled,
+        isShown: () -> Bool = { true }
     ) async -> Route? {
-        let owner = pubkyProfile.removalPresentationOwner
-        guard PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey),
-              let scope = try? ProfileOperationAdmission.shared.capture() else { return nil }
-        let admission = ProfileOperationAdmission.shared
-        defer { admission.release(scope) }
-        do { return try await admission.withScope(scope) {
-            let destination = await contactsManager.destinationAfterAuthentication(
-                profile: pubkyProfile.profile,
-                publicKey: adopted.publicKey
-            )
-            try admission.checkCurrent()
-            guard pubkyProfile.ownsRemovalPresentation(owner) else { return nil }
-            guard !pubkyProfile.isProfileSetupPending else {
-                contactsManager.clearPendingImport()
-                return nil
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
+            return destinationAfterAdoption(pubkyProfile: pubkyProfile)
+        }
+        // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.
+        guard let session = pubkyProfile.currentSession, !pubkyProfile.isDeletingProfile else { return nil }
+        let preparation = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
+        // A new session, a profile deletion, Ring removing the adopted key, a removed profile, a later import or the user going
+        // on to another screen during discovery leaves nothing to import or open.
+        guard isShown(), preparation != .overtaken, pubkyProfile.isCurrent(session), !pubkyProfile.isDeletingProfile,
+              PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
+              !pubkyProfile.isProfileSetupPending
+        else {
+            // Only this call's own import goes: a later import, of this identity or another, keeps its own.
+            if case let .ready(token) = preparation {
+                contactsManager.clearPendingImport(token: token)
             }
-            return destination
-        } } catch { return nil }
+            return nil
+        }
+        if case .ready = preparation {
+            return .contactImportOverview
+        }
+        return .payContacts
+    }
+
+    /// Goes on from this screen as its own sign-in does, after one that finished while the screen didn't wait for it: a PIN
+    /// lock takes the screen away. Without a profile, Create Profile opens by itself.
+    @MainActor
+    static func leaveAfterResumedSignIn(
+        navigation: NavigationViewModel,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        hasSeenProfileIntro: Bool,
+        hasSeenContactsIntro: Bool,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async {
+        let wasShown = switch navigation.currentRoute {
+        case .pubkyChoice: true
+        // Without an identity, these show this screen themselves.
+        case .profile: hasSeenProfileIntro
+        case .contacts: hasSeenProfileIntro && hasSeenContactsIntro
+        default: false
+        }
+        guard wasShown, let adopted = pubkyProfile.profile else { return }
+        await goOn(
+            after: adopted, shownAt: navigation.pathGeneration, navigation: navigation, pubkyProfile: pubkyProfile,
+            contactsManager: contactsManager, isContactsEnabled: isContactsEnabled
+        )
+    }
+
+    /// Opens what follows a sign-in, the profile's setup when `adopted` is nil. Nothing opens over where the user went since
+    /// `visit`, the path's generation when the sign-in had the screen.
+    @MainActor
+    static func goOn(
+        after adopted: PubkyProfile?,
+        shownAt visit: Int,
+        navigation: NavigationViewModel,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async {
+        guard navigation.pathGeneration == visit else { return }
+        guard let adopted else {
+            navigation.navigate(.createProfile)
+            return
+        }
+        guard let destination = await destinationAfterAdoption(
+            of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager, isContactsEnabled: isContactsEnabled,
+            isShown: { navigation.pathGeneration == visit }
+        ) else { return }
+        navigation.path = [destination]
     }
 
     var body: some View {
@@ -123,17 +197,11 @@ struct PubkyChoiceView: View {
         .background(Color.customBlack)
         .navigationBarHidden(true)
         .task(id: ringLoadGeneration) { await loadIdentities() }
-        .onChange(of: pubkyProfile.isAdoptingRingIdentity || pubkyProfile.isRestoringSession) { _, busy in
-            if !busy, screenGeneration == nil {
-                reloadIdentities()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ProfileOperationAdmission.didReleaseOperation,
-                                                        object: ProfileOperationAdmission.shared).receive(on: RunLoop.main))
-        { _ in
-            if screenGeneration == nil {
-                reloadIdentities()
-            }
+        .onAppear { visit = PaykitOpenAttempt() }
+        .onDisappear {
+            visit.end()
+            // Back ends the wait for Ring. Its request stays open, for the next tap on the row or Ring's return.
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
@@ -209,52 +277,52 @@ struct PubkyChoiceView: View {
             lookupAccessibilityId: "PubkyChoiceRingLookup_\(pubky)",
             accessibilityId: "PubkyChoiceRing_\(pubky)"
         ) {
-            startAdopting(pubky)
+            if isAdoptingRow {
+                reopenRing(for: pubky)
+            } else {
+                startAdopting(pubky)
+            }
         }
-        .disabled(adoptingPubky != nil)
+        .disabled(!Self.isRowEnabled(pubky, adopting: adoptingPubky, hasIdentity: pubkyProfile.publicKey != nil))
     }
 
     private func startAdopting(_ pubky: String) {
-        guard adoptingPubky == nil, let screenOwner, let screenGeneration,
-              pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
+        guard adoptingPubky == nil else { return }
         adoptingPubky = pubky
-        Task { await adopt(pubky, owner: screenOwner, generation: screenGeneration) }
+        Task { [visit, shownAt = navigation.pathGeneration] in await adopt(pubky, visit: visit, shownAt: shownAt) }
     }
 
-    private func adopt(_ pubky: String, owner: PubkyProfileManager.RemovalPresentationOwner,
-                       generation: ProfileOperationAdmission.Generation) async
-    {
+    /// Does nothing unless Ring's answer is awaited.
+    private func reopenRing(for pubky: String) {
+        Task {
+            do {
+                try await PaykitWalletService.shared.ringSignIn.reopenRing(for: pubky)
+            } catch {
+                showFailure(error)
+            }
+        }
+    }
+
+    private func adopt(_ pubky: String, visit: PaykitOpenAttempt, shownAt: Int) async {
         defer { adoptingPubky = nil }
 
-        let admission = ProfileOperationAdmission.shared
-        do { try await admission.withSessionTransition(expected: generation) {
-            guard pubkyProfile.ownsRemovalPresentation(owner) else { throw PubkyServiceError.identityChanged }
-            do {
-                guard let adopted = try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) else {
-                    try admission.checkCurrent()
-                    navigation.navigate(.createProfile)
-                    return
-                }
+        do {
+            let adopted = try await Self.adoptRingIdentity(
+                pubky, visit: visit, isShown: { [navigation] in Self.isShown(at: navigation.currentRoute) },
+                pubkyProfile: pubkyProfile, reloadRows: reloadIdentities
+            )
+            await Self.goOn(
+                after: adopted, shownAt: shownAt, navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            showFailure(error)
+        }
+    }
 
-                if let destination = await Self.destinationAfterAdoption(of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager) {
-                    try admission.checkCurrent()
-                    ContactPaymentsService.startEnablingForNewProfile(
-                        pubkyProfile: pubkyProfile,
-                        contactsManager: contactsManager,
-                        wallet: wallet
-                    )
-                    navigation.path = [destination]
-                }
-            } catch {
-                guard !Task.isCancelled, (try? admission.checkCurrent()) != nil else { throw error }
-                try pubkyProfile.schedulePresentationContext { owner, generation in
-                    screenOwner = owner
-                    screenGeneration = generation
-                    reloadIdentities()
-                }
-                app.toast(type: .error, title: t("profile__adopt_error_title"), description: error.profileErrorDescription)
-            }
-        } } catch {}
+    private func showFailure(_ error: Error) {
+        app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
     }
 
     private func reloadIdentities() {
@@ -262,14 +330,6 @@ struct PubkyChoiceView: View {
     }
 
     private func loadIdentities() async {
-        if screenOwner == nil {
-            screenOwner = pubkyProfile.removalPresentationOwner
-        }
-        guard let screenOwner, pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
-        if screenGeneration == nil {
-            guard let generation = try? ProfileOperationAdmission.shared.snapshot() else { return }
-            screenGeneration = generation
-        }
         ringPubkys = SharedPubkyKeychain.listRingIdentities()
         didLoad = true
         await pubkyProfile.loadRingIdentityProfiles(ringPubkys)

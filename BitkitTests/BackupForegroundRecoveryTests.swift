@@ -1,12 +1,13 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
-import Paykit
 import XCTest
 
 @MainActor
 final class BackupForegroundRecoveryTests: XCTestCase {
     func testForegroundRecoversEveryPendingCategoryWithoutStaleAlert() async throws {
-        let fixture = try Fixture(categories: BackupCategory.allCases.filter { $0 != .lightningConnections })
+        // Paykit's store goes into the stored copy instead, see `PaykitStoreUploadTests`.
+        let fixture = try Fixture(categories: BackupCategory.allCases.filter { $0 != .lightningConnections && $0 != .paykitStore })
         defer { fixture.removeDefaults() }
         let uploads = UploadRecorder()
         let service = fixture.service(uploadBackup: { key, _ in await uploads.record(key) })
@@ -270,6 +271,34 @@ final class BackupForegroundRecoveryTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    /// Paykit reads its feed without the node, so its records can change before the observers run, also when the app is closed
+    /// before they do.
+    func testAPaykitRecordChangedBeforeObservationIsUploadedOnceItStarts() async throws {
+        let fixture = try Fixture(categories: [])
+        defer { fixture.removeDefaults() }
+        let closed = fixture.service(uploadBackup: { _, _ in XCTFail("Nothing uploads before observation") })
+        PaykitWalletBackupStore.recordsChanged()
+        XCTAssertTrue(closed.getBackupStatus(category: .wallet).isRequired)
+
+        let uploads = UploadRecorder()
+        let uploaded = expectation(description: "The wallet backup has the record")
+        let service = fixture.service(uploadBackup: { key, _ in await uploads.record(key) }, waitForBackupDelay: {})
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.wallet].map { !$0.isRequired && !$0.running } == true }
+            .first()
+            .sink { _ in uploaded.fulfill() }
+        defer { subscription.cancel() }
+        await service.startObservingBackups()?.value
+        await fulfillment(of: [uploaded], timeout: 2)
+        await service.stopObservingBackups()
+
+        await service.startObservingBackups()?.value
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired, "Another start uploads nothing again")
+        await service.stopObservingBackups()
+        let recorded = await uploads.counts
+        XCTAssertEqual(recorded, [BackupCategory.wallet.rawValue: 1])
+    }
+
     func testRepeatedObservationStartsPreserveWalletChangeListener() async throws {
         let fixture = try Fixture(categories: [])
         defer { fixture.removeDefaults() }
@@ -466,7 +495,7 @@ final class BackupForegroundRecoveryTests: XCTestCase {
             await uploads.record(key)
             let counts = await uploads.counts
             if counts[key] == 1 {
-                throw PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "held lease")
+                throw PubkyError.ConcurrentUpdate(reason: "held lease")
             }
         }, waitForBackupDelay: {
             throw CancellationError()

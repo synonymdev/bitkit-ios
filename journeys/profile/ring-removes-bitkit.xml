@@ -1,0 +1,25 @@
+<journey name="ring removes bitkit">
+  <description>
+    Verifies what Bitkit does once Pubky Ring removed it from a pubky Ring manages: it says so once with
+    the "Profile Disconnected" toast, shows the profile as disconnected, doesn't sign in again by itself,
+    and connects again only through a new approval in Pubky Ring.
+
+    Precondition, outside the Capabilities table in journeys/README.md: Pubky Ring installed on the same
+    simulator or device and signed by the same Apple team, so it shares Bitkit's pubky.shared keychain
+    group. It manages a disposable identity that Bitkit adopted through its Ring row on the Pubky choice
+    screen and that Ring approved for Paykit, with a profile name and at least one contact. Do not use a
+    personal identity. Without Pubky Ring, run these steps as a manual test and name the missing
+    capability in the PR. Use the test simulator UDID for &lt;UDID&gt;. See README.md.
+  </description>
+  <actions>
+    <action>Open Contacts and verify the saved contact is listed</action>
+    <action>Run `xcrun simctl launch &lt;UDID&gt; app.pubkyring`, open the identity, and revoke every entry of Bitkit under "Authorized Apps"</action>
+    <action>Return to Bitkit and wait up to two minutes for the toast "Profile Disconnected"; verify it says "Your profile session has expired. Please reconnect to restore your profile."</action>
+    <action>Open the profile from the Home header (id "ProfileButton") and verify it shows the saved name with a retry button (id "ProfileRetry") and no edit button</action>
+    <action>Terminate and relaunch Bitkit; verify the profile is still disconnected and the toast doesn't show again</action>
+    <action>Return to Pubky Ring and verify Bitkit is not listed again under "Authorized Apps"</action>
+    <action>In Bitkit, tap the retry button (id "ProfileRetry") and verify Pubky Ring opens and asks to authorize the request</action>
+    <action>Approve in Pubky Ring, return to Bitkit and verify the profile loads</action>
+    <action>Open Contacts and verify the saved contact is listed</action>
+  </actions>
+</journey>

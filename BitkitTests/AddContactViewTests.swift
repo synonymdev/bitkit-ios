@@ -8,92 +8,57 @@ final class AddContactViewTests: XCTestCase {
     override func setUp() {
         super.setUp()
         snapshotAppDefaultsDomain()
-        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        PaykitFeatureFlags.uiSwitch.isOn = true
     }
 
-    func testProfileAndSaveAppearBeforePaymentEndpointLookupCompletes() async throws {
-        let started = expectation(description: "Endpoint lookup starts")
-        let finished = expectation(description: "Endpoint lookup returns")
-        var continuation: CheckedContinuation<Bool, Never>?
-        let window = try host { _ in
-            started.fulfill()
-            let result = await withCheckedContinuation { continuation = $0 }
-            finished.fulfill()
-            return result
+    func testContactPreviewShowsAtOnceAndOffersPayOnlyOnceTheContactCanBePaid() async throws {
+        let lookups: [(name: String, answer: () throws -> Bool, offersPay: Bool)] = [
+            ("payable", { true }, true),
+            ("not payable", { false }, false),
+            ("failed", { throw URLError(.notConnectedToInternet) }, false),
+        ]
+        for lookup in lookups {
+            let started = expectation(description: "\(lookup.name): the look-up starts")
+            let finished = expectation(description: "\(lookup.name): the look-up ends")
+            var pending: CheckedContinuation<Void, Never>?
+            let window = try host { _ in
+                started.fulfill()
+                await withCheckedContinuation { pending = $0 }
+                finished.fulfill()
+                return try lookup.answer()
+            }
+            defer { close(window) }
+            await fulfillment(of: [started], timeout: 3)
+            try await Task.sleep(for: .milliseconds(150))
+            let before = try renderedLabels(window, name: "\(lookup.name), before")
+            XCTAssertFalse(before.contains(t("common__pay").lowercased()), "\(lookup.name): \(before)")
+
+            pending?.resume()
+            await fulfillment(of: [finished], timeout: 3)
+            try await Task.sleep(for: .milliseconds(150))
+            let after = try renderedLabels(window, name: "\(lookup.name), after")
+            XCTAssertEqual(after.contains(t("common__pay").lowercased()), lookup.offersPay, "\(lookup.name): \(after)")
+
+            for labels in [before, after] {
+                XCTAssertTrue(labels.contains("alice"), "\(lookup.name), missing profile: \(labels)")
+                XCTAssertTrue(labels.contains(t("common__save").lowercased()), "\(lookup.name), missing Save: \(labels)")
+            }
         }
-        defer { close(window) }
-        await fulfillment(of: [started], timeout: 3)
-        try await Task.sleep(for: .milliseconds(100))
-
-        let pendingLabels = try renderedLabels(window, name: "Profile while endpoint lookup is pending")
-        XCTAssertTrue(pendingLabels.contains("alice"), "Missing profile: \(pendingLabels)")
-        XCTAssertTrue(pendingLabels.contains(t("common__save").lowercased()), "Missing Save: \(pendingLabels)")
-        XCTAssertFalse(pendingLabels.contains(t("common__pay").lowercased()))
-
-        continuation?.resume(returning: true)
-        await fulfillment(of: [finished], timeout: 3)
-        try await Task.sleep(for: .milliseconds(100))
-        let readyLabels = try renderedLabels(window, name: "Pay after endpoint lookup succeeds")
-        XCTAssertTrue(readyLabels.contains(t("common__pay").lowercased()), "Missing Pay: \(readyLabels)")
     }
 
-    func testEndpointFailureKeepsContactPreviewVisible() async throws {
-        let completed = expectation(description: "Contact preview handles the failed endpoint lookup")
-        let window = try host(onPaymentEndpointLookupCompleted: { completed.fulfill() }) { _ in
-            throw TestError.offline
-        }
-        defer { close(window) }
-        await fulfillment(of: [completed], timeout: 10)
-        let labels = try renderedLabels(window, name: "Contact after failed endpoint lookup")
-        XCTAssertTrue(labels.contains("alice"), "Missing profile: \(labels)")
-        XCTAssertTrue(labels.contains(t("common__save").lowercased()), "Missing Save: \(labels)")
-        XCTAssertFalse(labels.contains(t("common__pay").lowercased()))
-    }
-
-    func testLeavingPreviewCancelsEndpointTaskEvenWhenReadReturnsLate() async throws {
-        let started = expectation(description: "Endpoint lookup starts")
-        let finished = expectation(description: "Non-cancellable lookup returns")
-        var continuation: CheckedContinuation<Bool, Never>?
-        var wasCancelled = false
-        let window = try host { _ in
-            started.fulfill()
-            let result = await withCheckedContinuation { continuation = $0 }
-            wasCancelled = Task.isCancelled
-            finished.fulfill()
-            return result
-        }
-        defer { close(window) }
-        await fulfillment(of: [started], timeout: 3)
-        window.rootViewController = UIHostingController(rootView: Color.black)
-        try await Task.sleep(for: .milliseconds(100))
-        continuation?.resume(returning: true)
-        await fulfillment(of: [finished], timeout: 3)
-        XCTAssertTrue(wasCancelled)
-        let labels = try renderedLabels(window, name: "Retired contact preview")
-        XCTAssertFalse(labels.contains(t("common__pay").lowercased()))
-    }
-
-    private func host(
-        onPaymentEndpointLookupCompleted: (() -> Void)? = nil,
-        endpoint: @escaping (String) async throws -> Bool
-    ) throws -> UIWindow {
+    private func host(_ loadPayableEndpoint: @escaping (String) async throws -> Bool) throws -> UIWindow {
         let profile = PubkyProfileManager()
         profile.publicKey = "pubky" + String(repeating: "y", count: 52)
-        let view = AddContactView(
-            publicKey: PreviewContactsManager.publicKey,
-            loadPaymentEndpoint: endpoint,
-            onPaymentEndpointLookupCompleted: onPaymentEndpointLookupCompleted
-        )
-        .environmentObject(AppViewModel())
-        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-        .environmentObject(NavigationViewModel())
-        .environmentObject(PreviewContactsManager() as ContactsManager)
-        .environmentObject(profile)
-        .environmentObject(SettingsViewModel.shared)
-        .environmentObject(SheetViewModel())
-        .environmentObject(WalletViewModel())
-        .environment(HwWalletManager())
-        .preferredColorScheme(.dark)
+        let view = AddContactView(publicKey: PreviewContactsManager.publicKey, loadPayableEndpoint: loadPayableEndpoint)
+            .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(NavigationViewModel())
+            .environmentObject(PreviewContactsManager() as ContactsManager)
+            .environmentObject(profile)
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(SheetViewModel())
+            .environment(HwWalletManager())
+            .preferredColorScheme(.dark)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -128,10 +93,6 @@ final class AddContactViewTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
-    }
-
-    private enum TestError: Error {
-        case offline
     }
 }
 

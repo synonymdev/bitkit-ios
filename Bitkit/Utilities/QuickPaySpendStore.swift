@@ -95,9 +95,23 @@ struct QuickPayCompletionOutcome: Equatable {
 
     let kind: Kind
     let invoicePaymentHash: String?
+    /// QuickPay's screen shows how this payment ended, though it doesn't count against the limit.
+    var isShownUncounted = false
+    /// The fee of a payment that was looked up, as reported or listed.
+    var feePaidMsat: UInt64?
 
     var wasQuickPay: Bool {
         kind != .none
+    }
+
+    /// Whether it ended as paid, counted against the limit or not.
+    var isPaid: Bool {
+        kind == .settledSuccess || isShownUncounted
+    }
+
+    /// The fee that QuickPay's pending screen adds to what it shows as sent, nil for a payment it doesn't show.
+    func shownFeeSats(feePaidMsat: UInt64?) -> UInt64? {
+        wasQuickPay || isShownUncounted ? (feePaidMsat ?? 0) / 1000 : nil
     }
 
     static let none = QuickPayCompletionOutcome(kind: .none, invoicePaymentHash: nil)
@@ -115,7 +129,14 @@ struct QuickPayReconcileRow {
     let paymentId: String
     let invoicePaymentHash: String
     let isOutboundBolt11: Bool
-    let status: Status
+    var status: Status
+    /// Neither rail lists or keeps a send of it, so it never went out or came back.
+    var isUnsent = false
+    var feePaidMsat: UInt64?
+
+    var feePaidSats: UInt64? {
+        feePaidMsat.map { $0 / 1000 }
+    }
 
     enum Status {
         case succeeded
@@ -137,6 +158,7 @@ struct QuickPayReconcileRow {
             }
             return payment.id
         }()
+        feePaidMsat = payment.feePaidMsat
         status = switch payment.status {
         case .succeeded: .succeeded
         case .failed: .failed
@@ -148,11 +170,17 @@ struct QuickPayReconcileRow {
         paymentId = railPayment.paymentHash
         invoicePaymentHash = railPayment.paymentHash
         isOutboundBolt11 = railPayment.direction == .outbound
+        feePaidMsat = railPayment.feeSats * 1000
         status = switch railPayment.status {
         case .succeeded: .succeeded
         case .failed: .failed
         case .pending: .pending
         }
+    }
+
+    init(unsent paymentHash: String) {
+        self.init(paymentId: paymentHash, invoicePaymentHash: paymentHash, isOutboundBolt11: true, status: .failed)
+        isUnsent = true
     }
 
     init(paymentId: String, invoicePaymentHash: String, isOutboundBolt11: Bool, status: Status) {
@@ -171,6 +199,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private let dayKeyProvider: () -> String
+    /// The invoices whose payment counts for good, under `lock`: each counts once, however often it was reserved.
+    private var countedInvoices: Set<String> = []
 
     init(defaults: UserDefaults = .standard, dayKey: @escaping () -> String = { QuickPaySpendStore.dayKey() }) {
         self.defaults = defaults
@@ -291,7 +321,9 @@ final class QuickPaySpendStore: @unchecked Sendable {
             return .none
         }
         let record = ledger.records.remove(at: index)
-        if !success, record.dayKey == ledger.dayKey {
+        if success {
+            lockedCount(record, in: &ledger)
+        } else if record.dayKey == ledger.dayKey {
             ledger.spentCents = max(ledger.spentCents - record.amountCents, 0)
         }
         lockedWriteLedger(ledger)
@@ -312,12 +344,26 @@ final class QuickPaySpendStore: @unchecked Sendable {
         lockedWriteLedger(ledger)
     }
 
+    /// Counts a released reservation again, on the day it was made, as its payment went through after all. Not where the
+    /// invoice was reserved anew since, which counts it already, also once that reservation was settled.
+    func countAgain(_ record: QuickPayLedgerRecord) {
+        lock.lock()
+        defer { lock.unlock() }
+        var ledger = lockedLedger()
+        guard record.dayKey == ledger.dayKey, lockedRecordIndex(in: ledger, matching: record.invoicePaymentHash) == nil,
+              countedInvoices.insert(record.invoicePaymentHash).inserted
+        else { return }
+        ledger.spentCents += record.amountCents
+        lockedWriteLedger(ledger)
+    }
+
     func dropBound(paymentHash: String) {
         lock.lock()
         defer { lock.unlock() }
         var ledger = lockedLedger()
         guard let index = lockedRecordIndex(in: ledger, matching: paymentHash) else { return }
-        ledger.records.remove(at: index)
+        let record = ledger.records.remove(at: index)
+        lockedCount(record, in: &ledger)
         lockedWriteLedger(ledger)
     }
 
@@ -351,6 +397,7 @@ final class QuickPaySpendStore: @unchecked Sendable {
             case .pending:
                 remaining.append(record)
             case .succeeded:
+                lockedCount(record, in: &ledger)
                 didWrite = true
             case .failed:
                 if let shouldReleaseFailed, !shouldReleaseFailed(record, match) {
@@ -370,6 +417,11 @@ final class QuickPaySpendStore: @unchecked Sendable {
         }
     }
 
+    /// The lowercased payment hashes of the invoices whose payment isn't settled yet.
+    var openInvoiceHashes: Set<String> {
+        Set(backupSnapshot().records.map { $0.invoicePaymentHash.lowercased() })
+    }
+
     func backupSnapshot() -> QuickPayLedger {
         lock.lock()
         defer { lock.unlock() }
@@ -379,7 +431,15 @@ final class QuickPaySpendStore: @unchecked Sendable {
     func restoreFromBackup(ledger: QuickPayLedger?) {
         lock.lock()
         defer { lock.unlock() }
+        // What counted in the ledger it replaces isn't settled in this one.
+        countedInvoices = []
         lockedWriteLedger(ledger ?? QuickPayLedger(dayKey: "", spentCents: 0, records: []))
+    }
+
+    /// Counts a reservation for good, or gives its amount back where its invoice counts already.
+    private func lockedCount(_ record: QuickPayLedgerRecord, in ledger: inout QuickPayLedger) {
+        guard !countedInvoices.insert(record.invoicePaymentHash).inserted, record.dayKey == ledger.dayKey else { return }
+        ledger.spentCents = max(ledger.spentCents - record.amountCents, 0)
     }
 
     private static func isEligible(amountSats: UInt64, enabled: Bool, thresholdUsd: Double, rates: QuickPaySpendRates) -> Bool {

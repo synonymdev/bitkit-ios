@@ -146,7 +146,7 @@ extension LDKNode.AddressType {
     /// Returns true if the address has the expected prefix for this address type on the given network.
     /// Defensive check only; not a full script/checksum validation.
     func matchesAddressFormat(_ address: String, network: LDKNode.Network) -> Bool {
-        let trimmed = address.trimmingCharacters(in: .whitespaces)
+        let trimmed = OnchainAddress.comparable(address.trimmingCharacters(in: .whitespaces))
         guard !trimmed.isEmpty else { return false }
         let isMainnet = network == .bitcoin
         switch self {

@@ -1,65 +1,83 @@
 # Bitkit Pubky Auth companion claims
 
-Bitkit can authorize a Pubky session and share Paykit access, a watch-only Bitcoin account, or both. The request explicitly selects the material to share; homeserver write permissions alone never imply key export.
-
-Bitkit's own session includes the Paykit authorizer scope. On identity activation it publishes the identity-signed Noise key before advertising private Paykit capabilities. Sessions granted to other apps keep the normal Paykit scope; they cannot replace this authorization record.
-
-Shared-state deployments require Homeserver 0.15 or newer on every serving instance.
-The Paykit dependency does not upgrade the homeserver or verify its version.
-Uncertain-write recovery retains pending markers and the five-minute
-cooldown; Homeserver 0.15 does not eliminate every uncertain-publication case.
+When a Paykit Server asks to join a seller's identity, its sign-in link can also ask Bitkit to share a watch-only Bitcoin account and a USDT address. Bitkit shares them only after the seller approves, and only with a server whose app request it can read.
 
 ## Request
 
-- The Pubky Auth URL includes exactly one `x-bitkit-claim` parameter containing a dot-separated list of independent requested items:
-  - `watch-only-account-v1`: a watch-only account.
-  - `paykit-access-v1`: the generation-bound Paykit secret.
-- Paykit Server requests both with `x-bitkit-claim=paykit-access-v1.watch-only-account-v1`. Either order is accepted; the exact value is retained for signing and relay-channel derivation.
-- The capability is `/pub/paykit/:rw`.
-- Empty, unknown, or duplicate items and duplicate companion-claim parameters are rejected. Ordinary Pubky Auth without a companion claim shares only the session.
-- Watch-only approval creates a fresh native-SegWit account. New account indexes start at `1`, increase monotonically, and are never recycled. Retrying the same logical auth request reuses its incomplete account even if query parameters are reordered.
-- Bitkit automatically names the account from the requesting service. The user can rename it later. The local name is not disclosed in the claim.
-- Paykit Server's default reconnect (`/setup/reconnect` without `asset`) requests the same items as setup, so Bitkit offers the account choice again. A Paykit-only reconnect requests only `paykit-access-v1`; the server retains its existing watch-only account and verifies the approving identity. Bitkit does not allocate or share an xpub for this request. The server rejects an unexpected replacement xpub or account index.
-- Paykit-only approval neither allocates nor loads a Bitcoin account. Its approval screen explains access to private Paykit state and communication, without watch-only or content-earning UI.
+- The link is a `pubkyauth://signin_grant` link with a Pubky Dispatch app request that asks for exactly a shop's rights: requesting payments under one label, recording settlements and reading contacts.
+- It may carry one `x-bitkit-claim` parameter, with exactly one of these values. Any other value, a repeated parameter and a claim without an app request are refused before anything is prepared or sent.
 
-## Claim payload
+| Value | Shares |
+| --- | --- |
+| `watch-only-account-v1` | A native SegWit watch-only account |
+| `watch-only-account-v1.usdt-address-v1` | The account and, if the seller agrees, the wallet's USDT0 address on Arbitrum One |
 
-The watch-only payload is 84 bytes:
+- `bitkit://pubky-auth/setup` requires a claim; `bitkit://pubky-auth/signin` doesn't. A shop's link without a claim is approved without sharing anything.
+- USDT is optional. Bitkit offers it only while USDT is enabled, reads the address again on approval and checks that it is the one the seller agreed to share. An address grants no spending authority; its public balance and history can be seen.
+
+## Message
+
+| Size | Value |
+| ---: | --- |
+| 1 | Message version, `0x02` |
+| 84 | The account |
+| 64 | The signature of the account statement |
+| varies | This Bitkit's Pubky Dispatch certificate, as the identity signed it |
+| 20 | The USDT address, only when shared |
+| 64 | The signature of the USDT statement, only when shared |
+
+The account is:
 
 | Offset | Size | Value |
 | --- | ---: | --- |
-| 0 | 1 | Claim version, `0x01` |
+| 0 | 1 | Account version, `0x01` |
 | 1 | 4 | BIP account index, unsigned big-endian |
 | 5 | 1 | Address type, `0x00` for native SegWit |
 | 6 | 78 | Base58Check-decoded extended public key, including its 4-byte version |
 
-The Paykit-only payload is 41 bytes: version `1`, 8-byte nonzero big-endian key generation, and 32-byte Paykit identity secret. When both items are requested, the payload is 124 bytes: the watch-only payload followed by that generation and secret, without a second version byte. Payload order does not depend on request-item order.
+Bitkit's own app key signs both statements. Each signature covers the label and then every field, each after its length as 4 big-endian bytes:
 
-Bitkit passes the exact requested list as `claim_type` and only the requested material as the payload to Paykit's `approveAuthWithCompanionClaim` API. Paykit appends a 64-byte Ed25519 signature, encrypts the claim, delivers it in one companion relay response, and only then approves normal Pubky Auth.
+| Label | Fields |
+| --- | --- |
+| `paykit-server/v1/watch-only-account` | request hash (32), seller public key (32), account (84) |
+| `paykit-server/v1/usdt-address` | request hash (32), seller public key (32), address (20) |
 
-For requests including Paykit access, Bitkit derives the Paykit secret from its local or shared-Keychain Pubky identity secret and the current App Registry generation. The recipient derives the separate Noise and shared-state encryption keys from it. Neither the Pubky root secret nor Bitcoin spending keys are shared. A delegated secret cannot derive another generation.
+The request hash binds a statement to one sign-in link, so it can't be moved to another.
 
-The signature input is the byte concatenation:
+## Delivery
 
-```text
-UTF8("x-bitkit-claim|" || claim_type || "|")
-|| SHA256(decoded_auth_request_secret)
-|| unsigned_claim_bytes
-```
+- Bitkit sends the message first and approves the app afterwards. If sending fails, nothing is approved. When Pubky Ring manages the pubky, it's the other way round, see below. The server takes both in either order.
+- bitkit-core encrypts the message for the link's relay channel, which depends on the claim's exact text.
+- A relay failure doesn't say whether the message arrived. Trying again sends the same bytes, and a message that was delivered isn't sent again.
 
-`decoded_auth_request_secret` is the raw 32-byte value produced by base64url-no-pad decoding the URL's `secret` parameter, not UTF-8 text.
+## When Pubky Ring manages the pubky
 
-The server verifies the signature with the creator's Pubky Ed25519 public key from the authenticated session. Binding the signature to the request secret prevents a valid signed claim from being moved to a different request; possession of the relay secret alone is insufficient to substitute an attacker's xpub.
+Paykit answers `NotSigner` then, and Ring approves the shop instead. The seller chooses what to share and taps Authorize as always.
 
-## Delivery and lifecycle
+1. Bitkit checks the link and the USDT address. A link that already carries `x-source`, `x-success`, `x-cancel` or `x-error`, or a fragment, is refused, because Ring wouldn't return to Bitkit. If Ring hasn't approved Bitkit itself yet, it does so first, since a server takes the message only from an app of the seller. Leaving the sheet ends that wait.
+2. Bitkit saves the link and the seller's choice in the keychain and opens Ring with the shop's own link. The sheet goes back to Authorize. No account has been set up and nothing has been shared.
+3. Ring's return goes on by itself, in the open sheet or in a new one: Bitkit sends the message and finishes the account's setup.
 
-- The companion channel is `base_relay/{base64url_no_pad(BLAKE3(UTF8(claim_type || "|") || secret))}`.
-- Paykit encrypts the signed claim with the auth request secret using XSalsa20-Poly1305 and delivers it before approving the Pubky grant. The SDK owns relay transport and cryptography.
-- Bitkit persists the account before delivery and reuses the same account index and unsigned xpub payload when retrying an incomplete setup. Each attempt may create new encrypted relay messages; delivery is not guaranteed exactly once.
-- For new watch-only accounts, Bitkit durably marks and loads the account as authorizing before calling Paykit. Successful approval marks it active and leaves tracking enabled. An initial preparation or companion-delivery failure returns it to pending and unloads it again. Reauthorization of an already active account does not change this state.
+| Ring returns with | Bitkit |
+| --- | --- |
+| Success | Shares and shows the success screen |
+| `dispatch-pending/unconfirmed` | Shares and asks to check the service |
+| Cancel | Forgets the link without a message |
+| `dispatch-refused/…` | Asks to sign in from the service again |
+| Any other error | Asks to try again; the next tap opens Ring with the same link |
+
+- The saved link is good for five minutes, as long as the server waits for the answers to it. A later approval, or one for a pubky that is no longer linked, shares nothing and asks to sign in from the service again.
+- If sending fails, the next tap sends the same bytes again without Ring.
+- If iOS closed Bitkit meanwhile, the return or the next start goes on with the saved link once Bitkit is unlocked. If Ring still had to approve Bitkit itself, the seller is asked to start again.
+- Signing out forgets the link.
+
+## Accounts
+
+- New account indexes start at `1`, increase monotonically, and are never recycled. Bitkit names the account from the requesting service. The user can rename it later; the name is not shared.
+- Each account remembers the shop it was last shared with: the app ID (`appId`, lowercase hex) and the seller's pubky (`sellerPubky`, without the `pubky` prefix). When that shop asks again, its account is preselected. A shop belongs to one account at a time. Accounts from before Paykit v0.2 name no shop and are picked by hand once.
+- A new account is saved with its shop and loaded as authorizing before anything is sent. It becomes active when the approval completes, also when that happens after the user left; where Ring approved the shop, once the message was sent. A failure before the message was delivered returns it to pending and unloads it. After delivery it stays authorizing and tracked, and the shop's next link goes on with it.
 - Account registration and address revelation finish before authorization. LDK's periodic sync fetches transaction history; a full wallet sync is not a prerequisite for delivering the authorization.
-- If Paykit reports that companion delivery succeeded but grant approval failed, Bitkit leaves the new account authorizing and tracked. The same conservative state is retained if local activation persistence fails after Paykit returns success. Retrying uses the same account and xpub payload; retry failures keep the account tracked so Bitkit does not lose visibility into addresses the server may already have derived.
-- Disabling tracking unloads the account from LDK Node at runtime. It does not delete persisted wallet state, the xpub, or the server session.
+- Disabling tracking unloads the account from LDK Node at runtime. It does not delete persisted wallet state, the xpub, or the server's access.
 - LDK Node starts without the accounts; Bitkit loads enabled active or authorizing accounts into the running node right after start, holding background time so the load survives the app closing. Electrum full scans use a batch size of `100` and stop gap of `1000`.
 - Bitkit pre-reveals external receive indexes `0...999` for each tracked account. LDK then maintains a rolling stop-gap window: the first address with transaction history must be at or below index `999`, and after activity at index `n`, the next active index must be at or below `n + 1000` so there are never `1000` consecutive inactive addresses.
 - After each node start, Bitkit reconciles persisted account state with LDK and restores the pre-revealed range. Accounts removed by a backup remain scheduled for unload until reconciliation succeeds, allowing transient failures to retry safely.

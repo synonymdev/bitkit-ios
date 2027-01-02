@@ -148,6 +148,8 @@ private struct NumberPadButton: View {
                 .font(.custom(Fonts.medium, size: 24))
                 .foregroundColor(hasError ? .redAccent : .white)
                 .kerning(-0.1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .contentShape(Rectangle())

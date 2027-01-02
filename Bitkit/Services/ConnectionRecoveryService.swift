@@ -70,7 +70,7 @@ final class ConnectionRecoveryService: ObservableObject {
                 passphrase: passphrase?.isEmpty == true ? nil : passphrase
             )
             return Owner(walletIndex: 0, network: Env.networkName,
-                         binding: PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet.binding(storeId: namespace))
+                         binding: OnchainSendAttemptBackup.Wallet.binding(storeId: namespace))
         },
         load: { try Keychain.load(key: .connectionRecovery) },
         store: { try Keychain.upsert(key: .connectionRecovery, data: $0) },

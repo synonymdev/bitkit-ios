@@ -7,9 +7,11 @@ import SwiftUI
 class BackupViewModel: ObservableObject {
     @Published var backupStatuses: [BackupCategory: BackupItemStatus] = [:]
 
+    private let paykitStores: PaykitStoreBackups
     private var cancellables = Set<AnyCancellable>()
 
-    init() {
+    init(paykitStores: PaykitStoreBackups = .shared) {
+        self.paykitStores = paykitStores
         backupStatuses = BackupService.shared.getAllBackupStatuses()
 
         BackupService.shared.backupStatusesPublisher
@@ -20,9 +22,17 @@ class BackupViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// Gets the backup status for a specific category
+    /// Gets the backup status for a specific category. The wallet counts as not backed up while Paykit's store, which has no
+    /// row of its own, isn't.
     func getStatus(for category: BackupCategory) -> BackupItemStatus {
-        return backupStatuses[category] ?? BackupItemStatus()
+        let status = backupStatuses[category] ?? BackupItemStatus()
+        guard category == .wallet, !status.running, isPaykitStoreBackupFailed else { return status }
+        return BackupItemStatus(synced: status.synced, required: max(status.required, status.synced + 1), running: false)
+    }
+
+    private var isPaykitStoreBackupFailed: Bool {
+        guard paykitStores.isReady, let store = backupStatuses[.paykitStore] else { return false }
+        return store.isRequired && !store.running
     }
 
     func iconColor(for status: BackupItemStatus) -> Color {
@@ -73,8 +83,12 @@ class BackupViewModel: ObservableObject {
 
     /// Triggers a backup for the specified category
     func triggerBackup(for category: BackupCategory) {
+        let retriesPaykitStore = category == .wallet && isPaykitStoreBackupFailed
         Task {
             await BackupService.shared.triggerBackup(category: category)
+            if retriesPaykitStore {
+                await BackupService.shared.triggerBackup(category: .paykitStore)
+            }
         }
     }
 }

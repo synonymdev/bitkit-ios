@@ -1,4 +1,5 @@
 import LDKNode
+import Paykit
 import SwiftUI
 
 enum SheetID: String, CaseIterable {
@@ -7,6 +8,7 @@ enum SheetID: String, CaseIterable {
     case backup
     case boost
     case connectionClosed
+    case contactRestart
     case forceTransfer
     case forgotPin
     case highBalance
@@ -51,6 +53,10 @@ struct SheetConfiguration {
             sendState = nil
         }
     }
+
+    var paymentRequest: PaymentRequestPreparation? {
+        (data as? SendConfig)?.preparation
+    }
 }
 
 class SheetViewModel: ObservableObject {
@@ -59,8 +65,16 @@ class SheetViewModel: ObservableObject {
 
     @Published var activeSheetConfiguration: SheetConfiguration? = nil {
         didSet {
+            activeSheetConfiguration?.sendState?.onStepChange = { [weak self] in self?.tellPayScreen() }
+            tellPayScreen()
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
+                if deliveredRequestPresentation != nil {
+                    deliveredRequestPresentation = nil
+                }
                 presentationVersion &+= 1
+                if oldValue?.paymentRequest != nil || activeSheetConfiguration?.paymentRequest != nil {
+                    MainActor.assumeIsolated { automaticPayments.requestSheetChanged(in: self) }
+                }
                 let cleanup = oldValue?.sendState?.onDismiss
                 oldValue?.sendState?.onDismiss = nil
                 cleanup?()
@@ -69,6 +83,19 @@ class SheetViewModel: ObservableObject {
     }
 
     var onSendRequested: ((SendPresentationState, UUID) -> Void)?
+
+    /// Whether Delete Profile checks, asks or deletes. No payment request, proposal or received payment opens beside its questions.
+    @Published var isProfileDeletionOpen = false {
+        didSet {
+            guard !isProfileDeletionOpen, let receipt = waitingReceipt else { return }
+            waitingReceipt = nil
+            guard receipt.isCurrent(), allowsWalletWork() else { return }
+            showSheet(.receivedTx, data: receipt.data, isCurrent: receipt.isCurrent)
+        }
+    }
+
+    /// The payment received last while Delete Profile was open. It counts as seen, so nothing else shows it later.
+    private var waitingReceipt: (data: Any?, isCurrent: () -> Bool)?
 
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
@@ -83,6 +110,28 @@ class SheetViewModel: ObservableObject {
     private var presentationVersion = 0
     /// The id of the most recent deferred replacement.
     private(set) var latestReplacementID: Int?
+    /// Whether the wallet may be worked on now; a wipe that started during a replacement's delay drops the sheet.
+    private let allowsWalletWork: () -> Bool
+
+    /// Told from here, as no view sees a sheet close while the lock screen is in the place of the main view.
+    private let paykitStores: PaykitStoreBackups
+    private let automaticPayments: PaykitAutomaticPayments
+
+    init(
+        allowsWalletWork: @escaping () -> Bool = { MainActor.assumeIsolated { WipeCoordinator.shared.allowsWalletWork } },
+        paykitStores: PaykitStoreBackups = .shared,
+        automaticPayments: PaykitAutomaticPayments = .shared
+    ) {
+        self.allowsWalletWork = allowsWalletWork
+        self.paykitStores = paykitStores
+        self.automaticPayments = automaticPayments
+    }
+
+    /// The pay screen ends once it shows how the payment ended, so that payment is backed up while the user is still on it.
+    private func tellPayScreen() {
+        let sheet = activeSheetConfiguration
+        paykitStores.isPayScreenOpen = [.send, .quickpay].contains(sheet?.id) && sheet?.sendState?.showsResult != true
+    }
 
     var isPubkyAuthApprovalShownOrPending: Bool {
         activeSheetConfiguration?.id == .pubkyAuthApproval || pendingSheet?.id == .pubkyAuthApproval
@@ -94,8 +143,13 @@ class SheetViewModel: ObservableObject {
     }
 
     /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
-    /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it).
+    /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it) and no wallet wipe
+    /// started meanwhile, whichever scan, deep link or screen asked for it.
     func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
+        if isProfileDeletionOpen, id == .receivedTx {
+            waitingReceipt = (data, isCurrent)
+            return
+        }
         if activeSheetConfiguration?.id == .send, id == .receivedTx {
             Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
             return
@@ -130,7 +184,7 @@ class SheetViewModel: ObservableObject {
                 }
                 isReplacingSheet = false
                 guard isPending else { return }
-                guard isCurrent() else {
+                guard isCurrent(), allowsWalletWork() else {
                     Logger.debug("Dropped sheet \(id.rawValue): its route is no longer current", context: "SheetViewModel")
                     return
                 }
@@ -198,7 +252,7 @@ class SheetViewModel: ObservableObject {
                 isReplacingSheet = false
             }
             guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
-                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
+                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil, allowsWalletWork()
             else {
                 onDiscard()
                 return
@@ -263,8 +317,29 @@ class SheetViewModel: ObservableObject {
         return activeSheetConfiguration != nil
     }
 
+    /// Whether a payment request or proposal can open by itself.
+    var canPresentPaymentRequest: Bool {
+        activeSheetConfiguration == nil && !isReplacingSheet && !isProfileDeletionOpen
+    }
+
+    /// Receive's initial route doesn't say which page its navigation stack is showing now.
+    @Published private var deliveredRequestPresentation: UUID?
+
+    func showingSentRequest(_ isSent: Bool, in presentationID: UUID) {
+        guard receiveSheetItem?.id == presentationID else { return }
+        let next = isSent ? presentationID : nil
+        guard deliveredRequestPresentation != next else { return }
+        deliveredRequestPresentation = next
+    }
+
+    func uncoveredSentRequest(isCovered: Bool) -> UUID? {
+        guard !isCovered, !isReplacingSheet, !isProfileDeletionOpen,
+              let id = deliveredRequestPresentation, receiveSheetItem?.id == id else { return nil }
+        return id
+    }
+
     var canPresentReceivedTx: Bool {
-        !isReplacingSheet && (activeSheetConfiguration == nil || activeSheetConfiguration?.id == .receive)
+        !isReplacingSheet && !isProfileDeletionOpen && (activeSheetConfiguration == nil || activeSheetConfiguration?.id == .receive)
     }
 
     private func playHaptics(for sheetId: SheetID) {
@@ -361,6 +436,18 @@ class SheetViewModel: ObservableObject {
         }
     }
 
+    var contactRestartSheetItem: ContactRestartSheetItem? {
+        get {
+            guard activeSheetConfiguration?.id == .contactRestart else { return nil }
+            return ContactRestartSheetItem()
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
     var highBalanceSheetItem: HighBalanceSheetItem? {
         get {
             guard let config = activeSheetConfiguration, config.id == .highBalance else { return nil }
@@ -441,8 +528,11 @@ class SheetViewModel: ObservableObject {
 
     var subscriptionSheetItem: SubscriptionSheetItem? {
         get {
-            guard let config = activeSheetConfiguration, config.id == .subscription else { return nil }
-            return config.data as? SubscriptionSheetItem
+            guard let config = activeSheetConfiguration, config.id == .subscription,
+                  var item = config.data as? SubscriptionSheetItem
+            else { return nil }
+            item.presentationID = config.presentationID
+            return item
         }
         set {
             if newValue == nil {
@@ -607,6 +697,8 @@ class SheetViewModel: ObservableObject {
         }
         set {
             if newValue == nil {
+                // The app hides a sheet itself, so a Send that is still active here was closed by the user.
+                MainActor.assumeIsolated { activeSheetConfiguration?.paymentRequest?.isClosedByUser = true }
                 hideSheet(reason: "Send sheet dismissed")
             }
         }
@@ -636,5 +728,11 @@ class SheetViewModel: ObservableObject {
                 activeSheetConfiguration = nil
             }
         }
+    }
+}
+
+extension SheetViewModel: PaykitRequestSheets {
+    @MainActor var openRequest: RequestId? {
+        activeSheetConfiguration?.paymentRequest?.request?.requestId
     }
 }

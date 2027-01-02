@@ -9,12 +9,12 @@ struct NotificationsTimedSheet: TimedSheetItem {
 
     private let appViewModel: AppViewModel
     private let settingsViewModel: SettingsViewModel
-    private let hasActiveSubscription: @MainActor () -> Bool
+    private let hasActiveSubscription: @MainActor () async -> Bool
 
     init(
         appViewModel: AppViewModel,
         settingsViewModel: SettingsViewModel,
-        hasActiveSubscription: @escaping @MainActor () -> Bool
+        hasActiveSubscription: @escaping @MainActor () async -> Bool
     ) {
         self.appViewModel = appViewModel
         self.settingsViewModel = settingsViewModel
@@ -23,7 +23,7 @@ struct NotificationsTimedSheet: TimedSheetItem {
 
     @MainActor
     func shouldShow() async -> Bool {
-        Self.shouldShow(
+        await Self.shouldShow(
             notificationsEnabled: settingsViewModel.enableNotifications,
             hasSeenIntro: appViewModel.hasSeenNotificationsIntro,
             hasActiveSubscription: hasActiveSubscription()

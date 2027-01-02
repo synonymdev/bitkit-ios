@@ -16,9 +16,7 @@ struct SendFeeRate: View {
 
     /// Both on-chain and Lightning options exist and the user can pay from either (BIP21 / unified invoice).
     private var canSwitchWallet: Bool {
-        guard !hwSend.isActive, app.scannedOnchainInvoice != nil, app.scannedLightningInvoice != nil else { return false }
-        let amount = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
-        return wallet.canSwitchWalletForUnifiedInvoice(amountSats: amount)
+        !hwSend.isActive && app.canSwitchWallet(wallet)
     }
 
     private var currentCustomFeeRate: UInt32 {
@@ -39,7 +37,7 @@ struct SendFeeRate: View {
     }
 
     private func isDisabled(for speed: TransactionSpeed) -> Bool {
-        guard let amount = wallet.sendAmountSats else { return true }
+        guard let amount = app.onchainAmountSats(wallet.sendAmountSats) else { return true }
 
         let fee = getFee(for: speed)
         let totalSats = hwSend.walletId.map { hwWalletManager.fundingBalance(walletId: $0) }
@@ -53,12 +51,13 @@ struct SendFeeRate: View {
         Task { @MainActor in
             do {
                 if speed == .instant {
-                    app.selectedWalletToPayFrom = .lightning
+                    app.payFromSpending(wallet)
                     navigationPath.removeLast()
                 } else {
                     // A rate that lands after a later choice or for an earlier payment is dropped, and so is its navigation.
                     try await wallet.setFeeRate(speed: speed) { wallet.isCurrentFeeRateChoice(choice, speed: speed) }
-                    app.selectedWalletToPayFrom = .onchain
+                    wallet.keepFeeRateChoice(choice, speed: speed)
+                    app.payOnchain(from: wallet)
                     if navigationPath.last == .feeRate {
                         navigationPath.removeLast()
                     }
@@ -67,6 +66,7 @@ struct SendFeeRate: View {
             } catch is CancellationError {
                 return
             } catch {
+                wallet.dropFeeRateChoice(choice, speed: speed)
                 Logger.error("Error setting fee rate: \(error)", context: "SendFeeRate")
             }
         }
@@ -89,7 +89,7 @@ struct SendFeeRate: View {
     private func calculateTransactionFees() async {
         guard let estimates = feeEstimatesManager.estimates,
               let address = app.scannedOnchainInvoice?.address,
-              let amountSats = wallet.sendAmountSats
+              let amountSats = app.onchainAmountSats(wallet.sendAmountSats)
         else {
             return
         }

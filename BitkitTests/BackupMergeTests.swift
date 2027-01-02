@@ -103,6 +103,23 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertFalse(ActivityService.takesStoredNote(hash, over: ""))
     }
 
+    func testAnInvoiceSentAgainTakesTheNewNoteUntilItIsPaid() {
+        let hash = String(repeating: "a", count: 64)
+        let message = { (status: BitkitCore.PaymentState, description: String, note: String) in
+            ActivityService.rowMessage(description, existing: self.lightningActivity(id: "ln1", message: "lunch", status: status)) { note }
+        }
+
+        for status in [BitkitCore.PaymentState.failed, .pending] {
+            XCTAssertEqual(message(status, "", "coffee"), "coffee")
+            XCTAssertEqual(message(status, hash, "coffee"), "coffee")
+            XCTAssertEqual(message(status, "", ""), "lunch", "Its source is gone")
+            XCTAssertEqual(message(status, hash, hash), "lunch")
+        }
+        XCTAssertEqual(message(.succeeded, "", "coffee"), "lunch")
+        XCTAssertEqual(message(.failed, "tea", "tea"), "tea", "The invoice's own description")
+        XCTAssertEqual(ActivityService.rowMessage("", existing: nil) { "coffee" }, "coffee")
+    }
+
     func testAPendingUsdtSendTakesTheSettledDeliveryAnotherDeviceStored() throws {
         let stored = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
         let local = usdtSend(status: .pending, delivery: .pending)
@@ -208,11 +225,15 @@ final class BackupMergeTests: XCTestCase {
     }
 
     private func lightning(id: String, message: String) -> Activity {
-        .lightning(LightningActivity(
+        .lightning(lightningActivity(id: id, message: message))
+    }
+
+    private func lightningActivity(id: String, message: String, status: BitkitCore.PaymentState = .succeeded) -> LightningActivity {
+        LightningActivity(
             walletId: WalletScope.default,
             id: id,
             txType: .received,
-            status: .succeeded,
+            status: status,
             value: 1000,
             fee: nil,
             invoice: "lnbc1",
@@ -223,6 +244,6 @@ final class BackupMergeTests: XCTestCase {
             createdAt: nil,
             updatedAt: nil,
             seenAt: nil
-        ))
+        )
     }
 }

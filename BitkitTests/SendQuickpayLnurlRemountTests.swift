@@ -105,6 +105,37 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         XCTAssertEqual(server.requestCount, 1)
     }
 
+    /// Its service can answer never, or later, when nothing is to be paid any more.
+    func testAnInvoiceIsntWaitedForLongerThanItsLimit() async throws {
+        let server = try LnurlCallbackServer(hold: true, invoices: Self.invoices)
+        defer { server.stop() }
+        try await server.waitReady()
+        let data = lnurl(callback: server.callbackURL)
+        do {
+            _ = try await LnurlHelper.fetchLnurlInvoice(data: data, amountMsats: data.minSendable, limit: .milliseconds(500))
+            XCTFail("The service gave none")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            XCTAssertEqual(sendFailureMessage(for: error), t("wallet__payment_failed_description"))
+        }
+        XCTAssertEqual(server.requestCount, 1)
+        XCTAssertEqual(LnurlHelper.invoiceLimit, .seconds(15))
+    }
+
+    func testAnInvoiceForAnotherAmountSaysWhyItIsntPaid() async throws {
+        let server = try LnurlCallbackServer(hold: false, invoices: Self.invoices)
+        defer { server.stop() }
+        try await server.waitReady()
+        var data = lnurl(callback: server.callbackURL)
+        data.maxSendable = 600_000
+        do {
+            _ = try await LnurlHelper.fetchLnurlInvoice(data: data, amountMsats: data.maxSendable)
+            XCTFail("It is for less")
+        } catch {
+            XCTAssertEqual(sendFailureMessage(for: error), t("wallet__payment_request_mismatch"))
+        }
+    }
+
     func testNewPresentationAndExplicitRetryStartNewQuickpaySessions() async throws {
         for replace in [false, true] {
             let server = try LnurlCallbackServer(hold: true, invoices: Self.invoices)
@@ -219,8 +250,8 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         wallet.nodeLifecycleState = .running
         let mount = MountState()
         let root = RemountHarness(sheets: sheets, mount: mount)
-            .environment(PaykitPaymentRequestManager())
             .environment(HwWalletManager())
+            .environment(PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(camera)
             .environmentObject(app)
@@ -255,10 +286,11 @@ private struct RemountHarness: View {
         if mount.isPresenterMounted {
             Color.black
                 .sheet(item: $sheets.sendSheetItem, onDismiss: {
-                    sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                    sheets.hideDismissedSheet(.send, reason: "Send sheet dismissed")
                 }) { config in
                     if mount.isSendMounted {
                         SendSheet(config: config)
+                            .onAppear { sheets.markSheetShown(.send, presentationID: config.id) }
                             .environmentObject(sheets)
                     }
                 }

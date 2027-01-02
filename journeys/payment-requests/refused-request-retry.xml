@@ -1,0 +1,18 @@
+<journey name="refused payment request retry">
+  <description>
+    Verifies that a Lightning payment of a request that fails shows Payment Failed with Retry, that Retry opens the same request again, and that it is then paid exactly once. The failure is brought about by closing the requester's app, so its node cannot take the payment. Requires two disposable regtest wallets saved as each other's contacts, built with Paykit UI enabled, each with a Lightning channel (see the manual-channel skill): the requester with room to receive 5,000 sats, the payer with more than 5,000 sats to spend and no Spark balance; see README.md. Never use real funds. Close a sheet with a downward swipe from its drag indicator.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a Payment Request for 5,000 sats that accepts only Spending: turn off Savings (id "PaymentRequestAccept-savings")</action>
+    <action>On the payer, verify the Payment Request review (id "PaymentRequestConfirm") opens with 5,000 sats, then close it without paying</action>
+    <action>Terminate the requester's app</action>
+    <action>On the payer, tap the bell (id "PaymentRequestsBell") and the request's Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Swipe to pay (id "GRAB") and complete any PIN check</action>
+    <action>Verify "Payment Failed" (id "SendFailure") appears with a message (id "SendFailureMessage") and Retry (id "Retry"), after "Payment Pending" if the failure takes long. If the payment stays pending, stop and report that no refusal was brought about</action>
+    <action>Verify the payer's spending balance is unchanged</action>
+    <action>Relaunch the requester, unlock it and wait until its node runs and the channel is usable again</action>
+    <action>On the payer, tap Retry and verify the review of the same request opens again with 5,000 sats and the requester in From (id "PaymentRequestFrom")</action>
+    <action>Swipe to pay and complete any PIN check; verify the success screen (id "SendSuccess") appears</action>
+    <action>Verify the payer's Activity shows exactly one successful payment for the request and the requester received 5,000 sats</action>
+  </actions>
+</journey>

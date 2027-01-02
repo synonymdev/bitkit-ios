@@ -37,7 +37,6 @@ struct PayContactsView: View {
             }
             .padding(.horizontal, 16)
 
-            // Profile setup has already turned on contact payments, so this step only explains them.
             CustomButton(title: t("common__continue")) {
                 navigation.path = [.profile]
             }

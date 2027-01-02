@@ -36,7 +36,7 @@ final class SpendingAmountHwTests: XCTestCase {
         let service = HwRetainedSendService.inMemory()
         try await service.retain(record)
         let coordinator = HwSendCoordinator(walletId: walletId, retainedSends: service)
-        let retrySats = await coordinator.retainedRetrySats(address: depositAddress, hasIncomingRequest: false)
+        let retrySats = await coordinator.retainedRetrySats(address: depositAddress)
         return (
             SendAmountView.isWithinSendableLimit(amountSats: retainedSats, availableSats: todaysMaximum, retainedRetrySats: retrySats),
             SendAmountView.amountInputCap(availableSats: todaysMaximum, retainedRetrySats: retrySats)

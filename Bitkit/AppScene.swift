@@ -1,387 +1,14 @@
 import Combine
 import LDKNode
+import Paykit
 import SwiftUI
 import UserNotifications
-
-struct IncomingPaykitPaymentRequestPresentationFeedback: Equatable {
-    struct Toast: Equatable {
-        let titleKey: String
-        let descriptionKey: String
-        let accessibilityIdentifier: String
-        let isInformational: Bool
-    }
-
-    let diagnosticReason: IncomingPaykitPaymentRequestFailureReason
-    let isTerminal: Bool
-    let shouldLogDiagnostic: Bool
-    let toast: Toast?
-
-    init(
-        deferral: PaykitPaymentRequestPresentationDeferral,
-        fallbackReason: IncomingPaykitPaymentRequestFailureReason,
-        shouldLogNonTerminalDiagnostic: Bool = false
-    ) {
-        switch deferral {
-        case .requestedPresentationEnded:
-            diagnosticReason = fallbackReason
-            isTerminal = true
-            shouldLogDiagnostic = true
-            toast = Toast(
-                titleKey: "wallet__payment_request",
-                descriptionKey: "wallet__payment_request_unavailable",
-                accessibilityIdentifier: "PaymentRequestUnavailableToast",
-                isInformational: false
-            )
-        case let .requestExpired(wasRequested):
-            diagnosticReason = .requestExpired
-            isTerminal = true
-            shouldLogDiagnostic = true
-            toast = wasRequested ? Toast(
-                titleKey: "wallet__payment_request",
-                descriptionKey: "wallet__payment_request_expired",
-                accessibilityIdentifier: "PaymentRequestExpiredToast",
-                isInformational: false
-            ) : nil
-        case .retryScheduled:
-            diagnosticReason = fallbackReason
-            isTerminal = false
-            shouldLogDiagnostic = shouldLogNonTerminalDiagnostic
-            toast = nil
-        case .ignored:
-            diagnosticReason = fallbackReason
-            isTerminal = false
-            shouldLogDiagnostic = false
-            toast = nil
-        }
-    }
-
-    init(paymentDetailsPendingWasRequested: Bool) {
-        diagnosticReason = .paymentDetailsPending
-        isTerminal = false
-        shouldLogDiagnostic = true
-        toast = paymentDetailsPendingWasRequested ? Toast(
-            titleKey: "wallet__payment_request",
-            descriptionKey: "wallet__payment_request_waiting_for_details",
-            accessibilityIdentifier: "PaymentRequestWaitingForDetailsToast",
-            isInformational: true
-        ) : nil
-    }
-
-    func diagnosticMessage(for request: PaykitPaymentRequest) -> String? {
-        guard shouldLogDiagnostic else { return nil }
-        let outcome = diagnosticReason == .paymentDetailsPending ? "Deferred" : "Rejected"
-        return "\(outcome) incoming Paykit payment request presentation: category=\(diagnosticReason.category) " +
-            "reason=\(diagnosticReason.rawValue) " +
-            "counterparty=\(PaykitPaymentRequestDiagnostics.redactedCounterparty(request.counterparty))"
-    }
-}
-
-struct IncomingPaykitPaymentRequestPresentationState: Equatable {
-    let requestedPresentationId: PaykitPaymentRequest.ID?
-    let retryTrigger: Int
-    let expirationTrigger: Int
-    let unavailableTrigger: Int
-    let pendingRequestIds: [PaykitPaymentRequest.ID]
-
-    init(
-        requestedPresentationId: PaykitPaymentRequest.ID?,
-        retryTrigger: Int,
-        expirationTrigger: Int,
-        unavailableTrigger: Int,
-        pendingRequestIds: [PaykitPaymentRequest.ID] = []
-    ) {
-        self.requestedPresentationId = requestedPresentationId
-        self.retryTrigger = retryTrigger
-        self.expirationTrigger = expirationTrigger
-        self.unavailableTrigger = unavailableTrigger
-        self.pendingRequestIds = pendingRequestIds
-    }
-
-    @MainActor
-    init(_ manager: PaykitPaymentRequestManager) {
-        self.init(
-            requestedPresentationId: manager.requestedPresentationId,
-            retryTrigger: manager.presentationRetryTrigger,
-            expirationTrigger: manager.requestedPresentationExpirationTrigger,
-            unavailableTrigger: manager.requestedPresentationUnavailableTrigger,
-            pendingRequestIds: manager.pendingRequests.map(\.id)
-        )
-    }
-}
-
-enum IncomingPaykitPaymentRequestPresentationDispatch: Equatable {
-    case presentFeedback(IncomingPaykitPaymentRequestPresentationFeedback, PaykitPaymentRequest)
-    case presentNext
-}
-
-@Observable @MainActor
-final class IncomingPaykitPaymentRequestPreparation {
-    private(set) var request: PaykitPaymentRequest?
-    private(set) var resolvedRoute: SendRoute?
-    private let session: PubkyProfileManager.SignedInSession?
-    var paymentContext: ContactPaymentContext?
-    var isSuspendedForAppLock = false
-
-    init(request: PaykitPaymentRequest, session: PubkyProfileManager.SignedInSession?) {
-        self.request = request
-        self.session = session
-    }
-
-    func visibleRequest(
-        manager: PaykitPaymentRequestManager,
-        session: PubkyProfileManager.SignedInSession?,
-        paymentContext: ContactPaymentContext?,
-        now: Date = Date()
-    ) -> PaykitPaymentRequest? {
-        guard let request, matchesSession(session),
-              paymentContext == self.paymentContext,
-              manager.isCurrentPresentation(request) || manager.isWaitingForPresentationRetry(request),
-              !request.isExpired(at: now)
-        else { return nil }
-        return request
-    }
-
-    func matchesSession(_ session: PubkyProfileManager.SignedInSession?) -> Bool {
-        session != nil && session == self.session
-    }
-
-    func clear() {
-        request = nil
-        resolvedRoute = nil
-        isSuspendedForAppLock = false
-    }
-
-    func dismiss(app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed) {
-        if isSuspendedForAppLock, let paymentContext, app.ownsContactPaymentContext(paymentContext) {
-            app.resetSendState()
-            wallet.resetSendState(speed: speed)
-        }
-        clear()
-    }
-
-    func ownsSheet(_ sheets: SheetViewModel) -> Bool {
-        sheets.activeSheetConfiguration?.id == .send &&
-            (sheets.activeSheetConfiguration?.data as? SendConfig)?.preparation === self && !sheets.isReplacingSheet
-    }
-
-    func ownsResolvedContext(session: PubkyProfileManager.SignedInSession?, app: AppViewModel, sheets: SheetViewModel) -> Bool {
-        guard resolvedRoute != nil, let request, let paymentContext else { return false }
-        return matchesSession(session) && ownsSheet(sheets) &&
-            app.contactPaymentContext == paymentContext &&
-            paymentContext.incomingPaymentRequest?.id == request.id
-    }
-
-    func suspendForAppLock(sheets: SheetViewModel) {
-        guard resolvedRoute != nil, ownsSheet(sheets) else { return }
-        isSuspendedForAppLock = true
-    }
-
-    func retainReviewOnAppLock(
-        root: SendRoute,
-        path: [SendRoute],
-        isSubmittingPayment: Bool,
-        isHardwarePayment: Bool,
-        session: PubkyProfileManager.SignedInSession?,
-        app: AppViewModel,
-        sheets: SheetViewModel
-    ) -> Bool {
-        let route = path.last ?? root
-        let reviewRoute = route == .pin ? path.dropLast().last ?? root : route
-        guard isSuspendedForAppLock, reviewRoute == .confirm,
-              !isSubmittingPayment, !isHardwarePayment, !app.paykitUsesUsdt,
-              ownsResolvedContext(session: session, app: app, sheets: sheets)
-        else { return false }
-        resolvedRoute = .confirm
-        return true
-    }
-
-    func complete(
-        route: SendRoute,
-        manager: PaykitPaymentRequestManager,
-        session: PubkyProfileManager.SignedInSession?,
-        app: AppViewModel,
-        sheets: SheetViewModel
-    ) -> Bool {
-        guard !Task.isCancelled, ownsSheet(sheets), paymentContext != nil,
-              let request = visibleRequest(manager: manager, session: session, paymentContext: app.contactPaymentContext),
-              manager.isCurrentPresentation(request)
-        else { return false }
-        resolvedRoute = route
-        return true
-    }
-
-    func whilePreparing<T>(_ operation: () async throws -> T) async throws -> T {
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let result = try await operation()
-            try Task.checkCancellation()
-            return result
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.clear() }
-        }
-    }
-}
-
-@MainActor
-enum IncomingPaykitPaymentRequestPresentationDispatcher {
-    static func canHandleSubscriptionNotification(
-        manager: PaykitPaymentRequestManager,
-        app: AppViewModel,
-        sheets: SheetViewModel
-    ) -> Bool {
-        manager.requestedPresentationId == nil &&
-            sheets.activeSheetConfiguration == nil &&
-            !sheets.isReplacingSheet &&
-            app.contactPaymentContext == nil
-    }
-
-    static func presentNextItem(
-        manager: PaykitPaymentRequestManager,
-        sheets: SheetViewModel,
-        canRetryPreparation: Bool,
-        handleSubscriptionNotification: () async -> Void,
-        allowanceProposal: () -> PaykitAllowanceEntry? = { nil },
-        presentPaymentRequest: () async -> Void
-    ) async {
-        guard sheets.activeSheetConfiguration == nil || canRetryPreparation,
-              !sheets.isReplacingSheet
-        else { return }
-        if canRetryPreparation || manager.requestedPresentationId != nil {
-            await presentPaymentRequest()
-            return
-        }
-        if PaykitSubscriptionNotificationTargetStore.load() != nil {
-            await handleSubscriptionNotification()
-            guard PaykitSubscriptionNotificationTargetStore.load() == nil,
-                  sheets.activeSheetConfiguration == nil,
-                  !sheets.isReplacingSheet
-            else { return }
-        }
-        if let subscription = manager.subscriptionProposalForPresentation() {
-            sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .review(subscription)))
-            return
-        }
-        if let allowance = allowanceProposal() {
-            sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceReview(allowance)))
-            return
-        }
-        await presentPaymentRequest()
-    }
-
-    static func feedback(
-        deferring request: PaykitPaymentRequest,
-        reason: IncomingPaykitPaymentRequestFailureReason,
-        with manager: PaykitPaymentRequestManager
-    ) -> IncomingPaykitPaymentRequestPresentationFeedback {
-        if reason == .endpointNotPayable {
-            manager.dismissPreparingRequest(request)
-            return IncomingPaykitPaymentRequestPresentationFeedback(
-                deferral: .requestedPresentationEnded,
-                fallbackReason: reason
-            )
-        }
-        let result = manager.deferPresentation(request, diagnosticReason: reason)
-        return IncomingPaykitPaymentRequestPresentationFeedback(
-            deferral: result.deferral,
-            fallbackReason: reason,
-            shouldLogNonTerminalDiagnostic: result.shouldLogDiagnostic
-        )
-    }
-
-    static func finishPendingPrivateLink(
-        for request: PaykitPaymentRequest,
-        with manager: PaykitPaymentRequestManager
-    ) -> IncomingPaykitPaymentRequestPresentationFeedback? {
-        let wasRequested = manager.requestedPresentationId == request.id
-        guard manager.markPresentedIfPending(request) else { return nil }
-        return IncomingPaykitPaymentRequestPresentationFeedback(paymentDetailsPendingWasRequested: wasRequested)
-    }
-
-    /// Ends a presentation the user asked for once its payment details fail to resolve, so the send sheet stops loading
-    /// and the user sees why; the request stays in Payment Requests to try again. Automatic presentations keep retrying.
-    static func finishRequestedPresentationAfterResolutionFailure(
-        for request: PaykitPaymentRequest,
-        with manager: PaykitPaymentRequestManager
-    ) -> IncomingPaykitPaymentRequestPresentationFeedback? {
-        guard manager.requestedPresentationId == request.id else { return nil }
-        return finishPendingPrivateLink(for: request, with: manager)
-    }
-
-    static func handleStateChange(
-        from previous: IncomingPaykitPaymentRequestPresentationState,
-        to current: IncomingPaykitPaymentRequestPresentationState,
-        manager: PaykitPaymentRequestManager
-    ) -> [IncomingPaykitPaymentRequestPresentationDispatch] {
-        var dispatches: [IncomingPaykitPaymentRequestPresentationDispatch] = []
-        if current.expirationTrigger != previous.expirationTrigger {
-            while let request = manager.consumeExpiredRequestedPresentation() {
-                dispatches.append(
-                    .presentFeedback(
-                        IncomingPaykitPaymentRequestPresentationFeedback(
-                            deferral: .requestExpired(wasRequested: true),
-                            fallbackReason: .resolutionFailed
-                        ),
-                        request
-                    )
-                )
-            }
-        }
-        if current.unavailableTrigger != previous.unavailableTrigger {
-            while let request = manager.consumeUnavailableRequestedPresentation() {
-                dispatches.append(
-                    .presentFeedback(
-                        IncomingPaykitPaymentRequestPresentationFeedback(
-                            deferral: .requestedPresentationEnded,
-                            fallbackReason: .resolutionFailed
-                        ),
-                        request
-                    )
-                )
-            }
-        }
-        if current.retryTrigger != previous.retryTrigger ||
-            previous.requestedPresentationId != current.requestedPresentationId && current.requestedPresentationId != nil ||
-            current.expirationTrigger != previous.expirationTrigger ||
-            current.pendingRequestIds.contains(where: { !previous.pendingRequestIds.contains($0) })
-        {
-            dispatches.append(.presentNext)
-        }
-        return dispatches
-    }
-}
-
-enum PaykitPaymentRequestPollingRound: Equatable {
-    case skip
-    case refreshInbox
-    case refreshInboxAndMaintenance
-}
-
-struct PaykitPaymentRequestPollingSchedule {
-    let nextDelay: Duration = .seconds(10)
-    private static let maintenanceIntervals: [Duration] = [.seconds(30), .seconds(60)]
-    private var maintenanceIntervalIndex = 0
-    private var nextMaintenance: ContinuousClock.Instant
-
-    init(now: ContinuousClock.Instant = .now) {
-        nextMaintenance = now.advanced(by: Self.maintenanceIntervals[0])
-    }
-
-    mutating func takeRound(isConnected: Bool, now: ContinuousClock.Instant = .now) -> PaykitPaymentRequestPollingRound {
-        guard isConnected else { return .skip }
-
-        guard now >= nextMaintenance else { return .refreshInbox }
-        maintenanceIntervalIndex = min(maintenanceIntervalIndex + 1, Self.maintenanceIntervals.count - 1)
-        nextMaintenance = now.advanced(by: Self.maintenanceIntervals[maintenanceIntervalIndex])
-        return .refreshInboxAndMaintenance
-    }
-}
 
 /// What the root of the app shows. The wipe gate wins over every other state, so nothing can be reached above it while a
 /// wipe is pending or the lockout state cannot be verified.
 enum AppRootContent: Equatable {
     case wipeGate
     case trezorEmulatorTest
-    case profileRecovery
     case migrationLoading
     case recovery
     case criticalUpdate
@@ -392,17 +19,13 @@ enum AppRootContent: Equatable {
         isTrezorEmulatorTesting: Bool,
         isShowingMigrationLoading: Bool,
         isRecoveryShown: Bool,
-        hasCriticalUpdate: Bool,
-        isProfileRecoveryBlocking: Bool = false
+        hasCriticalUpdate: Bool
     ) -> AppRootContent {
         if isWipeGateUp {
             return .wipeGate
         }
         if isTrezorEmulatorTesting {
             return .trezorEmulatorTest
-        }
-        if isProfileRecoveryBlocking, !hasCriticalUpdate {
-            return .profileRecovery
         }
         if isShowingMigrationLoading {
             return .migrationLoading
@@ -414,6 +37,30 @@ enum AppRootContent: Equatable {
             return .criticalUpdate
         }
         return .wallet
+    }
+}
+
+/// What an existing wallet shows. Only its main view presents sheets, so nothing comes up by itself over the others.
+enum ExistingWalletContent: Equatable {
+    case connectionRecovery
+    case initializing
+    case restoreSuccess
+    case pinCheck
+    case main
+
+    static func resolve(isEditingConnection: Bool, isInitializing: Bool, isRestoringWallet: Bool, isLocked: Bool) -> ExistingWalletContent {
+        if isEditingConnection {
+            return .connectionRecovery
+        }
+        // The wallet is being created or restored.
+        if isInitializing {
+            return .initializing
+        }
+        // Restored from backup, until its screen ends isRestoringWallet.
+        if isRestoringWallet {
+            return .restoreSuccess
+        }
+        return isLocked ? .pinCheck : .main
     }
 }
 
@@ -444,23 +91,13 @@ struct AppScene: View {
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
-    @StateObject private var contactsManager = ContactsManager()
+    @StateObject private var contactsManager: ContactsManager
     @State private var keyboardManager = KeyboardManager()
     @State private var trezorManager: TrezorManager
     @State private var trezorViewModel: TrezorViewModel
     @State private var jadeManager: JadeManager
     @State private var hwWalletManager: HwWalletManager
     @State private var calculatorInputManager = CalculatorInputManager()
-    @State private var paykitPaymentRequestManager = PaykitPaymentRequestManager()
-    @State private var paykitProofRefresh = PaykitPaymentProofRefreshState()
-    @State private var incomingPaymentRequestPreparation: IncomingPaykitPaymentRequestPreparation?
-    @State private var receivedPaymentBackfillCache = PaykitReceivedPaymentBackfillCache(
-        activityChanges: CoreService.shared.activity.activitiesChangedPublisher
-    )
-    @State private var paykitAllowanceManager = PaykitAllowanceManager()
-    @State private var activatedAutomaticPaykitIdentity: String?
-    @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
-    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
 
     @State private var hideSplash = false
     @State private var removeSplash = false
@@ -471,25 +108,37 @@ struct AppScene: View {
     /// Set once the backup restore of the wallet being restored in this process finished, so a retried start skips it.
     @State private var didCompleteWalletBackupRestore = false
     /// Set once a restored wallet's swap routes were recovered; recovery needs a running node.
-    @State private var didRestorePubkySwaps = false
+    @State private var pubkySwapsRecovery = PubkySwapsRecovery()
     @State private var isRestoringPubkySwaps = false
     /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
     @State private var restoreFailureMessage: String?
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
+    /// What Pubky Ring answered about a shop behind the lock screen, which would hide the messages about it.
+    @State private var ringAnswerBehindLock: (link: String, ending: PaykitRingShopApproval.Ending)?
     @State private var showRecoveryScreen = false
     /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
     @State private var foregroundReturnTracker = ForegroundReturnTracker()
-    @State private var paykitLifecycleTask: Task<Void, Never>?
-    @State private var isPaykitSceneActive = false
-    @State private var hasPendingExpiryToast = false
-    @State private var isContactRefreshForeground = false
-    @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
-    @State private var foregroundWalletSync: Task<Void, Never>?
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
     @State private var failedStartRetry = FailedStartRetry()
+    @State private var isContactRefreshForeground = false
+    /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
+    @State private var isSceneActive = false
+    @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
+    @State private var isSheetSlidingOut = false
+    @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
+    /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
+    @State private var paykitShutdown: Task<Void, Never>?
+    @State private var paymentRequests: PaymentRequestsModel
+    @State private var paymentRequestPresenter = PaymentRequestPresenter()
+    @State private var checkAfterPayments = PaykitReadAfterPayments()
+    @State private var paymentRequestPreparation: PaymentRequestPreparation?
+    @State private var hasPendingExpiryToast = false
+    @State private var pendingReviewNotice: (identity: String, obstacle: PaymentRequestObstacle)?
+    @State private var allowanceMessage = PaykitAllowanceMessage()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -517,14 +166,19 @@ struct AppScene: View {
 
         // Run app data migrations before any feature code loads migrated state
         AppDataMigrations.run()
-        PaykitFeatureFlags.enforceBuildAvailability()
-        ContactPaymentsService.enableAllPaymentOptions()
+        // Before any receive can hand Paykit's payment outcomes to the host, which acknowledges each one it handles.
+        PaykitOutcomeEffectsRegistry.shared.effects = PaykitAppOutcomeEffects.live
 
         _sheets = StateObject(wrappedValue: sheetViewModel)
         _navigation = StateObject(wrappedValue: navigationViewModel)
         let feeEstimatesManager = FeeEstimatesManager()
         let pubkyProfile = PubkyProfileManager()
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
+        // Contacts load only while the sign-in they were asked for is still the current one.
+        let contactsManager = ContactsManager(
+            currentSignIn: { [weak pubkyProfile] in pubkyProfile?.currentSession.map(AnyHashable.init) }
+        )
+        _contactsManager = StateObject(wrappedValue: contactsManager)
         let walletVm = WalletViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
@@ -540,6 +194,9 @@ struct AppScene: View {
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
+        _paymentRequests = State(initialValue: PaymentRequestsModel(
+            legacyImport: contactsManager.legacyPaykitImport.progress, prepareFeeRates: { feeEstimatesManager.prepareRefresh() }
+        ))
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
         // Created ahead of `transfer` so the hardware-wallet transfer flow can reach the funding
@@ -566,44 +223,12 @@ struct AppScene: View {
         _hwWalletManager = State(initialValue: hwWalletManager)
     }
 
-    private func configurePrivatePaykitContactResolvers() {
-        CoreService.shared.activity.setPrivatePaykitContactResolvers(
-            invoice: { paymentHash in
-                await PrivatePaykitService.shared.contactPublicKeyForReceipt(paymentHash: paymentHash)
-            },
-            onchainAddresses: { @MainActor address, outputAddresses in
-                guard (try? ProfileOperationAdmission.shared.checkReceiptAttribution()) != nil else { return nil }
-                let identity = pubkyProfile.publicKey
-                let reservations = PrivatePaykitAddressReservationStore.shared
-                let revision = await reservations.attributionRevision
-                let contacts = pubkyProfile.authState == .authenticated
-                    ? paykitPaymentRequestManager.receivedPaymentContacts : PaykitReceivedPaymentContacts()
-                guard let combined = try? await reservations.contactsForReceipt(
-                          contacts,
-                          outputAddresses: outputAddresses,
-                          expectedRevision: revision
-                      ),
-                      identity == pubkyProfile.publicKey,
-                      contacts == (pubkyProfile.authState == .authenticated
-                          ? paykitPaymentRequestManager.receivedPaymentContacts : PaykitReceivedPaymentContacts())
-                else { return nil }
-                return combined.contact(receivingAddress: address, outputAddresses: outputAddresses)
-            },
-            receiptOperation: { operation in
-                try await ProfileOperationAdmission.shared.withReceiptAttribution(operation)
-            }
-        )
-    }
-
-    private var areAllowancesEnabled: Bool {
-        PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled: showDevSettings, override: allowancesOverride)
-    }
-
     var body: some View {
         appEventContent
     }
 
-    private var configuredContent: some View {
+    /// The compiler takes too long for one chain of all these modifiers, so each property adds some to the one before it.
+    private var contentWithStateChanges: some View {
         mainContent
             .sheet(
                 item: $sheets.forgotPinSheetItem,
@@ -620,7 +245,7 @@ struct AppScene: View {
             ) {
                 config in AppUpdateSheet(config: config)
             }
-            .task(id: pubkyProfile.removalRecovery.blocksWalletStartup, priority: .userInitiated, setupTask)
+            .task(priority: .userInitiated, setupTask)
             .task(id: [
                 scenePhase == .active,
                 wallet.walletExists == true,
@@ -633,7 +258,6 @@ struct AppScene: View {
                 else { return }
                 await pubkyProfile.retrySessionRestoration()
             }
-            .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) { await pollIncomingPaykitPaymentRequests() }
             .task(id: [scenePhase == .active, SparkExitManager.shared.needsDriving]) {
                 guard scenePhase == .active else { return }
                 await SparkExitManager.shared.runWhileActive()
@@ -663,33 +287,42 @@ struct AppScene: View {
                     navigation.navigate(.sparkExitProgress)
                 }
             }
-            .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
-            .task(id: foregroundContactSession) {
-                shopContactImport?.task.cancel()
-                shopContactImport = nil
-                await refreshForegroundContacts()
-            }
-            .task(id: publicPaykitForegroundSession) {
-                await refreshForegroundPublicPaykitEndpoints()
-                await ensureContactPaymentsEnabled()
-            }
-            .onChange(of: pubkyProfile.isDeletingProfile) { _, isDeleting in
-                guard !isDeleting, isPaykitSceneActive else { return }
-                Task {
-                    await refreshForegroundPublicPaykitEndpoints()
-                    await refreshForegroundContacts()
-                    await prepareSavedPaykitContacts()
-                    await refreshIncomingPaykitPaymentRequests(onlyWhileActive: true)
+            .task(id: PaykitSubscriptionReminders.Tap.shared.due) { await openDueSubscriptionPayment() }
+            .task(id: PaykitPushTap.Pending.shared.tap) { await openNotifiedRequest() }
+            .onChange(of: sheets.uncoveredSentRequest(isCovered: sentRequestIsCovered)) { _, presentation in
+                // A tap may have arrived while delivery or hardware pairing was still in progress.
+                if presentation != nil, PaykitPushTap.Pending.shared.tap != nil {
+                    presentIfReady()
                 }
             }
-            .task { await handlePendingPaykitSubscriptionNotification() }
+            .task(id: wakeRegistrationInputs) { await updateRequestNotifications() }
+            .onReceive(contactsManager.$contacts) { _ in
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
+                }
+            }
+            .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
+                guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
+                await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importContacts: startContactImport).run()
+            }
+            // Offline the contacts listed last show. Going online again loads them from the Dispatch and reads pubky.app.
+            .task(id: [localContactSession, foregroundContactSession]) {
+                contactImport?.task.cancel()
+                contactImport = nil
+                await refreshForegroundContacts()
+            }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
-            .onOpenURL { url in app.retainDeepLink(url, whileLocked: isLockedForDeepLinks) }
+            .onOpenURL { url in receiveDeepLink(url) }
+    }
+
+    private var configuredContent: some View {
+        contentWithStateChanges
             // Bridge the vendor managers' device state into the watch-only manager without coupling them:
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
@@ -705,12 +338,18 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
-                    showPendingExpiryToast()
-                    showPendingPaykitUpdateToast()
+                    app.noteAppUnlocked()
+                    continueRingShopApproval(ringAnswerBehindLock)
+                    ringAnswerBehindLock = nil
+                    // First, as the others wait behind it.
+                    showPendingAllowanceMessage()
+                    showPendingRequestToasts()
+                    showPendingProfileUpdateToast()
+                    showPendingSubscriptionsEndedToast()
                     Task { await hwWalletManager.reconnectOnForeground() }
-                    Task { await presentNextIncomingPaykitItem() }
                 }
             }
+            .onReceive(ToastWindowManager.shared.becameFree) { showPendingSubscriptionsEndedToast() }
             .onReceive(settings.settingsPublisher) { _ in hwWalletManager.reconcileForSettingsChange() }
             .onChange(of: migrations.isShowingMigrationLoading) { _, isLoading in
                 if !isLoading {
@@ -752,6 +391,7 @@ struct AppScene: View {
             .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
             .environmentObject(contactsManager)
+            .environment(\.startContactImport, startContactImport)
             .environment(keyboardManager)
             .environment(trezorManager)
             .environment(trezorViewModel)
@@ -759,155 +399,152 @@ struct AppScene: View {
             .environment(hwWalletManager)
             .environment(wallet.usdtWallet)
             .environment(calculatorInputManager)
-            .environment(paykitPaymentRequestManager)
-            .environment(paykitAllowanceManager)
+            .environment(paymentRequests)
     }
 
-    private var paykitEventContent: some View {
+    private var contentWithPaymentRequests: some View {
         configuredContent
-            .onChange(of: pubkyProfile.authState, initial: true) { _, authState in
-                receivedPaymentBackfillCache.invalidate()
-                if authState == .authenticated, let pk = pubkyProfile.publicKey {
-                    paykitPaymentRequestManager.activate(identity: pk)
-                    startAutomaticPaykitSession()
-                } else if authState == .idle {
-                    activatedAutomaticPaykitIdentity = nil
-                    contactsManager.reset()
-                    paykitPaymentRequestManager.clear()
-                    paykitAllowanceManager.deactivate()
-                    hasPendingExpiryToast = false
-                }
-            }
-            // A sign-in, or a session that was still changing or being deleted, has no automatic session yet when
-            // authState turns authenticated; activate allowances and load contacts once it appears.
-            .onReceive(PubkyProfileManager.sessionSettledPublisher) { startAutomaticPaykitSession() }
-            .onChange(of: areAllowancesEnabled) { _, enabled in
-                guard enabled else {
-                    paykitAllowanceManager.pause(identity: activatedAutomaticPaykitIdentity)
-                    return
-                }
-                guard let pk = activatedAutomaticPaykitIdentity else { return }
-                do {
-                    try pubkyProfile.scheduleAutomaticPaykitSession { session in
-                        guard areAllowancesEnabled, PubkyPublicKeyFormat.matches(pk, session.publicKey) else { return }
-                        await paykitAllowanceManager.activate(identity: pk)
-                    }
-                } catch {
-                    Logger.debug("Allowance activation was not admitted: \(error)", context: "AppScene")
-                }
-            }
-            .onChange(of: pubkyProfile.isDeletingProfile) { _, isDeleting in
-                if !isDeleting {
-                    startAutomaticPaykitSession()
-                }
-            }
-            .onReceive(contactsManager.savedContactsChangedPublisher) { contacts in
-                let publicKeys = contacts.map(\.publicKey)
-                guard PaykitFeatureFlags.isUIEnabled,
-                      wallet.walletExists == true,
-                      pubkyProfile.authState == .authenticated, let pk = pubkyProfile.publicKey
-                else { return }
-                paykitPaymentRequestManager.updateSavedPublicKeys(publicKeys)
-                Task {
-                    await prepareSavedPaykitContacts(expectedIdentity: pk)
-                    guard isPaykitSceneActive, pubkyProfile.authState == .authenticated,
-                          PubkyPublicKeyFormat.matches(pk, pubkyProfile.publicKey)
-                    else { return }
-                    await refreshIncomingPaykitPaymentRequests(forceFresh: true, refreshPriority: .background, onlyWhileActive: true)
-                }
-            }
-            .onReceive(PrivatePaykitService.contactLinkCompletedPublisher.receive(on: DispatchQueue.main)) { completion in
-                guard isPaykitSceneActive, pubkyProfile.automaticPaykitSession != nil,
-                      PubkyPublicKeyFormat.matches(completion.identity, pubkyProfile.publicKey),
-                      contactsManager.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, completion.publicKey) })
-                else { return }
-                paykitPaymentRequestManager.startEligibleTargetRefresh(publicKey: completion.publicKey)
-            }
-            .onReceive(PaykitPaymentProofService.proofStateChangedPublisher
-                .merge(with: PaykitUsdtPaymentService.paymentProtectionChangedPublisher)
-                .receive(on: DispatchQueue.main))
-            {
-                paykitProofRefresh.invalidate(session: pubkyProfile.currentSession)
-            }
-            .onChange(of: pubkyProfile.currentSession) { _, session in
-                paykitProofRefresh.discard(unlessSession: session)
-            }
-            .task(id: pendingPaykitProofRefresh) {
-                guard let request = pendingPaykitProofRefresh else { return }
-                do {
-                    try await PaykitPaymentActivity.shared.waitUntilIdle(includingReviews: true)
-                } catch { return }
-                guard !Task.isCancelled, request == pendingPaykitProofRefresh else { return }
-                let refreshed = await refreshIncomingPaykitPaymentRequests(
-                    mode: .stored, forceFresh: true, refreshPriority: .background, automatic: false
-                )
-                guard !Task.isCancelled, refreshed else { return }
-                paykitProofRefresh.complete(request)
-            }
-            .onReceive(PaykitAllowanceExecutor.eventPublisher.receive(on: DispatchQueue.main)) { event in
-                handlePaykitAllowanceEvent(event)
-            }
-            .onReceive(PaykitPaymentProofService.onchainPaymentResolutionPublisher) { resolution in
-                Task { @MainActor in
-                    await app.withPaykitOnchainPaymentResolution(resolution) {
-                        app.retainPaykitOnchainPaymentResolution(resolution, identity: pubkyProfile.publicKey)
-                        await associateResolvedPaykitOnchainPayment(resolution)
-                    }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .paykitSubscriptionPaymentDue)) { _ in
-                Task { await handlePendingPaykitSubscriptionNotification() }
-            }
-    }
-
-    private var appEventContent: some View {
-        paykitEventContent
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
-            .onChange(of: settings.usdtPreference) { _, _ in
-                PublicPaykitService.setCleanupPending(true)
-                Task {
-                    await retryPendingPaykitEndpointRemoval()
-                    let keys = contactsManager.contacts.map(\.publicKey)
-                    await PrivatePaykitService.shared.refreshSavedContactEndpoints(for: keys, savedPublicKeys: keys, wallet: wallet)
+            .onChange(of: scenePhase) { _, phase in
+                showPendingAllowanceMessage(isActive: phase == .active)
+                showPendingRequestToasts()
+                showPendingProfileUpdateToast()
+                showPendingSubscriptionsEndedToast(isActive: phase == .active)
+                if phase == .active {
+                    presentIfReady()
+                    Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
-            .onChange(of: sheets.activeSheetConfiguration?.id) { _, activeSheetId in
-                guard activeSheetId == nil, !sheets.isReplacingSheet else { return }
-                scheduleNextIncomingPaykitItemPresentation()
+            .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
+                Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
-            .onChange(of: isIncomingPaymentRequestPreparationInvalid) { _, invalid in
-                guard invalid, let preparation = incomingPaymentRequestPreparation else { return }
-                endIncomingPaymentRequestPreparation(preparation)
+            // The whole balance can rise while what is sendable stays, and it counts against an amount with its fee limit.
+            .onChange(of: SparkManager.shared.balanceSats) { before, now in
+                if now > before {
+                    PaykitAutomaticPayments.shared.recheckPostedNotices()
+                }
             }
+            .onReceive(TransferStorage.shared.transfersChangedPublisher.receive(on: DispatchQueue.main)) {
+                PaykitAutomaticPayments.shared.recheckPostedNotices()
+            }
+            .onChange(of: SparkManager.shared.isBalanceSettled) { before, now in
+                if !before, now {
+                    PaykitAutomaticPayments.shared.sparkBalanceSettled()
+                    Task { await PaykitAutomaticPayments.shared.checkInsufficientBalanceNotices() }
+                }
+            }
+            .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
+            .onChange(of: isMainViewShown) { _, isShown in
+                if isShown {
+                    presentIfReady()
+                }
+            }
+            .onReceive(PaykitWalletService.feedReadPublisher) {
+                presentIfReady()
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
+                    clearSettledOffers()
+                }
+            }
+            .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
+            .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
+            .onChange(of: areAllowancesEnabled) { _, enabled in
+                Task { await updateRequestNotifications() }
+                clearSettledOffers()
+                if !enabled {
+                    PaykitAllowanceNotifier.removeAllInsufficientBalance()
+                }
+            }
+            .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
+            .onReceive(PaykitWalletAllowances.eventPublisher) { event in
+                handlePaykitAllowanceEvent(event)
+            }
+            .onNewPaymentRequest(in: paymentRequests) { presentIfReady() }
+            .onChange(of: settledRequestsWithAlerts) { _, settled in
+                guard let context = PaykitPushContext.load() else { return }
+                Task { await PaykitPushWake.clearSettled(settled, of: context) }
+            }
+            // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
+            // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
+            .task(id: PaymentRequestSheetState(
+                presentationID: sheets.activeSheetConfiguration?.presentationID,
+                isReplacing: sheets.isReplacingSheet
+            )) {
+                await Self.finishSheetDismissal(in: sheets, setSlidingOut: { isSheetSlidingOut = $0 }, presentIfReady: presentIfReady)
+            }
+            .onChange(of: PaykitFeatureFlags.isUIEnabled) { _, isEnabled in handlePaykitSwitch(isEnabled) }
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
+                if PaykitFeatureFlags.isUIEnabled {
+                    await paymentRequests.follow()
+                }
+            }
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
+                if PaykitFeatureFlags.isUIEnabled {
+                    await PaykitReceipts.shared.follow()
+                }
+            }
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
+                guard PaykitFeatureFlags.isUIEnabled else { return }
+                let changes = CoreService.shared.activity.activitiesChangedPublisher
+                    .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
+                for await _ in changes.values {
+                    Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                    Task { await PaykitContactLists.shared.paymentsChanged() }
+                }
+            }
+    }
+
+    private var contentWithSession: some View {
+        contentWithPaymentRequests
+            .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
             .onChange(of: app.showDrawer) { _, isShowing in
                 if !isShowing {
-                    Task { await presentNextIncomingPaykitItem() }
+                    presentIfReady()
                 }
             }
-            .onChange(of: paykitAllowanceManager.isUpdating) { _, isUpdating in
-                // A request held back while allowances were updating is presented as soon as they settle.
-                if !isUpdating {
-                    Task { await presentNextIncomingPaykitItem() }
+            .onChange(of: sheets.isProfileDeletionOpen) { _, isOpen in
+                if !isOpen {
+                    presentIfReady()
                 }
             }
-            .onChange(of: incomingPaykitPaymentRequestPresentationState) { previous, current in
-                handleIncomingPaykitPaymentRequestPresentationStateChange(from: previous, to: current)
-            }
-            .onChange(of: paykitPaymentRequestManager.silentExpirationTrigger) {
-                queueSilentExpiryToast()
-            }
-            .onChange(of: scenePhase) {
-                showPendingExpiryToast()
-                showPendingPaykitUpdateToast()
-            }
-            .onChange(of: navigation.currentRoute) { oldRoute, newRoute in
-                guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else {
-                    return
+            .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
+                paymentRequestPresenter.forgetFailed()
+                presentIfReady()
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
                 }
-
-                contactsManager.clearPendingImport()
+                LightningService.shared.noticeChannelsUpdated = { mayBeFunded in
+                    PaykitAutomaticPayments.shared.resumeDeferredNotices(channelsUpdated: true)
+                    if mayBeFunded {
+                        PaykitAutomaticPayments.shared.recheckPostedNotices()
+                    }
+                }
+                LightningService.shared.noticeChannelsMismatch = { updated in
+                    PaykitAutomaticPayments.deferNotice.get()?(updated ? .wallet : .channels)
+                }
+                PaykitAutomaticPayments.profile = pubkyProfile
+                Task { await PaykitAutomaticPayments.shared.payWaiting() }
+            }
+            .onChange(of: paymentRequests.opening?.id) {
+                guard let opening = paymentRequests.opening, !openPaymentRequest(opening.request, opening: opening) else { return }
+                paymentRequests.endOpening(opening.id)
+                if sheets.isProfileDeletionOpen, let start = opening.request.id.periodStart {
+                    // A tapped reminder waits for the end of Delete Profile's question.
+                    PaykitSubscriptionReminders.Tap.shared.due = .init(requestHash: opening.request.requestId.requestHash, periodStart: start)
+                }
+            }
+            .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
+                guard isInvalid, let paymentRequestPreparation else { return }
+                Self.endPaymentRequestPreparation(
+                    paymentRequestPreparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                    speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests,
+                    invalidatedFor: PaykitWalletService.openWalletIdentity
+                ) { notice in
+                    pendingReviewNotice = notice
+                    showPendingRequestToasts()
+                }
             }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
@@ -915,7 +552,49 @@ struct AppScene: View {
                     app.toast(type: .error, title: t("profile__session_expired_title"), description: t("profile__session_expired_description"))
                 }
             }
-            .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingPaykitUpdateToast() }
+            .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingProfileUpdateToast() }
+            .onChange(of: contactsManager.hasLoaded) { _, hasLoaded in handleContactsLoaded(hasLoaded) }
+            .onChange(of: pubkyProfile.authState) { _, authState in
+                if authState == .idle {
+                    contactsManager.reset()
+                    paymentRequestPresenter.reset()
+                    ToastWindowManager.shared.removePaymentToasts()
+                }
+            }
+            .onReceive(PaykitRingRemoval.removedPublisher) {
+                Task { await pubkyProfile.disconnectRemovedIdentity() }
+            }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) {
+                Task { await refreshForegroundContacts() }
+                // The session becomes active as its last change ends, which no published value may show.
+                presentIfReady()
+                Task { await PaykitAutomaticPayments.shared.payWaiting() }
+            }
+    }
+
+    private var appEventContent: some View {
+        contentWithSession
+            .onReceive(PaykitAppApproval.ended) { app.tellResumedShopApproval($0) }
+            // A read got through to the Dispatch, so an approval that couldn't may now.
+            .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
+            // A reminder tapped before the wallet opened waits for it.
+            .onReceive(PaykitWalletService.walletOpenedPublisher) { Task { await openDueSubscriptionPayment() } }
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                resumeAppChanges()
+                reloadContacts()
+            }
+            // The Dispatch answers again, so contacts it couldn't give before load now.
+            .onReceive(PaykitWalletService.feedReadPublisher) {
+                if contactsManager.isLoadMissing {
+                    reloadContacts()
+                }
+            }
+            // In the background nothing shows them, and the return to the foreground reads them again.
+            .onReceive(PaykitLocksReaders.savedPublisher) {
+                guard let session = localContactSession else { return }
+                Task { try? await contactsManager.refreshContacts(for: session.publicKey) }
+            }
+            .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: contactsManager)
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -928,10 +607,12 @@ struct AppScene: View {
             .onAppear {
                 if !settings.pinEnabled {
                     isPinVerified = true
+                } else if !isPinVerified {
+                    app.noteAppLocked()
                 }
 
                 if let url = DeepLinkRouter.shared.consume() {
-                    app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
+                    receiveDeepLink(url)
                 }
 
                 // Listen for quick action notifications
@@ -953,6 +634,13 @@ struct AppScene: View {
             .onReceive(BackupService.shared.backupFailurePublisher) { intervalMinutes in
                 handleBackupFailure(intervalMinutes: intervalMinutes)
             }
+            .onReceive(PaykitAccountLoss.changedPublisher) {
+                if PaykitAccountLoss.shared.offered == .none {
+                    sheets.hideSheetIfActive(.contactRestart, reason: "Contact payments work again")
+                } else if PaykitAccountLoss.shared.asksUser {
+                    TimedSheetManager.shared.reevaluate()
+                }
+            }
             .onChange(of: updates.availableUpdate) { _, update in
                 if update == .optional {
                     TimedSheetManager.shared.reevaluate()
@@ -964,34 +652,90 @@ struct AppScene: View {
 
     private func handleDeepLinkNotification(_ notification: Notification) {
         if let retainedURL = DeepLinkRouter.shared.consume() {
-            app.retainDeepLink(retainedURL, whileLocked: isLockedForDeepLinks)
+            receiveDeepLink(retainedURL)
             return
         }
         if let receivedURL = notification.object as? URL {
-            app.retainDeepLink(receivedURL, whileLocked: isLockedForDeepLinks)
+            receiveDeepLink(receivedURL)
+        }
+    }
+
+    /// A return from Pubky Ring only wakes the sign-in or the shop that waits for it: it is never routed, shown or logged.
+    private func receiveDeepLink(_ url: URL) {
+        guard PaykitRingLink.isReturn(url) else {
+            app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
+            return
+        }
+        // A wipe ends the sign-in, and nothing may show over its gate.
+        guard !wipeCoordinator.isGateUp else { return }
+        Task {
+            if await PaykitWalletService.shared.ringSignIn.receive(url) {
+                await resumeRingSignIn()
+            } else {
+                continueRingShopApproval(PaykitRingShopApproval.shared.receive(url))
+            }
+        }
+    }
+
+    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?) {
+        guard let answer else { return }
+        guard !isLockedForDeepLinks else {
+            ringAnswerBehindLock = answer
+            return
+        }
+        app.continueShopApproval(link: answer.link, after: answer.ending, approvedByRing: PaykitRingShopApproval.shared.approvedLink)
+    }
+
+    private func resumeRingSignIn() async {
+        do {
+            guard let result = try await pubkyProfile.resumeRingSignIn() else { return }
+            continueRingShopApproval(PaykitRingShopApproval.shared.signedIn())
+            guard result == .signedIn else { return }
+            await PubkyChoiceView.leaveAfterResumedSignIn(
+                navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager,
+                hasSeenProfileIntro: app.hasSeenProfileIntro, hasSeenContactsIntro: app.hasSeenContactsIntro
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
     private var isLockedForDeepLinks: Bool {
-        pubkyProfile.removalRecovery.blocksWalletStartup || (settings.pinEnabled && !isPinVerified)
+        settings.pinEnabled && !isPinVerified
+    }
+
+    private var rootContent: AppRootContent {
+        AppRootContent.resolve(
+            isWipeGateUp: wipeCoordinator.isGateUp,
+            isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
+            isShowingMigrationLoading: migrations.isShowingMigrationLoading,
+            isRecoveryShown: showRecoveryScreen,
+            hasCriticalUpdate: hasCriticalUpdate
+        )
+    }
+
+    private var existingWallet: ExistingWalletContent {
+        ExistingWalletContent.resolve(
+            isEditingConnection: connectionEditor.map(connectionRecovery.isCurrent) == true,
+            isInitializing: walletIsInitializing == true,
+            isRestoringWallet: wallet.isRestoringWallet,
+            isLocked: !isPinVerified && settings.pinEnabled
+        )
+    }
+
+    private var isMainViewShown: Bool {
+        rootContent == .wallet && !isOrphanedKeychainKept && wallet.walletExists == true && existingWallet == .main
     }
 
     private var mainContent: some View {
         ZStack {
-            switch AppRootContent.resolve(
-                isWipeGateUp: wipeCoordinator.isGateUp,
-                isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
-                isShowingMigrationLoading: migrations.isShowingMigrationLoading,
-                isRecoveryShown: showRecoveryScreen,
-                hasCriticalUpdate: hasCriticalUpdate,
-                isProfileRecoveryBlocking: pubkyProfile.removalRecovery.blocksWalletStartup
-            ) {
+            switch rootContent {
             case .wipeGate:
                 WipeGateView(coordinator: wipeCoordinator)
             case .trezorEmulatorTest:
                 trezorEmulatorTestContent
-            case .profileRecovery:
-                NavigationStack { ProfileRemovalRecoveryView() }
             case .migrationLoading:
                 migrationLoadingContent
             case .recovery:
@@ -1004,9 +748,7 @@ struct AppScene: View {
             }
 
             // The launch that would remove the splash does not run behind the wipe gate.
-            if !Env.isTrezorEmulatorTesting, !wipeCoordinator.isGateUp, !pubkyProfile.removalRecovery.blocksWalletStartup, !removeSplash,
-               !session.skipSplashOnce
-            {
+            if !Env.isTrezorEmulatorTesting, !wipeCoordinator.isGateUp, !removeSplash, !session.skipSplashOnce {
                 SplashView()
                     .opacity(hideSplash ? 0 : 1)
             }
@@ -1088,30 +830,29 @@ struct AppScene: View {
 
     @ViewBuilder
     private var existingWalletContent: some View {
-        if let connectionEditor, connectionRecovery.isCurrent(connectionEditor) {
-            WalletConnectionRecoveryView(
-                editor: connectionEditor,
-                onBack: { self.connectionEditor = nil },
-                onRetry: retryWalletStart,
-                recovery: connectionRecovery
-            )
-        } else if walletIsInitializing == true {
-            // New wallet is being created or restored
-            initializingContent
-        } else if wallet.isRestoringWallet {
-            // Wallet exists and has been restored from backup. isRestoringWallet is set to false inside below component
-            WalletRestoreSuccess()
-        } else {
-            if !isPinVerified && settings.pinEnabled {
-                AuthCheck(
-                    onCancel: nil,
-                    onPinVerified: {
-                        isPinVerified = true
-                    }
+        switch existingWallet {
+        case .connectionRecovery:
+            if let connectionEditor {
+                WalletConnectionRecoveryView(
+                    editor: connectionEditor,
+                    onBack: { self.connectionEditor = nil },
+                    onRetry: retryWalletStart,
+                    recovery: connectionRecovery
                 )
-            } else {
-                MainNavView()
             }
+        case .initializing:
+            initializingContent
+        case .restoreSuccess:
+            WalletRestoreSuccess()
+        case .pinCheck:
+            AuthCheck(
+                onCancel: nil,
+                onPinVerified: {
+                    isPinVerified = true
+                }
+            )
+        case .main:
+            MainNavView()
         }
     }
 
@@ -1198,7 +939,6 @@ struct AppScene: View {
             connectionEditor = nil
             return
         }
-        guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
 
         // Don't start wallet if we're in recovery mode
         guard !showRecoveryScreen else { return }
@@ -1226,6 +966,8 @@ struct AppScene: View {
 
             let initializePubkyTask = Task {
                 await pubkyProfile.initialize()
+                await continueRingShopApproval(PaykitRingShopApproval.shared.resume())
+                await resumeRingSignIn()
             }
 
             await startWallet()
@@ -1234,7 +976,6 @@ struct AppScene: View {
     }
 
     private func startWallet(completingBackupRestore: Bool = false, playsErrorHaptic: Bool = true) async {
-        guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
         // Every automatic start, such as a network recovery, waits too. A restore that finishes is left to complete.
         guard completingBackupRestore || !WalletLaunchPolicy.defersStart(applicationState: UIApplication.shared.applicationState) else {
             Logger.info("In the background, starting the wallet once the app is active", context: "AppScene")
@@ -1259,7 +1000,6 @@ struct AppScene: View {
     }
 
     private func startAdmittedWallet(completingBackupRestore: Bool, playsErrorHaptic: Bool) async {
-        guard !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
         let hasPendingRestore = BackupService.shared.hasPendingWalletRestore()
         if connectionRecovery.requiresRestrictedStartup(hasPendingRestore: hasPendingRestore) {
             walletIsInitializing = true
@@ -1325,14 +1065,15 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
-        configurePrivatePaykitContactResolvers()
-        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        CoreService.shared.activity.namePayments()
+        // Not in the view model's init: SwiftUI builds view models it then drops, and one of those would take over.
+        BackupService.shared.usdtWallet = wallet.usdtWallet
+        PaykitLivePaymentRails.shared.lookAtSavings = { [weak wallet = wallet] in _ = try? await wallet?.sync() }
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
-        guard await wipeCoordinator.prepareForLaunch() else { return }
-        pubkyProfile.refreshRemovalRecovery()
-        guard !pubkyProfile.removalRecovery.blocksWalletStartup, checkOrphanedKeychain() else { return }
+        guard await wipeCoordinator.prepareForLaunch(), checkOrphanedKeychain() else { return }
         await continueLaunch()
     }
 
@@ -1372,8 +1113,7 @@ struct AppScene: View {
                 appViewModel: app,
                 settingsViewModel: settings,
                 walletViewModel: wallet,
-                currencyViewModel: currency,
-                paykitPaymentRequestManager: paykitPaymentRequestManager
+                currencyViewModel: currency
             )
         } catch {
             app.toast(error)
@@ -1435,18 +1175,18 @@ struct AppScene: View {
     }
 
     private func restoreAdmittedWalletBackupAndStart() async {
-        guard !isWalletBackupRestoreRunning, !wipeCoordinator.isGateUp, !pubkyProfile.removalRecovery.blocksWalletStartup else { return }
+        guard !isWalletBackupRestoreRunning, !wipeCoordinator.isGateUp else { return }
         isWalletBackupRestoreRunning = true
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
         didCompleteWalletBackupRestore = false
-        didRestorePubkySwaps = false
+        pubkySwapsRecovery = PubkySwapsRecovery()
         restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
         var operationError: Error?
         do {
-            let didRestore = try await ProfileOperationAdmission.shared.withWalletRestore {
+            let didRestore = try await WalletOperationAdmission.shared.withWalletRestore {
                 let restored: Bool = if BackupService.shared.hasPendingWalletRestore() {
                     await restoreVssBackup()
                 } else {
@@ -1492,34 +1232,47 @@ struct AppScene: View {
         }
     }
 
+    /// A swap provider known only as a contact can be asked once the contacts have loaded, however long that took.
+    private func handleContactsLoaded(_ hasLoaded: Bool) {
+        if hasLoaded, didCompleteWalletBackupRestore, wallet.nodeLifecycleState == .running {
+            restorePubkySwaps()
+        }
+    }
+
     /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
-    /// Savings, since the contact's address did not survive the restore, so the user learns the payment came back; a
+    /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
     private func restorePubkySwaps() {
-        guard PubkySwapsRouteService.isEnabled, !didRestorePubkySwaps, !isRestoringPubkySwaps else { return }
-        isRestoringPubkySwaps = true
-        Task {
+        let recovery = pubkySwapsRecovery
+        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp, !recovery.isComplete, !isRestoringPubkySwaps else { return }
+        let identity = pubkyProfile.publicKey
+        let sessionID = session.id
+        // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
+        // Pubky session isn't back yet has no identity to keep: its session restoring later is no change.
+        let isCurrent = { @MainActor in
+            !Task.isCancelled && session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true
+                && (identity == nil || pubkyProfile.publicKey == identity)
+        }
+        // Tracked with the swaps' other background work, which a wipe or sign-out cancels and waits for.
+        isRestoringPubkySwaps = PubkySwapsRouteService.inBackground { @MainActor in
             defer { isRestoringPubkySwaps = false }
             // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
             await contactsManager.waitUntilLoaded(timeout: .seconds(15))
-            let contacts = contactsManager.contacts.map(\.publicKey)
-            let swaps: (restored: [String], known: [String])
-            do {
-                swaps = try await PubkySwapsRouteService.restoreSwaps(contacts: contacts)
-            } catch {
-                Logger.warn("Failed to restore Pubky Swaps routes: \(error)", context: "AppScene")
-                return
-            }
-            didRestorePubkySwaps = true
-            Logger.info("Restored \(swaps.restored.count) Pubky Swaps routes, \(swaps.known.count) known", context: "AppScene")
-            // A known swap keeps the destination it was committed with, such as the contact, so it is driven silently.
-            for swapId in swaps.known {
-                Task { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
-            }
-            for swapId in swaps.restored {
-                Task {
-                    guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil else { return }
-                    app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+            guard isCurrent() else { return }
+            await recovery.run(
+                candidates: { PubkySwapsRouteService.candidates(contacts: contactsManager.contacts.map(\.publicKey)) },
+                haveContactsLoaded: { contactsManager.hasLoaded },
+                isCurrent: isCurrent
+            ) { restored, known in
+                // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
+                for swapId in known {
+                    PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
+                }
+                for swapId in restored {
+                    PubkySwapsRouteService.inBackground { @MainActor in
+                        guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
+                        app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                    }
                 }
             }
         }
@@ -1582,7 +1335,7 @@ struct AppScene: View {
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
-        if pubkyProfile.removalRecovery.blocksWalletStartup || ProfileOperationAdmission.shared.isWalletWiping {
+        if WalletOperationAdmission.shared.isWalletWiping {
             return true
         }
         let retry = WalletLaunchPolicy.pendingRestoreRetry(
@@ -1639,7 +1392,7 @@ struct AppScene: View {
         if shouldRestoreRN {
             do {
                 try await MigrationsService.shared.restoreFromRNRemoteBackup(mnemonic: mnemonic, passphrase: passphrase) {
-                    try await ProfileOperationAdmission.shared.withWalletRestore($0)
+                    try await WalletOperationAdmission.shared.withWalletRestore($0)
                 }
             } catch {
                 Logger.error("RN remote backup restore failed: \(error)", context: "AppScene")
@@ -1684,39 +1437,137 @@ struct AppScene: View {
             }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
-            Task {
-                if !PaykitFeatureFlags.isUIEnabled {
-                    await retryPendingPaykitEndpointRemoval()
-                }
-                guard PaykitFeatureFlags.isUIEnabled else { return }
-                await paykitAllowanceManager.recoverOpenAttempts()
-                guard isPaykitSceneActive else { return }
-                await refreshPrivateOnlyPaykitApp()
-                await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
-                await prepareSavedPaykitContacts()
-                await refreshIncomingPaykitPaymentRequests(onlyWhileActive: true)
+            Task.detached {
+                // The node can now take the public invoice and address a stopped node left out.
+                await PaykitPublicEndpoints.shared.markStale()
+                await PaykitWalletService.shared.nodeStarted()
+                await PaykitAutomaticPayments.shared.payWaiting()
             }
+            Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
             BackupService.shared.requestStopObservingBackups()
         }
     }
 
+    /// The Dev Settings switch. Off ends what a sign-out ends, while the user stays signed in and keeps the profile.
+    private func handlePaykitSwitch(_ isEnabled: Bool) {
+        guard isEnabled else {
+            if Env.paykitPushRelayOrigin != nil {
+                PaykitPushRegistration.shared.suspend()
+            }
+            contactsManager.reset()
+            paymentRequestPresenter.reset()
+            paykitShutdown = Task {
+                await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
+                // Without its wallet the list is empty, so nothing more expires.
+                await paymentRequests.load()
+            }
+            return
+        }
+        Task {
+            // Switched on again at once, the wallet must not open before the shutdown closes it.
+            await paykitShutdown?.value
+            PubkyProfileManager.startPaykitWallet()
+        }
+    }
+
+    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. Offline it is there too, for the
+    /// contacts listed last. Nothing reads while a wipe runs.
+    private var localContactSession: PubkyProfileManager.SignedInSession? {
+        guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
+              pubkyProfile.authState == .authenticated
+        else { return nil }
+        return pubkyProfile.currentSession
+    }
+
+    /// `localContactSession` while online, for the refreshes and imports that reach pubky.app.
+    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
+        network.isConnected ? localContactSession : nil
+    }
+
+    /// Goes on with approvals and disconnects of apps that were cut short. The user already said yes to them, so they need no unlock.
+    private func resumeAppChanges(onlyPendingApprovals: Bool = false) {
+        Task { @MainActor in
+            await BackgroundTime.during("paykit app changes") {
+                await PaykitAppApproval.tell(PaykitAppApproval().resume(onlyPending: onlyPendingApprovals))
+                if !onlyPendingApprovals {
+                    await PaykitAuthorizedApps().finishDisconnects()
+                }
+            }
+        }
+    }
+
+    /// The one reload an opened wallet starts, or a read of the messages while the contacts are missing, under the foreground
+    /// refresh's guards; every screen reads its contacts from the manager it fills.
+    private func reloadContacts() {
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
+              let check = pubkyProfile.sessionCheck(), check.session == session
+        else { return }
+        startContactImport()
+        // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
+        contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
+            check.isCurrent() && pubkyProfile.automaticPaykitSession == session
+        }
+    }
+
+    private func refreshForegroundContacts() async {
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session else { return }
+        startContactImport()
+        do {
+            try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Failed to refresh contacts: \(error)", context: "AppScene")
+        }
+    }
+
+    private func pubkyForUpkeep() -> String? {
+        guard !isWalletBackupRestoreRunning, !BackupService.shared.hasPendingWalletRestore() else { return nil }
+        return pubkyProfile.automaticPaykitSession?.publicKey
+    }
+
+    private func startContactImport() {
+        if !network.isConnected {
+            contactsManager.legacyPaykitImport.waitForConnection()
+        }
+        guard contactImport == nil, let session = foregroundContactSession,
+              pubkyProfile.automaticPaykitSession == session
+        else { return }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if contactImport?.id == id {
+                    contactImport = nil
+                }
+                showPendingSubscriptionsEndedToast()
+            }
+            do {
+                try await contactsManager.importSavedContacts(for: session.publicKey) {
+                    foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to import contacts: \(PaykitWalletService.describe(error))", context: "AppScene")
+            }
+        }
+        contactImport = (id, task)
+    }
+
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
-        isPaykitSceneActive = newPhase == .active
+        isSceneActive = newPhase == .active
         if newPhase != .inactive {
             isContactRefreshForeground = newPhase == .active
         }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
+        PaykitBackgroundClose.shared.sceneChanged(to: newPhase)
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
-
-        if newPhase != .inactive {
-            let previous = paykitLifecycleTask
-            paykitLifecycleTask = Task {
-                await previous?.value
-                await PrivatePaykitService.shared.setBackgroundWorkPaused(newPhase == .background)
-            }
+        if returnedFromBackground {
+            paymentRequestPresenter.forgetFailed()
+            SparkManager.shared.appReturnedFromBackground()
         }
 
         if newPhase == .active {
@@ -1728,9 +1579,10 @@ struct AppScene: View {
         if newPhase == .background {
             // A failed start is never retried in the background; the return to the foreground retries it.
             failedStartRetry.appEnteredBackground()
+            SparkManager.shared.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
-                incomingPaymentRequestPreparation?.suspendForAppLock(sheets: sheets)
+                paymentRequestPreparation?.suspendForAppLock(sheets: sheets)
                 scannerManager.invalidateScansForAppLock()
                 app.noteAppLocked()
                 isPinVerified = false
@@ -1750,6 +1602,9 @@ struct AppScene: View {
                 handleWalletExistsChange(wallet.walletExists)
             }
 
+            resumeAppChanges()
+            // A wait for Pubky Ring that its screen left, as under a PIN lock, goes on without Ring's link. Nothing while one runs.
+            Task { await resumeRingSignIn() }
             // Called even behind the PIN screen, so a background release still pending is called off.
             hwWalletManager.onAppBecameActive()
             // Reconnect a known hardware device so its connection indicator turns green again;
@@ -1776,7 +1631,7 @@ struct AppScene: View {
                         nodeRestarter.restart(reason: "App opened")
                     }
                 }
-                let foregroundSync = Task {
+                Task {
                     if pubkyProfile.isInitialized {
                         await pubkyProfile.checkAdoptedSource()
                     }
@@ -1784,22 +1639,32 @@ struct AppScene: View {
                     await clearDeliveredNotifications()
                     await LightningService.shared.reconnectPeers()
                     try? await wallet.sync()
-                    await wallet.waitForPaykitPostSync()
                     await sessionRecovery
-                    await retryPendingPaykitEndpointRemoval()
-                }
-                foregroundWalletSync = foregroundSync
-                Task {
-                    await foregroundSync.value
-                    guard isPaykitSceneActive else { return }
-                    if PaykitFeatureFlags.isUIEnabled {
-                        await refreshPrivateOnlyPaykitApp()
-                        await prepareSavedPaykitContacts()
-                        await refreshIncomingPaykitPaymentRequests(onlyWhileActive: true)
-                    }
                 }
             }
         }
+    }
+
+    private var areAllowancesEnabled: Bool {
+        PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled: showDevSettings, override: allowancesOverride)
+    }
+
+    private func updateRequestNotifications() async {
+        guard Env.paykitPushRelayOrigin != nil, !wipeCoordinator.isGateUp else { return }
+        await PaykitPushRegistration.shared.refresh(
+            inputs: wakeRegistrationInputs, signedIn: pubkyProfile.automaticPaykitSession?.publicKey, contacts: contactsManager
+        )
+    }
+
+    /// The requests in the list whose alerts go, none in a build without request notifications.
+    private var settledRequestsWithAlerts: Set<PaykitPushSubject> {
+        Env.paykitPushRelayOrigin == nil ? [] : PaykitPushContext.settled(paymentRequests.incoming)
+    }
+
+    /// Takes the alerts of offers away once the user answered them or they ended.
+    private func clearSettledOffers() {
+        guard Env.paykitPushRelayOrigin != nil, let context = PaykitPushContext.load() else { return }
+        Task { await PaykitOpenOffers.clearSettled(of: context) }
     }
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {
@@ -1812,633 +1677,448 @@ struct AppScene: View {
         )
     }
 
-    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
-        guard isContactRefreshForeground, network.isConnected, PaykitFeatureFlags.isUIEnabled,
-              wallet.walletExists == true, pubkyProfile.authState == .authenticated
-        else { return nil }
-        return pubkyProfile.currentSession
+    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks: the scene is active, a
+    /// Paykit session is active, so no sign-out, profile deletion or launch restore is under way, and the main view is up.
+    private var isReadyForPaymentRequest: Bool {
+        PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && isMainViewShown
     }
 
-    private var pendingPaykitProofRefresh: PaykitPaymentProofRefreshState.Request? {
-        paykitProofRefresh.request(session: pubkyProfile.currentSession, isActive: scenePhase == .active)
+    /// Overlays can cover Sent without removing it from the Receive stack.
+    private var sentRequestIsCovered: Bool {
+        !network.isConnected || trezorManager.showPairingCode || HwQrSigner.shared.request != nil
     }
 
-    private var publicPaykitForegroundSession: PubkyProfileManager.SignedInSession? {
-        guard isPaykitSceneActive, wallet.walletExists == true, wallet.nodeLifecycleState == .running,
-              pubkyProfile.authState == .authenticated
-        else { return nil }
-        return pubkyProfile.currentSession
-    }
-
-    private func refreshForegroundContacts() async {
-        guard let session = foregroundContactSession, pubkyProfile.automaticPaykitSession == session else { return }
-        startShopContactImport()
-        do {
-            try await contactsManager.refreshContacts(for: session.publicKey)
-        } catch is CancellationError {
+    static func finishSheetDismissal(
+        in sheets: SheetViewModel,
+        setSlidingOut: (Bool) -> Void,
+        slideOut: () async -> Void = { try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds)) },
+        presentIfReady: () -> Void
+    ) async {
+        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
+            setSlidingOut(false)
             return
-        } catch {
-            Logger.warn("Failed to refresh shared contacts: \(error)", context: "AppScene")
+        }
+        setSlidingOut(true)
+        await slideOut()
+        guard !Task.isCancelled else { return }
+        setSlidingOut(false)
+        presentIfReady()
+    }
+
+    /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
+    private var canPresentPaymentRequest: Bool {
+        isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
+    }
+
+    /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
+    /// coming to the foreground, the main view coming up, as after an unlock, a feed read, a new request in the list or a
+    /// sheet closing. Everything is read again after the wallet answers. While an Allowance is about to pay, that comes first.
+    private func presentIfReady() {
+        if PaykitPushTap.Pending.shared.tap != nil {
+            Task { await openNotifiedRequest() }
+            return
+        }
+        guard PaykitSubscriptionReminders.Tap.shared.due == nil else {
+            Task { await openDueSubscriptionPayment() }
+            return
+        }
+        checkAfterPayments.run {
+            guard await !presentSubscriptionProposal(), await !presentAllowanceProposal() else { return }
+            paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
+                session: { pubkyProfile.automaticPaykitSession },
+                identity: { $0.publicKey },
+                lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
+                isReady: { canPresentPaymentRequest && PaykitPushTap.Pending.shared.tap == nil && paymentRequests.opening == nil },
+                present: { openPaymentRequest($0, destinations: $1) }
+            ))
         }
     }
 
-    private func refreshForegroundPublicPaykitEndpoints() async {
-        guard let session = publicPaykitForegroundSession, pubkyProfile.automaticPaykitSession == session else { return }
-        await foregroundWalletSync?.value
-        guard !Task.isCancelled, pubkyProfile.automaticPaykitSession == session else { return }
-        await wallet.refreshPublicPaykitEndpointsOnForeground {
-            !Task.isCancelled && isPaykitSceneActive && pubkyProfile.automaticPaykitSession == session
-        }
+    /// A subscription a contact proposed opens its review by itself once, before anything else and under the same conditions
+    /// as a payment request. Whether it did.
+    private func presentSubscriptionProposal() async -> Bool {
+        guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
+              PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
+              let proposal = try? await PaykitWalletRequests.shared.proposalForPresentation(),
+              PaykitPushTap.Pending.shared.tap == nil, canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+        else { return false }
+        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .review(proposal)))
+        return true
     }
 
-    /// Contact payments have no setting, so each foreground turns on whichever sharing mode is off.
-    private func ensureContactPaymentsEnabled() async {
-        guard PaykitFeatureFlags.isUIEnabled, !wipeCoordinator.isGateUp,
-              let session = publicPaykitForegroundSession, pubkyProfile.automaticPaykitSession == session
+    /// An Allowance a contact asks this wallet to pay under opens its review by itself, before the next payment request and
+    /// under the same conditions. Whether it did.
+    private func presentAllowanceProposal() async -> Bool {
+        guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
+              PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
+              let proposal = try? await PaykitWalletAllowances.shared.proposalForPresentation(),
+              PaykitPushTap.Pending.shared.tap == nil, canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+        else { return false }
+        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceReview(proposal)))
+        return true
+    }
+
+    /// Close only the visible Sent result. Keep the tap for the usual identity and request checks after dismissal.
+    @MainActor
+    static func dismissSentForTap(
+        _ pending: PaykitPushTap.Pending, in sheets: SheetViewModel, isCovered: Bool,
+        sessionIdentity: String, feedIdentity: String?, context: @autoclosure () -> PaykitPushContext?, willDismiss: () -> Void
+    ) {
+        guard let tap = pending.tap, case .request = tap.subject,
+              PubkyPublicKeyFormat.matches(sessionIdentity, tap.identity),
+              PubkyPublicKeyFormat.matches(feedIdentity, tap.identity),
+              let id = sheets.uncoveredSentRequest(isCovered: isCovered), tap.matches(context())
         else { return }
-        await ContactPaymentsService.ensureEnabled(
-            pubkyProfile: pubkyProfile,
-            contactsManager: contactsManager,
-            operations: .live(wallet: wallet)
-        )
+        willDismiss()
+        sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
     }
 
-    private func refreshPrivateOnlyPaykitApp() async {
-        let publicSharingEnabled = UserDefaults.standard.bool(forKey: PublicPaykitService.publishingEnabledKey)
-        let privateSharingEnabled = UserDefaults.standard.bool(forKey: PrivatePaykitService.publishingEnabledKey)
-        guard privateSharingEnabled, !publicSharingEnabled,
-              let session = pubkyProfile.automaticPaykitSession, await PubkyService.currentPublicKey() != nil,
-              pubkyProfile.automaticPaykitSession == session else { return }
-
-        do {
-            try await PublicPaykitService.syncPaykitApp()
-        } catch {
-            Logger.warn("Failed to refresh private Paykit app registration: \(error)", context: "AppScene")
+    /// A tapped alert opens the request or offer it named alone, once a payment request may be shown, or says why it can't. No other opens
+    /// in its place, unless that can't be read for a while.
+    private func openNotifiedRequest() async {
+        let pending = PaykitPushTap.Pending.shared
+        // The app can have opened the review by itself as it came to the front.
+        if let tap = pending.tap, let route = sheets.subscriptionSheetItem?.route, tap.isOf(route) {
+            pending.tap = nil
+            return
         }
-    }
-
-    private func prepareSavedPaykitContacts(expectedIdentity: String? = nil) async {
-        guard let session = pubkyProfile.automaticPaykitSession,
-              expectedIdentity == nil || PubkyPublicKeyFormat.matches(expectedIdentity, session.publicKey)
-        else { return }
-        let snapshot = contactsManager.savedContactsSnapshot()
-        await PrivatePaykitService.shared.prepareSavedContacts(
-            snapshot.publicKeys, wallet: wallet, isSessionCurrent: {
-                pubkyProfile.automaticPaykitSession == session && snapshot.isCurrent()
-            }
-        )
-    }
-
-    @discardableResult
-    private func refreshIncomingPaykitPaymentRequests(
-        presentItems: Bool = true,
-        mode: PaykitPaymentRequestRefreshMode = .full,
-        forceFresh: Bool = false,
-        messagePriority: PaykitSdkOperationLock.Priority = .background,
-        refreshPriority: PaykitSdkOperationLock.Priority? = nil,
-        onlyWhileActive: Bool = false,
-        automatic: Bool = true
-    ) async -> Bool {
-        guard PaykitFeatureFlags.isUIEnabled,
-              wallet.walletExists == true,
-              !wipeCoordinator.isGateUp,
-              pubkyProfile.authState == .authenticated
+        guard let tap = pending.tap, isReadyForPaymentRequest, !isSheetSlidingOut, !app.showDrawer,
+              let session = pubkyProfile.automaticPaykitSession else { return }
+        if !sheets.canPresentPaymentRequest {
+            Self.dismissSentForTap(
+                pending, in: sheets, isCovered: sentRequestIsCovered, sessionIdentity: session.publicKey,
+                feedIdentity: PaykitWalletService.lastFeedReadIdentity, context: PaykitPushContext.load()
+            ) { isSheetSlidingOut = true }
+            return
+        }
+        guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
         else {
-            paykitPaymentRequestManager.clearEligibleTargets()
+            pending.tap = nil
+            if tap.subject.isOffer {
+                tellOfferUnavailable(tap.subject)
+            } else {
+                PaymentRequestObstacle.unavailable.toast(in: app)
+            }
+            return
+        }
+        paymentRequestPresenter.reset()
+        let canOpen = {
+            canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session
+                && PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity)
+                && tap.matches(PaykitPushContext.load())
+        }
+        guard tap.subject.isOffer else {
+            return await paymentRequests.openNotified(
+                of: pending, canOpen: canOpen, onEnded: { $0.toast(in: app) }, onLetGo: presentIfReady
+            )
+        }
+        await pending.openOffer(
+            canOpen: canOpen,
+            read: { try await PaykitOpenOffers.read(for: $0) },
+            open: { sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: $0)) },
+            onEnded: tellOfferUnavailable,
+            onLetGo: presentIfReady
+        )
+    }
+
+    private func tellOfferUnavailable(_ offer: PaykitPushSubject) {
+        if case .allowance = offer {
+            app.toast(
+                type: .error, title: t("subscriptions__allowance_title"), description: t("subscriptions__allowance_error_unavailable"),
+                accessibilityIdentifier: "AllowanceUnavailableToast"
+            )
+        } else {
+            app.toast(
+                type: .error, title: t("subscriptions__subscription"), description: t("subscriptions__unavailable"),
+                accessibilityIdentifier: "SubscriptionUnavailableToast"
+            )
+        }
+    }
+
+    /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
+    /// request may be shown. One paid or ended meanwhile opens nothing.
+    private func openDueSubscriptionPayment() async {
+        let session = pubkyProfile.automaticPaykitSession
+        await paymentRequests.openDue(
+            of: .shared,
+            canOpen: { canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session },
+            onEnded: presentIfReady
+        )
+    }
+
+    private func handlePaykitAllowanceEvent(_ event: PaykitAllowanceEvent) {
+        switch event {
+        case let .offersAccepted(counterparties):
+            announceAcceptedAllowanceOffers(from: counterparties)
+        case let .paidAutomatically(counterparty, sats, delivery):
+            let title = t("subscriptions__allowance_executed_title")
+            let description = t(
+                "subscriptions__allowance_executed_description",
+                variables: [
+                    "amount": AllowanceAmountText.fiat(sats: sats, currency: currency),
+                    "name": contactsManager.nameInText(counterparty),
+                ]
+            )
+            PaykitAllowanceNotifier.post(title: title, body: description, delivery: delivery) {
+                tellOfAllowance(.lightning, title: title, description: description, identifier: "AllowancePaidToast", delivery: delivery)
+            }
+        case let .limitReached(counterparty, sats):
+            let title = t("subscriptions__allowance_limit_title")
+            let description = t(
+                "subscriptions__allowance_limit_description",
+                variables: [
+                    "amount": AllowanceAmountText.fiat(sats: sats, currency: currency),
+                    "name": contactsManager.nameInText(counterparty),
+                ]
+            )
+            // The same request opens in Send while the app is in the foreground and unlocked; behind the PIN screen it waits,
+            // so the notification is posted.
+            PaykitAllowanceNotifier.post(title: title, body: description, skipsWhileActive: !isLockedForDeepLinks) {
+                tellOfAllowance(.warning, title: title, description: description, identifier: "AllowanceLimitToast")
+            }
+        }
+    }
+
+    /// One announcement for all offers accepted after a feed read, since each fallback toast would replace the one before it.
+    private func announceAcceptedAllowanceOffers(from publicKeys: [String]) {
+        var counterparties: [String] = []
+        for publicKey in publicKeys where !counterparties.contains(where: { PubkyPublicKeyFormat.matches($0, publicKey) }) {
+            counterparties.append(publicKey)
+        }
+        let names = counterparties.map(contactsManager.nameInText)
+        guard let first = names.first else { return }
+        let title = t("subscriptions__allowance_offer_accepted_title")
+        let description = names.count == 1
+            ? t("subscriptions__allowance_offer_accepted_description", variables: ["name": first])
+            : t("subscriptions__allowance_offers_accepted_description", variables: ["names": ListFormatter.localizedString(byJoining: names)])
+        PaykitAllowanceNotifier.post(title: title, body: description, fallback: {
+            tellOfAllowance(.success, title: title, description: description, identifier: "AllowanceOfferAcceptedToast")
+        })
+    }
+
+    /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
+    /// opened, so with an `opening`, says why it can't be paid now; one that opened by itself, with its `destinations`, tries
+    /// again once the app next comes back to the front. Returns whether Send shows it.
+    @discardableResult
+    private func openPaymentRequest(
+        _ request: PaykitIncomingRequest, opening: PaymentRequestsModel.Opening? = nil, destinations: [PaykitDestination] = []
+    ) -> Bool {
+        guard sheets.canPresentPaymentRequest else { return false }
+        if let obstacle = paymentRequests.obstacle(toPaying: request.id, opensByItself: opening == nil) {
+            if opening != nil {
+                obstacle.toast(in: app)
+            }
             return false
         }
-
-        guard let session = pubkyProfile.currentSession else { return false }
-        let canRefresh = {
-            !Task.isCancelled && (!onlyWhileActive || isPaykitSceneActive) &&
-                (automatic ? pubkyProfile.automaticPaykitSession : pubkyProfile.currentSession) == session
-        }
-        guard canRefresh() else { return false }
-        if automatic, mode == .full {
-            do {
-                try await PaykitPaymentActivity.shared.waitUntilIdle()
-            } catch { return false }
-            guard canRefresh(), PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true else { return false }
-        }
-        paykitPaymentRequestManager.updateSavedPublicKeys(contactsManager.contacts.map(\.publicKey))
-        if mode == .full {
-            await PaykitPaymentProofService.shared.reconcile()
-            await PaykitUsdtPaymentService.shared.reconcile(wallet: wallet.usdtWallet)
-        }
-        guard canRefresh() else { return false }
-        let identity = session.publicKey
-        let refreshed = await paykitPaymentRequestManager.refresh(
-            mode: mode, forceFresh: forceFresh, messagePriority: messagePriority,
-            refreshPriority: refreshPriority, canRefresh: canRefresh
+        let preparation = PaymentRequestPreparation(
+            request: request,
+            identity: PaykitWalletService.openWalletIdentity,
+            openingId: opening?.id,
+            firstPayment: opening?.firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
         )
-        guard refreshed else { return false }
-        if mode == .full {
-            await PaykitReceiptService.shared.reconcile()
-        }
-        // Deleting the profile withdraws the payment lists an automatic payment would consume.
-        if canRefresh(), pubkyProfile.automaticPaykitSession == session, !pubkyProfile.isDeletingProfile {
-            await paykitAllowanceManager.refresh()
-            let isAutomaticSession = { pubkyProfile.automaticPaykitSession == session && !pubkyProfile.isDeletingProfile }
-            let acceptedOffers = await paykitAllowanceManager.acceptOffersFromAllowers(
-                canContinue: { canRefresh() && isAutomaticSession() },
-                canAnnounce: isAutomaticSession
+        paymentRequestPreparation = preparation
+        sheets.showSheet(.send, data: SendConfig(
+            view: .confirm,
+            preparation: preparation,
+            onDismiss: {
+                if preparation.isClosedByUser, isCurrent(preparation) {
+                    paymentRequestPresenter.openingFailed(request.id)
+                }
+                preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
+            }
+        ))
+        Task {
+            let obstacle = await prepare(request, for: preparation) { try await opening?.destinations.value ?? destinations }
+            guard preparation.resolvedRoute == nil, preparation.unfundedSource == nil else {
+                paymentRequests.endOpening(preparation.openingId)
+                return
+            }
+            let wasCurrent = isCurrent(preparation)
+            Self.endPaymentRequestPreparation(
+                preparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests
             )
-            announceAcceptedAllowanceOffers(acceptedOffers)
-            // A request whose manual sheet is already open stays with the user.
-            let manualRequestId = incomingPaymentRequestPreparation.flatMap { $0.ownsSheet(sheets) ? $0.request?.id : nil }
-            let handledAutomatically = await paykitAllowanceManager.processIncomingRequests(
-                paykitPaymentRequestManager.pendingRequests.filter { $0.id != manualRequestId }
-            )
-            let adoptedAcceptances = paykitPaymentRequestManager.reloadAcceptedRequestIds()
-            if handledAutomatically || adoptedAcceptances, canRefresh() {
-                await paykitPaymentRequestManager.refresh(mode: .stored, canRefresh: canRefresh)
+            guard opening != nil else {
+                // A way to pay that turns out to be something else lets go of the request, which isn't current any more then.
+                if wasCurrent || obstacle != nil {
+                    paymentRequestPresenter.openingFailed(request.id)
+                }
+                return
+            }
+            guard wasCurrent else { return }
+            obstacle?.toast(in: app)
+            if obstacle == .alreadyPaid || obstacle == .unavailable {
+                PaykitWalletRequests.shared.foundEnded()
             }
         }
-        guard pubkyProfile.authState == .authenticated,
-              PubkyPublicKeyFormat.matches(identity, pubkyProfile.publicKey)
-        else { return false }
-        let contacts = paykitPaymentRequestManager.receivedPaymentContacts
+        return true
+    }
+
+    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can, the user was told already or
+    /// Send was left meanwhile.
+    private func prepare(
+        _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations: () async throws -> [PaykitDestination]
+    ) async -> PaymentRequestObstacle? {
         do {
-            try await CoreService.shared.activity.backfillReceivedPaykitContacts(
-                contacts, identity: identity, cache: receivedPaymentBackfillCache
-            ) { @MainActor in
-                pubkyProfile.authState == .authenticated &&
-                    PubkyPublicKeyFormat.matches(identity, pubkyProfile.publicKey) &&
-                    contacts == paykitPaymentRequestManager.receivedPaymentContacts
+            let destinations = try await destinations()
+            guard isCurrent(preparation) else { return nil }
+            let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
+            if let obstacle = preparation.claimSend(for: context, app: app) {
+                return obstacle
             }
-        } catch {
-            Logger.warn("Failed to attribute received Paykit payments: \(error)", context: "AppScene")
-        }
-        if presentItems, canRefresh(), pubkyProfile.automaticPaykitSession == session {
-            await presentNextIncomingPaykitItem()
-        }
-        if mode == .full, canRefresh(), contactsManager.hasLoaded {
-            await paykitPaymentRequestManager.refreshEligibleTargets(savedPublicKeys: contactsManager.contacts.map(\.publicKey))
-        }
-        return refreshed
-    }
-
-    private func associateResolvedPaykitOnchainPayment(_ resolution: PaykitOnchainPaymentResolution) async {
-        await Self.associateResolvedPaykitOnchainPayment(resolution, activeIdentity: pubkyProfile.publicKey, activity: activity)
-        await PaykitPaymentProofService.shared.consumeOnchainPaymentResolution(resolution, activeIdentity: pubkyProfile.publicKey)
-    }
-
-    static func associateResolvedPaykitOnchainPayment(
-        _ resolution: PaykitOnchainPaymentResolution,
-        activeIdentity: String?,
-        activity: ActivityListViewModel
-    ) async {
-        // Hardware proof reconciliation already saved contact/tags in the original wallet before publishing.
-        // Replaying the default-wallet association would overwrite unrelated Savings rows and later edits.
-        guard resolution.walletId == WalletScope.default else { return }
-        if let identity = activeIdentity,
-           PubkyPublicKeyFormat.matches(resolution.identity, identity)
-        {
-            do {
-                _ = try await tryNTimes(
-                    toTry: {
-                        if resolution.walletId == WalletScope.default {
-                            try? await activity.syncLdkNodePayments()
-                        }
-                        return try await activity.findActivity(byPaymentId: resolution.transactionId, walletId: resolution.walletId)
-                    },
-                    times: 12,
-                    interval: 2
-                )
-                try await activity.setContact(
-                    resolution.requestId.counterparty,
-                    forPaymentId: resolution.transactionId,
-                    walletId: resolution.walletId,
-                    syncLdkPayments: false
-                )
-            } catch {
-                Logger.warn(
-                    "Failed to associate resolved Paykit payment \(resolution.transactionId) with its contact: \(error)",
-                    context: "AppScene"
-                )
-            }
-        }
-    }
-
-    private func pollIncomingPaykitPaymentRequests() async {
-        guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
-
-        if let session = pubkyProfile.automaticPaykitSession {
-            await PubkyService.republishIdentityIfNeeded(publicKey: session.publicKey)
-        }
-        await refreshIncomingPaykitPaymentRequests(messagePriority: .background, onlyWhileActive: true)
-        var schedule = PaykitPaymentRequestPollingSchedule()
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: schedule.nextDelay)
-            } catch {
-                return
-            }
-            guard !isWalletBackupRestoreRunning,
-                  !BackupService.shared.hasPendingWalletRestore(),
-                  !wipeCoordinator.isGateUp,
-                  let session = pubkyProfile.automaticPaykitSession
-            else { continue }
-            let mode: PaykitPaymentRequestRefreshMode
-            switch schedule.takeRound(isConnected: network.isConnected) {
-            case .skip:
-                continue
-            case .refreshInbox:
-                mode = .inbox
-            case .refreshInboxAndMaintenance:
-                mode = .full
-            }
-            startShopContactImport()
-            if mode == .full {
-                await PubkyService.republishIdentityIfNeeded(publicKey: pubkyProfile.publicKey)
-                await retryPendingPaykitEndpointRemoval()
-            }
-            await refreshIncomingPaykitPaymentRequests(mode: mode, messagePriority: .background, onlyWhileActive: true)
-            guard mode == .full,
-                  !Task.isCancelled,
-                  scenePhase == .active,
-                  network.isConnected,
-                  PaykitFeatureFlags.isUIEnabled,
-                  session == pubkyProfile.automaticPaykitSession,
-                  !app.showDrawer,
-                  sheets.activeSheetConfiguration == nil,
-                  !sheets.isReplacingSheet,
-                  app.contactPaymentContext == nil
-            else { continue }
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(
-                wallet: wallet,
-                reason: "payment request polling"
+            try await app.handleScannedData(
+                PaykitDestination.paymentRequest(from: destinations),
+                claimedContactPaymentContext: context,
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                hasSyncedSavings: request.period != nil || wallet.hasSyncedOnchainSinceStart,
+                isCurrentScan: { isCurrent(preparation) }
             )
-        }
-    }
-
-    private func startShopContactImport() {
-        guard shopContactImport == nil, let session = foregroundContactSession,
-              pubkyProfile.automaticPaykitSession == session
-        else { return }
-        let id = UUID()
-        let task = Task {
-            defer {
-                if shopContactImport?.id == id {
-                    shopContactImport = nil
+            // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
+            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return .unavailable }
+            let approvedRoute = preparation.firstPayment == nil ? nil : PaymentNavigationHelper.approvedUsdtRoute(context)
+            guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil,
+                  let route = approvedRoute ?? PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
+            else {
+                guard app.didRejectScannedPayment else { return .unavailable }
+                if let source = app.unfundedSource, !paymentRequests.isOver(request.id) {
+                    _ = preparation.showUnfundedRequest(source, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
                 }
+                markPaymentRequestShown(request)
+                return nil
             }
-            do {
-                try await contactsManager.importShopContacts(for: session.publicKey) {
-                    foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                Logger.warn("Failed to import Shop contacts: \(error)", context: "AppScene")
-            }
+            _ = preparation.complete(route: route, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
+            return nil
+        } catch let error as PaykitAmountError {
+            guard isCurrent(preparation) else { return nil }
+            markPaymentRequestShown(request)
+            app.toast(error)
+            return nil
+        } catch {
+            guard preparation.ownsSheet(sheets) else { return nil }
+            return PaymentRequestObstacle(opening: error)
         }
-        shopContactImport = (id, task)
     }
 
-    private func presentNextIncomingPaykitPaymentRequest() async {
-        guard scenePhase == .active,
-              isPinVerified || !settings.pinEnabled,
-              PaykitFeatureFlags.isUIEnabled,
-              pubkyProfile.automaticPaykitSession != nil,
-              !app.showDrawer,
-              sheets.activeSheetConfiguration == nil || canRetryIncomingPaymentRequestPreparation,
-              !sheets.isReplacingSheet,
-              app.contactPaymentContext == nil
-        else { return }
+    private func markPaymentRequestShown(_ request: PaykitIncomingRequest) {
+        guard let identity = PaykitWalletService.openWalletIdentity else { return }
+        PaykitShownRequests.keychain.markShown(request.id, identity: identity)
+    }
 
-        var shouldPresentNextRequest = true
-        let attemptedPresentation = await paykitPaymentRequestManager.presentRequests { requests in
-            guard sheets.activeSheetConfiguration == nil || canRetryIncomingPaymentRequestPreparation,
-                  !sheets.isReplacingSheet, app.contactPaymentContext == nil
-            else { return }
-            for request in requests {
-                guard paykitPaymentRequestManager.isCurrentPresentation(request) else { return }
-                // A request this wallet already paid never opens, and holds back no other request.
-                if paykitAllowanceManager.hasSentPayment(request) {
-                    if paykitPaymentRequestManager.requestedPresentationId == request.id {
-                        // An automatic payment the node may still fail reads as in progress; any other payment is "already paid".
-                        let title = paykitAllowanceManager.isPayingAutomatically(request)
-                            ? "subscriptions__allowance_payment_in_progress" : "subscriptions__allowance_request_already_paid"
-                        app.toast(type: .info, title: t(title))
-                        paykitPaymentRequestManager.releaseRequestedPresentation(request)
-                    }
-                    continue
-                }
-                if await paykitAllowanceManager.isAutomaticallyHandling(request) {
-                    // The next refresh presents it if the allowance flow hands it back; presenting again now would spin on it.
-                    if paykitPaymentRequestManager.requestedPresentationId == request.id {
-                        app.toast(type: .info, title: t("subscriptions__allowance_payment_in_progress"))
-                        paykitPaymentRequestManager.releaseRequestedPresentation(request)
-                    }
-                    shouldPresentNextRequest = false
-                    continue
-                }
-                // A refresh or pass still running may hand this request to the allowance flow; a later round presents it.
-                if paykitAllowanceManager.isUpdating, paykitAllowanceManager.mayCover(request) {
-                    shouldPresentNextRequest = false
-                    continue
-                }
-                let preparation: IncomingPaykitPaymentRequestPreparation
-                if let current = incomingPaymentRequestPreparation, current.ownsSheet(sheets) {
-                    guard current.request?.id == request.id else { continue }
-                    preparation = current
-                } else {
-                    preparation = IncomingPaykitPaymentRequestPreparation(request: request, session: pubkyProfile.currentSession)
-                    incomingPaymentRequestPreparation = preparation
-                    sheets.showSheet(.send, data: SendConfig(
-                        view: .confirm,
-                        hardwareWalletId: paykitPaymentRequestManager.retainedHardwareRetries[request.id]?.onchainWalletId,
-                        preparation: preparation,
-                        onDismiss: {
-                            if preparation.resolvedRoute == nil, scenePhase == .active,
-                               preparation.matchesSession(pubkyProfile.currentSession), let request = preparation.request
-                            {
-                                paykitPaymentRequestManager.dismissPreparingRequest(request)
-                            }
-                            preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
-                        }
-                    ))
-                }
-                defer {
-                    if preparation.resolvedRoute == nil {
-                        if !Task.isCancelled, preparation.ownsSheet(sheets),
-                           preparation.matchesSession(pubkyProfile.currentSession),
-                           paykitPaymentRequestManager.isWaitingForPresentationRetry(request)
-                        {
-                            if let context = preparation.paymentContext, app.ownsContactPaymentContext(context) {
-                                app.resetSendState()
-                                wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                            }
-                            preparation.paymentContext = nil
-                        } else {
-                            endIncomingPaymentRequestPreparation(preparation)
-                        }
-                    }
-                }
-                do {
-                    let started = ProcessInfo.processInfo.systemUptime
-                    let result = try await preparation.whilePreparing {
-                        try await PrivatePaykitService.shared.beginPaymentRequest(request)
-                    }
-                    let resolvedAfter = ProcessInfo.processInfo.systemUptime - started
-                    guard isCurrentIncomingPaymentRequestPreparation(preparation), app.contactPaymentContext == nil
-                    else { return }
-                    if case .privateLinkPending = result {
-                        if let feedback = IncomingPaykitPaymentRequestPresentationDispatcher.finishPendingPrivateLink(
-                            for: request,
-                            with: paykitPaymentRequestManager
-                        ) {
-                            presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
-                        }
-                        return
-                    }
-                    guard case let .opened(paymentTarget, privatePaymentContext, endpoints) = result else {
-                        let isWaitingForUpdatedList = if case .waitingForUpdatedPaymentList = result {
-                            true
-                        } else {
-                            false
-                        }
-                        if !isWaitingForUpdatedList,
-                           let feedback = IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
-                               for: request,
-                               with: paykitPaymentRequestManager
-                           )
-                        {
-                            presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
-                            return
-                        }
-                        deferIncomingPaykitPaymentRequestPresentation(
-                            request,
-                            reason: result.incomingPaymentRequestFailureReason ?? .resolutionFailed
-                        )
-                        return
-                    }
+    private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
+        PaykitFeatureFlags.isUIEnabled && preparation.isCurrent(
+            isSceneActive: isSceneActive, isUnlocked: isPinVerified || !settings.pinEnabled,
+            identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets
+        )
+    }
 
-                    let contactPaymentContext = ContactPaymentContext(
-                        publicKey: request.counterparty,
-                        privatePaymentContext: privatePaymentContext,
-                        incomingPaymentRequest: request,
-                        endpoints: endpoints
-                    )
-                    guard app.claimContactPaymentContext(contactPaymentContext) else { return }
-                    preparation.paymentContext = contactPaymentContext
-
-                    do {
-                        try await preparation.whilePreparing {
-                            if let proof = paykitPaymentRequestManager.retainedHardwareRetries[request.id] {
-                                try app.handleRetainedHardwarePayment(proof, context: contactPaymentContext)
-                            } else {
-                                try await app.handleScannedData(
-                                    paymentTarget,
-                                    claimedContactPaymentContext: contactPaymentContext,
-                                    alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
-                                )
-                            }
-                        }
-                        guard isCurrentIncomingPaymentRequestPreparation(preparation),
-                              app.ownsContactPaymentContext(contactPaymentContext)
-                        else {
-                            if app.ownsContactPaymentContext(contactPaymentContext) {
-                                app.resetSendState()
-                                wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                            }
-                            return
-                        }
-                        let setupTime = ProcessInfo.processInfo.systemUptime - started - resolvedAfter
-                        Logger.debug("Paykit request preparation: resolveMs=\(Int(resolvedAfter * 1000)) setupMs=\(Int(setupTime * 1000))")
-                        guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil else {
-                            if app.didRejectScannedPayment {
-                                PaykitPaymentRequestPresentationCoordinator.handleUnavailablePaymentRoute(
-                                    request,
-                                    app: app,
-                                    manager: paykitPaymentRequestManager,
-                                    resetWalletSendState: {
-                                        wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                                    }
-                                )
-                            } else {
-                                app.resetSendState()
-                                wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                                deferIncomingPaykitPaymentRequestPresentation(request, reason: .paymentTargetNotRoutable)
-                            }
-                            shouldPresentNextRequest = false
-                            return
-                        }
-
-                        guard isCurrentIncomingPaymentRequestPreparation(preparation) else {
-                            app.resetSendState()
-                            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                            return
-                        }
-                    } catch ScanHandlingError.pubkyAuthRequest {
-                        guard isCurrentIncomingPaymentRequestPreparation(preparation) else { return }
-                        _ = paykitPaymentRequestManager.markPresentedIfPending(request)
-                        return
-                    } catch is CancellationError {
-                        if app.ownsContactPaymentContext(contactPaymentContext) {
-                            app.resetSendState()
-                            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                        }
-                        return
-                    } catch {
-                        guard app.ownsContactPaymentContext(contactPaymentContext) else { return }
-                        guard isCurrentIncomingPaymentRequestPreparation(preparation) else {
-                            app.resetSendState()
-                            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                            return
-                        }
-                        app.resetSendState()
-                        wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                        if PaykitPaymentRequestPresentationCoordinator.handleAmountMismatch(
-                            error,
-                            request: request,
-                            manager: paykitPaymentRequestManager,
-                            showError: { app.toast($0) }
-                        ) {
-                            shouldPresentNextRequest = false
-                            return
-                        }
-                        deferIncomingPaykitPaymentRequestPresentation(request, reason: .invalidPaymentTarget)
-                        return
-                    }
-
-                    guard PaykitPaymentRequestPresentationCoordinator.canPresentPreparedRequest(
-                        isSceneActive: scenePhase == .active,
-                        isUnlocked: isPinVerified || !settings.pinEnabled,
-                        context: contactPaymentContext,
-                        app: app,
-                        resetWalletSendState: {
-                            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                        }
-                    ) else { return }
-                    guard let route = PaymentNavigationHelper.contactPaymentRoute(
-                        app: app,
-                        currency: currency,
-                        settings: settings
-                    ), paykitPaymentRequestManager.isCurrentPresentation(request)
-                    else {
-                        app.resetSendState()
-                        wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-                        deferIncomingPaykitPaymentRequestPresentation(request, reason: .paymentTargetNotRoutable)
-                        return
-                    }
-                    _ = preparation.complete(
-                        route: route,
-                        manager: paykitPaymentRequestManager,
-                        session: pubkyProfile.currentSession,
-                        app: app,
-                        sheets: sheets
-                    )
-                    return
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard isCurrentIncomingPaymentRequestPreparation(preparation) else { return }
-                    if let feedback = IncomingPaykitPaymentRequestPresentationDispatcher.finishRequestedPresentationAfterResolutionFailure(
-                        for: request,
-                        with: paykitPaymentRequestManager
-                    ) {
-                        presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
-                        return
-                    }
-                    deferIncomingPaykitPaymentRequestPresentation(request, reason: .resolutionFailed)
-                    return
-                }
-            }
+    private var isPaymentRequestPreparationInvalid: Bool {
+        guard let paymentRequestPreparation else { return false }
+        if paymentRequestPreparation.unfundedSource != nil, let request = paymentRequestPreparation.request {
+            return !isCurrent(paymentRequestPreparation) || paymentRequests.isOver(request.id)
         }
-
-        // A request this wallet already paid never opens, so it alone schedules no further pass.
-        guard attemptedPresentation,
-              shouldPresentNextRequest,
-              paykitPaymentRequestManager.requestedPresentationId != nil ||
-              !paykitAllowanceManager.payable(paykitPaymentRequestManager.requestsForPresentation()).isEmpty,
-              sheets.activeSheetConfiguration == nil,
-              !sheets.isReplacingSheet,
-              app.contactPaymentContext == nil
-        else { return }
-        scheduleNextIncomingPaykitItemPresentation()
-    }
-
-    private func isCurrentIncomingPaymentRequestPreparation(_ preparation: IncomingPaykitPaymentRequestPreparation) -> Bool {
-        scenePhase == .active && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
-            !app.showDrawer && preparation.ownsSheet(sheets) && preparation.visibleRequest(
-                manager: paykitPaymentRequestManager,
-                session: pubkyProfile.currentSession,
-                paymentContext: app.contactPaymentContext
-            ) != nil
-    }
-
-    private var canRetryIncomingPaymentRequestPreparation: Bool {
-        guard let preparation = incomingPaymentRequestPreparation, preparation.resolvedRoute == nil else { return false }
-        return isCurrentIncomingPaymentRequestPreparation(preparation)
-    }
-
-    private var isIncomingPaymentRequestPreparationInvalid: Bool {
-        guard let preparation = incomingPaymentRequestPreparation else { return false }
-        if preparation.resolvedRoute != nil {
-            return !preparation.ownsSheet(sheets) ||
-                (preparation.isSuspendedForAppLock &&
-                    !preparation.ownsResolvedContext(session: pubkyProfile.currentSession, app: app, sheets: sheets))
+        if paymentRequestPreparation.resolvedRoute != nil {
+            return !paymentRequestPreparation.ownsSheet(sheets) ||
+                (paymentRequestPreparation.isSuspendedForAppLock &&
+                    !paymentRequestPreparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets))
         }
-        return !isCurrentIncomingPaymentRequestPreparation(preparation)
+        return !isCurrent(paymentRequestPreparation)
     }
 
-    private func endIncomingPaymentRequestPreparation(_ preparation: IncomingPaykitPaymentRequestPreparation) {
-        let context = preparation.paymentContext
+    /// Why the read-only review closes, when that is because its request ended: Send has set nothing up for such a review, so it
+    /// says nothing itself. Nil when something else closes it.
+    static func noticeClosingUnfundedReview(
+        _ preparation: PaymentRequestPreparation, identity: String?, app: AppViewModel, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, now: Date = Date()
+    ) -> (identity: String, obstacle: PaymentRequestObstacle)? {
+        guard preparation.unfundedSource != nil, preparation.ownsSheet(sheets), let identity, preparation.matchesIdentity(identity),
+              preparation.paymentContext == app.contactPaymentContext,
+              let request = preparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: now)
+        else { return nil }
+        return (identity, paymentRequests.obstacleClosingReview(of: request))
+    }
+
+    static func endPaymentRequestPreparation(
+        _ preparation: PaymentRequestPreparation, current: Binding<PaymentRequestPreparation?>,
+        app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, invalidatedFor identity: String? = nil, now: Date = Date(),
+        notify: ((identity: String, obstacle: PaymentRequestObstacle)) -> Void = { _ in }
+    ) {
+        if let identity, let notice = noticeClosingUnfundedReview(
+            preparation, identity: identity, app: app, sheets: sheets, paymentRequests: paymentRequests, now: now
+        ) {
+            notify(notice)
+        }
         preparation.clear()
-        if let context, app.ownsContactPaymentContext(context) {
-            app.resetSendState()
-            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-        }
+        preparation.releaseSend(app: app, wallet: wallet, speed: speed)
         if preparation.ownsSheet(sheets) {
             sheets.hideSheet(reason: "Incoming payment request preparation ended")
         }
-        if incomingPaymentRequestPreparation === preparation {
-            incomingPaymentRequestPreparation = nil
+        if current.wrappedValue === preparation {
+            current.wrappedValue = nil
         }
+        paymentRequests.endOpening(preparation.openingId)
     }
 
-    private func scheduleNextIncomingPaykitItemPresentation() {
-        Task {
-            try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled, sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return }
-            await presentNextIncomingPaykitItem()
-        }
-    }
-
-    private func deferIncomingPaykitPaymentRequestPresentation(
-        _ request: PaykitPaymentRequest,
-        reason: IncomingPaykitPaymentRequestFailureReason
-    ) {
-        presentIncomingPaykitPaymentRequestFeedback(
-            IncomingPaykitPaymentRequestPresentationDispatcher.feedback(
-                deferring: request,
-                reason: reason,
-                with: paykitPaymentRequestManager
-            ),
-            for: request
-        )
-    }
-
-    private var incomingPaykitPaymentRequestPresentationState: IncomingPaykitPaymentRequestPresentationState {
-        IncomingPaykitPaymentRequestPresentationState(paykitPaymentRequestManager)
-    }
-
-    private func queueSilentExpiryToast() {
-        let payingRequestId = app.contactPaymentContext?.incomingPaymentRequest?.id
-        guard paykitPaymentRequestManager.silentlyExpiredRequests.contains(where: { $0.id != payingRequestId }) else { return }
+    /// Says that a request expired before the user opened it.
+    private func queueExpiryToast() {
+        let openRequestId = app.contactPaymentContext?.incomingPaymentRequest?.id
+        guard paymentRequests.expired.contains(where: { $0 != openRequestId }) else { return }
         hasPendingExpiryToast = true
-        showPendingExpiryToast()
+        showPendingRequestToasts()
     }
 
-    /// Waits until the app is in front and unlocked, as the expiry toast does, since the profile asks for the update once.
-    private func showPendingPaykitUpdateToast() {
+    /// Wait for both the app and its owner to return before saying why a request closed.
+    private func showPendingRequestToasts() {
+        guard scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
+        if let notice = pendingReviewNotice {
+            pendingReviewNotice = nil
+            if PaykitWalletService.openWalletIdentity == notice.identity {
+                notice.obstacle.toast(in: app)
+            }
+        }
+        if hasPendingExpiryToast {
+            hasPendingExpiryToast = false
+            PaymentRequestObstacle.expired.toast(in: app)
+        }
+    }
+
+    /// Tells what an Allowance did in the app, at once or when it is next in front and unlocked.
+    private func tellOfAllowance(
+        _ type: Toast.ToastType, title: String, description: String, identifier: String, delivery: PaykitNoticeDelivery? = nil
+    ) {
+        allowanceMessage.tell(if: canShowAllowanceMessage(), delivery: delivery) {
+            app.toast(type: type, title: title, description: description, accessibilityIdentifier: identifier, interruptible: false)
+        }
+    }
+
+    private func showPendingAllowanceMessage(isActive: Bool? = nil) {
+        allowanceMessage.show(if: canShowAllowanceMessage(isActive: isActive))
+    }
+
+    /// By the live phase by default, as `showPendingSubscriptionsEndedToast`.
+    private func canShowAllowanceMessage(isActive: Bool? = nil) -> Bool {
+        (isActive ?? isSceneActive) && (isPinVerified || !settings.pinEnabled)
+    }
+
+    private func showPendingProfileUpdateToast() {
         guard pubkyProfile.sessionRestorationNeedsUpdate,
               scenePhase == .active, isPinVerified || !settings.pinEnabled
         else { return }
         pubkyProfile.sessionRestorationNeedsUpdate = false
         app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
+    /// Tells once, from the import, that the update ended the user's subscriptions and allowances. It stays until closed.
+    /// A task's `scenePhase` is the one it started with, so by default this goes by the live one.
+    private func showPendingSubscriptionsEndedToast(isActive: Bool? = nil) {
+        guard isActive ?? isSceneActive, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
+        else { return }
+        contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
+            app.toast(
+                type: .info, title: t("subscriptions__title"), description: t("subscriptions__ended_by_update"), autoHide: false,
+                accessibilityIdentifier: LegacyPaykitImport.noticeIdentifier, interruptible: false
+            )
+        }
     }
 
     /// The QR overlay has its own window above the app, so it stays hidden behind the PIN lock and the wipe gate.
@@ -2447,257 +2127,32 @@ struct AppScene: View {
         HwQrOverlayWindow.shared.setPresented(HwQrSigner.shared.request != nil && isUnlocked && !wipeCoordinator.isGateUp)
     }
 
-    /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.
-    private func showPendingExpiryToast() {
-        guard hasPendingExpiryToast else { return }
-        guard PaykitFeatureFlags.isUIEnabled else {
-            hasPendingExpiryToast = false
-            return
-        }
-        guard scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
-        hasPendingExpiryToast = false
-        app.toast(
-            type: .error,
-            title: t("wallet__payment_request"),
-            description: t("wallet__payment_request_expired"),
-            accessibilityIdentifier: "PaymentRequestExpiredToast"
-        )
-    }
-
-    private func handleIncomingPaykitPaymentRequestPresentationStateChange(
-        from previous: IncomingPaykitPaymentRequestPresentationState,
-        to current: IncomingPaykitPaymentRequestPresentationState
-    ) {
-        for dispatch in IncomingPaykitPaymentRequestPresentationDispatcher.handleStateChange(
-            from: previous,
-            to: current,
-            manager: paykitPaymentRequestManager
-        ) {
-            switch dispatch {
-            case let .presentFeedback(feedback, request):
-                presentIncomingPaykitPaymentRequestFeedback(feedback, for: request)
-            case .presentNext:
-                Task { await presentNextIncomingPaykitItem() }
-            }
-        }
-    }
-
-    private func presentIncomingPaykitPaymentRequestFeedback(
-        _ feedback: IncomingPaykitPaymentRequestPresentationFeedback,
-        for request: PaykitPaymentRequest
-    ) {
-        if let diagnosticMessage = feedback.diagnosticMessage(for: request) {
-            Logger.warn(diagnosticMessage, context: "AppScene")
-        }
-
-        guard let toast = feedback.toast else { return }
-        app.toast(
-            type: toast.isInformational ? .info : .error,
-            title: t(toast.titleKey),
-            description: t(toast.descriptionKey),
-            accessibilityIdentifier: toast.accessibilityIdentifier
-        )
-    }
-
-    private func handlePendingPaykitSubscriptionNotification() async {
-        guard PaykitFeatureFlags.isUIEnabled,
-              wallet.walletExists == true,
-              pubkyProfile.authState == .authenticated, let target = PaykitSubscriptionNotificationTargetStore.load(),
-              let session = pubkyProfile.automaticPaykitSession else { return }
-        guard target.matches(identity: session.publicKey) else {
-            PaykitSubscriptionNotificationTargetStore.clear()
-            return
-        }
-        guard IncomingPaykitPaymentRequestPresentationDispatcher.canHandleSubscriptionNotification(
-                  manager: paykitPaymentRequestManager, app: app, sheets: sheets
-              ), await refreshIncomingPaykitPaymentRequests(presentItems: false, mode: .stored),
-              !Task.isCancelled,
-              pubkyProfile.automaticPaykitSession == session,
-              PaykitSubscriptionNotificationTargetStore.load() == target,
-              IncomingPaykitPaymentRequestPresentationDispatcher.canHandleSubscriptionNotification(
-                  manager: paykitPaymentRequestManager, app: app, sheets: sheets
-              )
-        else { return }
-        guard let request = paykitPaymentRequestManager.pendingRequests.first(where: target.matches) else {
-            if paykitPaymentRequestManager.historyRequests.contains(where: target.matches) {
-                PaykitSubscriptionNotificationTargetStore.clear()
-            } else if paykitPaymentRequestManager.hasDismissedSubscriptionPayment(matching: target) {
-                PaykitSubscriptionNotificationTargetStore.clear()
-            } else if !paykitPaymentRequestManager.subscriptions.contains(where: {
-                $0.paymentRequestId == target.paymentRequestId &&
-                    PubkyPublicKeyFormat.matches($0.counterparty, target.counterparty) &&
-                    $0.isActive(at: SubscriptionClock.subscriptionNow())
-            }) {
-                PaykitSubscriptionNotificationTargetStore.clear()
-            }
-            return
-        }
-
-        guard paykitPaymentRequestManager.requestPresentation(request) else { return }
-        PaykitSubscriptionNotificationTargetStore.clear()
-        await presentNextIncomingPaykitPaymentRequest()
-    }
-
-    private func handlePaykitAllowanceEvent(_ event: PaykitAllowanceEvent) {
-        switch event {
-        case let .paidAutomatically(counterparty, amountSats, paymentId):
-            let title = t("subscriptions__allowance_executed_title")
-            let description = t(
-                "subscriptions__allowance_executed_description",
-                variables: ["amount": AllowanceAmountText.fiat(sats: amountSats, currency: currency), "name": contactName(counterparty)]
-            )
-            PaykitAllowanceNotifier.post(title: title, body: description, fallback: {
-                app.toast(type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast")
-            })
-            Task {
-                await paykitAllowanceManager.refresh()
-                do {
-                    try await activity.setContact(counterparty, forPaymentId: paymentId)
-                } catch {
-                    Logger.warn("Failed to set contact for an automatic allowance payment: \(error)", context: "AppScene")
-                }
-            }
-        case let .limitReached(counterparty, amountSats):
-            let title = t("subscriptions__allowance_limit_title")
-            let description = t(
-                "subscriptions__allowance_limit_description",
-                variables: ["amount": AllowanceAmountText.fiat(sats: amountSats, currency: currency), "name": contactName(counterparty)]
-            )
-            // The Payment Request sheet opens for the same request while the app is in the foreground and unlocked; behind
-            // the PIN screen the sheet waits, so the notification is posted.
-            PaykitAllowanceNotifier.post(title: title, body: description, skipsWhileActive: !isLockedForDeepLinks, fallback: {
-                app.toast(type: .warning, title: title, description: description, accessibilityIdentifier: "AllowanceLimitToast")
-            })
-        case .ledgerChanged:
-            Task { await paykitAllowanceManager.refresh() }
-        case .paymentLeaving:
-            Task {
-                // The journal now shows the payment, so the pending views drop the request before the backup runs.
-                await paykitAllowanceManager.reloadLocalState()
-                do {
-                    try await BackupService.shared.persistWalletBackup()
-                } catch {
-                    Logger.warn("Failed to back up an automatic allowance payment: \(error)", context: "AppScene")
-                }
-            }
-        }
-    }
-
-    private func startAutomaticPaykitSession() {
-        do {
-            try pubkyProfile.scheduleAutomaticPaykitSession { session in
-                let pk = session.publicKey
-                guard !PubkyPublicKeyFormat.matches(pk, activatedAutomaticPaykitIdentity) else { return }
-                activatedAutomaticPaykitIdentity = pk
-                if areAllowancesEnabled {
-                    await paykitAllowanceManager.activate(identity: pk)
-                } else {
-                    paykitAllowanceManager.pause(identity: pk)
-                }
-                await handlePendingPaykitSubscriptionNotification()
-                guard pubkyProfile.automaticPaykitSession == session else {
-                    // A deletion or session change cut this start short; let the session's next appearance run it again.
-                    if activatedAutomaticPaykitIdentity == pk {
-                        activatedAutomaticPaykitIdentity = nil
-                    }
-                    // A new session for the same key may already have appeared while this one waited.
-                    startAutomaticPaykitSession()
-                    return
-                }
-                try? await contactsManager.loadContacts(for: pk)
-                if !PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true {
-                    await retryPendingPaykitEndpointRemoval()
-                }
-                guard isPaykitSceneActive, pubkyProfile.authState == .authenticated,
-                      PubkyPublicKeyFormat.matches(pk, pubkyProfile.publicKey)
-                else { return }
-                await refreshPrivateOnlyPaykitApp()
-                await refreshIncomingPaykitPaymentRequests(presentItems: false, onlyWhileActive: true)
-                if PaykitSubscriptionNotificationTargetStore.load() == nil {
-                    await presentNextIncomingPaykitItem()
-                }
-            }
-        } catch {
-            Logger.debug("Automatic Paykit startup was not admitted: \(error)", context: "AppScene")
-        }
-    }
-
-    /// One announcement for all offers accepted in a refresh, since each fallback toast would replace the one before it.
-    private func announceAcceptedAllowanceOffers(_ offers: [PaykitAllowanceEntry]) {
-        var counterparties: [String] = []
-        for offer in offers where !counterparties.contains(where: { PubkyPublicKeyFormat.matches($0, offer.counterparty) }) {
-            counterparties.append(offer.counterparty)
-        }
-        let names = counterparties.map(contactName)
-        guard let first = names.first else { return }
-        let title = t("subscriptions__allowance_offer_accepted_title")
-        let description = names.count == 1
-            ? t("subscriptions__allowance_offer_accepted_description", variables: ["name": first])
-            : t("subscriptions__allowance_offers_accepted_description", variables: ["names": ListFormatter.localizedString(byJoining: names)])
-        PaykitAllowanceNotifier.post(title: title, body: description, fallback: {
-            app.toast(type: .success, title: title, description: description, accessibilityIdentifier: "AllowanceOfferAcceptedToast")
-        })
-    }
-
-    private func contactName(_ publicKey: String) -> String {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }?.displayName
-            ?? PubkyPublicKeyFormat.displayTruncated(publicKey)
-    }
-
-    private func presentNextIncomingPaykitItem() async {
-        guard scenePhase == .active,
-              pubkyProfile.automaticPaykitSession != nil,
-              isPinVerified || !settings.pinEnabled
-        else { return }
-        await IncomingPaykitPaymentRequestPresentationDispatcher.presentNextItem(
-            manager: paykitPaymentRequestManager,
-            sheets: sheets,
-            canRetryPreparation: canRetryIncomingPaymentRequestPreparation,
-            handleSubscriptionNotification: handlePendingPaykitSubscriptionNotification,
-            allowanceProposal: paykitAllowanceManager.proposalForPresentation,
-            presentPaymentRequest: presentNextIncomingPaykitPaymentRequest
-        )
-    }
-
-    private func retryPendingPaykitEndpointRemoval() async {
-        guard let session = pubkyProfile.automaticPaykitSession else { return }
-        await ContactPaymentsService.reconcilePendingEndpoints(reconcilePrivate: {
-            guard pubkyProfile.automaticPaykitSession == session else { return }
-            let privateCleanupPending = UserDefaults.standard.bool(forKey: PrivatePaykitService.cleanupPendingKey)
-            await PrivatePaykitService.shared.retryPendingEndpointReconciliation(
-                wallet: wallet,
-                savedPublicKeys: contactsManager.contacts.map(\.publicKey)
-            )
-            if privateCleanupPending, !UserDefaults.standard.bool(forKey: PrivatePaykitService.cleanupPendingKey) {
-                PublicPaykitService.setCleanupPending(true)
-            }
-        }) {
-            if PublicPaykitService.isCleanupPending, pubkyProfile.automaticPaykitSession == session {
-                do {
-                    switch PublicPaykitService.pendingReconciliationMode() {
-                    case .publishEndpoints:
-                        try await wallet.syncReceivePublicPaykitEndpoints {
-                            !Task.isCancelled && pubkyProfile.automaticPaykitSession == session &&
-                                PublicPaykitService.pendingReconciliationMode() == .publishEndpoints
-                        }
-                    case .removePublishedState:
-                        try await PublicPaykitService.retryPendingEndpointReconciliation(
-                            wallet: wallet, isSessionCurrent: { pubkyProfile.automaticPaykitSession == session }
-                        )
-                    }
-                } catch {
-                    Logger.warn("Failed to reconcile public Paykit state: \(error)", context: "AppScene")
-                }
-            }
-        }
-    }
-
-    /// Removes all delivered notifications from Notification Center so the app can handle them when opened.
+    /// Leave the other request shortcuts available when the user opens the app or taps one request.
     private func clearDeliveredNotifications() async {
         let center = UNUserNotificationCenter.current()
         let deliveredNotifications = await center.deliveredNotifications()
         guard !deliveredNotifications.isEmpty else { return }
-        center.removeDeliveredNotifications(withIdentifiers: deliveredNotifications.map(\.request.identifier))
+        let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
+        let settled = settings.enableNotifications ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let isNoticeAllowed = settings.enableNotifications && areAllowancesEnabled
+        let openIdentity = PaykitWalletService.openWalletIdentity
+        // As after a cold start, where the wallet opens only later.
+        let heldIdentity = openIdentity == nil ? PaykitWalletService.heldIdentity() : nil
+        let clear = deliveredNotifications.compactMap { notification -> String? in
+            let request = notification.request
+            if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
+                return nil
+            }
+            if PaykitPushWake.keepsInsufficientBalance(
+                identifier: request.identifier, info: request.content.userInfo, isAllowed: isNoticeAllowed, openIdentity: openIdentity,
+                heldIdentity: heldIdentity, settled: settled
+            ) {
+                return nil
+            }
+            return request.identifier
+        }
+        guard !clear.isEmpty else { return }
+        center.removeDeliveredNotifications(withIdentifiers: clear)
     }
 
     /// Feed both vendors' device snapshots into the watch-only manager. This is the only link between
@@ -2727,6 +2182,7 @@ struct AppScene: View {
         )
 
         if isConnected {
+            PaykitWalletService.returned()
             guard wallet.walletExists == true, !wipeCoordinator.isGateUp else { return }
             // A background launch restores and starts nothing until the app is opened.
             guard deferredWalletStart != .launch else { return }
@@ -2741,14 +2197,6 @@ struct AppScene: View {
                 async let sessionRecovery: Void = pubkyProfile.restoreSessionIfNeeded()
                 await currency.refresh()
                 await sessionRecovery
-                if scenePhase == .active, let session = pubkyProfile.automaticPaykitSession {
-                    await PubkyService.republishIdentityIfNeeded(publicKey: session.publicKey)
-                }
-                await retryPendingPaykitEndpointRemoval()
-                if PaykitFeatureFlags.isUIEnabled {
-                    await prepareSavedPaykitContacts()
-                }
-                await refreshIncomingPaykitPaymentRequests()
             }
 
             // Restart node if necessary (e.g. create/restore was skipped due to offline)
@@ -2837,4 +2285,10 @@ enum DeferredWalletStart: Equatable {
     case launch
     /// An automatic start came while in the background: the node starts once the app is active.
     case start
+}
+
+/// What the sheet-close trigger follows: a change of either restarts its wait.
+private struct PaymentRequestSheetState: Equatable {
+    let presentationID: UUID?
+    let isReplacing: Bool
 }

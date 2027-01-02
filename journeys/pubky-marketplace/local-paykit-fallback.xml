@@ -3,14 +3,17 @@
     LOCAL-ONLY and unrun. Use the setup recipe in local-paykit-fallback.md only after actual
     remote Shop staging Paykit pairing fails and the staging homeserver signup prerequisite passes.
     This verifies a standalone Paykit fixture, not Shop order-paid or Locks content acceptance.
+    The pinned server runs Paykit v0.1: a Paykit v0.2 wallet accepts only watch-only-account-v1 with capabilities
+    exactly /pub/paykit/:rw, refuses this server's setup claim with the "Invalid auth request" toast and does not
+    receive its requests, so on v0.2 a run stops at the pairing step.
   </description>
   <actions>
     <action>Record the failed remote staging pairing evidence and successful homeserver signup prerequisite</action>
     <action>Verify the pinned server revision, app binary, staging homeserver identities and matching regtest Electrum endpoint</action>
     <action>Validate the owned server configuration, start the server and Cloudflare tunnel, and verify both health endpoints</action>
-    <action>Open the fixture setup page in a browser, send its generated Pubky Auth URL to the seller wallet, and verify Paykit access and watch-only account consent</action>
+    <action>Open the fixture setup page in a browser, send its generated Pubky Auth URL to the seller wallet, and verify watch-only account consent, or record the "Invalid auth request" toast (id "PubkyAuthInvalidRequestToast") and stop</action>
     <action>Authorize the claims and verify setup completes for the original seller without sharing root identity or spending keys</action>
-    <action>Enable contact payments in both wallets, save both contacts and verify their linked state</action>
+    <action>Save both wallets as each other's contacts and verify each contact is listed</action>
     <action>Fund the fresh buyer staging-regtest savings address and verify the confirmed balance</action>
     <action>Create exactly one fixture request and record its original payer, seller, request, invoice, amount, recipient, network and deadline</action>
     <action>Verify the received request and payment review match those original values before authenticating</action>

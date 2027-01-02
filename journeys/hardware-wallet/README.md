@@ -54,7 +54,8 @@ Several journeys mutate pairing state. Run them in this order, or re-pair betwee
 2. `settings-hardware-wallets.xml`, `connect-flow.xml`, `suggestion-intro-sheet.xml` — each forgets
    and re-pairs the device, ending paired.
 3. `activity-blue-icons.xml`, `activity-detail-hw-tags.xml`, `transfer-to-spending*.xml`, `reconnect.xml`,
-   `send-onchain.xml`, `scan-onchain-amount-over-spendable.xml`, `send-rejects-lightning.xml`.
+   `send-onchain.xml`, `scan-onchain-amount-over-spendable.xml`, `send-rejects-lightning.xml`,
+   `send-code-paid-over-lightning.xml`.
 4. `passphrase-pairing.xml` → `passphrase-duplicate.xml` → `passphrase-transfer-to-spending.xml` →
    `receive-passphrase-verification.xml` → `passphrase-settings-remove.xml`.
 5. `detail-overview.xml` **last** — its final step forgets the device.
@@ -75,6 +76,11 @@ container (`docker compose --profile trezor-emulator exec -T trezor-emulator
 `send-onchain.xml` spends from the emulator's account, so it needs funds beyond what the transfer
 journeys leave; fund the account's receive address again from the regtest node before it, and send
 to an address of that node.
+
+`send-code-paid-over-lightning.xml` enters a code with an address and an invoice already paid over
+Lightning in the hardware wallet's own Send: the Already Paid dialog, back to an empty address, and
+another code goes to the review. It pays the first invoice from Spending and stops before the
+hardware wallet pays anything.
 
 ## Checking for passphrase leaks
 
@@ -144,11 +150,7 @@ Walked as far as a simulator allows, against a wallet with two Trezor identities
   detail chip list `ActivityTags` (only rendered once a tag exists), All Activity tag filter
   `TagsPrompt` (not `ActivityTags` — that one is detail-screen only), explorer `ActivityTxDetails`.
 
-## Local Payment Completion
-
-The iOS `shop-onchain-proof.xml` recovery contract permits local Success after exact transaction,
-proof, and activity persistence without waiting for remote proof delivery. Unit fixtures cover
-held delivery, acknowledgement failure, and restart; the live journey does not inject these faults.
+## Broadcast faults
 
 Broadcast faults on an ordinary send are not a journey capability; the manual recipe is [broadcast-unknown-retry.md](broadcast-unknown-retry.md).
 

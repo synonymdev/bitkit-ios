@@ -38,11 +38,11 @@ enum BackupMerge {
         return (changed || merged, folded)
     }
 
-    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, keeps a USDT
-    /// send's settled delivery over one still pending here, and adds the stored tags and closed channels. Returns
-    /// whether anything changed. An on-chain activity whose transaction this
-    /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags move to
-    /// the id this device uses.
+    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note and an activity
+    /// without a contact the stored contact, keeps a USDT send's settled delivery over one still pending here, and adds the
+    /// stored tags and closed channels. Returns whether anything changed. An on-chain activity whose transaction this
+    /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags and contact
+    /// move to the id this device uses.
     static func mergeActivities(_ stored: ActivityBackupV1, activity: ActivityService) async throws -> Bool {
         let local = try await activity.get()
         let localIds = Set(local.map(scopedId))
@@ -85,6 +85,16 @@ enum BackupMerge {
                 noted = true
             }
         }
+        var contacted = false
+        let withContact = Set(local.filter(\.hasAssignedContact).map(scopedId))
+        // The node stores a payment another device made without its contact, a missing one also meanwhile.
+        for remote in stored.activities {
+            let id = localIdByStoredId[scopedId(remote)] ?? rawId(remote)
+            guard let contact = remote.contactPublicKey, !withContact.contains("\(remote.walletId):\(id)") else { continue }
+            if try await activity.setStoredContactIfMissing(contact, id: id, walletId: remote.walletId) {
+                contacted = true
+            }
+        }
         var settled = false
         // A payment sync can store a missing USDT send pending first, so its settled delivery is offered too.
         for delivery in settledDeliveries(stored: stored.activities, local: local) + missingDeliveries(missing) {
@@ -92,7 +102,7 @@ enum BackupMerge {
                 settled = true
             }
         }
-        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || settled
+        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || contacted || settled
     }
 
     /// The stored USDT sends from Spending whose settled delivery this device holds as still pending.
@@ -237,28 +247,38 @@ enum BackupMerge {
 
 extension BackupMerge {
     /// What a WALLET copy merged by the shared client's rules adds to this device's own copy, limited to the fields those
-    /// rules merge. Everything else in the merged copy, the Paykit SDK state, the USDT export and the payment state
-    /// another device keeps for itself, is never applied here. That includes an active on-chain attempt and its proof the
-    /// rules hand over: a copy can still hold an attempt its own device has resolved since, which would block sends here
-    /// again with no new transaction left to clear it.
+    /// rules merge, the Paykit parts missing here and the records of a device still on 3.2, which this device's own copy
+    /// keeps from then on. Everything else in the merged copy, the USDT export and the payment state another device keeps
+    /// for itself, is never applied here. That includes an active on-chain attempt and its proof: a copy can still hold an
+    /// attempt that was resolved since, which would block sends here again with no new transaction left to clear it.
     struct WalletAdditions {
         var transfers: [Transfer] = []
         var reservedReceiveIndexCeilings: [String: UInt32] = [:]
+        /// Every address the other device gave a contact, by public key.
+        var givenAddresses: [String: [PaykitGivenAddress]] = [:]
         var legacyPublicAddresses: [String] = []
         var highestWatchOnlyAccountIndexes: [String: UInt32] = [:]
-        /// The other device's automatic payment checks by identity: only the ledger floor, spends and ended allowances.
-        var allowanceChecks: [String: PaykitAllowanceLocalState] = [:]
-        var sentReceipts: [String: [String]] = [:]
+        /// The other device's Paykit parts, when they hold anything this device lacks.
+        var paykitWallet = PaykitWalletBackup()
+
+        /// The other device's Paykit v0.1 payment state without its on-chain attempt and that one's proof, when it holds an
+        /// entry this device lacks.
+        var legacyPaykitState: [String: JSONValue] = [:]
+        /// The other device's Paykit v0.1 SDK state, when it isn't this device's. Only 3.2 changes that state, so another one
+        /// is newer.
+        var legacyPaykitSdkState: String?
 
         var isEmpty: Bool {
-            transfers.isEmpty && reservedReceiveIndexCeilings.isEmpty && legacyPublicAddresses.isEmpty
-                && highestWatchOnlyAccountIndexes.isEmpty && allowanceChecks.isEmpty && sentReceipts.isEmpty
+            transfers.isEmpty && reservedReceiveIndexCeilings.isEmpty && givenAddresses.isEmpty && legacyPublicAddresses.isEmpty
+                && highestWatchOnlyAccountIndexes.isEmpty && paykitWallet.isEmpty && legacyPaykitState.isEmpty
+                && legacyPaykitSdkState == nil
         }
     }
 
     /// Compares the merged copy with `local`, the copy it was merged from, except for the reserved index ceilings, which
-    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. A field this build can't
-    /// read adds nothing.
+    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. The Paykit parts, the
+    /// addresses given to contacts and v0.1 records come from the stored copy too, as the rules take the parts and the
+    /// addresses as one value and drop most of the records only it holds. A field this build can't read adds nothing.
     static func walletAdditions(merged: Data, local: Data, stored: Data) throws -> WalletAdditions {
         let merged = try JSONDecoder().decode(MergedWalletFields.self, from: merged)
         let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
@@ -275,35 +295,30 @@ extension BackupMerge {
             }
             return !(transfer.type == .sparkExit && !transfer.isSettled)
         }
-        additions.reservedReceiveIndexCeilings = try JSONDecoder().decode(MergedWalletFields.self, from: stored).reservedReceiveIndexes
+        let stored = try JSONDecoder().decode(MergedWalletFields.self, from: stored)
+        additions.reservedReceiveIndexCeilings = stored.reservedReceiveIndexes
+        additions.givenAddresses = stored.givenAddresses
+        var paykitWallet = local.paykitWallet
+        paykitWallet.add(stored.paykitWallet)
+        if paykitWallet != local.paykitWallet {
+            additions.paykitWallet = stored.paykitWallet
+        }
+        if LegacyPaykitWalletBackup.merged(local.legacyPaykitState, with: stored.legacyPaykitState) != local.legacyPaykitState {
+            additions.legacyPaykitState = stored.legacyPaykitState
+        }
+        additions.legacyPaykitSdkState = stored.legacyPaykitSdkState == local.legacyPaykitSdkState ? nil : stored.legacyPaykitSdkState
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
-
-        for (identity, checks) in merged.allowanceChecks {
-            let own = local.allowanceChecks[identity] ?? PaykitAllowanceLocalState()
-            if own.withChecks(from: checks) != own {
-                additions.allowanceChecks[identity] = checks
-            }
-        }
-        for (identity, ids) in merged.sentReceipts {
-            let own = Set(local.sentReceipts[identity] ?? [])
-            let added = ids.filter { !own.contains($0) }
-            if !added.isEmpty {
-                additions.sentReceipts[identity] = added
-            }
-        }
         return additions
     }
 
-    /// Puts this device's own values back into a WALLET copy merged for upload, where carrying the other copy's would undo
-    /// a change made here: the active on-chain attempt (none included) with this device's own proofs, and the Paykit SDK
-    /// state, which signing out clears. No device applies another's attempt, so a carried one would pass between the two
+    /// Puts this device's own active on-chain attempt, none included, back into a WALLET copy merged for upload, with its own
+    /// proofs, which the other's joined. No device applies another's attempt, so a carried one would pass between the two
     /// devices' uploads for good, and a restore would install a finished one.
     static func keepingOwnWalletState(merged: Data, local: Data) throws -> Data {
         guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
               let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
         else { return merged }
-        copy["paykitSdkBackupState"] = present(own["paykitSdkBackupState"])
         if var state = copy["paykitPaymentState"] as? [String: Any] {
             let ownState = own["paykitPaymentState"] as? [String: Any]
             state["activeOnchainAttempt"] = present(ownState?["activeOnchainAttempt"])
@@ -314,13 +329,14 @@ extension BackupMerge {
         return try JSONSerialization.data(withJSONObject: copy)
     }
 
-    /// Puts this device's own Pubky session and contact profile overrides back into a METADATA copy merged for upload,
-    /// none included: signing out clears them, and the other copy's would sign a restore back in.
+    /// Puts this device's own Pubky session and contacts back into a METADATA copy merged for upload, none included. The
+    /// other copy's session would sign a restore back in; its contacts were merged into this device's own beforehand, less
+    /// those deleted.
     static func keepingOwnMetadataState(merged: Data, local: Data) throws -> Data {
         guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
               let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
         else { return merged }
-        for key in ["pubkySession", "pubkyContactProfileOverrides"] {
+        for key in ["pubkySession", "pubkyContactProfileOverrides", "pubkyContactEdits", "pubkyRingContacts"] {
             copy[key] = present(own[key])
         }
         return try JSONSerialization.data(withJSONObject: copy)
@@ -341,72 +357,20 @@ extension BackupMerge {
     private struct MergedWalletFields: Decodable {
         let transfers: [Transfer]
         let reservedReceiveIndexes: [String: UInt32]
+        let givenAddresses: [String: [PaykitGivenAddress]]
         let legacyPublicAddresses: [String]
         let highestWatchOnlyAccountIndexes: [String: UInt32]
-        let allowanceChecks: [String: PaykitAllowanceLocalState]
-        let sentReceipts: [String: [String]]
+        let paykitWallet: PaykitWalletBackup
+        let legacyPaykitState: [String: JSONValue]
+        let legacyPaykitSdkState: String?
 
         private enum CodingKeys: String, CodingKey {
-            case transfers, privatePaykitHighestReservedReceiveIndexByAddressType, publicPaykitLegacyAddresses
-            case watchOnlyAccountAllocationState, paykitPaymentState
+            case transfers, privatePaykitHighestReservedReceiveIndexByAddressType, paykitGivenAddresses, publicPaykitLegacyAddresses
+            case watchOnlyAccountAllocationState, paykitWallet, paykitPaymentState, paykitSdkBackupState
         }
 
         private struct AllocationState: Decodable {
             let highestAccountIndexByWallet: [String: UInt32]?
-        }
-
-        private struct PaymentState: Decodable {
-            let allowances: [String: Lenient<AllowanceChecks>]
-            let sentReceipts: [String: [String]]
-
-            private enum CodingKeys: String, CodingKey {
-                case allowances, sentReceipts
-            }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                allowances = (try? container.decodeIfPresent([String: Lenient<AllowanceChecks>].self, forKey: .allowances)) ?? [:]
-                sentReceipts = (try? container.decodeIfPresent([String: [String]].self, forKey: .sentReceipts)) ?? [:]
-            }
-        }
-
-        /// Only the checks of an allowance state, so its groups and journal, in whatever shape another build writes them,
-        /// are never read; a spend this build can't read is skipped.
-        private struct AllowanceChecks: Decodable {
-            let state: PaykitAllowanceLocalState
-
-            private enum CodingKeys: String, CodingKey {
-                case ledgerRevisionFloor, automaticSpends, endedAllowanceIds
-            }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                var state = PaykitAllowanceLocalState()
-                state.ledgerRevisionFloor = try? container.decodeIfPresent(UInt64.self, forKey: .ledgerRevisionFloor)
-                state.endedAllowanceIds = (try? container.decodeIfPresent(Set<String>.self, forKey: .endedAllowanceIds)) ?? []
-                let spends = (try? container.decodeIfPresent([Lenient<PaykitAllowanceStateBackup.AutomaticSpend>].self,
-                                                             forKey: .automaticSpends)) ?? []
-                state.automaticSpends = spends.compactMap(\.value).compactMap { spend in
-                    PaykitAllowanceTime.parse(spend.admittedAt).map {
-                        PaykitAllowanceLocalState.AutomaticSpend(
-                            attemptId: spend.attemptId,
-                            counterparty: spend.counterparty,
-                            allowanceId: spend.allowanceId,
-                            amountSats: spend.amountSats,
-                            admittedAt: $0
-                        )
-                    }
-                }
-                self.state = state
-            }
-        }
-
-        private struct Lenient<T: Decodable>: Decodable {
-            let value: T?
-
-            init(from decoder: Decoder) throws {
-                value = try? T(from: decoder)
-            }
         }
 
         init(from decoder: Decoder) throws {
@@ -416,12 +380,15 @@ extension BackupMerge {
                 [String: UInt32].self,
                 forKey: .privatePaykitHighestReservedReceiveIndexByAddressType
             )) ?? [:]
+            givenAddresses = (try? container.decodeIfPresent([String: [PaykitGivenAddress]].self, forKey: .paykitGivenAddresses)) ?? [:]
             legacyPublicAddresses = (try? container.decodeIfPresent([String].self, forKey: .publicPaykitLegacyAddresses)) ?? []
             highestWatchOnlyAccountIndexes = (try? container.decodeIfPresent(AllocationState.self, forKey: .watchOnlyAccountAllocationState))?
                 .highestAccountIndexByWallet ?? [:]
-            let paymentState = try? container.decodeIfPresent(PaymentState.self, forKey: .paykitPaymentState)
-            allowanceChecks = (paymentState?.allowances ?? [:]).compactMapValues { $0.value?.state }
-            sentReceipts = paymentState?.sentReceipts ?? [:]
+            paykitWallet = (try? container.decodeIfPresent(PaykitWalletBackup.self, forKey: .paykitWallet)) ?? PaykitWalletBackup()
+            legacyPaykitState = LegacyPaykitWalletBackup.withoutSend(
+                (try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:]
+            )
+            legacyPaykitSdkState = try? container.decodeIfPresent(String.self, forKey: .paykitSdkBackupState)
         }
     }
 }

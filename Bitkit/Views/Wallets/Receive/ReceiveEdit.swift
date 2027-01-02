@@ -6,10 +6,8 @@ struct ReceiveEdit: View {
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @EnvironmentObject private var tagManager: TagManager
-    @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
+    @EnvironmentObject private var contactsManager: ContactsManager
     @Environment(\.dismiss) private var dismiss
-
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
 
     @Binding var navigationPath: [ReceiveRoute]
     let sourceTab: ReceiveQr.ReceiveTab
@@ -82,11 +80,7 @@ struct ReceiveEdit: View {
 
                     Spacer()
 
-                    if !onchainOnly,
-                       PaykitFeatureFlags.isUIAvailable,
-                       isPaykitUIEnabled,
-                       !paymentRequests.eligibleTargets.isEmpty
-                    {
+                    if !onchainOnly, PaykitFeatureFlags.isUIEnabled, !contactsManager.paymentRequestTargets.isEmpty {
                         CustomButton(
                             title: t("wallet__payment_request_send"),
                             variant: .secondary,

@@ -4,6 +4,47 @@ import SwiftUI
 import XCTest
 
 final class SendConfirmationSwipeTests: XCTestCase {
+    /// Far enough, on a button that is on, over what the finger came down on.
+    @MainActor
+    func testASwipeCompletesOnlyOverWhatItBeganOn() {
+        let completes = { (way: CGFloat, isBusy: Bool, now: AnyHashable?) in
+            SwipeButton.completes(way: way, width: 100, wasBusy: false, isBusy: isBusy, began: AnyHashable(1), now: now)
+        }
+
+        XCTAssertTrue(completes(71, false, AnyHashable(1)))
+        XCTAssertFalse(completes(70, false, AnyHashable(1)))
+        XCTAssertFalse(completes(71, true, AnyHashable(1)), "Off as the finger lifts")
+        XCTAssertFalse(completes(71, false, AnyHashable(2)), "Another amount or fee by then")
+        XCTAssertTrue(SwipeButton.completes(way: 71, width: 100, wasBusy: false, isBusy: false, began: nil, now: nil))
+    }
+
+    @MainActor
+    func testASwipeBegunWhileItsButtonWasOffDoesNotComplete() {
+        XCTAssertFalse(SwipeButton.completes(way: 71, width: 100, wasBusy: true, isBusy: false, began: nil, now: nil))
+    }
+
+    /// The button shows off while such a finger stays on it, as it can't complete the swipe.
+    @MainActor
+    func testAFingerThatCannotCompleteNoLongerCounts() {
+        XCTAssertTrue(SwipeButton.counts(wasBusy: false, began: AnyHashable(1), now: AnyHashable(1)))
+        XCTAssertFalse(SwipeButton.counts(wasBusy: true, began: AnyHashable(1), now: AnyHashable(1)), "Came down while off")
+        XCTAssertFalse(SwipeButton.counts(wasBusy: false, began: AnyHashable(1), now: AnyHashable(2)), "Another amount or fee under it")
+    }
+
+    /// A contact's details read again can keep the callback, and the comment can be edited with another finger.
+    @MainActor
+    func testAnLnurlSwipeApprovesTheShownAddressAndComment() {
+        let terms = { (uri: String, comment: String) in
+            LnurlPayConfirm.swipeConfirms(
+                sats: 1000, contactPaymentId: nil, callback: "https://example.com/callback", uri: uri, destination: nil, comment: comment
+            )
+        }
+
+        XCTAssertEqual(terms("lnurl1", "Coffee"), terms("lnurl1", "Coffee"))
+        XCTAssertNotEqual(terms("lnurl1", "Coffee"), terms("lnurl2", "Coffee"))
+        XCTAssertNotEqual(terms("lnurl1", "Coffee"), terms("lnurl1", "Cake"))
+    }
+
     @MainActor
     func testASwipeHiddenByTheOverlayStillHoldsItsSource() {
         let lock = ConfirmSwipeLock()
@@ -20,6 +61,68 @@ final class SendConfirmationSwipeTests: XCTestCase {
         lock.end()
         XCTAssertFalse(lock.isRunning)
         XCTAssertEqual(runs, [true, false], "One report as the swipe starts and one as it ends")
+    }
+
+    @MainActor
+    func testConfirmRebuiltWhileValidatingWaitsForTheOldSwipeAndRequiresAFreshApproval() throws {
+        let flow = SendPresentationState(initialRoute: .confirm)
+        let app = AppViewModel()
+        let original = ConfirmSwipeLock()
+        let rebuilt = ConfirmSwipeLock()
+        let visit = ConfirmScreenVisit()
+        func start(_ lock: ConfirmSwipeLock) -> Bool {
+            lock.onRunChange = { flow.confirmSwipeRuns($0) }
+            return lock.beginReview(anotherRunning: flow.runningConfirmSwipes > 0, stillUnlocked: app.lockCheck())
+        }
+
+        XCTAssertTrue(start(original))
+        visit.leave()
+        XCTAssertThrowsError(try original.checkReview(visit))
+        // Pushing the payment PIN intentionally hides Confirm, but an app lock revokes its approval.
+        try original.checkReview(visit, approvedByPin: true)
+        app.noteAppLocked()
+        app.noteAppUnlocked()
+        XCTAssertFalse(start(rebuilt))
+        XCTAssertThrowsError(try original.checkReview(visit, approvedByPin: true))
+        original.end()
+
+        XCTAssertTrue(start(rebuilt))
+        try rebuilt.checkReview(ConfirmScreenVisit())
+        rebuilt.end()
+        XCTAssertFalse(flow.swipeHoldsSource)
+    }
+
+    @MainActor
+    func testLockingTwiceDuringOnePaymentReleasesItsSourceWhenItEnds() {
+        let flow = SendPresentationState(initialRoute: .confirm)
+        func showConfirm() -> ConfirmSwipeLock {
+            let lock = ConfirmSwipeLock()
+            lock.onLockChange = { flow.confirmSwipeHolds += $0 ? 1 : -1 }
+            lock.onRunChange = { flow.confirmSwipeRuns($0) }
+            lock.setSubmittingPayment(flow.isSubmittingPayment)
+            lock.setVisible(true)
+            return lock
+        }
+
+        let original = showConfirm()
+        original.begin()
+        flow.isSubmittingPayment = true
+        original.setSubmittingPayment(true)
+        original.setVisible(false)
+
+        let rebuilt = showConfirm()
+        XCTAssertTrue(flow.holdsDrag)
+        rebuilt.setVisible(false)
+        XCTAssertFalse(flow.holdsDrag)
+        XCTAssertTrue(flow.swipeHoldsSource)
+
+        // Only the original swipe can report completion while both screens are gone.
+        original.end()
+        XCTAssertEqual(flow.runningConfirmSwipes, 0)
+        XCTAssertTrue(flow.swipeHoldsSource)
+        flow.isSubmittingPayment = false
+        original.setSubmittingPayment(false)
+        XCTAssertFalse(flow.swipeHoldsSource)
     }
 
     @MainActor
@@ -336,6 +439,32 @@ final class SendConfirmationSwipeTests: XCTestCase {
         ))
     }
 
+    func testTheSwipeWaitsForWhereTheContactsPaymentGoes() {
+        for walletType in [WalletType.onchain, .lightning] {
+            XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+                walletType: walletType, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2,
+                isPreviewingContact: true
+            ))
+        }
+    }
+
+    func testTheSwipeWaitsForTheNewestRouteOfItsSource() {
+        let (first, second) = (UUID(), UUID())
+        var question = ConfirmRouteQuestion()
+        XCTAssertFalse(question.isOpen(for: .lightning))
+
+        question.ask(first, from: .lightning)
+        XCTAssertTrue(question.isOpen(for: .lightning))
+        XCTAssertFalse(question.isOpen(for: .onchain), "The payer can pay from another source meanwhile")
+
+        question.ask(second, from: .lightning)
+        question.end(first)
+        XCTAssertTrue(question.isOpen(for: .lightning), "The router drops the older answer")
+
+        question.end(second)
+        XCTAssertFalse(question.isOpen(for: .lightning))
+    }
+
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
         XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.
@@ -436,7 +565,6 @@ final class SendConfirmationSwipeTests: XCTestCase {
                 ))
             }
             XCTAssertTrue(SendConfirmationView.isSwipeLoading(
-                hasStartedAutomaticPayment: false,
                 isFeeRateMissing: false,
                 feeRateLoadFailed: false,
                 isPreparingRequest: preparingRequest,
@@ -489,7 +617,6 @@ final class SendConfirmationSwipeTests: XCTestCase {
 
     func testSwipeShowsItsSpinnerWhileTheFeeRateLoads() {
         XCTAssertTrue(SendConfirmationView.isSwipeLoading(
-            hasStartedAutomaticPayment: false,
             isFeeRateMissing: true,
             feeRateLoadFailed: false
         ))
@@ -497,13 +624,11 @@ final class SendConfirmationSwipeTests: XCTestCase {
 
     func testManualPaymentKeepsTheSwipeBusyWhenConfirmationIsRecreated() {
         XCTAssertTrue(SendConfirmationView.isSwipeLoading(
-            hasStartedAutomaticPayment: false,
             isFeeRateMissing: false,
             feeRateLoadFailed: false,
             isSubmittingPayment: true
         ))
         XCTAssertFalse(SendConfirmationView.isSwipeLoading(
-            hasStartedAutomaticPayment: false,
             isFeeRateMissing: false,
             feeRateLoadFailed: false,
             isSubmittingPayment: false
@@ -512,7 +637,6 @@ final class SendConfirmationSwipeTests: XCTestCase {
 
     func testSwipeStopsItsSpinnerOnceTheFeeRateLoadFailed() {
         XCTAssertFalse(SendConfirmationView.isSwipeLoading(
-            hasStartedAutomaticPayment: false,
             isFeeRateMissing: true,
             feeRateLoadFailed: true
         ))
@@ -522,16 +646,6 @@ final class SendConfirmationSwipeTests: XCTestCase {
             isHardwareConfirmationUnavailable: false,
             feeRate: nil
         ))
-    }
-
-    func testAutomaticPaymentKeepsTheSpinnerWhateverTheFeeRateState() {
-        for feeRateLoadFailed in [false, true] {
-            XCTAssertTrue(SendConfirmationView.isSwipeLoading(
-                hasStartedAutomaticPayment: true,
-                isFeeRateMissing: true,
-                feeRateLoadFailed: feeRateLoadFailed
-            ))
-        }
     }
 
     func testFeeRateIsOnlyMissingForSoftwareOnchainPayments() {

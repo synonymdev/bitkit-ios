@@ -6,10 +6,12 @@ import Paykit
 /// may reach its on-chain ones, the leg once the router picked one, and the decoded invoice and LNURL a Direct pick pays.
 struct PaykitRouteUi: Equatable {
     let endpoints: [PaykitEndpoint]
-    let offersSparkLeg: Bool
+    var offersSparkLeg: Bool
     var serviceLeg: ServiceRouteLeg?
     var invoice: LightningInvoice?
     var lnurl: LnurlPayData?
+    /// What a request costs exactly at the LNURL; nil for a contact.
+    var requestMsats: UInt64?
 
     var deliveredSat: UInt64? {
         serviceLeg?.deliveredSat
@@ -26,11 +28,11 @@ struct PaykitRouteUi: Equatable {
 
 extension PaykitEndpoint {
     var isOnchain: Bool {
-        PublicPaykitService.MethodId(rawValue: methodId)?.onchainNetwork != nil
+        PaykitDestinationKind(endpoint: methodId) == .onchain
     }
 
     var isLnurl: Bool {
-        methodId == PublicPaykitService.MethodId.bitcoinLightningLnurl.rawValue
+        PaykitDestinationKind(endpoint: methodId) == .lnurl
     }
 }
 
@@ -44,6 +46,16 @@ enum PaykitRouteService {
         case savings
     }
 
+    typealias Router = (PaykitRouteUi, UInt64, Source, UInt64, UInt64) async throws -> PaykitRoute
+
+    static let router: Router = {
+        try await route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
+    }
+
+    /// How long a payment on screen waits for its route: as long as the transfer's Confirm waits for Spark's fee, whose
+    /// quote can take minutes and has no limit of its own.
+    static let screenTimeout: TimeInterval = 180
+
     /// Spark can carry a leg while it is ready and holds a sendable balance.
     @MainActor
     static var canRouteThroughSpark: Bool {
@@ -52,14 +64,14 @@ enum PaykitRouteService {
 
     /// The route for a contact payment, or nil without bitcoin endpoints. A Spark leg is offered to a contact with an
     /// on-chain endpoint while Spark can route, whatever Lightning can pay, since the router still picks a direct payment
-    /// that works; a request it pays gets its on-chain proof from the withdrawal's txid.
+    /// that works.
     static func routeUi(for context: ContactPaymentContext, canRouteThroughSpark: Bool) -> PaykitRouteUi? {
-        let endpoints = context.endpoints
-            .filter { $0.methodId != .usdtArbitrum }
-            .map { PaykitEndpoint(methodId: $0.methodId.rawValue, value: $0.value) }
+        let endpoints = context.destinations
+            .filter { $0.kind != .usdt }
+            .map { PaykitEndpoint(methodId: $0.endpoint, value: $0.value) }
         guard !endpoints.isEmpty else { return nil }
         let offersSparkLeg = canRouteThroughSpark && endpoints.contains(where: \.isOnchain)
-        return PaykitRouteUi(endpoints: endpoints, offersSparkLeg: offersSparkLeg)
+        return PaykitRouteUi(endpoints: endpoints, offersSparkLeg: offersSparkLeg, requestMsats: context.requestedLnurlMsats)
     }
 
     /// What the router is asked from `source`: Spending offers every endpoint but an LNURL whose limits refuse the amount,
@@ -76,7 +88,9 @@ enum PaykitRouteService {
         case .spending:
             PaykitRouteRequest(
                 amount: .sats(amountSats),
-                contactEndpoints: route.endpoints.filter { !$0.isLnurl || route.lnurl?.accepts(amountSats: amountSats) != false },
+                contactEndpoints: route.endpoints.filter {
+                    !$0.isLnurl || route.lnurl?.refusal(amountSats: amountSats, requestMsats: route.requestMsats) == nil
+                },
                 balances: PaykitBalance.sats(lightning: lightningSpendableSats, onchain: 0, network: Env.bitkitCoreNetwork),
                 serviceLegs: serviceLegs,
                 // Only bitkit-core's Pubky Swaps route reads these, and the app never asks it, so no swap comes back.
@@ -165,6 +179,21 @@ enum PaykitRouteService {
         return sparkBalanceSats >= amountSats ? true : nil
     }
 
+    /// The answer of `ask`, or an error once `deadline` passes without one. A late answer is dropped.
+    static func answer(by deadline: Date, _ ask: @escaping () async throws -> PaykitRoute) async throws -> PaykitRoute {
+        let secondsLeft = deadline.timeIntervalSinceNow
+        guard secondsLeft > 0 else { throw PaykitRouteTimedOut() }
+        let answer = await SparkManager.firstOf(timeout: secondsLeft) { () -> Result<PaykitRoute, Error> in
+            do {
+                return try await .success(ask())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let answer else { throw PaykitRouteTimedOut() }
+        return try answer.get()
+    }
+
     /// What the router may spend over Lightning from `source`: Spending's whole max.
     static func lightningSpendableSats(source: Source, maxSendLightningSats: Int) -> UInt64 {
         source == .spending ? UInt64(max(0, maxSendLightningSats)) : 0
@@ -174,105 +203,33 @@ enum PaykitRouteService {
     static func isBalanceShort(amountSats: UInt64, lightningSpendableSats: UInt64, onchainSpendableSats: UInt64) -> Bool {
         amountSats > lightningSpendableSats.saturatingAdd(onchainSpendableSats)
     }
-
-    /// Runs a service leg the router picked and returns the txid that pays the contact.
-    /// Whether a failed leg send releases this call's started proof: only when Spark refused it before sending, and no
-    /// open journal of the same request (an earlier attempt that may have paid) still owns that proof. Another
-    /// request's open journal never decides it.
-    static func legFailureReleasesProof(
-        _ error: Error,
-        openJournalRequest: SparkContactWithdrawal.PaykitRequest?,
-        proofRequest: SparkContactWithdrawal.PaykitRequest
-    ) -> Bool {
-        error is SparkWithdrawalNotSent && openJournalRequest != proofRequest
-    }
-
-    /// Prepares the on-chain proof of a request a Spark leg pays, in a direct send's order: the proof is prepared, then
-    /// the request (its checks and private list consumption). Spark's withdrawal marks the proof started once its journal
-    /// is written. Any failure releases the private payment list as unsent, and one after the proof was prepared cancels
-    /// it, so the request can be paid again.
-    static func startLegRequestProof(
-        prepareProof: () async throws -> Void,
-        prepareRequest: () async throws -> Void,
-        paymentIdentity: () async throws -> String,
-        cancelProof: () async -> Void,
-        releasePaymentList: () async -> Void
-    ) async throws -> String {
-        do {
-            try await prepareProof()
-        } catch {
-            await releasePaymentList()
-            throw error
-        }
-        do {
-            try await prepareRequest()
-            return try await paymentIdentity()
-        } catch {
-            await cancelProof()
-            await releasePaymentList()
-            throw error
-        }
-    }
-
-    /// Pays a leg as a manual payment the allowance ledger counts, as a direct send is: the attempt is reserved right
-    /// before Spark's send, marked sending once the request is authorized, and closed with the send's outcome:
-    /// succeeded with its txid, failed when Spark refused it before sending, and unknown otherwise.
-    static func payReportingAllowance(
-        beginAllowance: @escaping () async throws -> String?,
-        authorize: @escaping () async throws -> Void,
-        markSending: @escaping (String) async -> Void,
-        finishAllowance: (String, Paykit.PaymentOutcome, String?) async -> Void,
-        pay: (_ beforeSend: () async throws -> Void) async throws -> String
-    ) async throws -> String {
-        var attemptId: String?
-        do {
-            let txid = try await pay {
-                attemptId = try await beginAllowance()
-                try await authorize()
-                if let attemptId {
-                    await markSending(attemptId)
-                    // Marking it sending awaits, so the request is authorized again after it, right before Spark sends.
-                    try await authorize()
-                }
-            }
-            if let attemptId {
-                await finishAllowance(attemptId, .succeeded, txid)
-            }
-            return txid
-        } catch {
-            if let attemptId {
-                await finishAllowance(attemptId, error is SparkWithdrawalNotSent ? .failed : .unknown, nil)
-            }
-            throw error
-        }
-    }
-
-    static func pay(
-        _ leg: ServiceRouteLeg,
-        contact: String?,
-        request: SparkContactWithdrawal.PaykitRequest? = nil,
-        tags: [String] = [],
-        paymentDeadline: PaykitPreciseInstant? = nil,
-        beforeSend: () async throws -> Void = {}
-    ) async throws -> String {
-        guard leg.service == SparkManager.routeService else {
-            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Unsupported route service \(leg.service)")
-        }
-        return try await SparkManager.shared.withdraw(
-            to: leg.endpoint.value,
-            amountSats: leg.deliveredSat,
-            contact: contact,
-            request: request,
-            tags: tags,
-            maxFeeSats: leg.debitSat.saturatingSub(leg.deliveredSat),
-            paymentDeadline: paymentDeadline,
-            beforeSend: beforeSend
-        )
-    }
 }
 
 /// Only a Spark leg could pay, but an earlier contact withdrawal's journal is still open.
 struct SparkWithdrawalSettling: Error {}
+
+/// The router gave no answer in the time a payment on screen waits for one.
+struct PaykitRouteTimedOut: Error {}
+
+/// What the wallet can pay a contact from now, and what it still waits for after a start.
+struct PaykitRouteWallet: Equatable {
+    let isNodeRunning: Bool
+    let hasChannels: Bool
+    let hasUsableChannels: Bool
+    let hasSyncedSavings: Bool
+    let isSparkStarting: Bool
+    let maxSendLightningSats: Int
+    let spendableOnchainSats: Int
+
+    /// Whether `source` may still find a way to pay once the wallet has started.
+    func isStarting(for source: PaykitRouteService.Source) -> Bool {
+        guard isNodeRunning else { return true }
+        return switch source {
+        case .spending: (hasChannels && !hasUsableChannels) || isSparkStarting
+        case .savings: !hasSyncedSavings
+        }
+    }
+}
 
 /// What asking the router did to a contact payment.
 enum PaykitRouteOutcome: Equatable {
@@ -282,6 +239,8 @@ enum PaykitRouteOutcome: Equatable {
     case leg
     /// No route pays the contact; the app's copy says why.
     case refused
+    /// No route pays the contact yet, and the caller asks again, so nothing was shown.
+    case waiting
     /// The payment changed while the router answered, so its answer was dropped.
     case stale
     /// No balance or Spark leg pays it, and the caller has a Pubky Swaps route to try instead, so nothing was shown.
@@ -292,19 +251,20 @@ enum PaykitRouteOutcome: Equatable {
 extension AppViewModel {
     /// Asks bitkit-core's router how to pay the contact from `source`. Direct switches the send to the endpoint it
     /// names, a service leg is kept in `paykitRoute` for Confirm, and none shows the app's copy, its reason going to the
-    /// log only.
+    /// log only. A router that gives no answer by `deadline` is a payment without a route too.
     func routeContactPayment(
         _ route: PaykitRouteUi,
         amountSats: UInt64,
         source: PaykitRouteService.Source,
         lightningSpendableSats: UInt64,
         onchainSpendableSats: UInt64,
-        request: PaykitPaymentRequest?,
+        request: PaykitIncomingRequest?,
         hasSwapFallback: Bool = false,
-        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
-            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
-        },
-        decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+        holdsRefusal: Bool = false,
+        deadline: Date = Date().addingTimeInterval(PaykitRouteService.screenTimeout),
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
+        detailsLimit: Duration = LnurlHelper.detailsLimit,
+        decodeEndpoint: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async -> PaykitRouteOutcome {
         var unrouted = route
         unrouted.serviceLeg = nil
@@ -319,6 +279,7 @@ extension AppViewModel {
         // it), then a Spark leg the balance can't cover with its fee.
         func refuse(sparkLegShort: Bool) -> PaykitRouteOutcome {
             paykitRoute = unrouted
+            guard !holdsRefusal else { return .waiting }
             let isBalanceShort = PaykitRouteService.isBalanceShort(
                 amountSats: amountSats,
                 lightningSpendableSats: lightningSpendableSats,
@@ -336,18 +297,22 @@ extension AppViewModel {
         }
         do {
             // The known invoice and LNURL go to the router too, so it never picks an LNURL whose limits refuse the amount.
-            let picked = try await router(unrouted, amountSats, source, lightningSpendableSats, onchainSpendableSats)
+            let picked = try await PaykitRouteService.answer(by: deadline) { [unrouted] in
+                try await router(unrouted, amountSats, source, lightningSpendableSats, onchainSpendableSats)
+            }
             guard isCurrent() else { return .stale }
             switch picked {
             case let .direct(endpoint):
                 paykitRoute = unrouted
                 // A decode is a network fetch for an LNURL: the send it was for can change while it runs.
-                guard let paid = await payDirectly(endpoint, route: unrouted, decode: decodeEndpoint, isCurrent: isCurrent) else {
+                guard let paid = await payDirectly(
+                    endpoint, route: unrouted, detailsLimit: detailsLimit, decode: decodeEndpoint, isCurrent: isCurrent
+                ) else {
                     return .stale
                 }
                 guard paid else { return .refused }
-                if let request {
-                    paykitPaymentTerms = try request.payment(using: paykitPaymentMethod)
+                if request != nil {
+                    paykitPaymentTerms = paykitDestination
                 }
                 return .direct
             case let .service(leg):
@@ -371,8 +336,9 @@ extension AppViewModel {
         } catch is SparkWithdrawalSettling {
             Logger.warn("Found no Paykit route: an earlier Spark contact withdrawal is still settling", context: "PaykitRoute")
             guard isCurrent() else { return .stale }
+            guard !holdsRefusal else { return refuse(sparkLegShort: false) }
             // A short balance and an LNURL limit name themselves first, as for any other refusal.
-            let lnurlRefuses = unrouted.lnurl.map { !$0.accepts(amountSats: amountSats) } ?? false
+            let lnurlRefuses = unrouted.lnurl.map { lnurlRefusal($0, amountSats: amountSats) != nil } ?? false
             if lnurlRefuses || PaykitRouteService.isBalanceShort(
                 amountSats: amountSats,
                 lightningSpendableSats: lightningSpendableSats,
@@ -400,9 +366,109 @@ extension AppViewModel {
         } catch {
             Logger.error("Failed to route Paykit payment: \(error)", context: "PaykitRoute")
             guard isCurrent() else { return .stale }
+            guard !holdsRefusal else { return .waiting }
             showNoPaykitRouteToast(isBalanceShort: false)
             return .refused
         }
+    }
+
+    /// Asks the router for a payment that is on screen, and says that there is no way to pay only once the wallet has started
+    /// and still has none, or once `isWaitOver`. A payment that `wasRefused` before is refused again without a second message.
+    /// The router has `timeout` for its answer, however often it is asked here. No caller waits on once that is over.
+    func routeContactPaymentOnScreen(
+        _ route: PaykitRouteUi,
+        amountSats: UInt64,
+        source: PaykitRouteService.Source,
+        request: PaykitIncomingRequest?,
+        wallet: () -> PaykitRouteWallet,
+        refreshBalances: () async -> Void,
+        isWaitOver: Bool = false,
+        wasRefused: Bool = false,
+        timeout: TimeInterval = PaykitRouteService.screenTimeout,
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
+        decodeEndpoint: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    ) async -> PaykitRouteOutcome {
+        let deadline = Date().addingTimeInterval(timeout)
+        func ask(_ wallet: PaykitRouteWallet, holdsRefusal: Bool) async -> PaykitRouteOutcome {
+            await routeContactPayment(
+                route,
+                amountSats: amountSats,
+                source: source,
+                lightningSpendableSats: PaykitRouteService.lightningSpendableSats(
+                    source: source, maxSendLightningSats: wallet.maxSendLightningSats
+                ),
+                onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainSats)) : 0,
+                request: request,
+                holdsRefusal: holdsRefusal,
+                deadline: deadline,
+                router: router,
+                decodeEndpoint: decodeEndpoint
+            )
+        }
+        let contactId = contactPaymentContext?.id
+        let first = await ask(wallet(), holdsRefusal: true)
+        guard first == .waiting else { return first }
+
+        // A channel is usable a moment before the wallet's limits count it, so they are read again before a refusal.
+        let generation = paykitRoutingGeneration
+        await refreshBalances()
+        guard contactPaymentContext?.id == contactId, paykitRoutingGeneration == generation else { return .stale }
+        let started = wallet()
+        let isStarting = started.isStarting(for: source) && !isWaitOver
+        let second = await ask(started, holdsRefusal: isStarting || wasRefused)
+        guard second == .waiting else { return second }
+        if isStarting {
+            guard deadline <= Date() else { return .waiting }
+            if !wasRefused {
+                showNoPaykitRouteToast(isBalanceShort: false)
+            }
+        }
+        return .refused
+    }
+
+    /// Picks how Spending pays the contact now, for a new review, after the way the user reviewed was gone or cost more:
+    /// directly, through Spark, or by a Pubky Swap when the contact may be paid by one. False when Spending has no way
+    /// left or the router gave no answer within `timeout`, which keeps the review as it was.
+    func rerouteSpending(
+        _ context: ContactPaymentContext,
+        amountSats: UInt64,
+        lightningSpendableSats: UInt64,
+        savingsSats: UInt64,
+        contacts: [PubkyContact],
+        timeout: TimeInterval = PaykitRouteService.screenTimeout,
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
+        quoteSwap: (String, UInt64, UInt64) async throws -> PubkySwapRouteQuote? = {
+            try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2)
+        }
+    ) async -> Bool {
+        let reviewedRoute = paykitRoute
+        guard let route = reviewedRoute ?? PaykitRouteService.routeUi(for: context, canRouteThroughSpark: PaykitRouteService.canRouteThroughSpark)
+        else { return false }
+        // A swap is asked for below, so the router leaves the refusal of its own ways to the caller.
+        let outcome = await routeContactPayment(
+            route, amountSats: amountSats, source: .spending, lightningSpendableSats: lightningSpendableSats, onchainSpendableSats: 0,
+            request: context.incomingPaymentRequest, hasSwapFallback: true,
+            deadline: Date().addingTimeInterval(timeout), router: router
+        )
+        guard ownsContactPaymentContext(context) else { return false }
+        if outcome == .direct || outcome == .leg {
+            paykitSwapRoute = nil
+            return true
+        }
+        let swap = paykitSwapRoute ?? scannedOnchainInvoice.flatMap {
+            PubkySwapsRouteService.route(
+                for: context, address: $0.address, onchainBalanceSats: savingsSats, lightningBalanceSats: lightningSpendableSats
+            )
+        }
+        if outcome == .swapFallback, let swap, let quote = try? await quoteSwap(swap.endpoint.value, amountSats, lightningSpendableSats) {
+            guard ownsContactPaymentContext(context) else { return false }
+            paykitSwapRoute = swap.quoted(quote, contacts: contacts)
+            return true
+        }
+        if ownsContactPaymentContext(context) {
+            paykitRoute = reviewedRoute
+        }
+        return false
     }
 
     /// Switches the send to exactly the endpoint the router picked, clearing the other Lightning one. An earlier pick may
@@ -411,12 +477,13 @@ extension AppViewModel {
     private func payDirectly(
         _ endpoint: PaykitEndpoint,
         route: PaykitRouteUi,
-        decode: (String) async throws -> BitkitCore.Scanner,
+        detailsLimit: Duration,
+        decode: @escaping (String) async throws -> BitkitCore.Scanner,
         isCurrent: () -> Bool
     ) async -> Bool? {
         if endpoint.isOnchain {
             selectedWalletToPayFrom = .onchain
-            if scannedOnchainInvoice?.address != endpoint.value {
+            if scannedOnchainInvoice.map({ OnchainAddress.isSame($0.address, endpoint.value) }) != true {
                 scannedOnchainInvoice = OnChainInvoice(address: endpoint.value, amountSatoshis: 0, label: nil, message: nil, params: nil)
             }
             return true
@@ -427,7 +494,7 @@ extension AppViewModel {
                 lnurlPayData = lnurl
             } else {
                 // A route built once Spark became ready after the scan holds the contact's LNURL undecoded.
-                let decoded = try? await decode(endpoint.value)
+                let decoded = try? await LnurlHelper.decodeListed(endpoint.value, within: detailsLimit, decode)
                 guard isCurrent() else { return nil }
                 guard case let .lnurlPay(data) = decoded else {
                     Logger.warn("Failed to decode the LNURL endpoint the router picked", context: "PaykitRoute")
@@ -435,6 +502,7 @@ extension AppViewModel {
                     return false
                 }
                 lnurlPayData = data
+                contactLnurlPayload = endpoint.value
                 paykitRoute?.lnurl = data
             }
             scannedLightningInvoice = nil
@@ -473,17 +541,23 @@ extension AppViewModel {
         return validateLnurlAmount(lnurlPayData, amountSats: amountSats)
     }
 
-    /// Shows `lnurl`'s too-low or too-high toast when `amountSats` is outside its limits; true when it accepts it.
+    /// Why `lnurl` doesn't take `amountSats`, or for a request exactly what it asks for.
+    func lnurlRefusal(_ lnurl: LnurlPayData, amountSats: UInt64) -> PaykitPaymentRefusal? {
+        lnurl.refusal(amountSats: amountSats, requestMsats: contactPaymentContext?.requestedLnurlMsats)
+    }
+
+    /// Shows `lnurl`'s too-low or too-high toast when `lnurlRefusal` has one; true when it takes the amount.
     func validateLnurlAmount(_ lnurlPayData: LnurlPayData, amountSats: UInt64) -> Bool {
-        guard !lnurlPayData.accepts(amountSats: amountSats) else { return true }
-        let minimumAmount = max(1, lnurlPayData.minSendableSat)
-        if amountSats < minimumAmount {
+        guard let refusal = lnurlRefusal(lnurlPayData, amountSats: amountSats) else { return true }
+        if refusal == .belowMinimum {
+            let minimum = max(1, lnurlPayData.minSendableSat)
             toast(
                 type: .error,
                 title: t("wallet__lnurl_pay__error_min__title"),
-                description: t(
+                // The screens show whole sats, so a minimum that reads the same as the amount says nothing.
+                description: minimum == amountSats ? nil : t(
                     "wallet__lnurl_pay__error_min__description",
-                    variables: ["amount": CurrencyFormatter.formatSats(minimumAmount)]
+                    variables: ["amount": CurrencyFormatter.formatSats(minimum)]
                 ),
                 accessibilityIdentifier: "LnurlPayAmountTooLowToast"
             )

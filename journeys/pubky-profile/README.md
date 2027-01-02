@@ -18,11 +18,14 @@ contacts itself is covered by [`journeys/contacts`](../contacts/README.md). Wher
   identity has no profile. A lookup for an identity with no profile can take several seconds to give
   up. Tapping a row adopts that identity: only the tapped row shows a spinner, and every row is
   disabled until adoption finishes.
+- `ring-managed-pubky.xml` chooses a pubky that Pubky Ring manages: Ring opens and asks to approve
+  Bitkit, and Bitkit signs in once it did, also after the screen was left or Bitkit was closed. A
+  pubky nobody manages yet signs in without opening Ring.
 - `contact-import-after-leaving.xml` adopts a Ring identity with many follows, taps Import All and
   leaves the import overview straight away. Leaving does not stop the import, and an import that
   finishes after you left does not take you to Pay Contacts. Contacts then lists every follow.
 - `contacts-list-loading.xml` relaunches and opens Contacts. The saved contacts show straight away
-  under the names they were saved with, and each fills in its profile name and avatar as its lookup
+  under the names they last had, and each fills in its profile name and avatar as its lookup
   finishes. The rows fill in a few at a time, at most every 300 ms, rather than the list re-sorting
   once per contact. Reopening Contacts in the same session shows the profiles already found straight
   away, and does not look up again a profile found less than ten minutes ago, so only contacts still
@@ -51,6 +54,10 @@ header.
 
 Without Pubky Ring, run the steps as a manual test and name the missing capability in the PR.
 Tapping a row signs in with that Ring identity, so use identities you are happy to adopt.
+
+**Pubky that Ring manages.** The Ring setup above, with a Pubky Ring that answers Paykit requests. One
+identity must have approved another app in Ring before, and one must never have been used with a
+Paykit v0.2 app. A pubky keeps who manages it, so a second run needs a fresh one for the last steps.
 
 **Contact import after leaving.** The Ring setup above, with an identity that follows many pubkys
 on pubky.app (62, as in [`import-all-contacts.xml`](../contacts/import-all-contacts.xml)), so the
@@ -113,7 +120,7 @@ Contacts, so wait for the list before evaluating contact rows.
   journeys use, so once it merges the two platforms share the journeys and that identifier. Android
   master has neither until then. On iOS, `ContactImportUITests` also leaves an import while its save
   is held, so that check does not depend on the import being slow.
-  `Contact_<pubky>`, `HeaderMenu`, `DrawerContacts`, `PayContactsContinue`, `ContactViewNotes`,
+  `Contact_<pubky>`, `HeaderMenu`, `DrawerContacts`, `ContactViewNotes`,
   `ContactEdit`, `ProfileEditCancel` and `NavigationBack` already match Android. Android has no
   identifier for the overview profile and summary (`ContactImportOverviewProfile`,
   `ContactImportOverviewSummary`) and names the Ring rows differently; see
@@ -134,8 +141,8 @@ Contacts, so wait for the list before evaluating contact rows.
   `ProfileAddTag`; read-only recovery `ProfileRetry` and Disconnect `ProfileSignOut`.
 - Choice screen: Ring rows `PubkyChoiceRing_<pubky>`, a row's lookup spinner
   `PubkyChoiceRingLookup_<pubky>`, and the create option `PubkyChoiceCreate`.
-- After adopting: the contact import overview `ContactImportOverviewProfile`, or Pay Contacts
-  `PayContactsContinue`.
+- After adopting: the contact import overview `ContactImportOverviewProfile`, or Profile (`ProfileEdit`).
+  A finished import also lands on Profile.
 - Contact import: overview summary `ContactImportOverviewSummary`, Import All
   `ContactImportOverviewImportAll` and Back `NavigationBack`.
 - Contacts: the menu button `HeaderMenu` and drawer item `DrawerContacts`; contact rows

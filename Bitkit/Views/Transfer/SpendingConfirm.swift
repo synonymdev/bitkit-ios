@@ -199,7 +199,7 @@ struct SpendingConfirm: View {
                 app.toast(type: .warning, title: t("wallet__onchain_broadcast_unconfirmed"),
                           description: t("wallet__onchain_broadcast_unconfirmed_note"))
             }
-            let route = await SendConfirmationView.onchainPendingRoute(txid: unresolved.txid, requestId: nil)
+            let route = await SendConfirmationView.onchainPendingRoute(txid: unresolved.txid)
             sheets.showSheet(.send, data: SendConfig(view: route))
             throw unresolved
         } catch {

@@ -1,9 +1,14 @@
+import BigNumber
 @testable import Bitkit
 import BitkitCore
 import BreezSdkSpark
 import XCTest
 
 final class SparkWithdrawalTests: XCTestCase {
+    func testAWithdrawalSparkWouldSendOtherThanOnchainHasNoFeeAndIsRefused() {
+        XCTAssertThrowsError(try SparkManager.withdrawalFeeQuote(.sparkAddress(address: "spark", fee: BInt(0), tokenIdentifier: nil)))
+    }
+
     // MARK: - Quote reuse
 
     func testQuoteHoldsForTheSameAddressAndBalanceUntilShortlyBeforeItExpires() {
@@ -46,6 +51,49 @@ final class SparkWithdrawalTests: XCTestCase {
 
         let repriced = await calls.addresses
         XCTAssertEqual(repriced, ["bcrt1q-first", "bcrt1q-first"])
+    }
+
+    @MainActor
+    func testTheWithdrawalPaysOneAddressOfItsOwnRatherThanTheOneReceiveShows() async {
+        let transfer = TransferViewModel()
+        let taken = PriceCalls()
+        transfer.takeSavingsAddress = { shown in
+            await taken.record(shown)
+            return "bcrt1q-own"
+        }
+        let priced = PriceCalls()
+        transfer.priceSparkWithdrawal = { address in
+            await priced.record(address)
+            return 2190
+        }
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+        transfer.loadSparkWithdrawFee(balanceSats: 50000, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+
+        let addresses = await priced.addresses
+        let takes = await taken.addresses
+        XCTAssertEqual(addresses, ["bcrt1q-own", "bcrt1q-own"])
+        XCTAssertEqual(takes.count, 1, "Pricing again took another address")
+    }
+
+    @MainActor
+    func testWithoutAnAddressTheFeeStaysUnpricedAndCanBeRetried() async {
+        let transfer = TransferViewModel()
+        transfer.priceSparkWithdrawal = { _ in 2190 }
+        transfer.takeSavingsAddress = { $0 }
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "")
+        await waitUntilPriced(transfer)
+
+        XCTAssertNil(transfer.sparkWithdrawFeeSats)
+        XCTAssertFalse(transfer.isPricingSparkWithdrawal)
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+
+        XCTAssertEqual(transfer.sparkWithdrawFeeSats, 2190)
     }
 
     @MainActor

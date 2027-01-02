@@ -140,25 +140,12 @@ final class PubkyModelTests: XCTestCase {
         XCTAssertEqual(contact.displayName, "Alice")
     }
 
-    func testContactSortLetterAlpha() {
-        let profile = PubkyProfile(publicKey: "pk1", name: "Bob", bio: "", imageUrl: nil, links: [], status: nil)
-        let contact = PubkyContact(publicKey: "pk1", profile: profile)
+    func testARenamedContactKeepsItsIdentityButNotItsLook() {
+        let before = PubkyContact(publicKey: "pk1", profile: .forDisplay(publicKey: "pk1", name: "pk1", imageUrl: nil))
+        let after = PubkyContact(publicKey: "pk1", profile: .forDisplay(publicKey: "pk1", name: "Alice", imageUrl: "pubky://pk1/avatar"))
 
-        XCTAssertEqual(contact.sortLetter, "B")
-    }
-
-    func testContactSortLetterNumeric() {
-        let profile = PubkyProfile(publicKey: "pk1", name: "42", bio: "", imageUrl: nil, links: [], status: nil)
-        let contact = PubkyContact(publicKey: "pk1", profile: profile)
-
-        XCTAssertEqual(contact.sortLetter, "#")
-    }
-
-    func testContactSortLetterEmoji() {
-        let profile = PubkyProfile(publicKey: "pk1", name: "🎉Party", bio: "", imageUrl: nil, links: [], status: nil)
-        let contact = PubkyContact(publicKey: "pk1", profile: profile)
-
-        XCTAssertEqual(contact.sortLetter, "#")
+        XCTAssertEqual(before, after, "Still the same contact")
+        XCTAssertNotEqual(before.look, after.look, "So an activity row keeping the look redraws with the new name and avatar")
     }
 
     func testContactEquality() {
@@ -180,16 +167,6 @@ final class PubkyModelTests: XCTestCase {
         let contact2 = PubkyContact(publicKey: "pk2", profile: profile2)
 
         XCTAssertNotEqual(contact1, contact2)
-    }
-
-    // MARK: - ContactSection
-
-    func testContactSectionId() {
-        let section = ContactSection(id: "A", letter: "A", contacts: [])
-
-        XCTAssertEqual(section.id, "A")
-        XCTAssertEqual(section.letter, "A")
-        XCTAssertTrue(section.contacts.isEmpty)
     }
 
     // MARK: - PubkyProfileLink

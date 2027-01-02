@@ -5,7 +5,6 @@ struct AdvancedSettingsView: View {
     @EnvironmentObject private var wallet: WalletViewModel
 
     @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
-    @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
 
     private var connectionsRowRightText: String? {
         let openChannelCount = wallet.channels?.filter(\.isChannelReady).count ?? 0
@@ -69,16 +68,14 @@ struct AdvancedSettingsView: View {
                     }
                     .accessibilityIdentifier("AddressViewer")
 
-                    if PaykitFeatureFlags.isUIAvailable, isPaykitUIEnabled {
-                        NavigationLink(value: Route.watchOnlyAccounts) {
-                            SettingsRow(
-                                title: t("watch_only_accounts__title"),
-                                iconName: "lock-key",
-                                rightText: String(WatchOnlyAccountManager.shared.accounts(for: LightningService.shared.currentWalletIndex).count)
-                            )
-                        }
-                        .accessibilityIdentifier("WatchOnlyAccounts")
+                    NavigationLink(value: Route.watchOnlyAccounts) {
+                        SettingsRow(
+                            title: t("watch_only_accounts__title"),
+                            iconName: "lock-key",
+                            rightText: String(WatchOnlyAccountManager.shared.accounts(for: LightningService.shared.currentWalletIndex).count)
+                        )
                     }
+                    .accessibilityIdentifier("WatchOnlyAccounts")
 
                     // Networks section
                     SettingsSectionHeader(t("settings__adv__section_networks"))

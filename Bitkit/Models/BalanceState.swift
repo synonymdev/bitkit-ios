@@ -17,6 +17,12 @@ struct BalanceState {
     /// Amount currently being transferred to spending (Lightning)
     let balanceInTransferToSpending: UInt64
 
+    /// Whether part of what is in transfer to savings is an emergency exit's
+    let countsSparkExit: Bool
+
+    /// `LightningService.lastSparkMove` from before the node's balances were read
+    let sparkMove: String?
+
     /// Total balance combining on-chain, Lightning, and in-transit funds
     var totalBalanceSats: UInt64 {
         return totalOnchainSats + totalLightningSats + balanceInTransferToSpending + balanceInTransferToSavings
@@ -27,12 +33,16 @@ struct BalanceState {
         totalLightningSats: UInt64 = 0,
         maxSendLightningSats: UInt64 = 0,
         balanceInTransferToSavings: UInt64 = 0,
-        balanceInTransferToSpending: UInt64 = 0
+        balanceInTransferToSpending: UInt64 = 0,
+        countsSparkExit: Bool = false,
+        sparkMove: String? = nil
     ) {
         self.totalOnchainSats = totalOnchainSats
         self.totalLightningSats = totalLightningSats
         self.maxSendLightningSats = maxSendLightningSats
         self.balanceInTransferToSavings = balanceInTransferToSavings
         self.balanceInTransferToSpending = balanceInTransferToSpending
+        self.countsSparkExit = countsSparkExit
+        self.sparkMove = sparkMove
     }
 }

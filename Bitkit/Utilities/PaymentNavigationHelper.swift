@@ -1,6 +1,6 @@
 import BitkitCore
 import Foundation
-import Paykit
+import UIKit
 
 @MainActor
 struct PaymentNavigationHelper {
@@ -17,8 +17,8 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> Bool {
-        guard !app.isRoutingDeepLinkFromLock, !app.isQuickPaySuppressed, let amountSats = QuickPayLimits.paymentAmountSats(app: app),
-              amountSats > 0
+        guard !app.isRoutingDeepLinkFromLock, !app.isQuickPaySuppressed, app.wasSentBefore == false,
+              let amountSats = QuickPayLimits.paymentAmountSats(app: app), amountSats > 0
         else {
             return false
         }
@@ -217,6 +217,22 @@ struct PaymentNavigationHelper {
         return (root, path + [route])
     }
 
+    /// The sheet with `route` in place of the review a contact's payment was approved on, and of the screens after it. An
+    /// amount screen already on the way there is gone back to, unless it was for an LNURL the payment no longer goes to.
+    static func replacingReview(in path: [SendRoute], root: SendRoute, with route: SendRoute) -> (root: SendRoute, path: [SendRoute]) {
+        func isReplaced(_ screen: SendRoute) -> Bool {
+            switch screen {
+            case .confirm, .lnurlPayConfirm, .hardwareSign, .usdt: true
+            case .lnurlPayAmount: route != .lnurlPayAmount && route != .lnurlPayConfirm
+            default: false
+            }
+        }
+        guard !isReplaced(root) else { return (route, []) }
+        guard root != route else { return (root, []) }
+        let kept = Array(path.prefix { !isReplaced($0) && $0 != route })
+        return (root, kept + [route])
+    }
+
     static func contactPaymentRoute(
         app: AppViewModel,
         currency: CurrencyViewModel,
@@ -262,14 +278,66 @@ struct PaymentNavigationHelper {
         }
     }
 
+    /// The payment of a request that only takes USDT and whose amount the user approved already, so Amount isn't shown first.
+    static func approvedUsdtRoute(_ context: ContactPaymentContext) -> SendRoute? {
+        guard let usdt = context.destination(.usdt), let price = usdt.price, context.destinations.allSatisfy({ $0.kind == .usdt }) else { return nil }
+        return .usdt(recipient: usdt.value, amount: price.inputValue)
+    }
+
+    /// True while the user is still where they picked a contact: on the same `visit` of its screen, under the same sheet, with the
+    /// app not locked and the identity not gone since. Reads all four now.
+    static func contactPickCheck(app: AppViewModel, sheets: SheetViewModel, visit: @escaping () -> Int?) -> () -> Bool {
+        let isBeforeLock = app.lockCheck()
+        let pickedOn = visit()
+        let presentationID = sheets.activeSheetConfiguration?.presentationID
+        let removals = ToastWindowManager.paymentToastRemovals
+        return {
+            isBeforeLock() && visit() == pickedOn && sheets.activeSheetConfiguration?.presentationID == presentationID
+                && ToastWindowManager.paymentToastRemovals == removals
+        }
+    }
+
+    /// Says why a contact can't be paid now. It goes with the identity, see `ToastWindowManager.removePaymentToasts`.
+    static func tellContactNotOpened(_ type: Toast.ToastType, _ description: String, in app: AppViewModel) {
+        app.toast(
+            type: type, title: t("slashtags__error_pay_title"), description: description,
+            accessibilityIdentifier: "PaymentRequestContactNotOpenedToast"
+        )
+    }
+
+    /// Says that what a contact lists couldn't be read, or that nothing says yet where it can be paid.
+    static func tellContactUnread(_ error: Error, in app: AppViewModel) {
+        tellContactNotOpened(.warning, (error as? PaykitSendRefused)?.message ?? t("slashtags__error_pay_not_opened_msg"), in: app)
+    }
+
+    /// What `resolve` finds, and what the user agreed to for it. Asks while earlier payments to the contact are open, which `resolve` says
+    /// before it looks anything up. Nil when the user doesn't go on, one of those went through meanwhile, or `isCurrent` says that they left.
+    static func askingToPayAgain(
+        in app: AppViewModel, host: PaykitRequestsHost = PaykitWalletRequests.shared, isCurrent: () -> Bool,
+        _ resolve: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment
+    ) async throws -> (PaykitContactPayment, PaykitPayAgainConsent?)? {
+        var agreed: PaykitPayAgainConsent?
+        while true {
+            let payment = try await resolve(agreed?.again)
+            guard isCurrent() else { return nil }
+            guard case let .earlierOpen(again) = payment else {
+                let earlier = agreed.map { host.earlierPayments($0.again) } ?? []
+                return earlier.contains(.paid) ? nil : (payment, agreed)
+            }
+            agreed = await app.agreesToPayAgain(again, host: host)
+            guard agreed != nil, isCurrent() else { return nil }
+        }
+    }
+
     static func openPrivateContactPayment(
         publicKey: String,
         app: AppViewModel,
         currency: CurrencyViewModel,
         settings: SettingsViewModel,
         alternativeOnchainBalanceSats: UInt64,
+        host: PaykitRequestsHost = PaykitWalletRequests.shared,
         isCurrent: @escaping () -> Bool = { true },
-        resolvePayment: () async throws -> PublicPaykitPaymentLaunchResult,
+        resolvePayment: (_ agreed: PaykitPayAgain?) async throws -> PaykitContactPayment,
         present: (SendRoute, ContactPaymentContext) -> Void
     ) async {
         func canContinue() -> Bool {
@@ -278,11 +346,13 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            let result = try await resolvePayment()
-            guard canContinue() else { return }
+            guard let (result, payAgain) = try await askingToPayAgain(in: app, host: host, isCurrent: canContinue, { agreed in
+                try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment(agreed) }
+            }) else { return }
             switch result {
-            case let .opened(paymentRequest, privatePaymentContext, endpoints):
-                let context = ContactPaymentContext(publicKey: publicKey, privatePaymentContext: privatePaymentContext, endpoints: endpoints)
+            case let .open(destinations):
+                var context = ContactPaymentContext(publicKey: publicKey, destinations: destinations)
+                context.payAgain = payAgain
                 guard app.claimContactPaymentContext(context, isPreparationCurrent: isCurrent) else { return }
                 var didHandOff = false
                 defer {
@@ -293,7 +363,7 @@ struct PaymentNavigationHelper {
 
                 do {
                     try await app.handleScannedData(
-                        paymentRequest,
+                        PaykitDestination.paymentRequest(from: destinations),
                         claimedContactPaymentContext: context,
                         alternativeOnchainBalanceSats: alternativeOnchainBalanceSats,
                         isCurrentScan: canContinue
@@ -303,26 +373,24 @@ struct PaymentNavigationHelper {
                 } catch {
                     guard canContinue(), app.ownsContactPaymentContext(context) else { return }
                     Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
-                    app.toast(
-                        type: .warning,
-                        title: t("slashtags__error_pay_title"),
-                        description: t("slashtags__error_pay_not_opened_msg")
-                    )
+                    tellContactUnread(error, in: app)
                     return
                 }
 
                 guard canContinue(),
                       app.ownsContactPaymentContext(context),
+                      // An earlier payment can go through while the contact's details are read.
+                      !app.leavePayingAgain(host: host),
                       let route = contactPaymentRoute(app: app, currency: currency, settings: settings)
                 else { return }
                 app.finishContactPaymentPreparation(id: context.id)
                 didHandOff = true
                 present(route, context)
 
-            case .noEndpoint, .notOpened, .privateLinkPending, .waitingForUpdatedPaymentList:
-                if let messageKey = result.contactPaymentFailureMessageKey {
-                    app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
-                }
+            case let .failure(messageKey):
+                tellContactNotOpened(.warning, t(messageKey), in: app)
+            case .earlierOpen:
+                return
             }
         } catch is CancellationError {
             return
@@ -332,8 +400,8 @@ struct PaymentNavigationHelper {
                 "Failed to pay contact \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)",
                 context: "PaymentNavigationHelper"
             )
-            if let description = contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
+            if !app.showWalletPaused(error), let description = contactPaymentErrorDescription(error) {
+                tellContactNotOpened(.error, description, in: app)
             }
         }
     }
@@ -343,6 +411,6 @@ struct PaymentNavigationHelper {
         if underlyingError is CancellationError {
             return nil
         }
-        return underlyingError is PaykitError ? t("other__try_again") : error.localizedDescription
+        return AppViewModel.toastDescription(for: error)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 enum PaykitAsset: String, Codable, CaseIterable {
     case btc
@@ -75,6 +76,10 @@ struct PaykitAmount: Codable, Hashable {
         NSDecimalNumber(decimal: Decimal(atomic) / Self.scale(asset)).stringValue
     }
 
+    var wire: Amount {
+        Amount(asset: asset.rawValue, value: value)
+    }
+
     var inputValue: String {
         guard asset != .btc else { return value }
         return (Decimal(atomic) / Self.scale(asset)).formatted(
@@ -114,7 +119,7 @@ struct PaykitAmount: Codable, Hashable {
         return asset == .btc ? amount * price : amount / price
     }
 
-    private static func scale(_ asset: PaykitAsset) -> Decimal {
+    static func scale(_ asset: PaykitAsset) -> Decimal {
         pow(Decimal(10), asset.decimals)
     }
 
@@ -125,5 +130,20 @@ struct PaykitAmount: Codable, Hashable {
         NSDecimalRound(&rounded, &source, 0, rounding)
         guard rounded >= 0, rounded <= Decimal(UInt64.max) else { throw PaykitAmountError.invalidAmount }
         return NSDecimalNumber(decimal: rounded).uint64Value
+    }
+}
+
+extension PaykitAmount {
+    /// An amount in an asset Bitkit knows, a fraction of a sat rounded up as the wallet pays whole sats; nil for any other.
+    init?(_ amount: Amount) {
+        if let sats = PaykitBitcoin.sats(amount) ?? PaykitBitcoin.satsRoundedUp(amount) {
+            self.init(asset: .btc, atomic: sats)
+        } else if let asset = PaykitAsset(rawValue: amount.asset), asset != .btc,
+                  let known = try? PaykitAmount(asset: asset, value: amount.value)
+        {
+            self = known
+        } else {
+            return nil
+        }
     }
 }

@@ -59,12 +59,17 @@ struct AssignActivityContactView: View {
         guard selectedContactKey == nil else { return }
         selectedContactKey = contact.publicKey
         defer { selectedContactKey = nil }
+        let visit = navigation.pathGeneration
 
         do {
             try await activityList.setContact(contact.publicKey, forPaymentId: activityId, walletId: walletId)
+            // The user may have left while it saved; only this screen goes back.
+            guard navigation.pathGeneration == visit else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to assign contact to activity \(activityId): \(error)", context: "AssignActivityContactView")
+            // A user who left meanwhile, or a wipe that cancelled it, sees nothing over the next screen.
+            guard !(error is CancellationError), navigation.pathGeneration == visit else { return }
             app.toast(type: .error, title: t("contacts__error_saving"), description: error.localizedDescription)
         }
     }

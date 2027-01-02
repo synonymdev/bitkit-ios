@@ -5,7 +5,12 @@ import Foundation
 struct UsdtRecoveryBackupV1: Codable {
     let version: Int
     let usdtWallet: String
-    let paykitUsdtState: PaykitUsdtStateBackup
+    /// Paykit v0.1 USDT payment state. A restore takes what older records hold into the wallet backup, which carries what
+    /// this device recorded (`LegacyPaykitWalletBackup`); new records write an empty one, as readers of the v0.1 format
+    /// require it. Absent from records written while it was dropped.
+    var paykitUsdtState: JSONValue? = nil
+
+    static let emptyPaykitUsdtState = JSONValue.object(["attempts": .array([]), "receipts": .array([])])
 }
 
 /// Immutable, encrypted VSS records. VSS's unconditional writes cannot safely replace a shared
@@ -23,10 +28,12 @@ struct UsdtRecoveryBackupStore {
     var keys: () async throws -> [String] = { try await VssBackupClient.shared.listKeys() }
     var get: (String) async throws -> Data? = { try await VssBackupClient.shared.getObject(key: $0)?.value }
 
-    func persist(snapshot: String, paymentState: PaykitUsdtStateBackup) async throws {
+    func persist(snapshot: String) async throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(UsdtRecoveryBackupV1(version: 1, usdtWallet: snapshot, paykitUsdtState: paymentState))
+        let data = try encoder.encode(UsdtRecoveryBackupV1(
+            version: 1, usdtWallet: snapshot, paykitUsdtState: UsdtRecoveryBackupV1.emptyPaykitUsdtState
+        ))
         try await put(Self.key(for: data), data)
     }
 
@@ -46,23 +53,20 @@ struct UsdtRecoveryBackupStore {
         return snapshots
     }
 
+    /// Restores every record's wallet. Returns the Paykit v0.1 USDT payments 3.2 recorded beside them.
+    @discardableResult
     func restore(
         legacyWallet: String?,
-        legacyPaymentState: PaykitUsdtStateBackup?,
-        restoreWallet: (String) async throws -> Void,
-        restorePayments: (PaykitUsdtStateBackup) async throws -> Void
-    ) async throws {
+        restoreWallet: (String) async throws -> Void
+    ) async throws -> [JSONValue] {
         let records = try await snapshots()
         if let legacyWallet {
             try await restoreWallet(legacyWallet)
         }
-        if let legacyPaymentState {
-            try await restorePayments(legacyPaymentState)
-        }
         for record in records {
             try await restoreWallet(record.usdtWallet)
-            try await restorePayments(record.paykitUsdtState)
         }
+        return records.compactMap(\.paykitUsdtState).filter { $0 != UsdtRecoveryBackupV1.emptyPaykitUsdtState }
     }
 
     private static func key(for data: Data) -> String {

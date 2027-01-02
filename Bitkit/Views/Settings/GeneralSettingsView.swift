@@ -71,6 +71,8 @@ struct GeneralSettingsView: View {
                 SettingsSectionHeader(t("settings__general__section_payments"))
                     .padding(.top, 16)
 
+                ContactRestartSettingsRow()
+
                 NavigationLink(value: Route.transactionSpeedSettings) {
                     SettingsRow(
                         title: t("settings__general__speed"),
@@ -142,10 +144,7 @@ struct GeneralSettingsView: View {
         isUpdatingUsdt = true
         defer { isUpdatingUsdt = false }
         do {
-            if !enabled {
-                try await usdt.checkCanDisable()
-            }
-            settings.usdtPreference = enabled ? .enabled : .disabled
+            try await settings.switchUsdt(on: enabled, wallet: usdt)
         } catch is CancellationError {
         } catch {
             if case UsdtWalletError.cannotDisable = error {
@@ -161,7 +160,6 @@ struct GeneralSettingsView: View {
         GeneralSettingsView()
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(CurrencyViewModel())
-            .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
             .environmentObject(AppViewModel())
             .environmentObject(WalletViewModel())

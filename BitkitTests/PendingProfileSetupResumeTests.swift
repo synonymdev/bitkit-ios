@@ -3,24 +3,22 @@ import XCTest
 
 final class PendingProfileSetupResumeTests: XCTestCase {
     func testResumeReadiness() {
-        let cases: [(pending: Bool, paykitActive: Bool, authenticated: Bool, sheet: Bool, replacing: Bool, route: Route?,
+        let cases: [(pending: Bool, authenticated: Bool, sheet: Bool, replacing: Bool, route: Route?,
                      expected: PendingProfileSetupResumeState)] = [
-            (false, true, true, false, false, nil, .inactive),
-            (false, false, false, true, true, .createProfile, .inactive),
-            (true, false, true, false, false, nil, .waiting),
-            (true, true, false, false, false, nil, .waiting),
-            (true, true, true, true, false, nil, .waiting),
-            (true, true, true, false, true, nil, .waiting),
-            (true, true, true, false, false, .createProfile, .waiting),
-            (true, true, true, false, false, nil, .ready),
-            (true, true, true, false, false, .settings, .ready),
+            (false, true, false, false, nil, .inactive),
+            (false, false, true, true, .createProfile, .inactive),
+            (true, false, false, false, nil, .waiting),
+            (true, true, true, false, nil, .waiting),
+            (true, true, false, true, nil, .waiting),
+            (true, true, false, false, .createProfile, .waiting),
+            (true, true, false, false, nil, .ready),
+            (true, true, false, false, .settings, .ready),
         ]
 
         for (index, testCase) in cases.enumerated() {
             XCTAssertEqual(
                 resolvePendingProfileSetupResumeState(
                     isProfileSetupPending: testCase.pending,
-                    isPaykitUIActive: testCase.paykitActive,
                     isAuthenticated: testCase.authenticated,
                     hasActiveSheet: testCase.sheet,
                     isReplacingSheet: testCase.replacing,
@@ -37,7 +35,6 @@ final class PendingProfileSetupResumeTests: XCTestCase {
             var didResume = alreadyResumed
             let waiting = resolvePendingProfileSetupResumeState(
                 isProfileSetupPending: true,
-                isPaykitUIActive: true,
                 isAuthenticated: true,
                 hasActiveSheet: true,
                 isReplacingSheet: false,
@@ -52,7 +49,6 @@ final class PendingProfileSetupResumeTests: XCTestCase {
 
             let inactive = resolvePendingProfileSetupResumeState(
                 isProfileSetupPending: false,
-                isPaykitUIActive: true,
                 isAuthenticated: false,
                 hasActiveSheet: false,
                 isReplacingSheet: false,
@@ -71,7 +67,6 @@ final class PendingProfileSetupResumeTests: XCTestCase {
         for route: Route? in [nil, .createProfile, nil, .settings] {
             let state = resolvePendingProfileSetupResumeState(
                 isProfileSetupPending: true,
-                isPaykitUIActive: true,
                 isAuthenticated: true,
                 hasActiveSheet: false,
                 isReplacingSheet: false,
