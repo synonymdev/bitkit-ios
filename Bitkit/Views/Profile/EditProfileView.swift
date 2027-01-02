@@ -16,7 +16,7 @@ struct EditProfileView: View {
     @State private var tags: [String] = []
     @State private var baseRevision: String?
     @State private var baseTagsUnread = false
-    @State private var baseTags: [String] = []
+    @State private var baseTags: [String]?
     @State private var loadedBio = ""
     @State private var isSaving = false
     @State private var isDeleting = false
@@ -337,6 +337,8 @@ struct EditProfileView: View {
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 avatarImage = nil
                 baseRevision = revision
+                // The copy can have taken this try, so the next one goes by the tags remembered then.
+                baseTags = nil
             } else if baseRevision == nil, let stored = pubkyProfile.profile {
                 // A profile that was only in Bitkit's own copy can be stored by now, all but its picture.
                 baseRevision = stored.revision

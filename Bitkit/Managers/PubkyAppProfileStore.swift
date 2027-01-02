@@ -251,6 +251,7 @@ actor PubkyAppProfileStore {
                     Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
                     copyReadError = error
                     tagsUnavailable.insert(key)
+                    tagsReadEpochs[key, default: 0] += 1
                 }
             }
             if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil, await isSignedIn(key) {
@@ -490,8 +491,9 @@ actor PubkyAppProfileStore {
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile
         }
-        // Where the remembered tags are unread, the form's own tell whether it changed them.
-        if tags == nil || copyError != nil, data.tags != (areBaseTagsUnread ? data.baseTags : previousTags) {
+        // The tags the form opened with tell whether it changed them: a load since then can have read others or none. A save
+        // without them goes by the remembered ones, unless those are unread.
+        if tags == nil || copyError != nil, data.tags != (data.baseTags ?? (areBaseTagsUnread ? nil : previousTags)) {
             throw PubkyAppProfileError.tagsNotSaved(revision: revision)
         }
     }
