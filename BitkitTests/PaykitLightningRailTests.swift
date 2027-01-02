@@ -386,6 +386,28 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(admissions.withLock { $0 }, [.spark])
     }
 
+    /// The failure the node lists since can be another send's.
+    func testAnUnclearNodeSendIsNotOverUntilTheNodeListsIt() async throws {
+        let now = try payableDate
+        let service = Bitkit.LightningService.shared
+        service.now = { now }
+        service.nodeSend = { _, _, _ in throw NodeError.PersistenceFailed(message: "io") }
+        defer { service.nodeSend = nil }
+        spark.balanceSats = 0
+        listNodePayment(nil)
+        _ = try? await service.send(bolt11: Self.invoice)
+
+        listNodePayment(.failed, changedAt: 20)
+        let isUnclearOver = await rails.isLightningSendOver(admitted(on: .ldk))
+        XCTAssertFalse(isUnclearOver)
+
+        listNodePayment(.pending, changedAt: 25)
+        await service.listNodePaymentsKeepingAttempts()
+        listNodePayment(.failed, changedAt: 30)
+        let isOver = await rails.isLightningSendOver(admitted(on: .ldk))
+        XCTAssertTrue(isOver)
+    }
+
     func testTheNodesFailureIsASendsOwnOnlyOnceItsRecordChanged() async {
         let records: [(PaymentStatus?, UInt64, before: UInt64?, isOver: Bool)] = [
             // No record: the payment may have gone out before the node could write one, and the node never tells its end.

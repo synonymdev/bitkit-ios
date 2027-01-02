@@ -431,6 +431,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
     func restoreFromBackup(ledger: QuickPayLedger?) {
         lock.lock()
         defer { lock.unlock() }
+        // What counted in the ledger it replaces isn't settled in this one.
+        countedInvoices = []
         lockedWriteLedger(ledger ?? QuickPayLedger(dayKey: "", spentCents: 0, records: []))
     }
 

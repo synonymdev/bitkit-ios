@@ -1434,8 +1434,9 @@ class WalletViewModel: ObservableObject {
         case .pending:
             break
         case .failed where attemptRail != .ldk:
-            // A node that wasn't asked, or can't list its payments, may still be paying the one kept for it.
-            guard nodePayments != nil || !lightningService.hasLdkAttempt(paymentHash: hash) else { return }
+            // A node that wasn't asked, or can't list its payments, may still be paying the one kept for it. So may one that lists no
+            // end of it, where nothing tells which rail the latest send went out on.
+            guard nodePayments != nil && attemptRail != nil || hasNodeFailed || !lightningService.hasLdkAttempt(paymentHash: hash) else { return }
             finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: nil)))
         case .failed, nil:
             // Spark can have sent it since, also from another phone, so its list has to be read. After a restart nothing tells

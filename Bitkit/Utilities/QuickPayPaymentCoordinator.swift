@@ -733,9 +733,20 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
+    /// Whether the node sent nothing for a reason of its own, and no earlier send of the invoice is kept.
+    private static func isRefusedUnsent(_ error: Error, invoiceHash: String) async -> Bool {
+        switch nodeError(from: error) {
+        case .NotRunning: !LightningService.shared.hasLdkAttempt(paymentHash: invoiceHash)
+        case .DuplicatePayment: await LightningService.shared.isRefusedAsOwnInvoice(paymentHash: invoiceHash)
+        default: false
+        }
+    }
+
     private func handleDispatchError(_ error: Error, op: InFlightOp, app: AppViewModel, wallet: WalletViewModel) async {
         let attached = op.presentation
-        if Self.isHardReject(error) {
+        let isUnsent = await Self.isRefusedUnsent(error, invoiceHash: op.invoiceHash)
+        guard !isTakenOver(op) else { return }
+        if isUnsent || Self.isHardReject(error) {
             store.releaseBound(paymentHash: op.invoiceHash)
             emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
             removeOp(op)

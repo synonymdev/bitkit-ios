@@ -281,6 +281,24 @@ final class QuickPaySpendStoreTests: XCTestCase {
         XCTAssertEqual(restored.record(matching: "abc")?.phase, .submitted)
     }
 
+    /// The backup is from before the payment went through, and the app can still run since.
+    func testAPaymentStillCountsOnceItsBackupIsRestored() throws {
+        XCTAssertNotNil(try sut.reserveBound(paymentHash: "abc", amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5, rates: rates))
+        let backup = sut.backupSnapshot()
+        let paid = QuickPayReconcileRow(paymentId: "abc", invoicePaymentHash: "abc", isOutboundBolt11: true, status: .succeeded)
+        sut.reconcile(rows: [paid], liveSubmittingHashes: [])
+        XCTAssertEqual(sut.spentCentsToday(), 500)
+
+        let fresh = try QuickPaySpendStore(defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), dayKey: { "2026-08-15" })
+        for (name, store) in [("the same", sut), ("a fresh", fresh)] as [(String, QuickPaySpendStore)] {
+            store.restoreFromBackup(ledger: backup)
+            store.reconcile(rows: [paid], liveSubmittingHashes: [])
+
+            XCTAssertEqual(store.spentCentsToday(), 500, "\(name) store")
+            XCTAssertNil(store.record(matching: "abc"), "\(name) store")
+        }
+    }
+
     func testAppCacheDataDecodesAndroidShapedMetadataWithLedger() throws {
         let json = """
         {

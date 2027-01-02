@@ -284,8 +284,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private func showsSendOver(_ attempt: PaykitMethodAttempt, paymentHash: String) async -> Bool {
         switch attempt.lightningSentOn {
         case .ldk:
-            // The node records a payment only after it went out, and never tells the end of one it has no record of.
-            guard let before = attempt.nodeRecordMsBefore, let payment = await ldkOutbound(paymentHash: paymentHash).payment else { return false }
+            // The node records a payment only after it went out, and never tells the end of one it has no record of. While such a
+            // one is unclear, the failure it lists can be another's.
+            guard let before = attempt.nodeRecordMsBefore, !lightning.unsavedLdkSends.contains(paymentHash.lowercased()),
+                  let payment = await ldkOutbound(paymentHash: paymentHash).payment
+            else { return false }
             return payment.status == .failed && payment.timestampMs != before
         case .spark:
             // Asked before the list is read, so the list is no older than the sync.
