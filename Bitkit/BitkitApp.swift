@@ -124,6 +124,9 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         if Env.paykitPushRelayOrigin != nil, PaykitPushWake.isRelayAlert(userInfo) {
             return []
         }
+        if userInfo["bitkit_action"] as? String == PaykitPushContext.insufficientBalanceAction {
+            return [.banner, .list, .badge, .sound]
+        }
         return [.banner, .badge, .sound]
     }
 

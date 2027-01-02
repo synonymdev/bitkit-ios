@@ -76,8 +76,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     static let shared = PaykitAutomaticPayments(
+        canPayWithFee: { @MainActor in PaykitAutomaticPayments.canPayWithFeeNow($0) },
         areSpendingRailsSettled: { @MainActor in await PaykitAutomaticPayments.spendingSettledNow() },
         isBalanceConfirmedShort: { @MainActor in await PaykitAutomaticPayments.isBalanceConfirmedShortNow($0) },
+        isNodeRunning: { @MainActor in LightningService.shared.status?.isRunning == true },
         paymentChecks: { try PaykitPaymentChecks.live.open() },
         insufficientBalanceNotifier: .live,
         walletBusy: {
@@ -187,14 +189,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Posts and clears strictly informational notifications when insufficient balance is confirmed.
     struct InsufficientBalanceNotifier: Sendable {
         var isAllowed: @Sendable () async -> Bool
-        var post: @Sendable (String, String, String?, @escaping @Sendable () -> Bool) async -> Bool
+        /// The last closure asks whether the shortfall still stands, right before the notice is added.
+        var post: @Sendable (String, String, String?, @escaping @Sendable () -> Bool, @escaping @Sendable () async -> Bool) async -> Bool
         var activeKeys: @Sendable () async -> Set<String>
         var remove: @MainActor @Sendable (_ requestKeys: Set<String>) async -> Void
         var removeAll: @MainActor @Sendable () async -> Void
 
         static let noop = Self(
             isAllowed: { false },
-            post: { _, _, _, _ in false },
+            post: { _, _, _, _, _ in false },
             activeKeys: { [] },
             remove: { _ in },
             removeAll: {}
@@ -206,9 +209,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 let enabled = await MainActor.run { UserDefaults.standard.bool(forKey: "enableNotifications") }
                 return (status == .authorized || status == .provisional) && enabled
             },
-            post: { requestKey, subjectText, identity, isCurrent in
+            post: { requestKey, subjectText, identity, isCurrent, isStillShort in
                 await PaykitAllowanceNotifier.postInsufficientBalance(
-                    requestKey: requestKey, subjectText: subjectText, identity: identity, isCurrent: isCurrent
+                    requestKey: requestKey, subjectText: subjectText, identity: identity, isCurrent: isCurrent, isStillShort: isStillShort
                 )
             },
             activeKeys: { await PaykitAllowanceNotifier.activeInsufficientBalanceKeys() },
@@ -230,8 +233,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isAppActive: @Sendable () async -> Bool
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
+    /// Whether the balance covers an amount with its fee limit, for a request a refusal left to the user.
+    private let canPayWithFee: @Sendable (UInt64) async -> Bool
     private let areSpendingRailsSettled: @Sendable () async -> Bool
     private let isBalanceConfirmedShort: @Sendable (UInt64) async -> Bool
+    /// Without the node Spark pays alone, and that takes a BOLT11 invoice.
+    private let isNodeRunning: @Sendable () async -> Bool
     private let paymentChecks: @Sendable () throws -> [PaykitPaymentCheck]
     private let insufficientBalanceNotifier: InsufficientBalanceNotifier
     private let walletBusy: @Sendable () -> Bool
@@ -283,6 +290,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var noticeGeneration = 0
     /// Serialized background insufficient-balance notice task, kept off the payment and proof-sending path.
     private var noticeTask: Task<Void, Never>?
+    private var postedCheckQueued = false
     private var noticeWork: [Int: Task<Void, Never>] = [:]
     private var monthlyChecks: [Data: MonthlyCheck] = [:]
 
@@ -353,8 +361,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isAppActive: @escaping @Sendable () async -> Bool = { @MainActor in UIApplication.shared.applicationState == .active },
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
+        canPayWithFee: (@Sendable (UInt64) async -> Bool)? = nil,
         areSpendingRailsSettled: @escaping @Sendable () async -> Bool = { false },
         isBalanceConfirmedShort: @escaping @Sendable (UInt64) async -> Bool = { _ in false },
+        isNodeRunning: @escaping @Sendable () async -> Bool = { true },
         paymentChecks: @escaping @Sendable () throws -> [PaykitPaymentCheck] = { [] },
         insufficientBalanceNotifier: InsufficientBalanceNotifier = .noop,
         walletBusy: @escaping @Sendable () -> Bool = { false },
@@ -387,8 +397,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isAppActive = isAppActive
         self.isSignedIn = isSignedIn
         self.canPay = canPay
+        self.canPayWithFee = canPayWithFee ?? canPay
         self.areSpendingRailsSettled = areSpendingRailsSettled
         self.isBalanceConfirmedShort = isBalanceConfirmedShort
+        self.isNodeRunning = isNodeRunning
         self.paymentChecks = paymentChecks
         self.insufficientBalanceNotifier = insufficientBalanceNotifier
         self.walletBusy = walletBusy
@@ -546,6 +558,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnotherPassDue = false
             noticeEpoch += 1
             deferredNotices = nil
+            postedCheckQueued = false
             noticeTask = nil
             monthlyChecks.removeAll()
             defer { noticeWork.removeAll() }
@@ -585,6 +598,26 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if lock.withLock({ noticeTask == nil || noticeTask == current }) {
                 break
             }
+        }
+    }
+
+    /// Coalesce funding updates until the check starts. A change during the check still gets another turn.
+    func recheckPostedNotices() {
+        let epoch = lock.withLock { () -> Int? in
+            guard !postedCheckQueued else { return nil }
+            postedCheckQueued = true
+            return noticeEpoch
+        }
+        guard let epoch else { return }
+        enqueueNoticeWork(epoch: epoch, onRelease: true) { [weak self] in
+            guard let self else { return }
+            lock.withLock {
+                if self.noticeEpoch == epoch {
+                    self.postedCheckQueued = false
+                }
+            }
+            guard isCurrentNoticeEpoch(epoch), let wallet = await wallet() else { return }
+            await evaluateNotices(wallet: wallet, epoch: epoch, failedInsufficient: [], withdrawOnly: true)
         }
     }
 
@@ -1633,6 +1666,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return LightningService.shared.canSendAtOnce(amountSats: sats)
     }
 
+    /// As `canPayNow`, for an amount that counts its fee limit already. Spark's quoted fee includes its service fee, so the whole
+    /// balance covers such an amount, not only what `readySendableSats` leaves after keeping that fee back.
+    @MainActor
+    static func canPayWithFeeNow(_ sats: UInt64) -> Bool {
+        let spark = SparkManager.shared
+        return canPayNow(sats) || (spark.canPayAlone && spark.balanceSats >= max(1, sats))
+    }
+
     /// Whether Spending (LDK channels and Spark) is live and settled with no active transfer to Spending,
     /// unready/unusable channel, or unsettled Spark state. Fails closed whenever state is unknown or transitioning.
     @MainActor
@@ -1686,7 +1727,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static func isLightningAllowed(_ request: OneTimeRequest) -> Bool {
         guard let endpoints = request.acceptedEndpointIdentifiers else { return true }
-        return endpoints.contains(PaykitBitcoin.lightningBolt11)
+        return endpoints.contains(where: PaykitBitcoin.isLightning)
+    }
+
+    private static func takesBolt11(_ request: OneTimeRequest) -> Bool {
+        request.acceptedEndpointIdentifiers?.contains(PaykitBitcoin.lightningBolt11) ?? true
     }
 
     private func isExpiredNow(_ request: OneTimeRequest) -> Bool {
@@ -1927,7 +1972,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         wallet: PaykitAutomaticPaymentsWallet,
         epoch: Int,
         failedInsufficient: [InsufficientFailure],
-        expectedIdentity: String? = nil
+        expectedIdentity: String? = nil,
+        withdrawOnly: Bool = false
     ) async {
         guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
         let isNoticeAllowed = await insufficientBalanceNotifier.isAllowed()
@@ -1941,7 +1987,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             await PaykitScreenReads.shared.areDone()
         }
         guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
-        let canPost = canCheckMonthlyRoom(wallet)
+        let canPost = !withdrawOnly && canCheckMonthlyRoom(wallet)
         if !canPost {
             guard await !insufficientBalanceNotifier.activeKeys().isEmpty,
                   let current = await self.wallet(), current as AnyObject === wallet as AnyObject
@@ -2030,7 +2076,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
               let identity = currentIdentity(), !identity.isEmpty, expectedIdentity == nil || expectedIdentity == identity,
               await isSignedIn(),
               await openRequest() != request.id, isCurrentNoticeEpoch(epoch), spendingIsClear(for: request.id),
-              await isShortfallStillConfirmed(requiredSats: requiredSats, epoch: epoch, isAfterFailure: isAfterFailure),
+              await isShortfallStillConfirmed(
+                  requiredSats: requiredSats, takesBolt11: Self.takesBolt11(request), epoch: epoch, isAfterFailure: isAfterFailure
+              ),
               await (try? isContactForNotice(request.id.payee, wallet, epoch: epoch)) == true, isCurrentNoticeEpoch(epoch)
         else { return false }
         var covered: AllowanceView?
@@ -2080,11 +2128,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         guard persisted else { return false }
         let subjectText = PaykitPushSubject.request(request.id).text
-        let posted = await insufficientBalanceNotifier.post(key, subjectText, identity) { [weak self] in
+        let takesBolt11 = Self.takesBolt11(request)
+        let posted = await insufficientBalanceNotifier.post(key, subjectText, identity, { [weak self] in
             guard let self else { return false }
             return isCurrentNoticeEpoch(epoch) && currentIdentity() == identity && isEnabled() && !isStoreLost()
                 && !PaykitWalletPause.shared.stands && !isOwnKeyHeldBack()
-        }
+        }, { [weak self] in
+            guard let self else { return false }
+            return await isShortfallStillConfirmed(
+                requiredSats: requiredSats, takesBolt11: takesBolt11, epoch: epoch, isAfterFailure: isAfterFailure
+            )
+        })
         if !posted {
             guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return false }
             let stillActive = await insufficientBalanceNotifier.activeKeys().contains(key)
@@ -2136,7 +2190,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
               allowance.consented, let totals = allowance.totals, totals.paid.value == covered.totals?.paid.value,
               totals.reserved.value == covered.totals?.reserved.value,
               await isSignedIn(), await openRequest() != request.id,
-              await isShortfallStillConfirmed(requiredSats: requiredSats, epoch: epoch, isAfterFailure: isAfterFailure),
+              await isShortfallStillConfirmed(
+                  requiredSats: requiredSats, takesBolt11: Self.takesBolt11(fresh), epoch: epoch, isAfterFailure: isAfterFailure
+              ),
               isEnabled(), isReconciled(wallet), !isStoreLost(), !isOwnKeyHeldBack(), !PaykitWalletPause.shared.stands,
               !isLeaving(request.id.payee), spendingIsClear(for: request.id), let state = lock.withLock({ try? file.load() }),
               isAfterFailure || !state.manualRequests.contains(request.id.key),
@@ -2146,12 +2202,21 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return isAfterFailure || (try? attempted().contains(PaykitIncomingRequest.ID(request: request.id).journalKey)) == false
     }
 
-    private func isShortfallStillConfirmed(requiredSats: UInt64, epoch: Int, isAfterFailure: Bool) async -> Bool {
+    /// Only for a new notice. One that is up stays, as it isn't known to be over.
+    private func isShortfallStillConfirmed(requiredSats: UInt64, takesBolt11: Bool, epoch: Int, isAfterFailure: Bool) async -> Bool {
+        // A request that takes only LNURL waits for the node, so then the balance isn't what holds its payment up.
+        if !takesBolt11, await !isNodeRunning() {
+            return false
+        }
         if isAfterFailure {
             guard await areSpendingRailsSettled() else { return false }
         }
-        guard await !canPay(requiredSats),
+        // Under 100 sats the fee limit is 0, so Spark's own fee has to be left beside the amount.
+        let covers = isAfterFailure && Self.feeCapSats(for: requiredSats) > 0 ? canPayWithFee : canPay
+        // Asked again last, as the balance can rise meanwhile and the check in between leaves out the fee limit.
+        guard await !covers(requiredSats),
               await isBalanceConfirmedShort(requiredSats),
+              await !covers(requiredSats),
               !Task.isCancelled, isCurrentNoticeEpoch(epoch)
         else { return false }
         return true
@@ -2222,7 +2287,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
         }
         let required = failed ? sats.saturatingAdd(Self.feeCapSats(for: sats)) : sats
-        if await canPay(required), await areSpendingRailsSettled(), await canPay(required), spendingIsClear(for: request.id) {
+        let covers = failed && Self.feeCapSats(for: sats) > 0 ? canPayWithFee : canPay
+        if await covers(required), await areSpendingRailsSettled(), await covers(required), spendingIsClear(for: request.id) {
             return true
         }
 

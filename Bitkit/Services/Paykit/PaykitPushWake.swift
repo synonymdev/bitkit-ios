@@ -146,6 +146,18 @@ struct PaykitPushWake: Sendable {
         return (info[PaykitPushContext.insufficientBalanceRequestKey] as? String).flatMap(PaykitPushSubject.init)
     }
 
+    /// Whether a delivered notification is an insufficient-balance alert that stays as the app opens. Before the wallet is open, the
+    /// identity this device still holds says whose it has to be, so none stays after a sign-out or a wipe.
+    static func keepsInsufficientBalance(
+        identifier: String, info: [AnyHashable: Any], isAllowed: Bool, openIdentity: String?, heldIdentity: String?,
+        settled: Set<PaykitPushSubject>
+    ) -> Bool {
+        guard isAllowed, identifier.hasPrefix(PaykitPushContext.insufficientBalanceIdPrefix), let expected = openIdentity ?? heldIdentity,
+              let subject = insufficientBalanceSubject(of: info, for: expected)
+        else { return false }
+        return !settled.contains(subject)
+    }
+
     /// Called only if expiry hasn't already handed the fallback to iOS.
     func present(_ list: PaykitWakeList, in content: UNMutableNotificationContent) {
         guard isCurrent(), let shown = try? PaykitPushShown.load(for: context.identity) else { return }

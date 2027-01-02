@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import LDKNode
+import os
 import XCTest
 
 /// Paying over Spark while the node is off. The node here is never set up, as while it starts, and its payment list only
@@ -644,6 +645,11 @@ final class SparkAlonePaymentTests: XCTestCase {
         let short = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available + 1)
         XCTAssertFalse(enough)
         XCTAssertEqual(short, manager.isSupported)
+        // A fee limit counted on top is compared with the whole balance.
+        XCTAssertGreaterThan(100_000, available)
+        XCTAssertTrue(PaykitAutomaticPayments.canPayWithFeeNow(100_000))
+        XCTAssertFalse(PaykitAutomaticPayments.canPayWithFeeNow(100_001))
+        await checkArrivingDeposit(manager, info: info)
 
         // The marker is long expired by wall time, but this balance read can still predate the claim.
         UserDefaults.standard.set(670.0, forKey: "sparkOptimizationActivityAt")
@@ -667,6 +673,40 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: otherKey))
         XCTAssertEqual(UserDefaults.standard.double(forKey: noticeKey), 1000)
         manager.sdk = previous
+    }
+
+    private func checkArrivingDeposit(_ manager: SparkManager, info: InfoSdk) async {
+        let settledDuringRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        info.whileListingPayments = {
+            let isSettled = manager.isBalanceSettled
+            settledDuringRead.withLock { $0.append(isSettled) }
+        }
+        await manager.onSdkEvent(.newDeposits(newDeposits: []))
+        XCTAssertEqual(settledDuringRead.withLock { $0 }, [false], "The read the deposit asked for hasn't succeeded yet")
+        XCTAssertTrue(manager.isBalanceSettled)
+
+        // A read that began before the event says nothing of the deposit, so the event asks for one more.
+        let settledAtReads = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let event = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        info.whileListingPayments = {
+            let isSettled = manager.isBalanceSettled
+            let isFirstRead = settledAtReads.withLock { reads in
+                reads.append(isSettled)
+                return reads.count == 1
+            }
+            guard isFirstRead else { return }
+            // The event waits for the running read, so the read must not wait for the event.
+            let told = Task { await manager.onSdkEvent(.unclaimedDeposits(unclaimedDeposits: [])) }
+            event.withLock { $0 = told }
+            for _ in 0 ..< 1000 where manager.isBalanceSettled {
+                await Task.yield()
+            }
+        }
+        await manager.refreshState()
+        await event.withLock { $0 }?.value
+        info.whileListingPayments = nil
+        XCTAssertEqual(settledAtReads.withLock { $0 }, [true, false], "One more read, not yet settled while it runs")
+        XCTAssertTrue(manager.isBalanceSettled)
     }
 
     private func checkOptimizationNotices(_ manager: SparkManager, info: InfoSdk, key: String) async {
@@ -1190,6 +1230,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     private final class InfoSdk: BreezSdk, @unchecked Sendable {
         var syncedAt: UInt64 = 1000
         var syncError: BreezSdkSpark.SyncError?
+        var whileListingPayments: (@MainActor () async -> Void)?
 
         init() {
             super.init(noPointer: NoPointer())
@@ -1212,7 +1253,8 @@ final class SparkAlonePaymentTests: XCTestCase {
         }
 
         override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
-            ListPaymentsResponse(payments: [])
+            await whileListingPayments?()
+            return ListPaymentsResponse(payments: [])
         }
 
         override func disconnect() async throws {}

@@ -420,6 +420,15 @@ struct AppScene: View {
             .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
                 Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
+            // The whole balance can rise while what is sendable stays, and it counts against an amount with its fee limit.
+            .onChange(of: SparkManager.shared.balanceSats) { before, now in
+                if now > before {
+                    PaykitAutomaticPayments.shared.recheckPostedNotices()
+                }
+            }
+            .onReceive(TransferStorage.shared.transfersChangedPublisher.receive(on: DispatchQueue.main)) {
+                PaykitAutomaticPayments.shared.recheckPostedNotices()
+            }
             .onChange(of: SparkManager.shared.isBalanceSettled) { before, now in
                 if !before, now {
                     PaykitAutomaticPayments.shared.sparkBalanceSettled()
@@ -514,8 +523,11 @@ struct AppScene: View {
                 if Env.paykitPushRelayOrigin != nil {
                     Task { await updateRequestNotifications() }
                 }
-                LightningService.shared.noticeChannelsUpdated = {
+                LightningService.shared.noticeChannelsUpdated = { mayBeFunded in
                     PaykitAutomaticPayments.shared.resumeDeferredNotices(channelsUpdated: true)
+                    if mayBeFunded {
+                        PaykitAutomaticPayments.shared.recheckPostedNotices()
+                    }
                 }
                 LightningService.shared.noticeChannelsMismatch = { updated in
                     PaykitAutomaticPayments.deferNotice.get()?(updated ? .wallet : .channels)
@@ -2100,20 +2112,19 @@ struct AppScene: View {
         guard !deliveredNotifications.isEmpty else { return }
         let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
         let settled = settings.enableNotifications ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let isNoticeAllowed = settings.enableNotifications && areAllowancesEnabled
+        let openIdentity = PaykitWalletService.openWalletIdentity
+        // As after a cold start, where the wallet opens only later.
+        let heldIdentity = openIdentity == nil ? PaykitWalletService.heldIdentity() : nil
         let clear = deliveredNotifications.compactMap { notification -> String? in
             let request = notification.request
             if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
                 return nil
             }
-            if settings.enableNotifications,
-               areAllowancesEnabled,
-               request.identifier.hasPrefix(PaykitPushContext.insufficientBalanceIdPrefix),
-               let expected = PaykitWalletService.openWalletIdentity,
-               let identity = request.content.userInfo[PaykitPushContext.identityKey] as? String,
-               PubkyPublicKeyFormat.matches(identity, expected),
-               let subject = PaykitPushWake.insufficientBalanceSubject(of: request.content.userInfo, for: identity),
-               !settled.contains(subject)
-            {
+            if PaykitPushWake.keepsInsufficientBalance(
+                identifier: request.identifier, info: request.content.userInfo, isAllowed: isNoticeAllowed, openIdentity: openIdentity,
+                heldIdentity: heldIdentity, settled: settled
+            ) {
                 return nil
             }
             return request.identifier
