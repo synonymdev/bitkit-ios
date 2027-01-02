@@ -68,6 +68,9 @@ class SheetViewModel: ObservableObject {
             activeSheetConfiguration?.sendState?.onStepChange = { [weak self] in self?.tellPayScreen() }
             tellPayScreen()
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
+                if deliveredRequestPresentation != nil {
+                    deliveredRequestPresentation = nil
+                }
                 presentationVersion &+= 1
                 if oldValue?.paymentRequest != nil || activeSheetConfiguration?.paymentRequest != nil {
                     MainActor.assumeIsolated { automaticPayments.requestSheetChanged(in: self) }
@@ -317,6 +320,27 @@ class SheetViewModel: ObservableObject {
     /// Whether a payment request or proposal can open by itself.
     var canPresentPaymentRequest: Bool {
         activeSheetConfiguration == nil && !isReplacingSheet && !isProfileDeletionOpen
+    }
+
+    /// Receive's initial route doesn't say which page its navigation stack is showing now.
+    @Published private var deliveredRequestPresentation: UUID?
+
+    func showingSentRequest(_ status: PaykitSentRequest.Status?, in presentationID: UUID) {
+        guard receiveSheetItem?.id == presentationID else { return }
+        let next = status == .requested ? presentationID : nil
+        guard deliveredRequestPresentation != next else { return }
+        deliveredRequestPresentation = next
+    }
+
+    func uncoveredSentRequest(isCovered: Bool) -> UUID? {
+        guard !isCovered, !isReplacingSheet, !isProfileDeletionOpen,
+              let id = deliveredRequestPresentation, receiveSheetItem?.id == id else { return nil }
+        return id
+    }
+
+    func sentRequestToClose(for tap: PaykitPushTap, isCovered: Bool, context: @autoclosure () -> PaykitPushContext?) -> UUID? {
+        guard case .request = tap.subject, let id = uncoveredSentRequest(isCovered: isCovered), tap.matches(context()) else { return nil }
+        return id
     }
 
     var canPresentReceivedTx: Bool {

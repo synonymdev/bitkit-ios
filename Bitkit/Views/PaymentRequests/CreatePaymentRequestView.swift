@@ -1015,6 +1015,7 @@ struct PaymentRequestSentView: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let sentRequest: PaykitSentRequest
+    let presentationID: UUID
 
     /// The request as it stands now: its status goes on while this screen is open.
     private var request: PaykitSentRequest {
@@ -1066,6 +1067,10 @@ struct PaymentRequestSentView: View {
         .navigationBarHidden(true)
         .allowSwipeBack(false)
         .accessibilityIdentifier("PaymentRequestSent")
+        .onChange(of: request.shownStatus(), initial: true) { _, status in
+            sheets.showingSentRequest(status, in: presentationID)
+        }
+        .onDisappear { sheets.showingSentRequest(nil, in: presentationID) }
     }
 
     struct Content: Equatable {

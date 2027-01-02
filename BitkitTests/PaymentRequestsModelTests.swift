@@ -218,13 +218,16 @@ final class PaymentRequestsModelTests: XCTestCase {
     }
 
     private func tapped(_ id: PaykitIncomingRequest.ID, readLimit: Duration = .seconds(60)) throws -> PaykitPushTap.Pending {
+        try tapped(subject: .request(id.request), readLimit: readLimit)
+    }
+
+    private func tapped(subject: PaykitPushSubject, readLimit: Duration = .seconds(60)) throws -> PaykitPushTap.Pending {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PaykitPushContext.Store(directory: directory)
         let context = PaykitPushContext(identity: "identity", appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         try store.save(context)
-        let subject = PaykitPushSubject.request(id.request)
         XCTAssertEqual(store.claimFirst([subject], for: context), subject)
         let pending = PaykitPushTap.Pending(readLimit: readLimit)
         pending.tap = try XCTUnwrap(PaykitPushTap(userInfo: [
@@ -256,6 +259,54 @@ final class PaymentRequestsModelTests: XCTestCase {
         await open(pending, canOpen: { unlocked })
         XCTAssertNil(pending.tap)
         XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testTappingARequestClosesOnlyTheDeliveredRequestAndWaitsForDismissal() async throws {
+        let pending = try tapped(received(1).id)
+        let tap = try XCTUnwrap(pending.tap)
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive)
+        let presentation = try XCTUnwrap(sheets.receiveSheetItem?.id)
+        let context = PaykitPushContext(identity: tap.identity, appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
+        let other = PaykitPushContext(identity: tap.identity, appId: Data([2]), includesUsdt: false, names: [:], title: "", body: "")
+        host.incoming = [received(2), received(1)]
+
+        for status in [nil, .failed, .paid, .cancelled, .expired, .sending] as [PaykitSentRequest.Status?] {
+            sheets.showingSentRequest(status, in: presentation)
+            XCTAssertNil(sheets.uncoveredSentRequest(isCovered: false))
+        }
+        sheets.showingSentRequest(.requested, in: presentation)
+        XCTAssertEqual(sheets.uncoveredSentRequest(isCovered: false), presentation)
+        XCTAssertNil(sheets.uncoveredSentRequest(isCovered: true))
+        XCTAssertNil(sheets.sentRequestToClose(for: tap, isCovered: true, context: context))
+        XCTAssertEqual(sheets.receiveSheetItem?.id, presentation)
+        XCTAssertNil(sheets.sentRequestToClose(for: tap, isCovered: false, context: other))
+        let offer = try XCTUnwrap(tapped(subject: .subscription(received(1).id.request)).tap)
+        XCTAssertNil(sheets.sentRequestToClose(for: offer, isCovered: false, context: context))
+        sheets.isProfileDeletionOpen = true
+        XCTAssertNil(sheets.sentRequestToClose(for: tap, isCovered: false, context: context))
+        sheets.isProfileDeletionOpen = false
+        let closing = try XCTUnwrap(sheets.sentRequestToClose(for: tap, isCovered: false, context: context))
+        XCTAssertEqual(closing, presentation)
+        sheets.hideSheetIfActive(presentationID: closing)
+        await open(pending, canOpen: { false }) // The sheet is still sliding out.
+        XCTAssertEqual(host.reads, 0)
+        XCTAssertEqual(pending.tap, tap)
+        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
+        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
+        XCTAssertEqual(host.reads, 1)
+        XCTAssertTrue(model.isOpening(received(1).id))
+        XCTAssertNil(pending.tap)
+
+        sheets.showSheet(.receive)
+        sheets.showingSentRequest(.requested, in: presentation)
+        XCTAssertNil(sheets.sentRequestToClose(for: tap, isCovered: false, context: context))
+        let replacement = try XCTUnwrap(sheets.receiveSheetItem?.id)
+        sheets.showingSentRequest(.requested, in: replacement)
+        sheets.hideSheetBeforePerforming(reason: "Replacing Receive") {}
+        XCTAssertTrue(sheets.isReplacingSheet)
+        XCTAssertNil(sheets.sentRequestToClose(for: tap, isCovered: false, context: context))
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
     }
 
     func testATappedAlertOpensItsRequestAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {

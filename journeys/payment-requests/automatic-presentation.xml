@@ -10,6 +10,9 @@
     <action>Background and reopen the payer app; verify the request does not open again by itself</action>
     <action>Tap the Payment Requests bell (id "PaymentRequestsBell"), verify the Payment Requests sheet (id "PaymentRequestsSheet") lists "First request", and tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
     <action>Verify the list closes and the review opens with the same sender, amount and note; its swipe (id "GRAB") may show progress while the request is prepared, then becomes available in the same sheet. Close it without paying</action>
+    <action>On the requester, close the first Sent screen. On the payer, send a Payment Request for 1,000 sats to the requester and leave the Sent screen (id "PaymentRequestSent") open once it says Sent. On the requester, close any review without paying</action>
+    <action>On the requester, send the payer a Payment Request for 5,000 sats with the note "While Sent is open". Without tapping any notification, verify the payer's Sent screen stays open after the request arrives</action>
+    <action>On the payer, tap OK (id "PaymentRequestSentOk"). Verify the incoming review opens once with the note "While Sent is open". Close it without paying. On the requester, close Sent</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
     <action>On the payer, verify Receive stays open and no review replaces it</action>
