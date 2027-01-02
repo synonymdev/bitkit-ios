@@ -188,7 +188,7 @@ final class AppReset: WipeStepExecutor {
             try await PaykitWalletService.shared.wipe()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
-                UserDefaults.standard.removePersistentDomain(forName: bundleID)
+                PaykitV01Endpoints.clearPreferences(domain: bundleID)
             }
             ContactPhotos.shared.clear()
             ElectrumConfigService().clearReachedServer()
@@ -272,10 +272,7 @@ final class AppReset: WipeStepExecutor {
     /// The reset preferences are on the disk, so the app can't be killed into those of the wiped wallet.
     private static func requirePreferencesSaved() throws {
         guard let domain = Bundle.main.bundleIdentifier,
-              let expected = UserDefaults.standard.persistentDomain(forName: domain),
-              UserDefaults.standard.synchronize(),
-              let saved = UserDefaults.standard.persistentDomain(forName: domain),
-              NSDictionary(dictionary: expected).isEqual(to: saved)
+              PaykitV01Endpoints.arePreferencesSaved(domain: domain)
         else { throw PreferencesNotSavedError() }
     }
 

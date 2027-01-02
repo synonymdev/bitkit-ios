@@ -32,6 +32,7 @@ struct LnurlPayConfirm: View {
     @State private var showingBiometricError = false
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
+    @State private var screenVisit = ConfirmScreenVisit()
     @State private var swipeLock = ConfirmSwipeLock()
     @State private var isPreviewingContact = false
     @FocusState private var isCommentFocused: Bool
@@ -46,7 +47,12 @@ struct LnurlPayConfirm: View {
         .onChange(of: isSetupPending, initial: true) { _, isPending in
             guard !isPending, let firstPayment else { return }
             // The PIN screen cancels this view's own tasks.
-            Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && app.lnurlPayData != nil, paySwiped) }
+            Task {
+                await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && app.lnurlPayData != nil) {
+                    guard beginSwipe() else { throw CancellationError() }
+                    try await paySwiped()
+                }
+            }
         }
         .alert(t("common__are_you_sure"), isPresented: $showWarningAlert) {
             Button(t("common__dialog_cancel"), role: .cancel) { resolveWarning(proceed: false) }
@@ -54,7 +60,15 @@ struct LnurlPayConfirm: View {
         } message: {
             Text(t("wallet__send_dialog1"))
         }
-        .onDisappear { resolveWarning(proceed: false) }
+        .onAppear {
+            if screenVisit.isLeft {
+                screenVisit = ConfirmScreenVisit()
+            }
+        }
+        .onDisappear {
+            screenVisit.leave()
+            resolveWarning(proceed: false)
+        }
         .alert(
             t("security__bio_error_title"),
             isPresented: $showingBiometricError
@@ -157,6 +171,7 @@ struct LnurlPayConfirm: View {
                 isLoading: isSubmittingPayment,
                 resetCount: swipeLock.idleReturns,
                 confirms: swipeConfirms,
+                onSwipe: beginSwipe,
                 onComplete: paySwiped
             )
         }
@@ -184,8 +199,13 @@ struct LnurlPayConfirm: View {
         return AnyHashable(terms)
     }
 
+    /// As the finger lifts, so that an app lock from then on ends this swipe.
+    private func beginSwipe() -> Bool {
+        !app.isLocked && !screenVisit.isLeft && !isSubmittingPayment
+            && swipeLock.beginReview(anotherRunning: false, stillUnlocked: app.lockCheck())
+    }
+
     private func paySwiped() async throws {
-        swipeLock.begin()
         defer {
             // A review replaced by the app lock no longer sees the binding change.
             swipeLock.setSubmittingPayment(isSubmittingPayment)
@@ -239,6 +259,8 @@ struct LnurlPayConfirm: View {
     }
 
     private func authorizeAndPerformPayment() async throws {
+        let visit = screenVisit
+        try swipeLock.checkReview(visit)
         let reviewedDestination = app.paykitDestination
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
@@ -247,14 +269,17 @@ struct LnurlPayConfirm: View {
                 showWarningAlert = true
             }
             guard shouldProceed else { throw CancellationError() }
+            try swipeLock.checkReview(visit)
         }
         // A link opened meanwhile is authorized on its own review.
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         // Check if authentication is required for payments
+        var approvedByPin = false
         if settings.requirePinForPayments && settings.pinEnabled {
             if settings.useBiometrics && biometrics.isAvailable() {
                 let result = await biometrics.authenticate()
+                try swipeLock.checkReview(visit)
                 try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
                 switch result {
                 case .success:
@@ -267,15 +292,15 @@ struct LnurlPayConfirm: View {
                     throw CancellationError()
                 }
             } else {
-                let shouldProceed = await requestPinCheck()
-                guard shouldProceed else {
-                    throw CancellationError()
-                }
+                approvedByPin = await requestPinCheck()
+                guard approvedByPin else { throw CancellationError() }
             }
         }
 
+        // The PIN screen replaces this one on purpose, but an app lock meanwhile ends the approval.
+        try swipeLock.checkReview(visit, approvedByPin: approvedByPin)
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
-        try await performPayment()
+        try await performPayment(visit: visit, approvedByPin: approvedByPin)
     }
 
     /// Whether the payment is for over $100, whoever it pays. A contact's or a request's LNURL has no invoice yet.
@@ -297,7 +322,7 @@ struct LnurlPayConfirm: View {
         continuation.resume(returning: proceed)
     }
 
-    private func performPayment() async throws {
+    private func performPayment(visit: ConfirmScreenVisit, approvedByPin: Bool) async throws {
         guard let lnurlPayData = app.lnurlPayData else {
             throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Missing LNURL pay data"])
         }
@@ -326,6 +351,9 @@ struct LnurlPayConfirm: View {
 
             let parsedInvoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
             let paymentHash = String(describing: parsedInvoice.paymentHash())
+
+            // The app can lock while the LNURL answers, and nothing is sent then.
+            try swipeLock.checkReview(visit, approvedByPin: approvedByPin)
 
             // Perform the Lightning payment (10s timeout → navigate to pending for hold invoices)
             // LNURL server returns invoices with the amount baked in, so pass sats: nil

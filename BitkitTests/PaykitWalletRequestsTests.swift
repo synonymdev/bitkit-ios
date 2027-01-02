@@ -13281,6 +13281,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let cases: [(RecurringRequest, PaykitRunningSubscription?)] = try [
             (base, runs), (changed { $0.status = .held }, runs), (changed { $0.status = .divergent }, runs),
             (changed { $0.recurrence.endsAt = end.paykitMs }, PaykitRunningSubscription(id: runs.id, endsAt: end)),
+            // Paykit goes by the server's time, so it can list one as ended while this phone's clock isn't there yet.
+            (changed { ($0.status, $0.recurrence.endsAt) = (.ended, end.paykitMs) }, nil),
+            (changed {
+                ($0.status, $0.recurrence.endsAt) = (.ended, end.paykitMs)
+                $0.periods = recurring(status: .subscribed, unpaidPeriods: [day(0)]).periods
+            }, PaykitRunningSubscription(id: runs.id, endsAt: end, mayBePaid: true)),
             (changed { $0.periods = recurring(status: .subscribed, unpaidPeriods: [day(0)]).periods },
              PaykitRunningSubscription(id: runs.id, mayBePaid: true)),
             // It goes on while its payee is blocked, which Paykit says of a proposal too.

@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import LDKNode
+import os
 import XCTest
 
 /// Paying over Spark while the node is off. The node here is never set up, as while it starts, and its payment list only
@@ -94,6 +95,40 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     private func sendOnSparkOnly() async throws -> PaymentHash {
         try await service.send(bolt11: Self.invoice, sparkOnly: true)
+    }
+
+    func testSpendingNoticeNeedsSettledOutboundPaymentsAndNoRailHold() async throws {
+        let hash = try invoiceHash
+        let pending = nodeSend(hash, at: 1, status: .pending)
+        service.nodePayments = { [pending] in [pending] }
+        let listedPending = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertFalse(listedPending)
+        let onchain = LDKNode.PaymentDetails(
+            id: hash, kind: .onchain(txid: hash, status: .unconfirmed), amountMsat: 20000, feePaidMsat: nil,
+            direction: .outbound, status: .pending, latestUpdateTimestamp: 1
+        )
+        service.nodePayments = { [onchain] }
+        let savingsPending = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertTrue(savingsPending, "Savings confirmations cannot move Spending")
+        service.nodePayments = { nil }
+        let unknown = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertFalse(unknown)
+        service.nodePayments = { [] }
+        service.beginLdkSend(paymentHash: hash)
+        let ldkSending = await service.spendingSendsSettled(nodeRunning: true)
+        service.endLdkSend(paymentHash: hash)
+        XCTAssertFalse(ldkSending)
+        let beforeSparkSend = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertTrue(beforeSparkSend)
+        XCTAssertTrue(service.beginRailSend(paymentHash: hash))
+        let sparkSending = await service.spendingSendsSettled(nodeRunning: true)
+        service.endRailSend(paymentHash: hash)
+        XCTAssertFalse(sparkSending)
+        let settled = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertTrue(settled)
+        service.railAttemptsStore.set([hash: 1], forKey: "channelFreeRailUncertainSendFailedAt")
+        let uncertain = await service.spendingSendsSettled(nodeRunning: true)
+        XCTAssertFalse(uncertain)
     }
 
     func testSparkSurelyCannotPayOnlyAWalletKnownToHaveNoChannelAndAnInvoiceTheNodeNeverSent() throws {
@@ -563,27 +598,171 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testSparkPaysAloneOnlyOnceItCanListItsPayments() async throws {
-        // The wipe at the end forgets this run's readiness, and with it what the app keeps about Spark.
+        // The wipes forget what an earlier test left and this run's readiness, and with them what the app keeps about Spark.
         try keepSparkRecords()
         keepExitReminders()
+        let noticeKey = "sparkNoticeSyncAfter.\(Env.networkName).\(SparkManager.shared.walletIndex)"
+        let otherKey = "sparkNoticeSyncAfter.\(Env.networkName).97"
+        snapshotAppDefaults("transfers", noticeKey, otherKey)
         let manager = SparkManager.shared
         let previous = manager.sdk
         let history = service.channelFreePaymentHistory
         defer { service.channelFreePaymentHistory = history }
-        manager.sdk = InfoSdk()
+        manager.sdk = nil
+        try await manager.wipe(walletIndex: 97)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: otherKey)
+        for key in ["transfers", "sparkOptimizationActivityAt", "sparkPendingContactWithdrawal", "sparkSentDeposits", noticeKey] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        SparkManager.pendingCrossChainSend = nil
+        let previousStatus = service.status
+        defer { service.setCachedStatusForTesting(previousStatus) }
+        service.setCachedStatusForTesting(nil)
+        let info = InfoSdk()
+        manager.sdk = info
         await manager.refreshState()
 
         XCTAssertTrue(manager.isReady)
         XCTAssertNil(manager.readySendableSats, "No sync ended in this run")
         XCTAssertFalse(manager.canPayAlone)
+        XCTAssertFalse(manager.isBalanceSettled)
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        XCTAssertFalse(PaykitAutomaticPayments.areSpendingRailsSettledNow())
+        let beforeSync = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(100_001)
+        XCTAssertFalse(beforeSync)
 
         await manager.onSdkEvent(.synced)
 
         XCTAssertTrue(manager.canPayAlone)
         XCTAssertNotNil(manager.readySendableSats)
+        XCTAssertTrue(manager.isBalanceSettled)
+        XCTAssertTrue(manager.isSpendingSettledForNotice)
+        XCTAssertEqual(PaykitAutomaticPayments.areSpendingRailsSettledNow(), manager.isSupported)
+        service.channelFreeRail = manager
+        let available = manager.readySendableSats ?? 0
+        XCTAssertGreaterThan(available, 0)
+        let enough = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available)
+        let short = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available + 1)
+        XCTAssertFalse(enough)
+        XCTAssertEqual(short, manager.isSupported)
+        // A fee limit counted on top is compared with the whole balance.
+        XCTAssertGreaterThan(100_000, available)
+        XCTAssertTrue(PaykitAutomaticPayments.canPayWithFeeNow(100_000))
+        XCTAssertFalse(PaykitAutomaticPayments.canPayWithFeeNow(100_001))
+        await checkArrivingDeposit(manager, info: info)
 
+        // The marker is long expired by wall time, but this balance read can still predate the claim.
+        UserDefaults.standard.set(670.0, forKey: "sparkOptimizationActivityAt")
+        XCTAssertFalse(manager.isBalanceSettled, "A sync starting in the last second of the grace period is inconclusive")
+        info.syncedAt = 1001
+        await manager.refreshState()
+        XCTAssertTrue(manager.isBalanceSettled)
+        UserDefaults.standard.removeObject(forKey: "sparkOptimizationActivityAt")
+        await checkOptimizationNotices(manager, info: info, key: noticeKey)
+
+        UserDefaults.standard.set(Data([0]), forKey: "sparkPendingContactWithdrawal")
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        XCTAssertFalse(PaykitAutomaticPayments.areSpendingRailsSettledNow())
+        let uncertain = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available + 1)
+        XCTAssertFalse(uncertain)
+        UserDefaults.standard.removeObject(forKey: "sparkPendingContactWithdrawal")
+
+        let listener = manager.eventHandler()
         try? await manager.wipe(walletIndex: 97)
+        await listener(.autoOptimization(optimizationEvent: .failed(error: "late")))
+        XCTAssertNil(UserDefaults.standard.object(forKey: otherKey))
+        XCTAssertEqual(UserDefaults.standard.double(forKey: noticeKey), 1000)
         manager.sdk = previous
+    }
+
+    private func checkArrivingDeposit(_ manager: SparkManager, info: InfoSdk) async {
+        let settledDuringRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        info.whileListingPayments = {
+            let isSettled = manager.isBalanceSettled
+            settledDuringRead.withLock { $0.append(isSettled) }
+        }
+        await manager.onSdkEvent(.newDeposits(newDeposits: []))
+        XCTAssertEqual(settledDuringRead.withLock { $0 }, [false], "The read the deposit asked for hasn't succeeded yet")
+        XCTAssertTrue(manager.isBalanceSettled)
+
+        // A read that began before the event says nothing of the deposit, so the event asks for one more.
+        let settledAtReads = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let event = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        info.whileListingPayments = {
+            let isSettled = manager.isBalanceSettled
+            let isFirstRead = settledAtReads.withLock { reads in
+                reads.append(isSettled)
+                return reads.count == 1
+            }
+            guard isFirstRead else { return }
+            // The event waits for the running read, so the read must not wait for the event.
+            let told = Task { await manager.onSdkEvent(.unclaimedDeposits(unclaimedDeposits: [])) }
+            event.withLock { $0 = told }
+            for _ in 0 ..< 1000 where manager.isBalanceSettled {
+                await Task.yield()
+            }
+        }
+        await manager.refreshState()
+        await event.withLock { $0 }?.value
+        info.whileListingPayments = nil
+        XCTAssertEqual(settledAtReads.withLock { $0 }, [true, false], "One more read, not yet settled while it runs")
+        XCTAssertTrue(manager.isBalanceSettled)
+    }
+
+    private func checkOptimizationNotices(_ manager: SparkManager, info: InfoSdk, key: String) async {
+        let defaults = UserDefaults.standard
+        func feed(_ event: AutoOptimizationEvent) async {
+            await manager.onSdkEvent(.autoOptimization(optimizationEvent: event))
+        }
+
+        await feed(.skipped)
+        XCTAssertTrue(manager.isSpendingSettledForNotice)
+        await feed(.started(totalRounds: 1))
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        XCTAssertNotNil(defaults.object(forKey: key), "A process exit may be the only interruption")
+        await feed(.skipped)
+        XCTAssertTrue(manager.isSpendingSettledForNotice)
+        for terminal in [AutoOptimizationEvent.completed, .skipped] {
+            await feed(.started(totalRounds: 1))
+            await feed(.roundCompleted(currentRound: 1, totalRounds: 1))
+            await manager.refreshState()
+            await feed(terminal)
+            XCTAssertFalse(manager.isSpendingSettledForNotice, "The balance was read during the swap")
+            XCTAssertLessThanOrEqual(defaults.double(forKey: key), Date().timeIntervalSince1970)
+        }
+
+        for interruption in [AutoOptimizationEvent.failed(error: "offline"), .cancelled] {
+            await feed(.started(totalRounds: 1))
+            await feed(interruption)
+            let deadline = defaults.double(forKey: key)
+            XCTAssertGreaterThan(deadline, Date().timeIntervalSince1970)
+            await feed(.skipped)
+            await feed(.started(totalRounds: 1))
+            await feed(.completed)
+            XCTAssertEqual(defaults.double(forKey: key), deadline)
+            XCTAssertNil(defaults.object(forKey: "sparkOptimizationActivityAt"))
+            XCTAssertFalse(manager.isSpendingSettledForNotice)
+        }
+
+        // Only the persisted timestamp survives a restart, with no active run to finish.
+        defaults.set(1000.0, forKey: key)
+        info.syncedAt = 1000
+        await manager.refreshState()
+        await feed(.skipped)
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        await feed(.started(totalRounds: 1))
+        await feed(.started(totalRounds: 1))
+        await feed(.skipped)
+        XCTAssertEqual(defaults.double(forKey: key), 1000)
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        info.syncedAt = 1001
+        info.syncError = .network(message: "offline")
+        await manager.refreshState()
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        info.syncError = nil
+        await manager.refreshState()
+        XCTAssertTrue(manager.isSpendingSettledForNotice)
+        XCTAssertTrue(manager.canPayAlone)
     }
 
     func testTheChannelCountIsKeptAsReadAndNeverAcrossAWipe() {
@@ -936,6 +1115,10 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// By the hashes kept of its sends, while the node runs.
     func testAHardwareWalletDoesntPayACodeWhoseSendIsKept() async throws {
         let hash = try invoiceHash
+        // The service keeps the rail of an attempt for the whole run, so the noted one has a hash of its own.
+        let toldHash = String(repeating: "7", count: 64)
+        var codeHash = hash
+        defer { service.noteAttempt(on: .ldk, paymentHash: toldHash) }
         let failedOnNode = [nodeSend(hash, at: 0, status: .failed)]
         let silence: () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
         let silenceNode = {
@@ -975,8 +1158,16 @@ final class SparkAlonePaymentTests: XCTestCase {
                 silenceNode()
                 self.spark.whileListing = silence
             }),
+            ("the node told of a failure, maybe an earlier one's, and is silent", .pending, {
+                codeHash = toldHash
+                self.service.recordLdkAttempt(paymentHash: toldHash)
+                self.service.noteAttempt(on: .ldk, paymentHash: toldHash)
+                self.service.noteNodeFailure(.paymentFailed(paymentId: toldHash, paymentHash: toldHash, reason: .routeNotFound))
+                silenceNode()
+            }),
         ]
         for (name, refusal, arrange) in cases {
+            codeHash = hash
             service.forgetRailAttempts()
             service.forgetLdkAttempts()
             service.nodePayments = { [] }
@@ -987,7 +1178,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
             var isAllowed = true
             do {
-                try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
+                try await app.checkHardwareCode(Self.decodedInvoice(codeHash), in: nil, isShown: { true })
             } catch {
                 isAllowed = false
             }
@@ -996,7 +1187,7 @@ final class SparkAlonePaymentTests: XCTestCase {
             guard refusal != nil else { continue }
 
             // The ordinary Send still can't tell, and keeps the code's address
-            app.scannedLightningInvoice = Self.decodedInvoice(hash)
+            app.scannedLightningInvoice = Self.decodedInvoice(codeHash)
             app.scannedOnchainInvoice = BitkitCore.OnChainInvoice(
                 address: "bcrt1qcode", amountSatoshis: 20, label: nil, message: nil, params: nil
             )
@@ -1010,20 +1201,25 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// The node answered before it began, and Spark after.
     func testAHardwareWalletDoesntPayACodeWhoseSendBeganWhileSparkWasAsked() async throws {
         let hash = try invoiceHash
+        markNeverListed()
         spark.whileListing = {
-            await self.eventually("The node was asked") { self.nodeAsked > 0 }
-            try? await Task.sleep(for: .milliseconds(100))
+            // Set as the node's listing is taken in, so the send comes after it
+            await self.eventually("The node's list was taken in") { self.service.hasCompleteLdkAttempts }
             self.service.recordLdkAttempt(paymentHash: hash)
         }
+        var looks: [EarlierLightningPayment?] = []
         var operations = ScanPaymentOperations.live(lightningService: service)
         operations.earlierPayment = { [service] bolt11, paymentHash in
-            await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+            let answer = await service.earlierPayment(bolt11: bolt11, paymentHash: paymentHash, asksNode: true, activity: { _ in nil })
+            looks.append(answer)
+            return answer
         }
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: operations)
 
         await assertThrowsAsync {
             try await app.checkHardwareCode(Self.decodedInvoice(hash), in: nil, isShown: { true })
         }
+        XCTAssertEqual(looks, [.unsent], "The look began before the send")
         XCTAssertEqual(app.hardwareCodeRefusal?.earlier, .pending)
     }
 
@@ -1049,6 +1245,10 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     /// A Spark SDK that read a balance, but ended no wallet sync.
     private final class InfoSdk: BreezSdk, @unchecked Sendable {
+        var syncedAt: UInt64 = 1000
+        var syncError: BreezSdkSpark.SyncError?
+        var whileListingPayments: (@MainActor () async -> Void)?
+
         init() {
             super.init(noPointer: NoPointer())
         }
@@ -1060,8 +1260,8 @@ final class SparkAlonePaymentTests: XCTestCase {
 
         override func getInfo(request _: GetInfoRequest) async throws -> GetInfoResponse {
             GetInfoResponse(
-                identityPubkey: "02", balanceSats: 100_000, tokenBalances: [:], recoverableFundsSats: 0, lastSyncError: nil,
-                lastSyncedAt: 1
+                identityPubkey: "02", balanceSats: 100_000, tokenBalances: [:], recoverableFundsSats: 0, lastSyncError: syncError,
+                lastSyncedAt: syncedAt
             )
         }
 
@@ -1070,7 +1270,8 @@ final class SparkAlonePaymentTests: XCTestCase {
         }
 
         override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
-            ListPaymentsResponse(payments: [])
+            await whileListingPayments?()
+            return ListPaymentsResponse(payments: [])
         }
 
         override func disconnect() async throws {}

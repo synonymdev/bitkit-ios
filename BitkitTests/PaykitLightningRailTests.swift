@@ -111,6 +111,27 @@ final class PaykitLightningRailTests: XCTestCase {
         )
     }
 
+    func testPostedNoticeRechecksWhenUsableChannelGainsFundsOrBecomesReady() {
+        let before = [channel(sats: 1500, isUsable: true)]
+        let after = [channel(sats: 3000, isUsable: true)]
+        let offline = [channel(sats: 3000, isUsable: false)]
+        XCTAssertTrue(Bitkit.LightningService.noticeCapacityImproved(from: before, to: after))
+        XCTAssertTrue(Bitkit.LightningService.noticeCapacityImproved(from: offline, to: after))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: before, to: offline))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: after, to: after))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: after, to: before))
+    }
+
+    func testNoticeNeedsLiveChannelCapacityAfterReceivingOrSpending() {
+        let before = [channel(sats: 1500, isUsable: true)]
+        let after = [channel(sats: 3000, isUsable: true)]
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityMatches(cached: nil, live: []))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityMatches(cached: before, live: after))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityMatches(cached: after, live: before))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityMatches(cached: before, live: [channel(sats: 1500, isUsable: false)]))
+        XCTAssertTrue(Bitkit.LightningService.noticeCapacityMatches(cached: after, live: after))
+    }
+
     func testAnInvoiceIsPaidOnlyInTimeOnItsNetworkAndForItsAmount() throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()))

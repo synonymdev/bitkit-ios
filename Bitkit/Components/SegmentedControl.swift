@@ -121,7 +121,7 @@ struct SegmentedControl<T: Hashable & CustomStringConvertible>: View {
                 .frame(minWidth: 20, minHeight: 20)
                 .background(Color.brandAccent)
                 .clipShape(Circle())
-                .accessibilityLabel(t("wallet__payment_requests_count", variables: ["count": "\(badge)"]))
+                .accessibilityLabel(tPlural("wallet__payment_requests_count", arguments: ["count": badge]))
         }
     }
 }

@@ -180,6 +180,28 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
+    func testAStalledBalanceNoticeDoesNotHoldAnOutcomeIndefinitely() async {
+        _ = useNoticeCenter()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await PaykitAllowanceNotifier.postInsufficientBalance(requestKey: "one", subjectText: "one", identity: nil, authorization: {
+                start.finish()
+                for await _ in answers {}
+                return .denied
+            })
+        }
+        for await _ in started {}
+        var shown = false
+        let outcome = PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", authorization: { .denied }) { shown = true }
+        try? await Task.sleep(for: PaykitAllowanceNotifier.waitLimit + .milliseconds(500))
+        XCTAssertTrue(shown)
+        answer.finish()
+        _ = await first.value
+        await outcome?.value
+    }
+
+    @MainActor
     func testTheMessagesOfOneIdentityStayInOrderHoweverLongIOSTakes() async {
         _ = useNoticeCenter()
         var shown = [String]()
@@ -189,6 +211,8 @@ final class ForegroundNotificationTests: XCTestCase {
             for await _ in answers {}
             return .denied
         }) { shown.append("first") }
+        // A balance step in between doesn't let the second one pass the first.
+        PaykitAllowanceNotifier.removeInsufficientBalance(requestKeys: ["one"])
         let second = PaykitAllowanceNotifier.post(title: "Accepted", body: "Alex", authorization: { .denied }) { shown.append("second") }
 
         try? await Task.sleep(for: PaykitAllowanceNotifier.waitLimit + .milliseconds(500))
@@ -545,6 +569,7 @@ final class ForegroundNotificationTests: XCTestCase {
     private final class NoticeCenter: PaykitNoticeCenter {
         var shown = [String]()
         private(set) var added = [String]()
+        private(set) var requests = [UNNotificationRequest]()
         /// Those it took and hasn't shown, which `showsLater` keeps until `showPending`.
         private(set) var pending = [String]()
         var showsLater = false
@@ -558,6 +583,7 @@ final class ForegroundNotificationTests: XCTestCase {
 
         func add(_ request: UNNotificationRequest) async throws {
             try await whileAdding()
+            requests.append(request)
             added.append(request.identifier)
             pending.append(request.identifier)
             if !showsLater {
@@ -638,5 +664,219 @@ final class ForegroundNotificationTests: XCTestCase {
             ["paykit-subscription-pubkyme|pubkythem|request-1|2026-12-01T00:00:00.000Z", "paykit-allowance-3F2504E0"],
             "A Paykit v0.2 reminder shares the prefix and stays"
         )
+    }
+
+    func testInsufficientBalanceShowsBannerAndStaysInNotificationCenterInForeground() {
+        XCTAssertEqual(
+            AppDelegate.foregroundPresentationOptions(
+                for: ["bitkit_action": PaykitPushContext.insufficientBalanceAction]
+            ),
+            [.banner, .list, .badge, .sound]
+        )
+    }
+
+    @MainActor
+    func testInsufficientBalanceNoticePostsExactInformationalCopyAndNeverReplacesOtherAlerts() async {
+        let center = useNoticeCenter(isEnabled: true)
+        await postNotice()
+        XCTAssertEqual(center.shown.count, 1)
+        let otherAlertId = center.shown[0]
+
+        let posted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-1",
+            subjectText: "request:req-1",
+            identity: "pubky" + String(repeating: "a", count: 52),
+            authorization: { .authorized },
+            notificationsEnabled: { true }
+        )
+
+        XCTAssertTrue(posted)
+        XCTAssertEqual(center.shown.count, 2, "Must not replace other allowance alerts")
+        XCTAssertTrue(center.shown.contains(otherAlertId))
+        let notice = center.requests.last
+        XCTAssertEqual(notice?.identifier, "\(PaykitPushContext.insufficientBalanceIdPrefix)req-1")
+        XCTAssertEqual(notice?.content.title, "Insufficient balance")
+        XCTAssertEqual(notice?.content.body, "A payment request is waiting for funds.")
+        XCTAssertNil(notice?.content.userInfo[PaykitPushContext.requestKey], "Must never route tap to a manual payment prompt")
+        XCTAssertEqual(
+            notice?.content.userInfo["bitkit_action"] as? String,
+            PaykitPushContext.insufficientBalanceAction
+        )
+        XCTAssertEqual(
+            notice?.content.userInfo[PaykitPushContext.insufficientBalanceRequestKey] as? String,
+            "request:req-1"
+        )
+        let activeKeys = await PaykitAllowanceNotifier.activeInsufficientBalanceKeys()
+        XCTAssertEqual(activeKeys, ["req-1"])
+
+        await PaykitAllowanceNotifier.removeInsufficientBalance(requestKeys: ["req-1"]).value
+        XCTAssertEqual(center.shown, [otherAlertId], "Targeted removal must preserve unrelated alerts")
+
+        let secondPosted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-2",
+            subjectText: "request:req-2",
+            identity: "pubky" + String(repeating: "a", count: 52),
+            authorization: { .provisional },
+            notificationsEnabled: { true }
+        )
+        XCTAssertTrue(secondPosted)
+        await PaykitAllowanceNotifier.removeAllInsufficientBalance().value
+        XCTAssertEqual(center.shown, [otherAlertId], "Bulk insufficient-balance removal must preserve unrelated alerts")
+
+        _ = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-3",
+            subjectText: "request:req-3",
+            identity: "pubky" + String(repeating: "a", count: 52),
+            authorization: { .authorized },
+            notificationsEnabled: { true }
+        )
+        await PaykitAllowanceNotifier.removeAll().value
+        XCTAssertEqual(center.shown, [], "Sign-out clears both insufficient-balance and other allowance notices")
+    }
+
+    @MainActor
+    func testInsufficientBalanceNoticeIsNotAddedOnceTheShortfallEnded() async {
+        let center = useNoticeCenter(isEnabled: true)
+        let posted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-funded",
+            subjectText: "request:req-funded",
+            identity: nil,
+            isStillShort: { false },
+            authorization: { .authorized },
+            notificationsEnabled: { true }
+        )
+        XCTAssertFalse(posted)
+        XCTAssertEqual(center.shown, [])
+    }
+
+    @MainActor
+    func testInsufficientBalanceNoticeRespectsPrivacySettingsAndShowsNoFallbackToast() async {
+        for (enabled, status) in [(false, .authorized), (true, .denied), (true, .notDetermined)] as [(Bool, UNAuthorizationStatus)] {
+            let center = useNoticeCenter(isEnabled: enabled)
+            let posted = await PaykitAllowanceNotifier.postInsufficientBalance(
+                requestKey: "req-denied",
+                subjectText: "request:req-denied",
+                identity: nil,
+                authorization: { status },
+                notificationsEnabled: { enabled }
+            )
+            XCTAssertFalse(posted)
+            XCTAssertEqual(center.shown, [])
+        }
+
+        let center = useNoticeCenter(isEnabled: true)
+        center.whileAdding = { throw NSError(domain: "test", code: 1) }
+        let failedAdd = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-fail",
+            subjectText: "request:req-fail",
+            identity: nil,
+            authorization: { .authorized },
+            notificationsEnabled: { true }
+        )
+        XCTAssertFalse(failedAdd)
+        XCTAssertEqual(center.shown, [])
+
+        var withdrawn = [String]()
+        var removeTask: Task<Void, Never>?
+        let withdrawnOnSignOut = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-signout",
+            subjectText: "request:req-signout",
+            identity: nil,
+            authorization: { .authorized },
+            notificationsEnabled: { true },
+            add: { _ in removeTask = PaykitAllowanceNotifier.removeAll() },
+            withdraw: { withdrawn.append($0) }
+        )
+        await removeTask?.value
+        XCTAssertFalse(withdrawnOnSignOut)
+        XCTAssertEqual(withdrawn, ["\(PaykitPushContext.insufficientBalanceIdPrefix)req-signout"])
+    }
+
+    @MainActor
+    func testInsufficientBalanceCannotLeaveTheWalletThatRequestedIt() async {
+        for beforeAdd in [true, false] {
+            let open = OSAllocatedUnfairLock(initialState: true)
+            var added = false
+            var withdrawn = false
+            let posted = await PaykitAllowanceNotifier.postInsufficientBalance(
+                requestKey: "old", subjectText: "request:old", identity: "old",
+                isCurrent: { open.withLock { $0 } },
+                authorization: {
+                    open.withLock { $0 = !beforeAdd }
+                    return .authorized
+                },
+                notificationsEnabled: { true },
+                add: { _ in
+                    added = true
+                    open.withLock { $0 = false }
+                },
+                withdraw: { _ in withdrawn = true }
+            )
+            XCTAssertFalse(posted)
+            XCTAssertEqual(added, !beforeAdd)
+            XCTAssertEqual(withdrawn, added)
+        }
+    }
+
+    @MainActor
+    func testInsufficientBalanceTapIsConsumedWithoutPayloadLoggingOrNavigation() {
+        PaykitPushTap.Pending.shared.tap = nil
+        SparkExitManager.shared.opensProgress = false
+        PaykitSubscriptionReminders.Tap.shared.due = nil
+        var unhandledCalled = false
+        let userInfo: [AnyHashable: Any] = [
+            "bitkit_action": PaykitPushContext.insufficientBalanceAction,
+            PaykitPushContext.insufficientBalanceRequestKey: "request:req-private",
+            PaykitPushContext.identityKey: "pubky" + String(repeating: "a", count: 52),
+        ]
+
+        AppDelegate.handleNotificationResponse(
+            userInfo: userInfo,
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            onUnhandled: { _ in unhandledCalled = true }
+        )
+
+        XCTAssertFalse(unhandledCalled, "Informational tap must never fall through to payload-logging handler")
+        XCTAssertNil(PaykitPushTap.Pending.shared.tap, "Informational tap must never route to a payment sheet")
+        XCTAssertFalse(SparkExitManager.shared.opensProgress)
+        XCTAssertNil(PaykitSubscriptionReminders.Tap.shared.due)
+    }
+
+    @MainActor
+    func testTargetedAndBulkInsufficientBalanceRemovalDuringAddWithdrawsLatePost() async {
+        _ = useNoticeCenter(isEnabled: true)
+        var withdrawn = [String]()
+        var removeTask: Task<Void, Never>?
+
+        let targetedPosted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-targeted-race",
+            subjectText: "request:req-targeted-race",
+            identity: nil,
+            authorization: { .authorized },
+            notificationsEnabled: { true },
+            add: { _ in
+                removeTask = PaykitAllowanceNotifier.removeInsufficientBalance(requestKeys: ["req-targeted-race"])
+            },
+            withdraw: { withdrawn.append($0) }
+        )
+        await removeTask?.value
+        XCTAssertFalse(targetedPosted)
+        XCTAssertEqual(withdrawn, ["\(PaykitPushContext.insufficientBalanceIdPrefix)req-targeted-race"])
+
+        withdrawn.removeAll()
+        let bulkPosted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-bulk-race",
+            subjectText: "request:req-bulk-race",
+            identity: nil,
+            authorization: { .authorized },
+            notificationsEnabled: { true },
+            add: { _ in
+                removeTask = PaykitAllowanceNotifier.removeAllInsufficientBalance()
+            },
+            withdraw: { withdrawn.append($0) }
+        )
+        await removeTask?.value
+        XCTAssertFalse(bulkPosted)
+        XCTAssertEqual(withdrawn, ["\(PaykitPushContext.insufficientBalanceIdPrefix)req-bulk-race"])
     }
 }

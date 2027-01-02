@@ -1775,7 +1775,7 @@
 "wallet__payment_request_mismatch" = "Die Zahlungsdetails stimmten nicht mit der Anforderung überein. Zahlung abgebrochen.";
 "wallet__payment_requests" = "Zahlungsanforderungen";
 "wallet__payment_requests_pending_count" = "{count} ausstehend";
-"wallet__payment_requests_count" = "{count} Zahlungsanforderungen";
+"wallet__payment_requests_count" = "{count, plural, one {# Zahlungsanforderung} other {# Zahlungsanforderungen}}";
 "wallet__payment_requests_review" = "Prüfe jede Anforderung und bezahle oder verwirf sie.";
 "wallet__payment_request_dismiss" = "Verwerfen";
 "wallet__payment_requests_not_now" = "Nicht jetzt";
@@ -2249,6 +2249,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Kontingent hinzugefügt";
 "subscriptions__allowance_offer_accepted_description" = "{name} hat ein Kontingent für dich eingerichtet";
 "subscriptions__allowance_offers_accepted_description" = "{names} haben Kontingente für dich eingerichtet";
+"subscriptions__allowance_insufficient_balance_title" = "Guthaben nicht ausreichend";
+"subscriptions__allowance_insufficient_balance_description" = "Eine Zahlungsanfrage wartet auf ausreichendes Guthaben.";
 "subscriptions__allowance_limit_title" = "Limit erreicht";
 "subscriptions__allowance_limit_description" = "Eine Anforderung über {amount} von {name} übersteigt dein Kontingent. Prüfe sie, um zu bezahlen.";
 "subscriptions__allowance_auto_paid" = "Automatisch bezahlt";

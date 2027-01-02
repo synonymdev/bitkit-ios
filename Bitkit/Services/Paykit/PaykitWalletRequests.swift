@@ -498,6 +498,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var sendsInFlight: Set<UUID> = []
     /// Running payments of each request or Billing Period, and those a payment went out for that has not failed since.
     private var paymentsInFlight: [PaykitIncomingRequest.ID: Int] = [:]
+
+    var needsWalletForPayment: Bool {
+        lock.withLock {
+            readToPay != nil || !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || !paymentsInFlight.isEmpty || !sendsInFlight.isEmpty
+        }
+    }
+
     private var paidRequests: Set<PaykitIncomingRequest.ID> = []
     /// What each of those attempts paid: Paykit's list may no longer have an attempt by the time it is told as failed.
     private var paidByAttempt: [String: PaykitIncomingRequest.ID] = [:]
@@ -1077,7 +1084,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let hasAllSent = await (try? reads.activity(of: wallet).isWhole) == true
         let (beingPaid, date) = (requestsBeingPaid, now())
         func running(_ subscription: PaykitSubscription?, isShown: Bool, mayBePaid: Bool = false) -> PaykitRunningSubscription? {
-            guard let subscription, subscription.lifecycleState == .activeRecurring else { return nil }
+            // One Paykit lists as ended no longer runs, unless a payment of it is under way or may have gone out.
+            guard let subscription, subscription.lifecycleState == .activeRecurring, !subscription.isListedEnded || mayBePaid
+            else { return nil }
             let endsAt = subscription.recurrence.endDate
             guard endsAt.map({ $0 > date }) ?? true else { return nil }
             return PaykitRunningSubscription(id: subscription.id, endsAt: endsAt, isShown: isShown, mayBePaid: mayBePaid)
@@ -1220,6 +1229,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 let others = (acceptancesUnderWay[id.payee] ?? 1) - 1
                 acceptancesUnderWay[id.payee] = others > 0 ? others : nil
             }
+            automaticPayments().resumeDeferredNotices()
         }
         // Only once it counts: a deletion of the profile or the contact that begins later finds it under way.
         guard await !PubkyProfileManager.isProfileDeletionInFlight, !automaticPayments().isBeingDeleted(id.payee) else {
@@ -1529,6 +1539,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 let others = (paymentsInFlight[id] ?? 1) - 1
                 paymentsInFlight[id] = others > 0 ? others : nil
             }
+            automaticPayments().resumeDeferredNotices()
             notifyChanged()
         }
         return try await orderWork {
@@ -1828,6 +1839,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The contact can be paid again, `once` the warning that this payment may have gone out is kept: nothing would tell of it before.
     private func free(_ payee: Data, after payment: UUID, isPaid: Bool, once warningKept: Task<Void, Never>?) {
         guard let warningKept else {
+            defer { automaticPayments().resumeDeferredNotices() }
             return lock.withLock {
                 // Its store can be gone by now, and the next one has payments of its own.
                 guard contactsBeingPaid[payee] == payment else { return }
@@ -2038,6 +2050,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                             readToPay = nil
                         }
                     }
+                    automaticPayments().resumeDeferredNotices()
                 }
                 return try await readFeedUnlessFresh(wallet)
             }
@@ -2674,7 +2687,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 sendsInFlight.insert(order.id)
             }
         }
-        defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
+        defer {
+            lock.withLock { _ = sendsInFlight.remove(order.id) }
+            automaticPayments().resumeDeferredNotices()
+        }
         // The user can have left the screen, so the lists show it from now on.
         notifyChanged()
         // Once the user waited, a request without an answer is kept instead. Paykit takes that only while the first try is under way.

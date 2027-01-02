@@ -178,6 +178,7 @@ actor PubkyAppProfileStore {
     private var writeGate = ProfileWriteGate()
     /// Copy refreshes under way, which a save waits for before it writes the copy.
     private var copyRefreshes: [String: [UUID: Task<Void, Never>]] = [:]
+    private var onCopyWriteWait: (@Sendable () -> Void)?
     /// Pubkys whose new profile's copy wasn't written yet, so a load takes no tags from the stored copy, which an earlier
     /// profile may have left. True once a write of it failed: any copy there is then counts as the profile's own.
     private var writingNewCopy: [String: Bool] = [:]
@@ -209,8 +210,8 @@ actor PubkyAppProfileStore {
         try await load(publicKey: publicKey, restarts: 2)
     }
 
-    /// A load starts over when the new profile's note changed while it ran, or a copy it found none of is there after all.
-    /// Out of restarts, it returns the tags as not read.
+    /// A load starts over when the new profile's note changed while it ran, a copy it found none of is there after all, or
+    /// the copy it is about to refresh changed. Out of restarts, it returns the tags as not read.
     private func load(publicKey: String, restarts: Int) async throws -> PubkyProfile {
         let key = Self.normalized(publicKey)
         let generation = writeGate.generation(key)
@@ -282,8 +283,7 @@ actor PubkyAppProfileStore {
         // must keep.
         profile.tagsUnread = note == false || copyReadError != nil
         if isStale {
-            profile = profile.withTags([])
-            profile.tagsUnread = true
+            profile = Self.withUnreadTags(profile)
         }
         remember(profile, for: key)
         guard !isStale else { return profile }
@@ -292,8 +292,29 @@ actor PubkyAppProfileStore {
         // The gate is checked last, after the await, so no save starts between the check and the refresh being tracked.
         let isOutdatedCopy = !isNewProfile && copy != nil && copy != PubkyProfileData.from(profile: profile)
         if isMissingNewCopy || isOutdatedCopy, !Self.pubkyAppAvatarPending.contains(key), heldCopies[key] == nil,
-           await isSignedIn(key), writeGate.mayRefreshCopy(key, epoch: copyEpoch)
+           await isSignedIn(key)
         {
+            // Another device can have written the copy since this load read it.
+            if isOutdatedCopy {
+                let stored: PubkyProfileData?
+                do {
+                    stored = try await profileIO.fetchBitkitProfile(key)
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+                    return profile
+                }
+                if stored != copy {
+                    if restarts > 0 {
+                        return try await load(publicKey: publicKey, restarts: restarts - 1)
+                    }
+                    let unread = Self.withUnreadTags(profile)
+                    remember(unread, for: key)
+                    return unread
+                }
+            }
+            guard writeGate.mayRefreshCopy(key, epoch: copyEpoch) else { return profile }
             let id = UUID()
             let refreshed = profile
             let refresh = Task { _ = try? await publishCopy(refreshed, expectedIdentity: key, generation: generation) }
@@ -382,6 +403,7 @@ actor PubkyAppProfileStore {
         // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
         if copyUnread {
             for refresh in copyRefreshes[key, default: [:]].values {
+                onCopyWriteWait?()
                 await refresh.value
             }
         }
@@ -513,6 +535,11 @@ actor PubkyAppProfileStore {
         }
     }
 
+    /// Calls `observer` as a save starts to wait for a copy write before it reads the copy; a test seam.
+    func observeCopyWriteWait(_ observer: @escaping @Sendable () -> Void) {
+        onCopyWriteWait = observer
+    }
+
     /// Returns once the copy writes under way for `publicKey` have ended; a test seam.
     func waitForCopyWrites(publicKey: String) async {
         for write in copyRefreshes[Self.normalized(publicKey), default: [:]].values {
@@ -540,6 +567,12 @@ actor PubkyAppProfileStore {
     /// The form's tags, plus the stored ones it could not show after a failed copy read.
     private static func tags(_ tags: [String], keeping storedTags: [String]) -> [String] {
         storedTags + tags.filter { !storedTags.contains($0) }
+    }
+
+    private static func withUnreadTags(_ profile: PubkyProfile) -> PubkyProfile {
+        var profile = profile.withTags([])
+        profile.tagsUnread = true
+        return profile
     }
 
     private func remember(_ profile: PubkyProfile, for key: String) {

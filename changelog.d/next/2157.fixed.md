@@ -1,0 +1,1 @@
+Paying a contact in USDT now waits until the wallet is ready to send, people who only received an Allowance are told after the update that it ended, and ended subscriptions no longer count toward monthly costs or hold back deleting a profile.

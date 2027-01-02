@@ -111,6 +111,41 @@ final class AppResetTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
     }
 
+    func testTheSettingsStepKeepsOnlyTheRemovalsThatWereAskedFor() throws {
+        let domain = "AppResetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { defaults.removePersistentDomain(forName: domain) }
+        let asked = "pubky" + String(repeating: "y", count: 52)
+        PaykitV01Endpoints.askForRemoval(identity: asked, defaults: defaults)
+        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
+        defaults.set(["pubky" + String(repeating: "b", count: 52)], forKey: PaykitV01Endpoints.owedIdentitiesKey)
+        defaults.set("setting", forKey: "setting")
+
+        // Twice, as a wipe that is cut off after this step runs it again.
+        for _ in 0 ..< 2 {
+            PaykitV01Endpoints.clearPreferences(defaults, domain: domain)
+
+            XCTAssertEqual(defaults.persistentDomain(forName: domain)?.keys.sorted(), [PaykitV01Endpoints.askedIdentitiesKey])
+            XCTAssertEqual(defaults.stringArray(forKey: PaykitV01Endpoints.askedIdentitiesKey), [asked])
+        }
+
+        PaykitV01Endpoints.settleOwedRemoval(removedFor: asked, defaults: defaults)
+        defaults.set("setting", forKey: "setting")
+        PaykitV01Endpoints.clearPreferences(defaults, domain: domain)
+
+        XCTAssertNil(defaults.object(forKey: "setting"))
+    }
+
+    func testThePreferencesCountAsSavedOnlyWhereThereAreSome() throws {
+        let domain = "AppResetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { defaults.removePersistentDomain(forName: domain) }
+
+        XCTAssertFalse(PaykitV01Endpoints.arePreferencesSaved(defaults, domain: domain))
+        defaults.set("setting", forKey: "setting")
+        XCTAssertTrue(PaykitV01Endpoints.arePreferencesSaved(defaults, domain: domain))
+    }
+
     func testTheKeychainStepKeepsThePinItsCounterAndTheIntent() throws {
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
         snapshotAppDefaults(

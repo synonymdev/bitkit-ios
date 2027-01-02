@@ -1623,7 +1623,7 @@
 "wallet__payment_request_mismatch" = "لم تطابق تفاصيل الدفع الطلب. تم إلغاء الدفع.";
 "wallet__payment_requests" = "طلبات الدفع";
 "wallet__payment_requests_pending_count" = "{count} معلقة";
-"wallet__payment_requests_count" = "{count} طلبات دفع";
+"wallet__payment_requests_count" = "{count, plural, zero {# طلبات دفع} one {# طلب دفع} two {طلبا دفع} few {# طلبات دفع} many {# طلب دفع} other {# طلب دفع}}";
 "wallet__payment_requests_review" = "راجع كل طلب، ثم ادفع أو تجاهل.";
 "wallet__payment_request_dismiss" = "تجاهل";
 "wallet__payment_requests_not_now" = "ليس الآن";
@@ -1930,6 +1930,8 @@
 "subscriptions__allowance_offer_accepted_title" = "تمت إضافة مخصص";
 "subscriptions__allowance_offer_accepted_description" = "أعدّ {name} مخصصًا لك";
 "subscriptions__allowance_offers_accepted_description" = "أعدّ {names} مخصصات لك";
+"subscriptions__allowance_insufficient_balance_title" = "الرصيد غير كافٍ";
+"subscriptions__allowance_insufficient_balance_description" = "هناك طلب دفع بانتظار توفر الرصيد الكافي.";
 "subscriptions__allowance_limit_title" = "تم بلوغ الحد";
 "subscriptions__allowance_limit_description" = "طلب بقيمة {amount} من {name} يتجاوز مخصصك. راجعه للدفع.";
 "subscriptions__allowance_auto_paid" = "مدفوع تلقائيًا";

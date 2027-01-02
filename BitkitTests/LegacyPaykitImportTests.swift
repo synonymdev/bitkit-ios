@@ -881,10 +881,10 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - The notice
 
-    /// The allowances `identity` granted alex, those that paid alex by themselves, and those that ended by their contact and
-    /// ID, as both apps' 3.2 wrote them.
+    /// The allowances `identity` granted alex, those that paid alex by themselves, those whose proposal it answered, such as one
+    /// it received, and those that ended by their contact and ID, as both apps' 3.2 wrote them.
     private func allowances(
-        _ identity: String, ids: [String] = [], paid: [String] = [], ended: [(contact: String, id: String)]?
+        _ identity: String, ids: [String] = [], paid: [String] = [], answered: [String] = [], ended: [(contact: String, id: String)]?
     ) -> JSONValue {
         let group = JSONValue.object([
             "id": .string("group"), "counterparty": .string("pubky\(Self.alex)"), "createdAt": .string("2026-06-22T12:00:00.000Z"),
@@ -899,6 +899,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         return .object([identity: .object([
             "groups": .array(ids.isEmpty ? [] : [group]),
             "automaticSpends": .array(spends),
+            "presentedProposalIds": .array(answered.map { .string("pubky\(Self.alex)/\($0)") }),
             "endedAllowanceIds": ended.map { .array($0.map { .string("pubky\($0.contact)/\($0.id)") }) } ?? .null,
         ])])
     }
@@ -931,6 +932,9 @@ final class LegacyPaykitImportTests: XCTestCase {
             ("one the payee asked for, known only by its payment", old(), ["allowances": allowances(owner, paid: ["1"], ended: [])], true),
             ("an ended one the payee asked for", old(), ["allowances": allowances(owner, paid: ["1"], ended: [(Self.alex, "1")])], false),
             ("another identity's allowance", old(), ["allowances": allowances("pubky\(Self.robin)", ids: ["1"], ended: [])], false),
+            ("a received allowance", old(), ["allowances": allowances(owner, answered: ["1"], ended: [])], true),
+            ("an ended received allowance", old(), ["allowances": allowances(owner, answered: ["1"], ended: [(Self.alex, "1")])], false),
+            ("one another identity received", old(), ["allowances": allowances("pubky\(Self.robin)", answered: ["1"], ended: [])], false),
             ("a paid subscription", old(attempts: [attempt("a", for: "r", .succeeded, period: .july)]), [:], true),
             ("one whose next payment is late", old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]), [:], true),
             ("one whose payment failed", old(attempts: [attempt("a", for: "r", .failed, period: .july)]), [:], false),

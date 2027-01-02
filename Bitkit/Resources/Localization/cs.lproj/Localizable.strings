@@ -1777,7 +1777,7 @@
 "wallet__payment_request_mismatch" = "Platební údaje neodpovídaly žádosti. Platba byla zrušena.";
 "wallet__payment_requests" = "Žádosti o platbu";
 "wallet__payment_requests_pending_count" = "Čekající: {count}";
-"wallet__payment_requests_count" = "Žádosti o platbu: {count}";
+"wallet__payment_requests_count" = "{count, plural, one {# žádost o platbu} few {# žádosti o platbu} many {# žádosti o platbu} other {# žádostí o platbu}}";
 "wallet__payment_requests_review" = "Zkontrolujte každou žádost a poté ji zaplaťte nebo odmítněte.";
 "wallet__payment_request_dismiss" = "Odmítnout";
 "wallet__payment_requests_not_now" = "Teď ne";
@@ -2252,6 +2252,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Povolení plateb přidáno";
 "subscriptions__allowance_offer_accepted_description" = "Uživatel {name} vám nastavil povolení plateb";
 "subscriptions__allowance_offers_accepted_description" = "Uživatelé {names} vám nastavili povolení plateb";
+"subscriptions__allowance_insufficient_balance_title" = "Nedostatečný zůstatek";
+"subscriptions__allowance_insufficient_balance_description" = "Žádost o platbu čeká na dostatek prostředků.";
 "subscriptions__allowance_limit_title" = "Limit dosažen";
 "subscriptions__allowance_limit_description" = "Žádost o {amount} od {name} přesahuje vaše povolení. Zkontrolujte ji a zaplaťte.";
 "subscriptions__allowance_auto_paid" = "Zaplaceno automaticky";

@@ -170,3 +170,7 @@ journey environment can't produce it:
 open sheet or drawer. `review-refresh.xml` sends a second request while the first review is open, then
 checks that the open review stays usable, also across app lock, and the second request is presented
 once the first has closed. These steps set no arrival deadline.
+
+`notice-dismissal.xml` checks that tapping a request alert closes Sent and opens the right review.
+It also checks that a review with insufficient funds closes with a single message when the issuer
+cancels the request or it expires while the app is locked.

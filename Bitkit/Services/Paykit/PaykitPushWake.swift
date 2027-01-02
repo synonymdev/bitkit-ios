@@ -88,7 +88,7 @@ struct PaykitPushWake: Sendable {
 
     /// A sign-out clears all request shortcuts. A block removes only that peer's alerts for the same identity.
     static func shouldClear(_ info: [AnyHashable: Any], identity: String?, blocked: Set<Data>) -> Bool {
-        guard let text = info[PaykitPushContext.requestKey] as? String,
+        guard let text = (info[PaykitPushContext.requestKey] ?? info[PaykitPushContext.insufficientBalanceRequestKey]) as? String,
               let owner = info[PaykitPushContext.identityKey] as? String else { return false }
         guard let identity else { return true }
         guard PubkyPublicKeyFormat.matches(owner, identity), let subject = PaykitPushSubject(text: text) else { return false }
@@ -120,6 +120,7 @@ struct PaykitPushWake: Sendable {
         guard isCurrent() else { return }
         let identifiers = delivered.map(\.request).filter {
             subject(of: $0.content.userInfo, for: context.identity).map(settled.contains) == true
+                || insufficientBalanceSubject(of: $0.content.userInfo, for: context.identity).map(settled.contains) == true
         }.map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         context.forgetNotified(over ?? settled)
@@ -136,6 +137,25 @@ struct PaykitPushWake: Sendable {
     static func subject(of info: [AnyHashable: Any], for identity: String) -> PaykitPushSubject? {
         guard info[PaykitPushContext.identityKey] as? String == identity else { return nil }
         return (info[PaykitPushContext.requestKey] as? String).flatMap(PaykitPushSubject.init)
+    }
+
+    /// What a delivered insufficient-balance alert names, nil for another identity's and for any other alert.
+    static func insufficientBalanceSubject(of info: [AnyHashable: Any], for identity: String) -> PaykitPushSubject? {
+        guard let owner = info[PaykitPushContext.identityKey] as? String,
+              PubkyPublicKeyFormat.matches(owner, identity) else { return nil }
+        return (info[PaykitPushContext.insufficientBalanceRequestKey] as? String).flatMap(PaykitPushSubject.init)
+    }
+
+    /// Whether a delivered notification is an insufficient-balance alert that stays as the app opens. Before the wallet is open, the
+    /// identity this device still holds says whose it has to be, so none stays after a sign-out or a wipe.
+    static func keepsInsufficientBalance(
+        identifier: String, info: [AnyHashable: Any], isAllowed: Bool, openIdentity: String?, heldIdentity: String?,
+        settled: Set<PaykitPushSubject>
+    ) -> Bool {
+        guard isAllowed, identifier.hasPrefix(PaykitPushContext.insufficientBalanceIdPrefix), let expected = openIdentity ?? heldIdentity,
+              let subject = insufficientBalanceSubject(of: info, for: expected)
+        else { return false }
+        return !settled.contains(subject)
     }
 
     /// Called only if expiry hasn't already handed the fallback to iOS.

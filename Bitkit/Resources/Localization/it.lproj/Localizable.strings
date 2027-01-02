@@ -1751,7 +1751,7 @@
 "wallet__payment_request_mismatch" = "I dati di pagamento non corrispondono alla richiesta. Pagamento annullato.";
 "wallet__payment_requests" = "Richieste di Pagamento";
 "wallet__payment_requests_pending_count" = "{count} in attesa";
-"wallet__payment_requests_count" = "{count} richieste di pagamento";
+"wallet__payment_requests_count" = "{count, plural, one {# richiesta di pagamento} many {# richieste di pagamento} other {# richieste di pagamento}}";
 "wallet__payment_requests_review" = "Controlla ogni richiesta, poi paga o ignora.";
 "wallet__payment_request_dismiss" = "Ignora";
 "wallet__payment_requests_not_now" = "Non Ora";
@@ -2223,6 +2223,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Plafond Aggiunto";
 "subscriptions__allowance_offer_accepted_description" = "{name} ha impostato un Plafond per te";
 "subscriptions__allowance_offers_accepted_description" = "{names} hanno impostato dei Plafond per te";
+"subscriptions__allowance_insufficient_balance_title" = "Saldo insufficiente";
+"subscriptions__allowance_insufficient_balance_description" = "Una richiesta di pagamento è in sospeso per mancanza di fondi.";
 "subscriptions__allowance_limit_title" = "Limite Raggiunto";
 "subscriptions__allowance_limit_description" = "Una richiesta di {amount} da {name} supera il tuo plafond. Controllala per pagare.";
 "subscriptions__allowance_auto_paid" = "Pagato automaticamente";

@@ -1772,7 +1772,7 @@
 "wallet__payment_request_mismatch" = "Платёжные данные не совпали с запросом. Платёж отменён.";
 "wallet__payment_requests" = "Запросы на Оплату";
 "wallet__payment_requests_pending_count" = "В ожидании: {count}";
-"wallet__payment_requests_count" = "Запросов на оплату: {count}";
+"wallet__payment_requests_count" = "{count, plural, one {# запрос на оплату} few {# запроса на оплату} many {# запросов на оплату} other {# запроса на оплату}}";
 "wallet__payment_requests_review" = "Проверьте каждый запрос, затем оплатите или отклоните его.";
 "wallet__payment_request_dismiss" = "Отклонить";
 "wallet__payment_requests_not_now" = "Не Сейчас";
@@ -2244,6 +2244,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Лимит автооплаты добавлен";
 "subscriptions__allowance_offer_accepted_description" = "Пользователь {name} настроил для вас лимит автооплаты";
 "subscriptions__allowance_offers_accepted_description" = "Пользователи {names} настроили для вас лимиты автооплаты";
+"subscriptions__allowance_insufficient_balance_title" = "Недостаточно средств";
+"subscriptions__allowance_insufficient_balance_description" = "Запрос на оплату ожидает пополнения баланса.";
 "subscriptions__allowance_limit_title" = "Лимит Достигнут";
 "subscriptions__allowance_limit_description" = "Запрос на {amount} от {name} превышает ваш лимит автооплаты. Проверьте его, чтобы оплатить.";
 "subscriptions__allowance_auto_paid" = "Оплачено автоматически";

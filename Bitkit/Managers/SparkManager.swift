@@ -63,6 +63,52 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && hasReadableList
     }
 
+    private var hasPendingSend = true
+    @ObservationIgnored private var pendingSendEvents = 0
+    /// Spark told of a deposit, and no read begun since has succeeded, so money may be on its way.
+    private var hasUnreadDeposit = false
+    @ObservationIgnored private var depositEvents = 0
+    private var balanceSyncedAt: UInt64?
+
+    /// After an interrupted swap, a sync that began before the claim window closed can still omit leaves.
+    private var isOptimizationSettled: Bool {
+        guard !isOptimizing, noticeRun == nil, noticeSession.key == Self.noticeSyncKey(walletIndex) else { return false }
+        for (key, grace) in [(Self.optimizationActivityKey, Self.counterSwapClaimGraceSeconds), (noticeSession.key, 0)] {
+            guard let mark = UserDefaults.standard.object(forKey: key) else { continue }
+            guard let activity = mark as? TimeInterval, activity > 0, let balanceSyncedAt else { return false }
+            let end = activity + grace
+            guard Date().timeIntervalSince1970 > end, TimeInterval(balanceSyncedAt) > end else { return false }
+        }
+        return true
+    }
+
+    nonisolated static func hasPendingSend(in payments: [Payment]) -> Bool {
+        payments.contains { $0.paymentType == .send && $0.status == .pending }
+    }
+
+    /// Whether Spark's balance is live, synced, settled, and has no unclaimed deposits, leaf optimization, or active exit.
+    var isBalanceSettled: Bool {
+        return canPayAlone && !isBalanceFromBeforeAway && keptBalanceSats == nil
+            && !hasPendingSend && spends.inFlight == 0 && !spends.isHeld && withdrawalFailedAt == nil
+            && !hasUnreadDeposit && pendingDepositSats == 0 && deposits.allSatisfy(\.isClaimed) && !isExiting && isOptimizationSettled
+    }
+
+    /// Only check the journals when considering a notice, outside SwiftUI's observation of the balance.
+    /// Even an unreadable send journal means we can't yet rule out a pending payment.
+    var isSpendingSettledForNotice: Bool {
+        guard isBalanceSettled, readySendableSats != nil, !isWithdrawingToContact, !crossChainSends.isSending,
+              UserDefaults.standard.object(forKey: Self.pendingContactWithdrawalKey) == nil
+        else { return false }
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: Self.pendingCrossChainSendUrl.path)
+            return false
+        } catch let error as CocoaError {
+            return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        } catch {
+            return false
+        }
+    }
+
     /// The app was in the background or a deposit was claimed, and no balance read since comes with a wallet sync begun
     /// after that, or the last read failed, so money may be missing.
     var isBalanceFromBeforeAway: Bool {
@@ -168,7 +214,14 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var listenerId: String?
     @ObservationIgnored private var connectTask: Task<Void, Error>?
     /// A leaf optimization is running, as its events tell.
-    @ObservationIgnored private var isOptimizing = false
+    private var isOptimizing = false
+    private var noticeSession = (id: UUID(), key: SparkManager.noticeSyncKey(0))
+    private var noticeRun: (previous: TimeInterval?, moved: Bool)?
+
+    private static func noticeSyncKey(_ index: Int) -> String {
+        "sparkNoticeSyncAfter.\(Env.networkName).\(index)"
+    }
+
     /// Sends and withdrawals past their exit check, which an exit starting waits for.
     let spends = SparkSpends { SparkExitManager.shared.isExiting }
     /// Waiting before an exit quote for value an interrupted leaf optimization still owes the wallet.
@@ -400,6 +453,40 @@ final class SparkManager: ChannelFreeLightningRail {
         spends.release()
     }
 
+    /// Persist the claim deadline during a run in case the app stops. A clean finish needs only a
+    /// sync after the last swap, but it cannot settle an interruption from a previous run.
+    private func noteOptimizationForNotice(_ event: AutoOptimizationEvent) {
+        let key = noticeSession.key
+        let defaults = UserDefaults.standard
+        let mark = defaults.object(forKey: key)
+        let cutoff = mark as? TimeInterval
+        guard mark == nil || (cutoff ?? 0) > 0 else { return }
+        let now = Date().timeIntervalSince1970
+        switch event {
+        case .started, .roundCompleted:
+            if noticeRun == nil {
+                noticeRun = (cutoff, false)
+            }
+            if case .roundCompleted = event {
+                noticeRun?.moved = true
+            }
+        case .cancelled, .failed:
+            noticeRun = nil
+        case .completed, .skipped:
+            defer { noticeRun = nil }
+            if case .skipped = event, noticeRun?.moved != true {
+                if let noticeRun {
+                    defaults.set(noticeRun.previous, forKey: key)
+                }
+                return
+            }
+            let previous = noticeRun == nil ? cutoff : noticeRun?.previous
+            defaults.set(max(previous ?? 0, now), forKey: key)
+            return
+        }
+        defaults.set(max(cutoff ?? 0, now + Self.counterSwapClaimGraceSeconds), forKey: key)
+    }
+
     private func noteOptimization(_ event: AutoOptimizationEvent) {
         switch event {
         case .started, .roundCompleted:
@@ -415,6 +502,10 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func noteOptimizationCutShort() {
+        noticeSession.id = UUID()
+        if noticeRun != nil {
+            noteOptimizationForNotice(.cancelled)
+        }
         guard isOptimizing else { return }
         isOptimizing = false
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.optimizationActivityKey)
@@ -576,6 +667,8 @@ final class SparkManager: ChannelFreeLightningRail {
             try? await connected.disconnect()
             throw CancellationError()
         }
+        noticeRun = nil
+        noticeSession = (UUID(), Self.noticeSyncKey(walletIndex))
         listenerId = await connected.addEventListener(listener: SparkEventListener(handler: eventHandler()))
         sdk = connected
         sendKeySecret = secret
@@ -668,6 +761,7 @@ final class SparkManager: ChannelFreeLightningRail {
         }
         connectTask = nil
         UserDefaults.standard.removeObject(forKey: Self.optimizationActivityKey)
+        noticeRun = nil
         isOptimizing = false
         if LightningService.shared.channelFreeRail === self {
             LightningService.shared.channelFreeRail = nil
@@ -701,12 +795,14 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func deleteWipedData(walletIndex: Int) throws {
+        UserDefaults.standard.removeObject(forKey: Self.noticeSyncKey(walletIndex))
         balanceSats = 0
         keptBalanceSats = nil
         keptBeforeExit = nil
         withdrawalFailedAt = nil
         withdrewAllAt = nil
         pendingDepositSats = 0
+        hasUnreadDeposit = false
         recoverableFundsSats = 0
         deposits = []
         withdrawals = []
@@ -2365,6 +2461,8 @@ final class SparkManager: ChannelFreeLightningRail {
         let sdk = try await requireSdk()
         // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
         let syncedBeforeRead = syncedThisRun
+        let pendingBeforeRead = pendingSendEvents
+        let depositsBeforeRead = depositEvents
         let (countsFrom, marks) = (balanceCountsFrom, balanceMarks)
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
@@ -2416,12 +2514,15 @@ final class SparkManager: ChannelFreeLightningRail {
         if isListed, !hasReadableList {
             Logger.info("Spark synced and lists its payments", context: "SparkManager")
         }
+        hasPendingSend = pendingBeforeRead != pendingSendEvents || Self.hasPendingSend(in: payments)
+        balanceSyncedAt = isListed ? info.lastSyncedAt : nil
         hasReadableList = isListed
         isReady = true
         keptBalanceSats = kept
         pendingDepositSats = pending
         recoverableFundsSats = info.recoverableFundsSats
         deposits = listedDeposits
+        hasUnreadDeposit = depositsBeforeRead != depositEvents
         withdrawals = Self.withdrawals(payments)
         for txid in deposits.map(\.txid) + replaced {
             broadcastDeposits[txid] = nil
@@ -2820,10 +2921,16 @@ final class SparkManager: ChannelFreeLightningRail {
     /// a wipe and must not count for the next wallet.
     func eventHandler() -> @Sendable (SdkEvent) async -> Void {
         let generation = connectGeneration
-        return { [weak self] event in await self?.onSdkEvent(event, generation: generation) }
+        let session = noticeSession.id
+        return { [weak self] event in await self?.onSdkEvent(event, generation: generation, noticeSession: session) }
     }
 
-    func onSdkEvent(_ event: SdkEvent, generation listened: Int? = nil) async {
+    private func noteDeposit() {
+        depositEvents &+= 1
+        hasUnreadDeposit = true
+    }
+
+    func onSdkEvent(_ event: SdkEvent, generation listened: Int? = nil, noticeSession session: UUID? = nil) async {
         let generation = listened ?? connectGeneration
         guard generation == connectGeneration else { return }
         switch event {
@@ -2842,12 +2949,15 @@ final class SparkManager: ChannelFreeLightningRail {
             }
             await settleCrossChainSend()
         case .newDeposits:
+            noteDeposit()
             await refreshState()
         case .claimedDeposits:
             syncAfterClaim()
             await refreshState()
         case let .unclaimedDeposits(deposits):
+            noteDeposit()
             Logger.warn("Found '\(deposits.count)' unclaimed Spark deposits", context: "SparkManager")
+            await refreshState()
         case let .paymentSucceeded(payment), let .paymentFailed(payment):
             await Self.handleSettledPayment(
                 payment,
@@ -2861,6 +2971,10 @@ final class SparkManager: ChannelFreeLightningRail {
                 refresh: { try await self.refresh() }
             )
         case let .paymentPending(payment):
+            if payment.paymentType == .send {
+                pendingSendEvents &+= 1
+                hasPendingSend = true
+            }
             await recordActivity(payment)
         case let .paymentMetadataUpdated(payment) where payment.orchestraOrder != nil:
             // A cross-chain order's delivered amount and transaction arrive as metadata updates.
@@ -2868,6 +2982,9 @@ final class SparkManager: ChannelFreeLightningRail {
         case .unilateralExitStateChanged:
             Self.notifyExitStateChanged()
         case let .autoOptimization(optimizationEvent):
+            if !isWiping, session == nil || session == noticeSession.id {
+                noteOptimizationForNotice(optimizationEvent)
+            }
             noteOptimization(optimizationEvent)
         default:
             break

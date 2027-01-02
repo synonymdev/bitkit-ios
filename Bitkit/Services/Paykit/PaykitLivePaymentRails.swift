@@ -212,10 +212,30 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             {
                 throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
             }
-            throw PaykitRailError.notSent(isRestoredInvoiceRefusal(error) ? PaykitPaymentRefusal.restoredInvoice.rawValue : "lightning send refused")
+            if isRestoredInvoiceRefusal(error) {
+                throw PaykitRailError.notSent(PaykitPaymentRefusal.restoredInvoice.rawValue)
+            }
+            if Self.isInsufficientFundsRefusal(error) {
+                throw PaykitRailError.notSent(PaykitWalletPaymentMethod.balanceTooLow)
+            }
+            throw PaykitRailError.notSent("lightning send refused")
         }
         // The hash of an earlier payment of the invoice: this send never went out.
         guard admitted.isSet else { throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue) }
+    }
+
+    /// Whether a pre-submission send refusal authoritatively confirmed insufficient balance on Spark.
+    static func isInsufficientFundsRefusal(_ error: Error) -> Bool {
+        if let refused = error as? ChannelFreeRailSendRefused {
+            if refused.quotedFeeSats != nil {
+                return true
+            }
+            if let underlying = refused.underlying {
+                return isInsufficientFundsRefusal(underlying)
+            }
+            return false
+        }
+        return SparkManager.isShortBalance(error)
     }
 
     /// Keeps `tags` once the wallet admits `send`, right before it goes out, so a payment the app was killed during still

@@ -239,6 +239,20 @@ final class UsdtSendSessionTests: XCTestCase {
         }
     }
 
+    func testOnlyAContactsPaymentWaitsForTheNode() {
+        let contact = ContactPaymentContext(publicKey: "pubkycontact", destinations: [])
+        func awaitsNode(_ context: ContactPaymentContext?, _ nodeState: NodeLifecycleState) -> Bool {
+            UsdtSendView(session: UsdtSendSession(), onDetails: { _ in }, paymentContext: context, nodeState: nodeState).awaitsNode
+        }
+
+        for state in [NodeLifecycleState.initializing, .stopped, .starting, .stopping] {
+            XCTAssertTrue(awaitsNode(contact, state))
+        }
+        XCTAssertFalse(awaitsNode(contact, .running))
+        XCTAssertFalse(awaitsNode(contact, .errorStarting(cause: CancellationError())), "A swipe that loads for good says nothing")
+        XCTAssertFalse(awaitsNode(nil, .stopped), "A payment to an address doesn't go through Paykit")
+    }
+
     // MARK: - The USDT wallet screen
 
     func testTheWalletScreenOpensTheSheetAgainOnlyForAnOpenLinkOrPayment() throws {

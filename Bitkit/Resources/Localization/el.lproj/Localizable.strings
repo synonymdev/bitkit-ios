@@ -1527,7 +1527,7 @@
 "wallet__payment_request_mismatch" = "Τα στοιχεία πληρωμής δεν αντιστοιχούσαν στο αίτημα. Η πληρωμή ακυρώθηκε.";
 "wallet__payment_requests" = "Αιτήματα πληρωμής";
 "wallet__payment_requests_pending_count" = "{count} σε εκκρεμότητα";
-"wallet__payment_requests_count" = "{count} αιτήματα πληρωμής";
+"wallet__payment_requests_count" = "{count, plural, one {# αίτημα πληρωμής} other {# αιτήματα πληρωμής}}";
 "wallet__payment_requests_review" = "Έλεγξε κάθε αίτημα και μετά πλήρωσε ή απόρριψέ το.";
 "wallet__payment_request_dismiss" = "Απόρριψη";
 "wallet__payment_requests_not_now" = "Όχι τώρα";
@@ -1985,6 +1985,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Η προέγκριση προστέθηκε";
 "subscriptions__allowance_offer_accepted_description" = "Ο χρήστης {name} όρισε μια προέγκριση για εσάς";
 "subscriptions__allowance_offers_accepted_description" = "Οι χρήστες {names} όρισαν προεγκρίσεις για εσάς";
+"subscriptions__allowance_insufficient_balance_title" = "Ανεπαρκές υπόλοιπο";
+"subscriptions__allowance_insufficient_balance_description" = "Ένα αίτημα πληρωμής εκκρεμεί λόγω ανεπαρκούς υπολοίπου.";
 "subscriptions__allowance_limit_title" = "Το όριο εξαντλήθηκε";
 "subscriptions__allowance_limit_description" = "Ένα αίτημα {amount} από {name} υπερβαίνει την προέγκρισή σου. Έλεγξέ το για να πληρώσεις.";
 "subscriptions__allowance_auto_paid" = "Πληρώθηκε αυτόματα";

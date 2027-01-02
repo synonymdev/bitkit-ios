@@ -481,8 +481,9 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept those the user proposed in groups and named one
-    /// accepted at a payee's request only in its payments, and the ended ones as `<contact>/<allowance ID>`.
+    /// Whether `publicKey` had granted or received an allowance that hadn't ended. 3.2 kept those the user proposed in groups and
+    /// named one accepted at a payee's request only in its payments, and one received only among the proposals it had answered or
+    /// shown. It kept the latter and the ended ones as `<contact>/<allowance ID>`.
     private static func hadAllowance(in state: [String: JSONValue], of publicKey: String) -> Bool {
         func strings(_ list: JSONValue?) -> [String] {
             (list?.array ?? []).compactMap(\.string)
@@ -499,6 +500,7 @@ final class LegacyPaykitImport {
             }
             return records("groups").contains { group in strings(group["allowanceIds"]).contains { isRunning($0, in: group) } }
                 || records("automaticSpends").contains { spend in spend["allowanceId"]?.string.map { isRunning($0, in: spend) } == true }
+                || strings(allowances.object?["presentedProposalIds"]).contains { !ended.contains($0) }
         }
     }
 

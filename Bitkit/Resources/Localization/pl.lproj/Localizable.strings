@@ -1787,7 +1787,7 @@
 "wallet__payment_request_mismatch" = "Dane płatności nie odpowiadają żądaniu. Płatność anulowana.";
 "wallet__payment_requests" = "Żądania płatności";
 "wallet__payment_requests_pending_count" = "Oczekujące: {count}";
-"wallet__payment_requests_count" = "Żądania płatności: {count}";
+"wallet__payment_requests_count" = "{count, plural, one {# żądanie płatności} few {# żądania płatności} many {# żądań płatności} other {# żądania płatności}}";
 "wallet__payment_requests_review" = "Przejrzyj każde żądanie, a następnie zapłać lub je odrzuć.";
 "wallet__payment_request_dismiss" = "Odrzuć";
 "wallet__payment_requests_not_now" = "Nie teraz";
@@ -2262,6 +2262,8 @@
 "subscriptions__allowance_offer_accepted_title" = "Przydział dodany";
 "subscriptions__allowance_offer_accepted_description" = "Użytkownik {name} ustawił dla Ciebie przydział";
 "subscriptions__allowance_offers_accepted_description" = "Użytkownicy {names} ustawili dla Ciebie przydziały";
+"subscriptions__allowance_insufficient_balance_title" = "Niewystarczające saldo";
+"subscriptions__allowance_insufficient_balance_description" = "Prośba o płatność oczekuje na dostępność środków.";
 "subscriptions__allowance_limit_title" = "Osiągnięto limit";
 "subscriptions__allowance_limit_description" = "Żądanie {amount} od {name} przekracza Twój przydział. Przejrzyj je, aby zapłacić.";
 "subscriptions__allowance_auto_paid" = "Opłacono automatycznie";

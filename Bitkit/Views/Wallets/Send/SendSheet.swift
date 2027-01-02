@@ -2381,6 +2381,7 @@ struct SendSheet: View {
             }, onSubmitted: {
                 flow.isUsdtSubmitted = true
             }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
+            nodeState: wallet.nodeLifecycleState,
             sendPayment: app.contactPaymentContext.map { context in { try await payUsdt($0, context: context) } },
             firstPayment: config.preparation?.firstPayment, onBack: {
                 if flow.navigationPath.isEmpty {

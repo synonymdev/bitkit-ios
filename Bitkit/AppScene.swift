@@ -420,6 +420,21 @@ struct AppScene: View {
             .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
                 Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
+            // The whole balance can rise while what is sendable stays, and it counts against an amount with its fee limit.
+            .onChange(of: SparkManager.shared.balanceSats) { before, now in
+                if now > before {
+                    PaykitAutomaticPayments.shared.recheckPostedNotices()
+                }
+            }
+            .onReceive(TransferStorage.shared.transfersChangedPublisher.receive(on: DispatchQueue.main)) {
+                PaykitAutomaticPayments.shared.recheckPostedNotices()
+            }
+            .onChange(of: SparkManager.shared.isBalanceSettled) { before, now in
+                if !before, now {
+                    PaykitAutomaticPayments.shared.sparkBalanceSettled()
+                    Task { await PaykitAutomaticPayments.shared.checkInsufficientBalanceNotices() }
+                }
+            }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
             .onChange(of: isMainViewShown) { _, isShown in
                 if isShown {
@@ -435,9 +450,12 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
             .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
-            .onChange(of: areAllowancesEnabled) {
+            .onChange(of: areAllowancesEnabled) { _, enabled in
                 Task { await updateRequestNotifications() }
                 clearSettledOffers()
+                if !enabled {
+                    PaykitAllowanceNotifier.removeAllInsufficientBalance()
+                }
             }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
@@ -454,15 +472,7 @@ struct AppScene: View {
                 presentationID: sheets.activeSheetConfiguration?.presentationID,
                 isReplacing: sheets.isReplacingSheet
             )) {
-                guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
-                    isSheetSlidingOut = false
-                    return
-                }
-                isSheetSlidingOut = true
-                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
-                guard !Task.isCancelled else { return }
-                isSheetSlidingOut = false
-                presentIfReady()
+                await Self.finishSheetDismissal(in: sheets, setSlidingOut: { isSheetSlidingOut = $0 }, presentIfReady: presentIfReady)
             }
             .onChange(of: PaykitFeatureFlags.isUIEnabled) { _, isEnabled in handlePaykitSwitch(isEnabled) }
             .task(id: PaykitFeatureFlags.isUIEnabled) {
@@ -505,6 +515,15 @@ struct AppScene: View {
                 if Env.paykitPushRelayOrigin != nil {
                     Task { await updateRequestNotifications() }
                 }
+                LightningService.shared.noticeChannelsUpdated = { mayBeFunded in
+                    PaykitAutomaticPayments.shared.resumeDeferredNotices(channelsUpdated: true)
+                    if mayBeFunded {
+                        PaykitAutomaticPayments.shared.recheckPostedNotices()
+                    }
+                }
+                LightningService.shared.noticeChannelsMismatch = { updated in
+                    PaykitAutomaticPayments.deferNotice.get()?(updated ? .wallet : .channels)
+                }
                 PaykitAutomaticPayments.profile = pubkyProfile
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
             }
@@ -518,15 +537,14 @@ struct AppScene: View {
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
-                if paymentRequestPreparation.unfundedSource != nil, paymentRequestPreparation.ownsSheet(sheets),
-                   let identity = PaykitWalletService.openWalletIdentity, paymentRequestPreparation.matchesIdentity(identity),
-                   paymentRequestPreparation.paymentContext == app.contactPaymentContext,
-                   let request = paymentRequestPreparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: Date())
-                {
-                    pendingReviewNotice = (identity, paymentRequests.obstacleClosingReview(of: request))
+                Self.endPaymentRequestPreparation(
+                    paymentRequestPreparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                    speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests,
+                    invalidatedFor: PaykitWalletService.openWalletIdentity
+                ) { notice in
+                    pendingReviewNotice = notice
                     showPendingRequestToasts()
                 }
-                endPaymentRequestPreparation(paymentRequestPreparation)
             }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
@@ -1670,6 +1688,23 @@ struct AppScene: View {
         !network.isConnected || trezorManager.showPairingCode || HwQrSigner.shared.request != nil
     }
 
+    static func finishSheetDismissal(
+        in sheets: SheetViewModel,
+        setSlidingOut: (Bool) -> Void,
+        slideOut: () async -> Void = { try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds)) },
+        presentIfReady: () -> Void
+    ) async {
+        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
+            setSlidingOut(false)
+            return
+        }
+        setSlidingOut(true)
+        await slideOut()
+        guard !Task.isCancelled else { return }
+        setSlidingOut(false)
+        presentIfReady()
+    }
+
     /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
     private var canPresentPaymentRequest: Bool {
         isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
@@ -1723,6 +1758,21 @@ struct AppScene: View {
         return true
     }
 
+    /// Close only the visible Sent result. Keep the tap for the usual identity and request checks after dismissal.
+    @MainActor
+    static func dismissSentForTap(
+        _ pending: PaykitPushTap.Pending, in sheets: SheetViewModel, isCovered: Bool,
+        sessionIdentity: String, feedIdentity: String?, context: @autoclosure () -> PaykitPushContext?, willDismiss: () -> Void
+    ) {
+        guard let tap = pending.tap, case .request = tap.subject,
+              PubkyPublicKeyFormat.matches(sessionIdentity, tap.identity),
+              PubkyPublicKeyFormat.matches(feedIdentity, tap.identity),
+              let id = sheets.uncoveredSentRequest(isCovered: isCovered), tap.matches(context())
+        else { return }
+        willDismiss()
+        sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
+    }
+
     /// A tapped alert opens the request or offer it named alone, once a payment request may be shown, or says why it can't. No other opens
     /// in its place, unless that can't be read for a while.
     private func openNotifiedRequest() async {
@@ -1735,13 +1785,10 @@ struct AppScene: View {
         guard let tap = pending.tap, isReadyForPaymentRequest, !isSheetSlidingOut, !app.showDrawer,
               let session = pubkyProfile.automaticPaykitSession else { return }
         if !sheets.canPresentPaymentRequest {
-            guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity),
-                  PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity),
-                  let id = sheets.sentRequestToClose(for: tap, isCovered: sentRequestIsCovered, context: PaykitPushContext.load())
-            else { return }
-            // Keep the tap. After the dismissal the usual path checks the session and reads the request again.
-            isSheetSlidingOut = true
-            sheets.hideSheetIfActive(presentationID: id, reason: "Opening a request from its notification")
+            Self.dismissSentForTap(
+                pending, in: sheets, isCovered: sentRequestIsCovered, sessionIdentity: session.publicKey,
+                feedIdentity: PaykitWalletService.lastFeedReadIdentity, context: PaykitPushContext.load()
+            ) { isSheetSlidingOut = true }
             return
         }
         guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
@@ -1887,7 +1934,10 @@ struct AppScene: View {
                 return
             }
             let wasCurrent = isCurrent(preparation)
-            endPaymentRequestPreparation(preparation)
+            Self.endPaymentRequestPreparation(
+                preparation, current: $paymentRequestPreparation, app: app, wallet: wallet,
+                speed: settings.defaultTransactionSpeed, sheets: sheets, paymentRequests: paymentRequests
+            )
             guard opening != nil else {
                 // A way to pay that turns out to be something else lets go of the request, which isn't current any more then.
                 if wasCurrent || obstacle != nil {
@@ -1974,14 +2024,37 @@ struct AppScene: View {
         return !isCurrent(paymentRequestPreparation)
     }
 
-    private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
+    /// Why the read-only review closes, when that is because its request ended: Send has set nothing up for such a review, so it
+    /// says nothing itself. Nil when something else closes it.
+    static func noticeClosingUnfundedReview(
+        _ preparation: PaymentRequestPreparation, identity: String?, app: AppViewModel, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, now: Date = Date()
+    ) -> (identity: String, obstacle: PaymentRequestObstacle)? {
+        guard preparation.unfundedSource != nil, preparation.ownsSheet(sheets), let identity, preparation.matchesIdentity(identity),
+              preparation.paymentContext == app.contactPaymentContext,
+              let request = preparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: now)
+        else { return nil }
+        return (identity, paymentRequests.obstacleClosingReview(of: request))
+    }
+
+    static func endPaymentRequestPreparation(
+        _ preparation: PaymentRequestPreparation, current: Binding<PaymentRequestPreparation?>,
+        app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, invalidatedFor identity: String? = nil, now: Date = Date(),
+        notify: ((identity: String, obstacle: PaymentRequestObstacle)) -> Void = { _ in }
+    ) {
+        if let identity, let notice = noticeClosingUnfundedReview(
+            preparation, identity: identity, app: app, sheets: sheets, paymentRequests: paymentRequests, now: now
+        ) {
+            notify(notice)
+        }
         preparation.clear()
-        preparation.releaseSend(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
+        preparation.releaseSend(app: app, wallet: wallet, speed: speed)
         if preparation.ownsSheet(sheets) {
             sheets.hideSheet(reason: "Incoming payment request preparation ended")
         }
-        if paymentRequestPreparation === preparation {
-            paymentRequestPreparation = nil
+        if current.wrappedValue === preparation {
+            current.wrappedValue = nil
         }
         paymentRequests.endOpening(preparation.openingId)
     }
@@ -2060,10 +2133,20 @@ struct AppScene: View {
         let deliveredNotifications = await center.deliveredNotifications()
         guard !deliveredNotifications.isEmpty else { return }
         let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
-        let settled = keepRequests ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let settled = settings.enableNotifications ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let isNoticeAllowed = settings.enableNotifications && areAllowancesEnabled
+        let openIdentity = PaykitWalletService.openWalletIdentity
+        // As after a cold start, where the wallet opens only later.
+        let heldIdentity = openIdentity == nil ? PaykitWalletService.heldIdentity() : nil
         let clear = deliveredNotifications.compactMap { notification -> String? in
             let request = notification.request
             if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
+                return nil
+            }
+            if PaykitPushWake.keepsInsufficientBalance(
+                identifier: request.identifier, info: request.content.userInfo, isAllowed: isNoticeAllowed, openIdentity: openIdentity,
+                heldIdentity: heldIdentity, settled: settled
+            ) {
                 return nil
             }
             return request.identifier
