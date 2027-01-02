@@ -136,6 +136,16 @@ final class AppResetTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "setting"))
     }
 
+    func testThePreferencesCountAsSavedOnlyWhereThereAreSome() throws {
+        let domain = "AppResetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { defaults.removePersistentDomain(forName: domain) }
+
+        XCTAssertFalse(PaykitV01Endpoints.arePreferencesSaved(defaults, domain: domain))
+        defaults.set("setting", forKey: "setting")
+        XCTAssertTrue(PaykitV01Endpoints.arePreferencesSaved(defaults, domain: domain))
+    }
+
     func testTheKeychainStepKeepsThePinItsCounterAndTheIntent() throws {
         let kept: [KeychainEntryType] = [.securityPin, .pinFailedAttempts, .wipePending]
         snapshotAppDefaults(
