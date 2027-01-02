@@ -1631,6 +1631,42 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAFailedDeletionShowsWhatItLeftWithoutPublishingOrOpeningSetup() async throws {
+        enum Left: CaseIterable { case profile, copy, nothing }
+        for left in Left.allCases {
+            try await withEmptyIdentityStorage {
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                var before = makeProfile(publicKey: ringKeyA, name: "Alice")
+                before.revision = "before"
+                var after = before
+                after.revision = left == .profile ? "after" : nil
+                let stub = RemoteProfileStub(profiles: left == .nothing ? [:] : [ringKeyA: after])
+                let manager = PubkyProfileManager(
+                    remoteProfileResolver: { try await stub.resolve($0) },
+                    profileDeleter: { _ in throw URLError(.networkConnectionLost) }
+                )
+                manager.publicKey = ringKeyA
+                manager.authState = .authenticated
+                manager.profile = before
+                await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+
+                let reloaded = await manager.reloadAfterFailedDeletion()
+
+                XCTAssertEqual(reloaded?.revision, left == .nothing ? nil : after.revision, "\(left)")
+                XCTAssertEqual(reloaded == nil, left == .nothing, "\(left)")
+                XCTAssertEqual(manager.profile?.revision, left == .nothing ? "before" : after.revision, "\(left)")
+                XCTAssertEqual(
+                    ProfileView.canEditTags(canEditProfile: true, profile: manager.profile, isDeletionOpen: manager.isProfileDeletionOpen),
+                    left != .copy, "\(left)"
+                )
+                XCTAssertTrue(manager.isProfileDeletionOpen, "\(left)")
+                XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true), "\(left)")
+                XCTAssertFalse(manager.isProfileSetupPending, "\(left)")
+            }
+        }
+    }
+
     /// The deletion took the pubky.app profile and left Bitkit's copy, which a load found before the save's answer came.
     @MainActor
     func testASaveFromBeforeAFailedDeletionKeepsTheProfileReadSince() async throws {

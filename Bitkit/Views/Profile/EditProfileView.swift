@@ -268,6 +268,19 @@ struct EditProfileView: View {
         Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
         // A retry can't help until the user goes on with this phone.
         showDeleteFailureOptions = !app.showWalletPaused(error)
+        Task { await reloadAfterFailedDelete() }
+    }
+
+    /// The deletion can have taken the profile on pubky.app, so a save must not start from the one the form opened with.
+    private func reloadAfterFailedDelete() async {
+        guard let profile = await pubkyProfile.reloadAfterFailedDeletion(), profile.revision != baseRevision else { return }
+        if profile.revision == nil {
+            // A save creates the profile again from the form, with what the user changed in it.
+            baseRevision = nil
+        } else {
+            avatarImage = nil
+            loadProfileData()
+        }
     }
 
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity

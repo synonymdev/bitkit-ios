@@ -2040,6 +2040,24 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
+    /// Shows what a failed deletion left of the profile, and returns it where this read still applies. It decides nothing else:
+    /// the public endpoints stay withdrawn and no setup opens over the question whether to try again.
+    func reloadAfterFailedDeletion() async -> PubkyProfile? {
+        guard let publicKey else { return nil }
+        // Runs beside a load in flight, as one from before the deletion no longer applies.
+        let read = newProfileRead(.load, publicKey: publicKey)
+        do {
+            let loadedProfile = try await remoteProfileResolver(publicKey)
+            guard takesResult(of: read) else { return nil }
+            profile = loadedProfile
+            cacheProfileMetadata(loadedProfile)
+            return loadedProfile
+        } catch {
+            Logger.warn("Failed to load the profile after its deletion failed: \(error)", context: "PubkyProfileManager")
+            return nil
+        }
+    }
+
     /// Whether the read's result still tells about the signed-in profile: since it began, neither the session nor the profile
     /// changed, and no read that began later ended.
     private func takesResult(of read: ProfileRead) -> Bool {
