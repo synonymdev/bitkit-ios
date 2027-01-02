@@ -6856,7 +6856,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testSparkBalanceOfExactlyTheAmountAndFeeLimitEndsAFeeNotice() async throws {
         let notices = FakeInsufficientNotifier()
         let balance = OSAllocatedUnfairLock<UInt64>(initialState: 1504)
-        let arriving = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
+        let checksUntilArrival = OSAllocatedUnfairLock(initialState: 0)
         let sendable: @Sendable () -> UInt64 = {
             Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balance.withLock { $0 })
         }
@@ -6864,8 +6864,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             canPay: { $0 <= sendable() }, canPayWithFee: { sats in balance.withLock { sats <= $0 } },
             areSpendingRailsSettled: { true },
             isBalanceConfirmedShort: { sats in
-                if let sats = arriving.withLock({ $0 }) {
-                    balance.withLock { $0 = sats }
+                let isArriving = checksUntilArrival.withLock { left in
+                    left -= 1
+                    return left == 0
+                }
+                if isArriving {
+                    balance.withLock { $0 = 1515 }
                 }
                 return sendable() < sats
             },
@@ -6895,7 +6899,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(notices.posted, [req.id.key], "Exactly enough is no shortfall")
 
         balance.withLock { $0 = 1514 }
-        arriving.withLock { $0 = 1515 }
+        // The last check before the notice is the second one.
+        checksUntilArrival.withLock { $0 = 2 }
         let last = try request(80, sats: 1500)
         payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
         payer.answer(.success(.outcome(.failed(attemptId: "fee-rising", reason: "failed"))))
