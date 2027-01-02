@@ -6889,6 +6889,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
     }
 
+    func testARequestThatTakesOnlyLnurlGetsTheFundsNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(79, acceptedEndpointIdentifiers: [PaykitBitcoin.lightningLnurl])
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [req.id.key])
+        XCTAssertTrue(payer.payments.isEmpty)
+    }
+
     func testEndedAllowanceSuppressesQueuedFeeRefusal() async throws {
         let notices = FakeInsufficientNotifier()
         let service = service(

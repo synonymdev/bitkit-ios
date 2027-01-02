@@ -1719,7 +1719,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static func isLightningAllowed(_ request: OneTimeRequest) -> Bool {
         guard let endpoints = request.acceptedEndpointIdentifiers else { return true }
-        return endpoints.contains(PaykitBitcoin.lightningBolt11)
+        return endpoints.contains(where: PaykitBitcoin.isLightning)
     }
 
     private func isExpiredNow(_ request: OneTimeRequest) -> Bool {
