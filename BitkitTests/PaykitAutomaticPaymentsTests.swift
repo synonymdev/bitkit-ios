@@ -6930,6 +6930,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
         payer.answer(.success(.outcome(.failed(attemptId: "fee-99", reason: "failed"))))
         await readSettlingNotices([req], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [req.id])
         XCTAssertEqual(notices.active, [req.id.key])
         await service.checkInsufficientBalanceNotices()
         XCTAssertEqual(notices.active, [req.id.key])
