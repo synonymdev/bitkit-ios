@@ -104,8 +104,18 @@ struct LnurlWithdrawAmount: View {
             amountViewModel.updateFromSats(UInt64(minAmount), currency: currency)
         }
 
-        wallet.lnurlWithdrawAmount = amount
+        guard Self.take(amount, app: app, wallet: wallet) else { return }
 
         onContinue()
+    }
+
+    /// Keeps `amount` for the withdrawal, unless the wallet can't receive it. Confirm waits for what still starts or reconnects.
+    static func take(_ amount: UInt64, app: AppViewModel, wallet: WalletViewModel) -> Bool {
+        guard app.withdrawalRoom(amountMsats: amount * Env.msatsPerSat) != .never else {
+            app.showLnurlWithdrawNoCapacity()
+            return false
+        }
+        wallet.lnurlWithdrawAmount = amount
+        return true
     }
 }

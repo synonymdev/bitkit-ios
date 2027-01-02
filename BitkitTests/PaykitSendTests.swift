@@ -1587,10 +1587,10 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(warnings(sats: 90000, swapFeeSats: 8962), [.fee])
     }
 
-    func testAnLnurlOver100DollarsIsWarnedAboutForARequestAndAContact() throws {
+    func testAnLnurlOver100DollarsIsWarnedAboutWhoeverItPays() throws {
         let currency = try dollars()
 
-        for context in [request, contact] {
+        for context in [request, contact, nil] {
             let app = AppViewModel()
             app.contactPaymentContext = context
             app.lnurlPayData = LnurlPayData(

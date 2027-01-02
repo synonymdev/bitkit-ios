@@ -189,6 +189,9 @@ struct AppScene: View {
         _app = StateObject(wrappedValue: AppViewModel(
             sheetViewModel: sheetViewModel,
             navigationViewModel: navigationViewModel,
+            scanPaymentOperations: ScanPaymentOperations.live(
+                lightningService: .shared, isNodeStarting: { walletVm.nodeLifecycleState == .starting }
+            ),
             usdtBalance: { walletVm.usdtWallet.balance }
         ))
         _wallet = StateObject(wrappedValue: walletVm)

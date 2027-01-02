@@ -73,12 +73,38 @@ struct LnurlWithdrawConfirm: View {
         startGeneration == generation
     }
 
+    /// Asks the service to pay an invoice made for the withdrawal; false when there is no room for it. The service accepts an
+    /// invoice that can't be paid, and another payment can take the room while it is made, so the room is checked on both sides.
+    /// That can wait, and a withdrawal the user left meanwhile isn't asked for: the next one can have the same link.
+    static func withdraw(
+        isCurrent: () -> Bool,
+        hasRoom: () async throws -> Bool,
+        makeInvoice: () async throws -> String,
+        ask: (_ invoice: String) async throws -> Void
+    ) async throws -> Bool {
+        guard try await hasRoom() else { return false }
+        guard isCurrent() else { throw CancellationError() }
+        let invoice = try await makeInvoice()
+        guard try await hasRoom() else { return false }
+        guard isCurrent() else { throw CancellationError() }
+        try await ask(invoice)
+        return true
+    }
+
+    private var amountMsats: UInt64 {
+        if let withdraw = app.lnurlWithdrawData, withdraw.isFixedAmount {
+            return withdraw.maxWithdrawable
+        }
+        return displayAmountSats * Env.msatsPerSat
+    }
+
     private func performWithdraw() {
         isLoading = true
         let presentationID = sheets.activeSheetConfiguration?.presentationID
         let startGeneration = app.sendStateGeneration
         let visit = visit
         let submittedAmountSats = displayAmountSats
+        let amountMsats = amountMsats
 
         Task {
             do {
@@ -86,25 +112,25 @@ struct LnurlWithdrawConfirm: View {
                     throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Missing LNURL withdraw data"])
                 }
 
-                let invoice: String = if withdrawData.isFixedAmount {
-                    try await wallet.createInvoiceMsats(
-                        amountMsats: withdrawData.maxWithdrawable,
-                        note: withdrawData.defaultDescription,
-                        expirySecs: 3600
-                    )
-                } else {
-                    try await wallet.createInvoice(
-                        amountSats: displayAmountSats,
-                        note: withdrawData.defaultDescription,
-                        expirySecs: 3600
-                    )
-                }
-
-                // Perform the LNURL withdraw
-                try await LnurlHelper.handleLnurlWithdraw(
-                    params: withdrawData,
-                    invoice: invoice
+                let isAsked = try await Self.withdraw(
+                    isCurrent: {
+                        !visit.isLeft && Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration)
+                    },
+                    hasRoom: { try await app.hasRoomForWithdrawal(amountMsats: amountMsats) },
+                    makeInvoice: {
+                        try await wallet.createWithdrawalInvoice(
+                            amountMsats: amountMsats, note: withdrawData.defaultDescription, expirySecs: 3600
+                        )
+                    },
+                    ask: { try await LnurlHelper.handleLnurlWithdraw(params: withdrawData, invoice: $0) }
                 )
+                guard isAsked else {
+                    isLoading = false
+                    if !visit.isLeft, Self.isCurrentWithdrawal(startGeneration: startGeneration, generation: app.sendStateGeneration) {
+                        app.showLnurlWithdrawNoCapacity()
+                    }
+                    return
+                }
 
                 await MainActor.run {
                     app.toast(

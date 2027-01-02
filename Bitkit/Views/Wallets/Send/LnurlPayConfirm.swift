@@ -303,15 +303,10 @@ struct LnurlPayConfirm: View {
         try await performPayment(visit: visit, approvedByPin: approvedByPin)
     }
 
-    /// Whether the payment is for over $100, whoever it pays. A contact's or a request's LNURL has no invoice yet.
+    /// Whether the payment is for over $100, whoever it pays. An LNURL has no invoice yet, so without an amount it is the one
+    /// `performPayment` asks for.
     static func isOver100Usd(app: AppViewModel, wallet: WalletViewModel, currency: CurrencyViewModel) -> Bool {
-        let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
-            wallet.sendAmountSats ?? invoice.amountSatoshis
-        } else if app.contactPaymentContext != nil {
-            wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat ?? 0
-        } else {
-            0
-        }
+        let sats = wallet.sendAmountSats ?? app.scannedLightningInvoice?.amountSatoshis ?? app.lnurlPayData?.minSendableSat ?? 0
         return currency.convert(sats: sats, to: "USD").map { $0.value > 100.0 } == true
     }
 

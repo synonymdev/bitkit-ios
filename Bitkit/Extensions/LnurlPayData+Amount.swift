@@ -62,4 +62,9 @@ extension LnurlWithdrawData {
         let min = minWithdrawable ?? 0
         return min == maxWithdrawable || (min > 0 && minWithdrawableSat > maxWithdrawableSat)
     }
+
+    /// The least that is withdrawn: a fixed amount to the millisat, or else whole sats, at least one.
+    var leastMsats: UInt64 {
+        isFixedAmount ? max(1, maxWithdrawable) : max(1, minWithdrawableSat) * Env.msatsPerSat
+    }
 }

@@ -791,9 +791,12 @@ class WalletViewModel: ObservableObject {
         return invoice.lowercased()
     }
 
-    func createInvoiceMsats(amountMsats: UInt64, note: String, expirySecs: UInt32? = nil) async throws -> String {
+    /// An invoice for an LNURL withdrawal, which the service pays at once.
+    func createWithdrawalInvoice(amountMsats: UInt64, note: String, expirySecs: UInt32? = nil) async throws -> String {
         let finalExpirySecs = expirySecs ?? 60 * 60 * 24
-        let invoice = try await lightningService.receiveMsats(amountMsats: amountMsats, description: note, expirySecs: finalExpirySecs)
+        let invoice = try await lightningService.receiveMsats(
+            amountMsats: amountMsats, description: note, expirySecs: finalExpirySecs, isWithdrawal: true
+        )
         return invoice.lowercased()
     }
 

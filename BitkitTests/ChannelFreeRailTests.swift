@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import LDKNode
+import os
 import XCTest
 
 @MainActor
@@ -2722,6 +2723,267 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(Bitkit.LightningService.receiveRoute(amountMsats: 222_000, railTakes: true), Route.rail(amountSats: 222))
     }
 
+    func testAWithdrawalsInvoiceGoesByTheInboundTheChannelsOfARunningNodeHoldNow() async throws {
+        for (isNodeRunning, amountMsats) in [(true, UInt64(1_000_500)), (true, 1_000_000), (false, 1_000_000)] {
+            let node = ReceivingNode(inboundSats: 60000, invoice: Self.invoice)
+            let service = useNode(node, knownInboundSats: isNodeRunning ? 0 : nil)
+            if !isNodeRunning {
+                service.setCachedStatusForTesting(nil)
+            }
+
+            let invoice = try await service.receiveMsats(amountMsats: amountMsats, description: "withdraw", isWithdrawal: true)
+
+            XCTAssertEqual(invoice == Self.invoice, isNodeRunning, "\(amountMsats) msats")
+            XCTAssertEqual(node.invoicedMsats, isNodeRunning ? [amountMsats] : [])
+            XCTAssertEqual(node.channelReads, isNodeRunning ? 1 : 0, "A start holds the queue that reads them")
+        }
+    }
+
+    func testOnlyAWithdrawalsInvoiceLeavesOutAChannelWhosePeerIsAway() async throws {
+        let node = ReceivingNode(inboundSats: 2000, connectsAtRead: .max, invoice: Self.invoice)
+        let service = useNode(node, knownInboundSats: 2000)
+
+        let received = try await service.receive(amountSats: 1000, description: "receive")
+        XCTAssertEqual(received, Self.invoice)
+        XCTAssertEqual(node.channelReads, 0, "Receive doesn't wait for the node")
+        XCTAssertEqual(node.invoicedMsats, [1_000_000])
+
+        let withdrawn = try await WalletViewModel().createWithdrawalInvoice(amountMsats: 1_000_000, note: "withdraw")
+        XCTAssertNotEqual(withdrawn, Self.invoice, "Spark takes it")
+        XCTAssertEqual(node.invoicedMsats, [1_000_000])
+    }
+
+    func testAWithdrawalWithoutSparkGoesByWhatTheChannelsCanReceiveNow() async throws {
+        Bitkit.LightningService.shared.channelFreeRail = nil
+        for (known, now, isTaken) in [(UInt64(0), UInt64(1000), true), (1000, 999, false)] {
+            // What the channels can send is plenty, and doesn't count.
+            let service = useNode(ReceivingNode(inboundSats: now, invoice: Self.invoice), knownInboundSats: known)
+            let app = withdrawApp(service, isSparkConnecting: { false })
+
+            try await app.handleScannedData("lnurl1withdraw")
+
+            XCTAssertEqual(app.lnurlWithdrawData != nil, isTaken, "\(now) sats of inbound")
+        }
+        await hideToasts()
+    }
+
+    func testAWithdrawalTheChannelsCantReceiveIsDecidedOnceSparkConnectedOrFailed() async throws {
+        for (isNodeRunning, connects) in [(true, true), (true, false), (false, true), (false, false)] {
+            let spark: FakeRail = rail
+            spark.isReady = false
+            let service = useNode(ReceivingNode(inboundSats: 0, invoice: Self.invoice), knownInboundSats: 0)
+            if !isNodeRunning {
+                service.setCachedStatusForTesting(nil)
+            }
+            var asked = 0
+            let app = withdrawApp(service, isSparkConnecting: {
+                asked += 1
+                guard asked > 1 else { return true }
+                spark.isReady = connects
+                return false
+            })
+
+            try await app.handleScannedData("lnurl1withdraw")
+
+            XCTAssertGreaterThan(asked, 1)
+            XCTAssertEqual(app.lnurlWithdrawData != nil, connects, "node running: \(isNodeRunning)")
+        }
+        await hideToasts()
+    }
+
+    func testAWithdrawalWaitsForTheChannelsOfANodeThatStarts() async throws {
+        rail.isReady = false
+        for isSparkOff in [false, true] {
+            let node = ReceivingNode(inboundSats: 1000, invoice: Self.invoice)
+            let service = useNode(node, knownInboundSats: nil)
+            service.setCachedStatusForTesting(nil)
+            var asked = 0
+            let starts: @MainActor () -> Bool = {
+                asked += 1
+                service.setCachedStatusForTesting(node.status())
+                return asked == 1
+            }
+            let isOff: @MainActor () -> Bool = { false }
+            let app = withdrawApp(service, isSparkConnecting: isSparkOff ? isOff : starts, isNodeStarting: isSparkOff ? starts : isOff)
+
+            try await app.handleScannedData("lnurl1withdraw")
+
+            XCTAssertNotNil(app.lnurlWithdrawData, "Spark off: \(isSparkOff)")
+            XCTAssertEqual(asked, 1)
+        }
+    }
+
+    func testAWithdrawalTheChannelsReceiveDoesNotWaitForSpark() async throws {
+        rail.isReady = false
+        let service = useNode(ReceivingNode(inboundSats: 1000, invoice: Self.invoice), knownInboundSats: 0)
+        var asked = 0
+        let app = withdrawApp(service, isSparkConnecting: {
+            asked += 1
+            return asked == 1
+        })
+
+        try await app.handleScannedData("lnurl1withdraw")
+
+        XCTAssertNotNil(app.lnurlWithdrawData)
+        XCTAssertEqual(asked, 0)
+    }
+
+    func testAWithdrawalAmountAboveWhatTheChannelsReceiveIsRefusedWithoutSpark() async {
+        let service = useNode(ReceivingNode(inboundSats: 1000, invoice: Self.invoice), knownInboundSats: 1000)
+        let app = withdrawApp(service, isSparkConnecting: { false })
+        let wallet = WalletViewModel()
+        for (isSparkReady, amount, isTaken) in [(false, UInt64(1000), true), (false, 2000, false), (true, 2000, true)] {
+            rail.isReady = isSparkReady
+            wallet.lnurlWithdrawAmount = nil
+
+            XCTAssertEqual(LnurlWithdrawAmount.take(amount, app: app, wallet: wallet), isTaken)
+            XCTAssertEqual(wallet.lnurlWithdrawAmount, isTaken ? amount : nil)
+        }
+        await hideToasts()
+    }
+
+    func testAWithdrawalAmountThatSparkOrTheNodeMayReceiveOnceItStartedIsTaken() {
+        rail.isReady = false
+        let service = useNode(ReceivingNode(inboundSats: 1000, invoice: Self.invoice), knownInboundSats: 1000)
+        let wallet = WalletViewModel()
+        for (isSparkConnecting, isNodeStarting) in [(true, false), (false, true)] {
+            let app = withdrawApp(service, isSparkConnecting: { isSparkConnecting }, isNodeStarting: { isNodeStarting })
+            wallet.lnurlWithdrawAmount = nil
+
+            XCTAssertTrue(LnurlWithdrawAmount.take(2000, app: app, wallet: wallet))
+            XCTAssertEqual(wallet.lnurlWithdrawAmount, 2000)
+        }
+    }
+
+    func testAWithdrawalOpensWhenItsChannelTakesLongerThanTheWaitAndConfirmRefusesItMeanwhile() async throws {
+        rail.isReady = false
+        let service = useNode(ReceivingNode(inboundSats: 1000, connectsAtRead: .max, invoice: Self.invoice), knownInboundSats: nil)
+        let app = withdrawApp(service, isSparkConnecting: { false }, startingLimit: 0)
+
+        try await app.handleScannedData("lnurl1withdraw")
+
+        XCTAssertNotNil(app.lnurlWithdrawData)
+        let hasRoom = try await app.hasRoomForWithdrawal(amountMsats: 1_000_000)
+        XCTAssertFalse(hasRoom)
+    }
+
+    func testAWithdrawalWaitsForAChannelWhosePeerIsAway() async throws {
+        rail.isReady = false
+        let node = ReceivingNode(inboundSats: 1000, connectsAtRead: 2, invoice: Self.invoice)
+        let app = withdrawApp(useNode(node, knownInboundSats: nil), isSparkConnecting: { false })
+
+        try await app.handleScannedData("lnurl1withdraw")
+
+        XCTAssertNotNil(app.lnurlWithdrawData)
+        XCTAssertEqual(node.channelReads, 2, "Nothing arrives before its peer is back")
+    }
+
+    func testAFixedWithdrawalWithAPartOfASatIsTakenWhenTheChannelsHaveRoomToTheMillisat() async throws {
+        for (isSparkReady, inboundMsats, fits) in [(false, UInt64(1_000_900), true), (false, 1_000_400, false), (true, 1_000_900, true),
+                                                   (true, 1_000_400, false)]
+        {
+            rail.isReady = isSparkReady
+            let node = ReceivingNode(inboundMsats: inboundMsats, invoice: Self.invoice)
+            let service = useNode(node, knownInboundSats: 0)
+            let app = withdrawApp(service, msats: 1_000_500 ... 1_000_500, isSparkConnecting: { false })
+
+            try await app.handleScannedData("lnurl1withdraw")
+
+            XCTAssertEqual(app.lnurlWithdrawData != nil, fits, "\(inboundMsats) msats, Spark ready: \(isSparkReady)")
+            if fits {
+                let invoice = try await service.receiveMsats(amountMsats: 1_000_500, description: "withdraw", isWithdrawal: true)
+                XCTAssertEqual(invoice, Self.invoice)
+                XCTAssertEqual(node.invoicedMsats, [1_000_500])
+            }
+        }
+        await hideToasts()
+    }
+
+    func testTheServiceIsAskedOnlyWhileThereIsStillRoomForTheWithdrawal() async throws {
+        for (room, steps) in [([true, true], ["invoice", "ask"]), ([true, false], ["invoice"]), ([false], [])] {
+            var room = room
+            var done: [String] = []
+
+            let isAsked = try await LnurlWithdrawConfirm.withdraw(
+                isCurrent: { true },
+                hasRoom: { room.removeFirst() },
+                makeInvoice: {
+                    done.append("invoice")
+                    return "invoice"
+                },
+                ask: { _ in done.append("ask") }
+            )
+
+            XCTAssertEqual(done, steps)
+            XCTAssertEqual(isAsked, steps.contains("ask"))
+        }
+    }
+
+    func testAWithdrawalLeftDuringAWaitIsNotAskedFor() async {
+        for (leftAtWait, steps) in [(1, [String]()), (2, ["invoice"])] {
+            var waits = 0
+            var done: [String] = []
+
+            do {
+                _ = try await LnurlWithdrawConfirm.withdraw(
+                    isCurrent: { waits < leftAtWait },
+                    hasRoom: {
+                        waits += 1
+                        return true
+                    },
+                    makeInvoice: {
+                        done.append("invoice")
+                        return "invoice"
+                    },
+                    ask: { _ in done.append("ask") }
+                )
+                XCTFail("Left at wait \(leftAtWait)")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+            XCTAssertEqual(done, steps)
+        }
+    }
+
+    /// Scans a withdrawal of 1000 to 2000 sats, or of `msats`.
+    private func withdrawApp(
+        _ service: Bitkit.LightningService, msats: ClosedRange<UInt64> = 1_000_000 ... 2_000_000,
+        isSparkConnecting: @escaping @MainActor () -> Bool,
+        isNodeStarting: @escaping @MainActor () -> Bool = { false },
+        startingLimit: TimeInterval = 10
+    ) -> AppViewModel {
+        let withdraw = LnurlWithdrawData(
+            uri: "lnurl", callback: "callback", k1: "k1", defaultDescription: "desc",
+            minWithdrawable: msats.lowerBound, maxWithdrawable: msats.upperBound, tag: "withdraw"
+        )
+        return AppViewModel(
+            lightningService: service, sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 50000,
+                                          hasChannels: true, hasUsableChannels: true) },
+                canSendLightning: { _ in true },
+                decodeInvoice: { _ in .lnurlWithdraw(data: withdraw) },
+                isSparkConnecting: isSparkConnecting,
+                isNodeStarting: isNodeStarting,
+                startingLimit: startingLimit
+            )
+        )
+    }
+
+    /// Sets up `node` as running, with channels that had `knownInboundSats` when they were last read.
+    private func useNode(_ node: ReceivingNode, knownInboundSats: UInt64?) -> Bitkit.LightningService {
+        let service = Bitkit.LightningService.shared
+        snapshotAppDefaults("channelCount")
+        addTeardownBlock { @MainActor in
+            service.setNodeForTesting(nil)
+            service.clearCache()
+        }
+        service.setNodeForTesting(node)
+        service.setCachedStatusForTesting(node.status())
+        service.setCachedChannelsForTesting(knownInboundSats.map { [.mock(inboundCapacityMsat: $0 * 1000)] })
+        return service
+    }
+
     func testAWithdrawalTheRailReceivesSkipsTheWaitForTheNode() {
         func withdraw(min: UInt64, max: UInt64) -> LnurlWithdrawData {
             LnurlWithdrawData(
@@ -4591,6 +4853,99 @@ private final class StoppingDefaults: UserDefaults {
         guard writesLeft > 0 else { return }
         writesLeft -= 1
         super.set(value, forKey: defaultName)
+    }
+}
+
+/// A running node whose channel holds `inboundSats`, connected from read `connectsAtRead` on, and that makes `invoice`.
+private final class ReceivingNode: LDKNode.Node, @unchecked Sendable {
+    private let inboundMsats: UInt64
+    private let connectsAtRead: Int
+    private let invoice: String
+    private let reads = OSAllocatedUnfairLock(initialState: 0)
+    private let invoiced = OSAllocatedUnfairLock(initialState: [UInt64]())
+    var channelReads: Int {
+        reads.withLock { $0 }
+    }
+
+    /// The amounts its invoices were asked for.
+    var invoicedMsats: [UInt64] {
+        invoiced.withLock { $0 }
+    }
+
+    convenience init(inboundSats: UInt64, connectsAtRead: Int = 1, invoice: String) {
+        self.init(inboundMsats: inboundSats * 1000, connectsAtRead: connectsAtRead, invoice: invoice)
+    }
+
+    init(inboundMsats: UInt64, connectsAtRead: Int = 1, invoice: String) {
+        (self.inboundMsats, self.connectsAtRead, self.invoice) = (inboundMsats, connectsAtRead, invoice)
+        super.init(noPointer: NoPointer())
+    }
+
+    @available(*, unavailable)
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("init(unsafeFromRawPointer:) has not been implemented")
+    }
+
+    override func nodeId() -> String {
+        "02"
+    }
+
+    override func status() -> LDKNode.NodeStatus {
+        LDKNode.NodeStatus(
+            isRunning: true, currentBestBlock: LDKNode.BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        )
+    }
+
+    override func listBalances() -> LDKNode.BalanceDetails {
+        LDKNode.BalanceDetails(
+            totalOnchainBalanceSats: 0, spendableOnchainBalanceSats: 0, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: 50000, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        )
+    }
+
+    override func getBalanceForAddressType(addressType _: LDKNode.AddressType) throws -> LDKNode.AddressTypeBalance {
+        LDKNode.AddressTypeBalance(totalSats: 0, spendableSats: 0)
+    }
+
+    override func listPeers() -> [LDKNode.PeerDetails] {
+        []
+    }
+
+    override func listChannels() -> [LDKNode.ChannelDetails] {
+        let read = reads.withLock {
+            $0 += 1
+            return $0
+        }
+        return [.mock(isUsable: read >= connectsAtRead, inboundCapacityMsat: inboundMsats)]
+    }
+
+    override func bolt11Payment() -> LDKNode.Bolt11Payment {
+        InvoiceMaker(invoice: invoice, invoiced: invoiced)
+    }
+}
+
+private final class InvoiceMaker: LDKNode.Bolt11Payment, @unchecked Sendable {
+    private let invoice: String
+    private let invoiced: OSAllocatedUnfairLock<[UInt64]>
+
+    init(invoice: String, invoiced: OSAllocatedUnfairLock<[UInt64]>) {
+        (self.invoice, self.invoiced) = (invoice, invoiced)
+        super.init(noPointer: NoPointer())
+    }
+
+    @available(*, unavailable)
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("init(unsafeFromRawPointer:) has not been implemented")
+    }
+
+    override func receive(
+        amountMsat: UInt64, description _: LDKNode.Bolt11InvoiceDescription, expirySecs _: UInt32
+    ) throws -> LDKNode.Bolt11Invoice {
+        invoiced.withLock { $0.append(amountMsat) }
+        return try LDKNode.Bolt11Invoice.fromStr(invoiceStr: invoice)
     }
 }
 

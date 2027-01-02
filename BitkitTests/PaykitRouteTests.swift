@@ -756,13 +756,14 @@ final class PaykitRouteTests: XCTestCase {
     }
 
     @MainActor
-    func testAScannedLnurlIsStillRefusedWhileTheNodeIsOff() async throws {
+    func testAScannedLnurlReadWhileTheNodeIsOffIsCheckedBySend() async throws {
         snapshotAppDefaultsDomain()
         let app = scanApp(isNodeRunning: { false }, lnurl: lnurlData(minSendableMsats: 5_000_000), canRouteThroughSpark: false)
 
         try await app.handleScannedData(lightning.value)
 
-        XCTAssertNil(app.lnurlPayData)
+        XCTAssertNotNil(app.lnurlPayData)
+        XCTAssertTrue(app.lnurlPayAwaitsChannels)
         XCTAssertFalse(app.contactPaymentAwaitsNode)
     }
 
