@@ -495,8 +495,17 @@ struct PaykitUsdtContacts: @unchecked Sendable {
 
     /// Nil too for a transfer of another identity than `publicKey`, and while there is none.
     func contact(forTransfer transferId: String, of publicKey: String?) -> String? {
+        contacts(of: publicKey)?[transferId]
+    }
+
+    func transfers(_ transfers: [UsdtTransfer], with contact: String, of publicKey: String?) -> [UsdtTransfer] {
+        guard !transfers.isEmpty, let saved = contacts(of: publicKey) else { return [] }
+        return transfers.filter { PubkyPublicKeyFormat.matches(saved[$0.id], contact) }
+    }
+
+    private func contacts(of publicKey: String?) -> [String: String]? {
         guard let publicKey, let identity = try? PaykitWalletContacts.peer(publicKey) else { return nil }
-        return all()[identity.hex]?[transferId]
+        return all()[identity.hex]
     }
 
     /// The contact's name, or its shortened key, while Paykit's UI is on, for a transfer of the identity `publicKey`.

@@ -2,6 +2,8 @@ import BitkitCore
 import SwiftUI
 
 struct ContactActivityView: View {
+    @Environment(UsdtWalletManager.self) private var usdt
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var activityList: ActivityListViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
@@ -15,8 +17,9 @@ struct ContactActivityView: View {
     @State private var contactName = ""
     @State private var reloads = 0
 
-    private var groupedActivities: [ActivityGroupItem] {
-        activityList.groupActivities(activities)
+    private var contactTransfers: [UsdtTransfer] {
+        guard PaykitFeatureFlags.isUIEnabled else { return [] }
+        return PaykitUsdtContacts.live.transfers(usdt.transfers, with: publicKey, of: pubkyProfile.publicKeyForDisplay)
     }
 
     var body: some View {
@@ -28,10 +31,13 @@ struct ContactActivityView: View {
                 loadingContent
             } else if hasError {
                 errorContent
-            } else if groupedActivities.isEmpty {
-                emptyContent
             } else {
-                activityContent
+                let rows = WalletActivity.grouped(WalletActivity.merged(activities, contactTransfers))
+                if rows.isEmpty {
+                    emptyContent
+                } else {
+                    activityContent(rows)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -53,16 +59,20 @@ struct ContactActivityView: View {
         }
     }
 
-    private var activityContent: some View {
+    private func activityContent(_ rows: [WalletActivity.GroupItem]) -> some View {
         ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(Array(zip(groupedActivities.indices, groupedActivities)), id: \.1) { index, groupItem in
+                ForEach(Array(rows.enumerated()), id: \.element) { index, groupItem in
                     switch groupItem {
                     case let .header(title):
                         CaptionMText(title)
                             .frame(height: 34, alignment: .bottom)
 
-                    case let .activity(activity):
+                    case let .activity(.usdt(transfer)):
+                        WalletActivityRow(item: .usdt(transfer))
+                            .accessibilityIdentifier("ContactActivity-\(index)")
+
+                    case let .activity(.bitcoin(activity)):
                         NavigationLink(value: Route.activityDetail(activity)) {
                             ActivityRow(
                                 item: activity,
