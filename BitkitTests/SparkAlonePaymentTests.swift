@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import LDKNode
+import os
 import XCTest
 
 /// Paying over Spark while the node is off. The node here is never set up, as while it starts, and its payment list only
@@ -642,6 +643,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         let short = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available + 1)
         XCTAssertFalse(enough)
         XCTAssertEqual(short, manager.isSupported)
+        await checkArrivingDeposit(manager, info: info)
 
         // The marker is long expired by wall time, but this balance read can still predate the claim.
         UserDefaults.standard.set(670.0, forKey: "sparkOptimizationActivityAt")
@@ -665,6 +667,28 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: otherKey))
         XCTAssertEqual(UserDefaults.standard.double(forKey: noticeKey), 1000)
         manager.sdk = previous
+    }
+
+    private func checkArrivingDeposit(_ manager: SparkManager, info: InfoSdk) async {
+        let settledDuringRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        info.whileListingPayments = {
+            let isSettled = manager.isBalanceSettled
+            settledDuringRead.withLock { $0.append(isSettled) }
+        }
+        await manager.onSdkEvent(.newDeposits(newDeposits: []))
+        XCTAssertEqual(settledDuringRead.withLock { $0 }, [false], "The read the deposit asked for hasn't succeeded yet")
+        XCTAssertTrue(manager.isBalanceSettled)
+
+        // A read that began before the event says nothing of the deposit.
+        info.whileListingPayments = {
+            info.whileListingPayments = nil
+            await manager.onSdkEvent(.unclaimedDeposits(unclaimedDeposits: []))
+        }
+        await manager.refreshState()
+        XCTAssertFalse(manager.isBalanceSettled)
+        XCTAssertFalse(manager.isSpendingSettledForNotice)
+        await manager.refreshState()
+        XCTAssertTrue(manager.isBalanceSettled)
     }
 
     private func checkOptimizationNotices(_ manager: SparkManager, info: InfoSdk, key: String) async {
@@ -1188,6 +1212,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     private final class InfoSdk: BreezSdk, @unchecked Sendable {
         var syncedAt: UInt64 = 1000
         var syncError: BreezSdkSpark.SyncError?
+        var whileListingPayments: (@MainActor () async -> Void)?
 
         init() {
             super.init(noPointer: NoPointer())
@@ -1210,7 +1235,8 @@ final class SparkAlonePaymentTests: XCTestCase {
         }
 
         override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
-            ListPaymentsResponse(payments: [])
+            await whileListingPayments?()
+            return ListPaymentsResponse(payments: [])
         }
 
         override func disconnect() async throws {}

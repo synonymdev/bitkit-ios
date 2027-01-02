@@ -65,6 +65,9 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private var hasPendingSend = true
     @ObservationIgnored private var pendingSendEvents = 0
+    /// Spark told of a deposit, and no read begun since has succeeded, so money may be on its way.
+    private var hasUnreadDeposit = false
+    @ObservationIgnored private var depositEvents = 0
     private var balanceSyncedAt: UInt64?
 
     /// After an interrupted swap, a sync that began before the claim window closed can still omit leaves.
@@ -87,7 +90,7 @@ final class SparkManager: ChannelFreeLightningRail {
     var isBalanceSettled: Bool {
         return canPayAlone && !isBalanceFromBeforeAway && keptBalanceSats == nil
             && !hasPendingSend && spends.inFlight == 0 && !spends.isHeld && withdrawalFailedAt == nil
-            && pendingDepositSats == 0 && deposits.allSatisfy(\.isClaimed) && !isExiting && isOptimizationSettled
+            && !hasUnreadDeposit && pendingDepositSats == 0 && deposits.allSatisfy(\.isClaimed) && !isExiting && isOptimizationSettled
     }
 
     /// Only check the journals when considering a notice, outside SwiftUI's observation of the balance.
@@ -2458,6 +2461,7 @@ final class SparkManager: ChannelFreeLightningRail {
         // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
         let syncedBeforeRead = syncedThisRun
         let pendingBeforeRead = pendingSendEvents
+        let depositsBeforeRead = depositEvents
         let (countsFrom, marks) = (balanceCountsFrom, balanceMarks)
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
@@ -2517,6 +2521,7 @@ final class SparkManager: ChannelFreeLightningRail {
         pendingDepositSats = pending
         recoverableFundsSats = info.recoverableFundsSats
         deposits = listedDeposits
+        hasUnreadDeposit = depositsBeforeRead != depositEvents
         withdrawals = Self.withdrawals(payments)
         for txid in deposits.map(\.txid) + replaced {
             broadcastDeposits[txid] = nil
@@ -2919,6 +2924,11 @@ final class SparkManager: ChannelFreeLightningRail {
         return { [weak self] event in await self?.onSdkEvent(event, generation: generation, noticeSession: session) }
     }
 
+    private func noteDeposit() {
+        depositEvents &+= 1
+        hasUnreadDeposit = true
+    }
+
     func onSdkEvent(_ event: SdkEvent, generation listened: Int? = nil, noticeSession session: UUID? = nil) async {
         let generation = listened ?? connectGeneration
         guard generation == connectGeneration else { return }
@@ -2937,11 +2947,13 @@ final class SparkManager: ChannelFreeLightningRail {
             }
             await settleCrossChainSend()
         case .newDeposits:
+            noteDeposit()
             await refreshState()
         case .claimedDeposits:
             syncAfterClaim()
             await refreshState()
         case let .unclaimedDeposits(deposits):
+            noteDeposit()
             Logger.warn("Found '\(deposits.count)' unclaimed Spark deposits", context: "SparkManager")
         case let .paymentSucceeded(payment), let .paymentFailed(payment):
             await Self.handleSettledPayment(
