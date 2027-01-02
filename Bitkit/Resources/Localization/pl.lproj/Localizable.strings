@@ -1787,7 +1787,7 @@
 "wallet__payment_request_mismatch" = "Dane płatności nie odpowiadają żądaniu. Płatność anulowana.";
 "wallet__payment_requests" = "Żądania płatności";
 "wallet__payment_requests_pending_count" = "Oczekujące: {count}";
-"wallet__payment_requests_count" = "Żądania płatności: {count}";
+"wallet__payment_requests_count" = "{count, plural, one {# żądanie płatności} few {# żądania płatności} many {# żądań płatności} other {# żądania płatności}}";
 "wallet__payment_requests_review" = "Przejrzyj każde żądanie, a następnie zapłać lub je odrzuć.";
 "wallet__payment_request_dismiss" = "Odrzuć";
 "wallet__payment_requests_not_now" = "Nie teraz";

@@ -1775,7 +1775,7 @@
 "wallet__payment_request_mismatch" = "Die Zahlungsdetails stimmten nicht mit der Anforderung überein. Zahlung abgebrochen.";
 "wallet__payment_requests" = "Zahlungsanforderungen";
 "wallet__payment_requests_pending_count" = "{count} ausstehend";
-"wallet__payment_requests_count" = "{count} Zahlungsanforderungen";
+"wallet__payment_requests_count" = "{count, plural, one {# Zahlungsanforderung} other {# Zahlungsanforderungen}}";
 "wallet__payment_requests_review" = "Prüfe jede Anforderung und bezahle oder verwirf sie.";
 "wallet__payment_request_dismiss" = "Verwerfen";
 "wallet__payment_requests_not_now" = "Nicht jetzt";

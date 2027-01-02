@@ -1623,7 +1623,7 @@
 "wallet__payment_request_mismatch" = "لم تطابق تفاصيل الدفع الطلب. تم إلغاء الدفع.";
 "wallet__payment_requests" = "طلبات الدفع";
 "wallet__payment_requests_pending_count" = "{count} معلقة";
-"wallet__payment_requests_count" = "{count} طلبات دفع";
+"wallet__payment_requests_count" = "{count, plural, zero {# طلبات دفع} one {# طلب دفع} two {طلبا دفع} few {# طلبات دفع} many {# طلب دفع} other {# طلب دفع}}";
 "wallet__payment_requests_review" = "راجع كل طلب، ثم ادفع أو تجاهل.";
 "wallet__payment_request_dismiss" = "تجاهل";
 "wallet__payment_requests_not_now" = "ليس الآن";

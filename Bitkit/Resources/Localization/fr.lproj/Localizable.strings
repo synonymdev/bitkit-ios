@@ -1788,7 +1788,7 @@
 "wallet__payment_request_mismatch" = "Les détails du paiement ne correspondent pas à la demande. Paiement annulé.";
 "wallet__payment_requests" = "Demandes de paiement";
 "wallet__payment_requests_pending_count" = "{count} en attente";
-"wallet__payment_requests_count" = "{count} demandes de paiement";
+"wallet__payment_requests_count" = "{count, plural, one {# demande de paiement} many {# demandes de paiement} other {# demandes de paiement}}";
 "wallet__payment_requests_review" = "Examinez chaque demande, puis payez-la ou ignorez-la.";
 "wallet__payment_request_dismiss" = "Ignorer";
 "wallet__payment_requests_not_now" = "Pas maintenant";

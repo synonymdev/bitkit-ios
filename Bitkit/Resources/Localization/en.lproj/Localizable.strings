@@ -1780,7 +1780,7 @@
 "wallet__payment_request_mismatch" = "The payment details did not match the request. Payment cancelled.";
 "wallet__payment_requests" = "Payment Requests";
 "wallet__payment_requests_pending_count" = "{count} pending";
-"wallet__payment_requests_count" = "{count} payment requests";
+"wallet__payment_requests_count" = "{count, plural, one {# payment request} other {# payment requests}}";
 "wallet__payment_requests_review" = "Review each request, then pay or dismiss.";
 "wallet__payment_request_dismiss" = "Dismiss";
 "wallet__payment_requests_not_now" = "Not Now";

@@ -1527,7 +1527,7 @@
 "wallet__payment_request_mismatch" = "Τα στοιχεία πληρωμής δεν αντιστοιχούσαν στο αίτημα. Η πληρωμή ακυρώθηκε.";
 "wallet__payment_requests" = "Αιτήματα πληρωμής";
 "wallet__payment_requests_pending_count" = "{count} σε εκκρεμότητα";
-"wallet__payment_requests_count" = "{count} αιτήματα πληρωμής";
+"wallet__payment_requests_count" = "{count, plural, one {# αίτημα πληρωμής} other {# αιτήματα πληρωμής}}";
 "wallet__payment_requests_review" = "Έλεγξε κάθε αίτημα και μετά πλήρωσε ή απόρριψέ το.";
 "wallet__payment_request_dismiss" = "Απόρριψη";
 "wallet__payment_requests_not_now" = "Όχι τώρα";

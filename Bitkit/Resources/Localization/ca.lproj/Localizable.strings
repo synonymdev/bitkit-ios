@@ -1655,7 +1655,7 @@
 "wallet__payment_request_mismatch" = "Les dades del pagament no coincidien amb la sol·licitud. Pagament cancel·lat.";
 "wallet__payment_requests" = "Sol·licituds de pagament";
 "wallet__payment_requests_pending_count" = "{count} pendents";
-"wallet__payment_requests_count" = "{count} sol·licituds de pagament";
+"wallet__payment_requests_count" = "{count, plural, one {# sol·licitud de pagament} many {# sol·licituds de pagament} other {# sol·licituds de pagament}}";
 "wallet__payment_requests_review" = "Revisa cada sol·licitud i després paga-la o descarta-la.";
 "wallet__payment_request_dismiss" = "Descartar";
 "wallet__payment_requests_not_now" = "Ara no";
