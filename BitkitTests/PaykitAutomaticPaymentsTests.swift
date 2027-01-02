@@ -522,7 +522,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         insufficientBalanceNotifier: PaykitAutomaticPayments.InsufficientBalanceNotifier = .noop,
         walletBusy: @escaping @Sendable () -> Bool = { false },
         allowanceChecked: @escaping @Sendable () -> Void = {},
-        currentIdentity: @escaping @Sendable () -> String? = { Self.owner },
+        currentIdentity: @escaping @Sendable () -> String? = { PaykitAutomaticPaymentsTests.owner },
         isOwnKeyHeldBack: @escaping @Sendable () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() },
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in },
         whileAskingForWallet: @escaping @Sendable () -> Void = {},
