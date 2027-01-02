@@ -1097,7 +1097,7 @@ struct PaymentRequestSentView: View {
                 title: "wallet__payment_request", image: "cross", headline: "settings__support__title_unsuccess",
                 description: "wallet__payment_request_status_unavailable"
             )
-        default:
+        case .requested, .accepted, .declined, .cancelled, .proofReceived, .paid, .expired:
             Content(
                 title: "wallet__payment_request_sent_title", image: "check", headline: "wallet__payment_request_sent_headline",
                 description: "wallet__payment_request_sent_description", isSent: true

@@ -268,13 +268,17 @@ final class PaymentRequestsModelTests: XCTestCase {
         let tap = try XCTUnwrap(pending.tap)
         let context = PaykitPushContext(identity: tap.identity, appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         let sheets = SheetViewModel()
+        var slidingOut = false
+        func canOpen() -> Bool {
+            sheets.canPresentPaymentRequest && !slidingOut
+        }
+
         for status in [.declined, .accepted, .proofReceived, .paid, .cancelled, .expired, .requested] as [PaykitSentRequest.Status] {
             sheets.showSheet(.receive)
             let presentation = try XCTUnwrap(sheets.receiveSheetItem?.id)
             let request = status == .expired ? sent(60, expiresAt: start) : sent(0, status: status)
             XCTAssertEqual(request.shownStatus(at: start), status)
             sheets.showingSentRequest(PaymentRequestSentView.content(for: request).isSent, in: presentation)
-            var slidingOut = false
             AppScene.dismissSentForTap(
                 pending, in: sheets, isCovered: false, sessionIdentity: tap.identity, feedIdentity: tap.identity, context: context
             ) {
@@ -283,14 +287,18 @@ final class PaymentRequestsModelTests: XCTestCase {
             }
             XCTAssertTrue(slidingOut, "\(status)")
             XCTAssertNil(sheets.receiveSheetItem)
+            XCTAssertTrue(sheets.canPresentPaymentRequest)
+            // The sheet is already gone from the stack, but its dismissal is still animating.
+            await open(pending, canOpen: canOpen)
+            await open(pending, canOpen: canOpen)
+            XCTAssertEqual(host.reads, 0)
+            XCTAssertNil(model.opening)
             XCTAssertEqual(pending.tap, tap)
+            slidingOut = false
         }
 
-        await open(pending, canOpen: { false }) // The sheet is still sliding out.
-        XCTAssertEqual(host.reads, 0)
-        XCTAssertEqual(pending.tap, tap)
-        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
-        await open(pending, canOpen: { sheets.canPresentPaymentRequest })
+        await open(pending, canOpen: canOpen)
+        await open(pending, canOpen: canOpen)
         XCTAssertEqual(host.reads, 1)
         XCTAssertTrue(model.isOpening(received(1).id))
         XCTAssertNil(pending.tap)
@@ -456,6 +464,54 @@ final class PaymentRequestsModelTests: XCTestCase {
             XCTAssertEqual(told, [obstacle], "\(String(describing: request?.status))")
             XCTAssertNil(pending.tap)
             XCTAssertNil(model.opening)
+        }
+    }
+
+    /// A Spending-only request above the balance shows a read-only review, which its cancellation or expiry closes.
+    func testACanceledOrExpiredRequestClosesItsUnfundedReviewWithOneNotice() async {
+        // Far off, as the review itself reads the device's clock.
+        let lifetime: TimeInterval = 10 * 365 * 86400
+        for (isCanceled, obstacle) in [(true, PaymentRequestObstacle.unavailable), (false, .expired)] {
+            date = start
+            let open = received(1, expiresIn: lifetime)
+            host.incoming = [open]
+            let model = PaymentRequestsModel(host: host, checks: checks, now: { [unowned self] in date })
+            await model.load()
+            let sheets = SheetViewModel(
+                allowsWalletWork: { true }, paykitStores: PaykitStoreBackups(directory: FileManager.default.temporaryDirectory),
+                automaticPayments: PaykitAutomaticPayments(wallet: { nil }, isEnabled: { false })
+            )
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            let preparation = PaymentRequestPreparation(request: open, identity: "payer")
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
+            defer { sheets.hideSheetIfActive(.send) }
+            let context = ContactPaymentContext(publicKey: open.payee, incomingPaymentRequest: open, destinations: [PaykitDestination(
+                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qrequest", payloadHash: Data([5]),
+                amount: PaykitBitcoin.amount(sats: 1500)
+            )])
+            XCTAssertNil(preparation.claimSend(for: context, app: app))
+            XCTAssertTrue(preparation.showUnfundedRequest(.onchain, identity: "payer", app: app, sheets: sheets))
+            func notice() -> (identity: String, obstacle: PaymentRequestObstacle)? {
+                AppScene.noticeClosingUnfundedReview(
+                    preparation, identity: "payer", app: app, sheets: sheets, paymentRequests: model, now: date
+                )
+            }
+            XCTAssertNil(notice(), "Still open, canceled: \(isCanceled)")
+
+            if isCanceled {
+                host.incoming = [received(1, status: .cancelled, expiresIn: lifetime)]
+            } else {
+                date = start.addingTimeInterval(lifetime + 1)
+            }
+            await model.load()
+            XCTAssertEqual(model.expired, isCanceled ? [] : [open.id])
+
+            XCTAssertEqual(notice()?.obstacle, obstacle, "Canceled: \(isCanceled)")
+            XCTAssertEqual(model.expired, [], "The expiry notice leaves out what the closed review told")
+            // As the app ends the review right after.
+            preparation.clear()
+            preparation.releaseSend(app: app, wallet: WalletViewModel(), speed: .normal)
+            XCTAssertNil(notice(), "Canceled: \(isCanceled)")
         }
     }
 

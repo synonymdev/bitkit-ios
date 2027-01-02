@@ -93,6 +93,7 @@ final class LnurlPayConfirmTests: XCTestCase {
         app.selectedWalletToPayFrom = .lightning
         app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 110_000)
         let payment = try firstPayment(sats: 110_000)
+        let standIn = SwipeStandIn()
         let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
         let paykit = AnsweringHost()
         let lock = AppLock()
@@ -103,7 +104,8 @@ final class LnurlPayConfirmTests: XCTestCase {
                 isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
                 requestPinCheck: { XCTFail("An unanswered warning must not authorize payment"); return false },
                 routingCacheResetAttempted: false,
-                firstPayment: payment,
+                isSetupPending: standIn.isSetupPending,
+                firstPayment: standIn.payment ?? payment,
                 paykit: paykit,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.confirmSwipeRuns($0) }
@@ -137,6 +139,93 @@ final class LnurlPayConfirmTests: XCTestCase {
         await eventually("the review returns without the warning") { visits == 2 && window.rootViewController?.presentedViewController == nil }
         XCTAssertFalse(flow.holdsDrag)
         XCTAssertTrue(paykit.paid.isEmpty)
+
+        // A test can't drag the knob, so a second first payment stands in for the next swipe on this review.
+        let second = try firstPayment(sats: 110_000)
+        standIn.payment = second
+        standIn.isSetupPending = true
+        try await Task.sleep(for: .milliseconds(200))
+        standIn.isSetupPending = false
+        await eventually("the amount warning is visible again") {
+            let alert = window.rootViewController?.presentedViewController as? UIAlertController
+            return alert?.message == t("wallet__send_dialog1") && alert?.isBeingPresented == false
+        }
+        XCTAssertTrue(flow.isSubmittingPayment)
+        XCTAssertTrue(paykit.paid.isEmpty)
+        // Ends the swipe that waits for the answer.
+        lock.isLocked = true
+        await eventually("the second swipe ends") { !second.isAutomatic && !flow.isSubmittingPayment }
+    }
+
+    func testFaceIDOrThePinAnsweredAfterAnAppLockSendsNothing() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        let lnurl = "https://example.com/pay"
+        for (useBiometrics, locks) in [(true, false), (true, true), (false, false), (false, true)] {
+            let name = "\(useBiometrics ? "Face ID" : "PIN"), locked: \(locks)"
+            settings.useBiometrics = useBiometrics
+            let app = AppViewModel()
+            app.lnurlPayData = LnurlPayData(
+                uri: lnurl, callback: "https://example.com/callback", minSendable: 222_000, maxSendable: 222_000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+            app.selectedWalletToPayFrom = .lightning
+            app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
+            var answers = 0
+            func answer() {
+                answers += 1
+                guard locks else { return }
+                // The user has unlocked again by the time the answer lands.
+                app.noteAppLocked()
+                app.noteAppUnlocked()
+            }
+            let paykit = AnsweringHost()
+            let payment = try firstPayment(sats: 222)
+            let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(
+                rootView: LnurlPayConfirm(
+                    navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+                    isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+                    requestPinCheck: {
+                        answer()
+                        return true
+                    },
+                    routingCacheResetAttempted: false,
+                    firstPayment: payment,
+                    paykit: paykit,
+                    biometrics: PaymentBiometrics(isAvailable: { true }, authenticate: {
+                        answer()
+                        return .success
+                    })
+                )
+                .environmentObject(app)
+                .environmentObject(WalletViewModel())
+                .environmentObject(SheetViewModel())
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+                .environmentObject(settings)
+                .environmentObject(TagManager())
+                .environmentObject(ContactsManager())
+            )
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            await eventually("the swipe ends, \(name)") {
+                (!paykit.paid.isEmpty || !payment.isAutomatic) && !flow.isSubmittingPayment
+            }
+
+            XCTAssertEqual(answers, 1, name)
+            XCTAssertEqual(paykit.paid.count, locks ? 0 : 1, name)
+            XCTAssertEqual(payment.isAutomatic, !locks, "A new swipe is asked for, \(name)")
+        }
     }
 
     func testAFirstPaymentAsksForThePinOnceThoughItsReviewIsBuiltAgain() async throws {
@@ -740,4 +829,12 @@ final class LnurlPayConfirmTests: XCTestCase {
         XCTAssertTrue(navigationPath.isEmpty)
         XCTAssertFalse(isSubmittingPayment)
     }
+}
+
+/// A first payment that takes the place of a swipe, which a test can't make.
+@Observable
+@MainActor
+private final class SwipeStandIn {
+    var payment: SubscriptionFirstPayment?
+    var isSetupPending = false
 }

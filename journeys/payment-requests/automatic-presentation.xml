@@ -1,13 +1,13 @@
 <journey name="Automatic Payment Request Presentation">
   <description>
-    Verifies that a newly received request opens in Send by itself while the app is in use and when it comes to the foreground, waits for another sheet or the drawer to close, and is not presented again, even after a relaunch, once the payer has seen it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats and no Spark balance; see README.md. Requests are presented after unlock, when the app comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet has read its feed. A request whose review was shown, by itself or from the bell, never opens by itself again, after a relaunch or an identity switch too. Close a sheet with a downward swipe from its drag indicator.
+    Verifies that a newly received request opens in Send by itself while the app is in use and when it comes to the foreground, waits for another sheet or the drawer to close, and is not presented again, even after a relaunch, once the payer has seen it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats and no Spark balance; see README.md. On the payer, enable a PIN you choose under Settings ▸ Security ▸ PIN Code, with no biometrics enrolled on the simulator, so the PIN pad (id "PinPad") shows whenever Bitkit returns from the background or is relaunched. Requests are presented after unlock, when the app comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet has read its feed. A request whose review was shown, by itself or from the bell, never opens by itself again, after a relaunch or an identity switch too. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
     <action>On the payer, leave Bitkit unlocked and in the foreground on Home</action>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "First request"</action>
     <action>On the payer, without leaving Home, verify the Payment Request review (id "PaymentRequestConfirm") appears with From (id "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (id "PaymentRequestFor") showing "First request"</action>
     <action>Close the review without paying</action>
-    <action>Background and reopen the payer app; verify the request does not open again by itself</action>
+    <action>Background and reopen the payer app, unlock it with the PIN, and verify the request does not open again by itself</action>
     <action>Tap the Payment Requests bell (id "PaymentRequestsBell"), verify the Payment Requests sheet (id "PaymentRequestsSheet") lists "First request", and tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
     <action>Verify the list closes and the review opens with the same sender, amount and note; its swipe (id "GRAB") may show progress while the request is prepared, then becomes available in the same sheet. Close it without paying</action>
     <action>On the requester, close the first Sent screen. On the payer, send a Payment Request for 1,000 sats to the requester and leave the Sent screen (id "PaymentRequestSent") open once it says Sent. On the requester, close any review without paying</action>
@@ -23,10 +23,11 @@
     <action>On the payer, wait for the request to arrive and verify no review covers the open drawer</action>
     <action>Close the drawer. Verify one insufficient-balance toast and that the review still shows the requester, the amount, "Unaffordable request" and insufficient funds (id "PaymentRequestInsufficientFunds")</action>
     <action>Scroll the note as needed and verify "Last line" is readable</action>
-    <action>Pull down Control Center, dismiss it, then background and return to the app, unlocking it if prompted. Verify the same read-only request remains visible without a second warning. Verify the swipe (id "GRAB") is dimmed without a spinner, then close the review without paying</action>
+    <action>Pull down Control Center, dismiss it, then background and return to the app. Verify the PIN pad (id "PinPad") is visible</action>
+    <action>Enter the PIN. Verify the same read-only request remains visible without a second warning and the swipe (id "GRAB") is dimmed without a spinner, then close the review without paying</action>
     <action>Open Receive and close it; verify the unaffordable request does not open again or repeat its toast</action>
     <action>Tap the bell and tap Pay on the request starting with "Unaffordable request". Verify the same read-only review and toast appear again and no payment was made. Close the review</action>
     <action>Enable USDT on both test wallets. Give the payer a positive Spark balance and no USDT. Offer Spending, Savings and USDT on another bitcoin request above both bitcoin balances with a note long enough to wrap ending in "Choose source". On the payer, verify Amount shows the requester, the fixed amount and the source selector. Scroll the note as needed to read the last words. Switch between Savings and Spending. Verify the insufficient balance message names the selected source and Continue remains disabled. Close without paying</action>
-    <action>Terminate and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>
+    <action>Terminate and relaunch the payer and unlock it with the PIN; verify none of the requests shown before opens by itself again</action>
   </actions>
 </journey>
