@@ -6119,7 +6119,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         )
         // Even when display paidSats is 0 (e.g. failed attempts consumed the cap), reconcileAllowance decides.
         let capped = try allowance(1, perPayment: 5000, monthly: 10000, paidSats: 0)
-        try await wallet.set(allowances: [capped])
+        await wallet.set(allowances: [capped])
         await readSettlingNotices([], by: service)
         await readSettlingNotices([], by: service)
 
