@@ -739,7 +739,9 @@ final class QuickPayPaymentCoordinator {
             }
         }
         guard !isTakenOver(op) else { return }
-        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
+        let record = store.record(matching: op.invoiceHash)
+        let match = record.flatMap { settlingRow(of: $0, in: rows) }
+        let applied: AmbiguousApply = if let record, let match {
             applyAmbiguousLookup(
                 record: record,
                 match: match,
@@ -767,7 +769,7 @@ final class QuickPayPaymentCoordinator {
 
         switch applied {
         case .succeeded:
-            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash))
+            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash) ?? match?.feePaidSats)
             emitSuccess(op)
         case .duplicateOfSucceededPayment, .failed, .unchanged:
             emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
@@ -819,9 +821,11 @@ final class QuickPayPaymentCoordinator {
             emitPending(op)
             return
         }
-        switch settlingRow(of: record, in: rows)?.status {
+        let row = settlingRow(of: record, in: rows)
+        switch row?.status {
         case .succeeded:
             _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
+            applyFee(op, app: app, wallet: wallet, feePaidSats: row?.feePaidSats)
             emitSuccess(op)
         case .failed:
             let outcome = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: false)

@@ -134,6 +134,10 @@ struct QuickPayReconcileRow {
     var isUnsent = false
     var feePaidMsat: UInt64?
 
+    var feePaidSats: UInt64? {
+        feePaidMsat.map { $0 / 1000 }
+    }
+
     enum Status {
         case succeeded
         case failed

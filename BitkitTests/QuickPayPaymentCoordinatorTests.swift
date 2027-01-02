@@ -1485,6 +1485,37 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
+    func testAPaymentTheFirstLookShowsAsPaidIsShownWithItsFee() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let spark = QuickPayReconcileRow(railPayment: Bitkit.ChannelFreeRailPayment(
+            paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: nil, feeSats: 2
+        ))
+        let node = QuickPayReconcileRow(payment: PaymentDetails(
+            id: invoiceHash, kind: .bolt11(hash: invoiceHash, preimage: nil, secret: nil, description: nil, bolt11: ""),
+            amountMsat: 1_000_000, feePaidMsat: 2000, direction: .outbound, status: .succeeded, latestUpdateTimestamp: 0
+        ))
+        // A send that threw, and one from before the app restarted.
+        for (paid, isRestarted) in [(spark, false), (spark, true), (node, false), (node, true)] {
+            if isRestarted {
+                try reserveSubmittedRecord(invoiceHash)
+            }
+            let wallet = WalletViewModel()
+            let coordinator = QuickPayPaymentCoordinator(
+                store: store,
+                sendBolt11: { _ in throw NodeError.PersistenceFailed(message: "io") },
+                listRows: { [paid] }
+            )
+
+            let route = await firstRoute(from: coordinator, wallet: wallet)
+
+            guard case .success = route else {
+                return XCTFail("Expected success, got \(String(describing: route))")
+            }
+            XCTAssertEqual(wallet.sendAmountSats, 1002, "\(paid), restarted: \(isRestarted)")
+            XCTAssertNil(store.record(matching: invoiceHash))
+        }
+    }
+
     func testRepayOfSettledHashFailsWithoutDoubleCounting() async throws {
         let invoiceHash = try Self.invoiceHash
         var sendCount = 0
