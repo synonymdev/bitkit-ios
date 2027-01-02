@@ -14,6 +14,8 @@ struct UsdtSendView: View {
     /// Shown inside the send sheet's navigation stack: back from the amount step returns to the address step.
     var hosted = false
     var paymentContext: ContactPaymentContext?
+    /// Whether the wallet's Bitcoin node runs, which a contact's payment waits for.
+    var isNodeRunning = true
     var quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)?
     var authenticatePayment: (() async -> Bool)?
     var sendPayment: ((UsdtQuote) async throws -> Void)?
@@ -75,6 +77,7 @@ struct UsdtSendView: View {
         embedded: Bool = false,
         hosted: Bool = false,
         paymentContext: ContactPaymentContext? = nil,
+        isNodeRunning: Bool = true,
         quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)? = nil,
         authenticatePayment: (() async -> Bool)? = nil,
         sendPayment: ((UsdtQuote) async throws -> Void)? = nil,
@@ -90,6 +93,7 @@ struct UsdtSendView: View {
         self.embedded = embedded
         self.hosted = hosted
         self.paymentContext = paymentContext
+        self.isNodeRunning = isNodeRunning
         self.quotePayment = quotePayment
         self.authenticatePayment = authenticatePayment
         self.sendPayment = sendPayment
@@ -158,6 +162,11 @@ struct UsdtSendView: View {
 
     private var paymentRequest: PaykitIncomingRequest? {
         paymentContext?.incomingPaymentRequest
+    }
+
+    /// A contact's payment goes through Paykit, which sends no USDT before the node runs. One to an address needs no node.
+    var awaitsNode: Bool {
+        paymentContext != nil && !isNodeRunning
     }
 
     private var requestNote: String? {
@@ -774,8 +783,8 @@ struct UsdtSendView: View {
                 .id(showDetails)
             }
             SwipeButton(
-                title: t("wallet__send_swipe"), accentColor: .usdtAccent, isDisabled: busy,
-                isLoading: busy, isSubmitted: submitted || busy, isComplete: paymentComplete, swipeProgress: $swipeProgress
+                title: t("wallet__send_swipe"), accentColor: .usdtAccent, isDisabled: busy || awaitsNode,
+                isLoading: busy || awaitsNode, isSubmitted: submitted || busy, isComplete: paymentComplete, swipeProgress: $swipeProgress
             ) {
                 try await confirmPayment()
                 if !submitted {

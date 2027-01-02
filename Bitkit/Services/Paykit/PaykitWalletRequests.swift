@@ -1077,7 +1077,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let hasAllSent = await (try? reads.activity(of: wallet).isWhole) == true
         let (beingPaid, date) = (requestsBeingPaid, now())
         func running(_ subscription: PaykitSubscription?, isShown: Bool, mayBePaid: Bool = false) -> PaykitRunningSubscription? {
-            guard let subscription, subscription.lifecycleState == .activeRecurring else { return nil }
+            // One Paykit lists as ended no longer runs, unless a payment of it is under way or may have gone out.
+            guard let subscription, subscription.lifecycleState == .activeRecurring, !subscription.isListedEnded || mayBePaid
+            else { return nil }
             let endsAt = subscription.recurrence.endDate
             guard endsAt.map({ $0 > date }) ?? true else { return nil }
             return PaykitRunningSubscription(id: subscription.id, endsAt: endsAt, isShown: isShown, mayBePaid: mayBePaid)
