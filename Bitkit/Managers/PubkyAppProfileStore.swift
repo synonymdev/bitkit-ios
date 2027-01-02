@@ -6,11 +6,13 @@ enum PubkyAppProfileError: LocalizedError {
     case changedElsewhere
     /// The other fields were saved at `revision`, but the tag change was not.
     case tagsNotSaved(revision: String)
+    /// The tag change was not saved, and a deletion since then may have removed what was, so there is no revision to go on from.
+    case tagsNotSavedBeforeDeletion
 
     var errorDescription: String? {
         switch self {
         case .changedElsewhere: t("profile__edit_changed_error")
-        case .tagsNotSaved: t("profile__edit_tags_error")
+        case .tagsNotSaved, .tagsNotSavedBeforeDeletion: t("profile__edit_tags_error")
         }
     }
 }
@@ -284,7 +286,8 @@ actor PubkyAppProfileStore {
             Self.pubkyAppProfileOwners.insert(key)
             snapshot = migrated
         }
-        if copyReadError == nil {
+        // A deletion since this load began may have removed the avatar it read.
+        if copyReadError == nil, writeGate.generation(key) == generation {
             pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? pendingAvatar : nil
         }
         // Looked for once more, as another device can have written one since this load's read.

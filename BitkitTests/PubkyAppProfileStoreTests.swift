@@ -737,6 +737,28 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         }
     }
 
+    func testALoadFromBeforeADeletionRemembersNoPictureToMove() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        // Signed out, so no load tries the move.
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        // Another device creates a new one without a picture.
+        await io.changeElsewhere(to: renamedElsewhere())
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        profileRead.answer.open()
+        _ = try await loading.value
+
+        let created = try await store.load(publicKey: newKey)
+        XCTAssertNil(created.imageUrl)
+    }
+
     func testASaveChangesOnlyTheTagsItsFormChanged() async throws {
         let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["a", "b", "c"])), pubkyProfile: renamedElsewhere())
         let store = newProfileStore(io)

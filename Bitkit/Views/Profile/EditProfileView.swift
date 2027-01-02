@@ -18,7 +18,8 @@ struct EditProfileView: View {
     @State private var baseTagsUnread = false
     @State private var baseTags: [String]?
     @State private var triedTags: Set<String> = []
-    @State private var loadedBio = ""
+    /// What the form showed when it was last loaded.
+    @State private var loadedForm = PubkyProfileData(name: "", bio: "", image: nil, links: [], tags: [])
     @State private var isSaving = false
     @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
@@ -89,7 +90,7 @@ struct EditProfileView: View {
         }
         .onChange(of: bio) { _, value in
             // A longer bio stored before the limit is shown in full; only an edit is cut.
-            guard value != loadedBio, let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.bioMaxLength) else { return }
+            guard value != loadedForm.bio, let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.bioMaxLength) else { return }
             bio = capped
         }
         .alert(copy.title, isPresented: $showDeleteConfirmation) {
@@ -190,12 +191,12 @@ struct EditProfileView: View {
     private func loadProfileData() {
         guard let profile = pubkyProfile.profile else { return }
         username = profile.name
-        loadedBio = profile.bio
         bio = profile.bio
         links = profile.links.map { ProfileLinkInput(label: $0.label, url: $0.url) }
         storedLinks = profile.links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) }
         rejectedLink = nil
         tags = profile.tags
+        loadedForm = PubkyProfileData(name: profile.name, bio: profile.bio, image: nil, links: storedLinks, tags: profile.tags)
         baseRevision = profile.revision
         baseTagsUnread = profile.tagsUnread
         baseTags = profile.tags
@@ -273,14 +274,38 @@ struct EditProfileView: View {
 
     /// The deletion can have taken the profile on pubky.app, so a save must not start from the one the form opened with.
     private func reloadAfterFailedDelete() async {
-        guard let profile = await pubkyProfile.reloadAfterFailedDeletion(), profile.revision != baseRevision else { return }
-        if profile.revision == nil {
-            // A save creates the profile again from the form, with what the user changed in it.
-            baseRevision = nil
-        } else {
-            avatarImage = nil
-            loadProfileData()
+        guard let left = await pubkyProfile.reloadAfterFailedDeletion() else { return }
+        let step = Self.stepAfterFailedDelete(
+            left: left,
+            baseRevision: baseRevision,
+            form: PubkyProfileData(name: username, bio: bio, image: nil, links: linkData, tags: tags),
+            loadedForm: loadedForm,
+            hasPickedPhoto: avatarImage != nil || selectedPhotoItem != nil
+        )
+        switch step {
+        case .keepForm: break
+        case .createAgain: baseRevision = nil
+        case .reloadForm: loadProfileData()
         }
+    }
+
+    enum StepAfterFailedDelete {
+        /// With its revision, so a save of what the user changed reports a profile changed since.
+        case keepForm
+        /// A save creates the profile again from the form, with what the user changed in it.
+        case createAgain
+        case reloadForm
+    }
+
+    static func stepAfterFailedDelete(
+        left: PubkyProfileManager.ProfileLeft,
+        baseRevision: String?,
+        form: PubkyProfileData,
+        loadedForm: PubkyProfileData,
+        hasPickedPhoto: Bool
+    ) -> StepAfterFailedDelete {
+        guard case let .published(revision) = left else { return .createAgain }
+        return revision == baseRevision || form != loadedForm || hasPickedPhoto ? .keepForm : .reloadForm
     }
 
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
@@ -360,6 +385,8 @@ struct EditProfileView: View {
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 avatarImage = nil
                 baseRevision = revision
+                triedTags.formUnion(PubkyProfileData.changedTags(from: baseTags ?? [], to: savedTags))
+            } else if case PubkyAppProfileError.tagsNotSavedBeforeDeletion = error {
                 triedTags.formUnion(PubkyProfileData.changedTags(from: baseTags ?? [], to: savedTags))
             }
         }

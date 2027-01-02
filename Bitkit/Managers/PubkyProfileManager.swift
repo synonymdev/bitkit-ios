@@ -1671,7 +1671,8 @@ class PubkyProfileManager: ObservableObject {
 
     /// A published profile ends any pending setup. The SDK publishes only while the session's identity is still signed in,
     /// and a save that a sign-out or another identity overtakes changes nothing here, as it belongs to a session the user
-    /// has left. Nor does one that a profile deletion overtakes. Returns whether the edit was saved.
+    /// has left. Nor does one that a profile deletion overtakes, which still reports tags it didn't save. Returns whether the
+    /// edit was saved.
     private func publishProfileEdit(
         name: String,
         bio: String,
@@ -1721,6 +1722,11 @@ class PubkyProfileManager: ObservableObject {
         // The deletion may have removed what this save wrote, and a read since then tells what is there.
         guard deletedProfiles == deletedBefore else {
             Logger.info("Dropped a profile save that a profile deletion overtook", context: "PubkyProfileManager")
+            guard tagsNotSavedAt == nil else {
+                // Only the deletion's own reload reads the profile now, as another could open the setup.
+                profileReadAwaitingSaves = nil
+                throw PubkyAppProfileError.tagsNotSavedBeforeDeletion
+            }
             return false
         }
 
@@ -2040,9 +2046,18 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
+    /// What a failed deletion left of the profile.
+    enum ProfileLeft: Equatable {
+        case published(revision: String)
+        /// Only Bitkit's own copy.
+        case copy
+        case nothing
+    }
+
     /// Shows what a failed deletion left of the profile, and returns it where this read still applies. It decides nothing else:
-    /// the public endpoints stay withdrawn and no setup opens over the question whether to try again.
-    func reloadAfterFailedDeletion() async -> PubkyProfile? {
+    /// the public endpoints stay withdrawn and no setup opens over the question whether to try again. With nothing left, the
+    /// profile stays shown without its revision, so a save creates it again.
+    func reloadAfterFailedDeletion() async -> ProfileLeft? {
         guard let publicKey else { return nil }
         // Runs beside a load in flight, as one from before the deletion no longer applies.
         let read = newProfileRead(.load, publicKey: publicKey)
@@ -2051,7 +2066,11 @@ class PubkyProfileManager: ObservableObject {
             guard takesResult(of: read) else { return nil }
             profile = loadedProfile
             cacheProfileMetadata(loadedProfile)
-            return loadedProfile
+            return loadedProfile.revision.map { ProfileLeft.published(revision: $0) } ?? .copy
+        } catch PubkyServiceError.profileNotFound {
+            guard takesResult(of: read) else { return nil }
+            profile?.revision = nil
+            return .nothing
         } catch {
             Logger.warn("Failed to load the profile after its deletion failed: \(error)", context: "PubkyProfileManager")
             return nil
