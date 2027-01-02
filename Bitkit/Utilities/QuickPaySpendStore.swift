@@ -97,9 +97,16 @@ struct QuickPayCompletionOutcome: Equatable {
     let invoicePaymentHash: String?
     /// QuickPay's screen shows how this payment ended, though it doesn't count against the limit.
     var isShownUncounted = false
+    /// The fee of a payment that was looked up, as reported or listed.
+    var feePaidMsat: UInt64?
 
     var wasQuickPay: Bool {
         kind != .none
+    }
+
+    /// Whether it ended as paid, counted against the limit or not.
+    var isPaid: Bool {
+        kind == .settledSuccess || isShownUncounted
     }
 
     /// The fee that QuickPay's pending screen adds to what it shows as sent, nil for a payment it doesn't show.
@@ -123,6 +130,13 @@ struct QuickPayReconcileRow {
     let invoicePaymentHash: String
     let isOutboundBolt11: Bool
     var status: Status
+    /// Neither rail lists or keeps a send of it, so it never went out or came back.
+    var isUnsent = false
+    var feePaidMsat: UInt64?
+
+    var feePaidSats: UInt64? {
+        feePaidMsat.map { $0 / 1000 }
+    }
 
     enum Status {
         case succeeded
@@ -144,6 +158,7 @@ struct QuickPayReconcileRow {
             }
             return payment.id
         }()
+        feePaidMsat = payment.feePaidMsat
         status = switch payment.status {
         case .succeeded: .succeeded
         case .failed: .failed
@@ -155,11 +170,17 @@ struct QuickPayReconcileRow {
         paymentId = railPayment.paymentHash
         invoicePaymentHash = railPayment.paymentHash
         isOutboundBolt11 = railPayment.direction == .outbound
+        feePaidMsat = railPayment.feeSats * 1000
         status = switch railPayment.status {
         case .succeeded: .succeeded
         case .failed: .failed
         case .pending: .pending
         }
+    }
+
+    init(unsent paymentHash: String) {
+        self.init(paymentId: paymentHash, invoicePaymentHash: paymentHash, isOutboundBolt11: true, status: .failed)
+        isUnsent = true
     }
 
     init(paymentId: String, invoicePaymentHash: String, isOutboundBolt11: Bool, status: Status) {
@@ -301,7 +322,7 @@ final class QuickPaySpendStore: @unchecked Sendable {
         }
         let record = ledger.records.remove(at: index)
         if success {
-            countedInvoices.insert(record.invoicePaymentHash)
+            lockedCount(record, in: &ledger)
         } else if record.dayKey == ledger.dayKey {
             ledger.spentCents = max(ledger.spentCents - record.amountCents, 0)
         }
@@ -341,7 +362,8 @@ final class QuickPaySpendStore: @unchecked Sendable {
         defer { lock.unlock() }
         var ledger = lockedLedger()
         guard let index = lockedRecordIndex(in: ledger, matching: paymentHash) else { return }
-        countedInvoices.insert(ledger.records.remove(at: index).invoicePaymentHash)
+        let record = ledger.records.remove(at: index)
+        lockedCount(record, in: &ledger)
         lockedWriteLedger(ledger)
     }
 
@@ -375,7 +397,7 @@ final class QuickPaySpendStore: @unchecked Sendable {
             case .pending:
                 remaining.append(record)
             case .succeeded:
-                countedInvoices.insert(record.invoicePaymentHash)
+                lockedCount(record, in: &ledger)
                 didWrite = true
             case .failed:
                 if let shouldReleaseFailed, !shouldReleaseFailed(record, match) {
@@ -405,6 +427,12 @@ final class QuickPaySpendStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         lockedWriteLedger(ledger ?? QuickPayLedger(dayKey: "", spentCents: 0, records: []))
+    }
+
+    /// Counts a reservation for good, or gives its amount back where its invoice counts already.
+    private func lockedCount(_ record: QuickPayLedgerRecord, in ledger: inout QuickPayLedger) {
+        guard !countedInvoices.insert(record.invoicePaymentHash).inserted, record.dayKey == ledger.dayKey else { return }
+        ledger.spentCents = max(ledger.spentCents - record.amountCents, 0)
     }
 
     private static func isEligible(amountSats: UInt64, enabled: Bool, thresholdUsd: Double, rates: QuickPaySpendRates) -> Bool {

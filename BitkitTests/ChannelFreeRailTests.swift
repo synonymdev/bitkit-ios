@@ -1226,6 +1226,12 @@ extension ChannelFreeRailTests {
             try simulateRelaunch()
             // Spark's list no longer tells how the send ended.
             rail.returnedSends = []
+            // The look before a send drops what it finds failed, and what is kept of the held one stays.
+            let other = Self.otherHash(1)
+            service.recordRailAttempt(paymentHash: other)
+            rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: other, direction: .outbound, status: .failed, preimage: nil)]
+            _ = try? await service.earlierSend(bolt11: Self.invoice, over: .channelFree, asksNode: false)
+            XCTAssertFalse(service.hasRailAttempt(paymentHash: other))
             service.now = { try! Date(timeIntervalSince1970: Self.invoiceExpiresAt()) }
             // The node pays the invoice again once its kept hash is gone.
             let isRetried = !service.hasRailAttempt(paymentHash: hash)
@@ -1683,13 +1689,69 @@ extension ChannelFreeRailTests {
         String(format: "%064x", index)
     }
 
+    /// The records of QuickPay, all made on one day, for this test alone.
+    private func quickPayStore() throws -> QuickPaySpendStore {
+        let suiteName = "ChannelFreeRailTests.quickpay"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        return QuickPaySpendStore(defaults: defaults, dayKey: { "2026-08-15" })
+    }
+
+    private func reserveQuickPay(_ hash: String, in store: QuickPaySpendStore) throws {
+        XCTAssertNotNil(try store.reserveBound(
+            paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5,
+            rates: QuickPaySpendRates(satsToUsdCents: { Int64($0) / 2 }, usdToSats: { UInt64($0 * 200) })
+        ))
+    }
+
+    /// Its send threw, so its record has no payment id, and after a relaunch nothing here tells that QuickPay sent it. Spark's
+    /// list can lack a send from before a restore, so a payment from before one stays held.
+    func testAQuickPayWhoseSendThrewGivesItsAmountBackOnceSparkReturnedItAfterARelaunch() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = try quickPayStore()
+        service.nodePayments = { [] }
+        let cases: [(isTold: Bool, restoredAt: Int?, isHeld: Bool)] = [
+            (true, nil, false), (false, nil, false), (false, 0, false), (false, Int(Date().timeIntervalSince1970), true),
+            // 10:30 UTC the day before, when the day of the payment had begun in the earliest time zone.
+            (false, 1_786_703_400, true),
+        ]
+        for (isTold, restoredAt, isHeld) in cases {
+            let label = "told: \(isTold), restored: \(restoredAt.map { String($0) } ?? "never")"
+            service.forgetRailAttempts()
+            service.clearSparkRestore()
+            rail.returnedSends = []
+            _ = recordEnds(.failed)
+            try reserveQuickPay(hash, in: store)
+            try await sendInDoubtAfterALeafFailure()
+            try simulateRelaunch()
+            if let restoredAt {
+                service.railAttemptsStore.set(restoredAt, forKey: Bitkit.LightningService.sparkRestoredAtKey)
+            }
+            let coordinator = QuickPayPaymentCoordinator(store: store)
+            var ends: [Bool] = []
+            if isTold {
+                await coordinator.completeFailure(paymentId: hash, paymentHash: hash) { ends.append($0.wasQuickPay) }?.value
+            }
+            await coordinator.reconcileAgainstLdk().value
+            XCTAssertEqual(ends, [], label)
+            XCTAssertNotNil(store.record(matching: hash), "\(label), its send can still go out")
+
+            rail.returnedSends = [hash]
+            await service.endExpiredRailSendUncertainties()
+            await coordinator.reconcileAgainstLdk().value
+
+            XCTAssertEqual(ends, isTold ? [true] : [], label)
+            XCTAssertEqual(store.record(matching: hash) != nil, isHeld, label)
+            XCTAssertEqual(store.spentCentsToday(), isHeld ? 500 : 0, label)
+            store.releaseBound(paymentHash: hash)
+        }
+    }
+
     /// Of a rail whose sends aren't all known, any invoice may have one.
     func testAFailedQuickPayIsHeldOnlyForARailThatCantListAndMayHaveASendOfIt() async throws {
         let (hash, service) = (Self.otherHash(7), Bitkit.LightningService.shared)
-        let suiteName = "ChannelFreeRailTests.quickpay"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let store = QuickPaySpendStore(defaults: defaults, dayKey: { "2026-08-15" })
+        let store = try quickPayStore()
         let keeps: [(name: String, rail: Bitkit.LightningPaymentRail?, keep: () -> Void)] = [
             ("none", nil, {}),
             ("one over Spark", .channelFree, { service.recordRailAttempt(paymentHash: hash) }),
@@ -1710,10 +1772,7 @@ extension ChannelFreeRailTests {
                 keep()
                 // The node doesn't run either, so neither rail can list its payments.
                 rail.listError = NSError(domain: "spark", code: 1)
-                XCTAssertNotNil(try store.reserveBound(
-                    paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5,
-                    rates: QuickPaySpendRates(satsToUsdCents: { Int64($0) / 2 }, usdToSats: { UInt64($0 * 200) })
-                ))
+                try reserveQuickPay(hash, in: store)
                 store.markSubmitted(invoicePaymentHash: hash, paymentId: hash)
                 var coordinator = QuickPayPaymentCoordinator(store: store)
                 var ends = 0

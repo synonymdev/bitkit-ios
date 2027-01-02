@@ -49,7 +49,7 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    /// A payment that stays pending, asked by each later look whether it failed.
+    /// A payment that stays pending, asked by each later look how it ended.
     private struct LeftPending {
         let record: QuickPayLedgerRecord
         /// Its failure was told already, when the payments couldn't be read or still showed it as under way.
@@ -135,10 +135,10 @@ final class QuickPayPaymentCoordinator {
             self.listRows = {
                 try await Self.reconcileRows(
                     railPayments: { try await LightningService.shared.channelFreeRailPayments() },
-                    nodePayments: { await LightningService.shared.listPayments() }
+                    nodePayments: { await LightningService.shared.nodePayments() }
                 )
             }
-            list = { await Self.listing(of: $0) }
+            list = { await Self.listing(of: $0, store: store) }
         }
     }
 
@@ -172,17 +172,41 @@ final class QuickPayPaymentCoordinator {
 
     /// A rail that can't list its own payments may still be paying an invoice only where the app keeps a send of it there, or
     /// doesn't know all of that rail's sends, as after a restore. So it doesn't hold back the other rail's failure for nothing.
-    private static func listing(of paymentHashes: [String]) async -> Listing {
+    private static func listing(of paymentHashes: [String], store: QuickPaySpendStore) async -> Listing {
         let service = LightningService.shared
+        // Asked before the lists are read too, as one they show since isn't kept anymore.
+        let keptBefore = Set(paymentHashes.filter { mayHaveSend($0, store: store) })
         let railRows = await (try? service.channelFreeRailPayments())?.map(QuickPayReconcileRow.init(railPayment:))
-        let nodeRows = await service.listPayments()?.map(QuickPayReconcileRow.init(payment:))
+        let nodeRows = await service.nodePayments()?.map(QuickPayReconcileRow.init(payment:))
         let unread = paymentHashes.filter { hash in
             let mayBeOnRail = service.sparkHistoryUnseededSince != nil || service.hasRailAttempt(paymentHash: hash)
             return (railRows == nil && mayBeOnRail)
                 || (nodeRows == nil && service.keptLdkAttempt(paymentHash: hash, asksNode: true) != .clear)
         }
         let rows = asReported((nodeRows ?? []) + (railRows ?? []), wasReportedPaid: { service.wasReportedPaid(paymentHash: $0) })
-        return Listing(rows: rows, unread: Set(unread))
+        guard railRows != nil, nodeRows != nil else { return Listing(rows: rows, unread: Set(unread)) }
+        let listed = Set(rows.map { $0.invoicePaymentHash.lowercased() })
+        let unsent = paymentHashes.filter { hash in
+            !keptBefore.contains(hash) && !listed.contains(hash.lowercased()) && !mayHaveSend(hash, store: store)
+        }
+        return Listing(rows: rows + unsent.map(QuickPayReconcileRow.init(unsent:)), unread: Set(unread))
+    }
+
+    /// Whether either rail keeps a send of the invoice, or its sends aren't all known. That is so for good for a payment that can
+    /// be from before a restore, as Spark's list can lack its send.
+    private static func mayHaveSend(_ paymentHash: String, store: QuickPaySpendStore) -> Bool {
+        let service = LightningService.shared
+        if service.sparkHistoryUnseededSince != nil || service.hasRailAttempt(paymentHash: paymentHash)
+            || service.railSendHolds[paymentHash.lowercased()] != nil
+            || service.keptLdkAttempt(paymentHash: paymentHash, asksNode: true) != .clear
+        {
+            return true
+        }
+        guard let restoredAt = service.sparkRestoredAt, let record = store.record(matching: paymentHash) else { return false }
+        // It has the day of where it was made, which can be ahead of the day here, but not of the one in the earliest time zone.
+        return record.dayKey <= QuickPaySpendStore.dayKey(
+            date: Date(timeIntervalSince1970: TimeInterval(restoredAt)), timeZone: TimeZone(secondsFromGMT: 14 * 3600) ?? .current
+        )
     }
 
     /// Whether `sessionID` is the session whose payment this coordinator already started.
@@ -261,18 +285,18 @@ final class QuickPayPaymentCoordinator {
             let listing = await list(records.map(\.invoicePaymentHash))
             for left in open where !isRunning(left) {
                 let invoiceHash = left.record.invoicePaymentHash
-                endIfFailed(left, op: operations[invoiceHash], rows: listing.rows(of: invoiceHash))
+                endIfSettled(left, op: operations[invoiceHash], rows: listing.rows(of: invoiceHash))
             }
             let live = liveSubmittingHashes.union(listing.unread)
             let dispatched = Set(uniqueOps.filter(\.dispatched).map(\.invoiceHash))
             store.reconcile(rows: listing.rows, liveSubmittingHashes: live) { [reportedPaidFeeSats] record, match in
                 // The list can still show only an earlier attempt of a payment reported paid since it was read.
-                reportedPaidFeeSats(record.invoicePaymentHash) == nil && Self.isAttributedFailure(
+                reportedPaidFeeSats(record.invoicePaymentHash) == nil && (match.isUnsent || Self.isAttributedFailure(
                     record: record,
                     dispatched: dispatched.contains(record.invoicePaymentHash),
                     paymentId: match.paymentId,
                     paymentHash: match.invoicePaymentHash
-                )
+                ))
             }
         }
         reconciliation = look
@@ -284,7 +308,8 @@ final class QuickPayPaymentCoordinator {
         paymentId: String?,
         paymentHash: String?,
         success: Bool,
-        feePaidMsat: UInt64? = nil
+        feePaidMsat: UInt64? = nil,
+        isUnsent: Bool = false
     ) -> QuickPayCompletionOutcome {
         let keys = [paymentId, paymentHash].compactMap { $0 }.filter { !$0.isEmpty }
         guard !keys.isEmpty else { return .none }
@@ -306,7 +331,7 @@ final class QuickPayPaymentCoordinator {
             store.releaseBound(paymentHash: record.invoicePaymentHash)
             isShownUncounted = true
         }
-        if !success, !Self.isAttributedFailure(
+        if !success, !isUnsent, !Self.isAttributedFailure(
             record: record,
             dispatched: op?.dispatched == true,
             paymentId: paymentId,
@@ -345,20 +370,21 @@ final class QuickPayPaymentCoordinator {
         }
         let check = Task {
             let rows = await paymentRows(of: record.invoicePaymentHash)
-            endIfFailed(LeftPending(record: record, isFailureTold: true, onEnd: onEnd), op: op, rows: rows, isToldNow: true)
+            endIfSettled(LeftPending(record: record, isFailureTold: true, onEnd: onEnd), op: op, rows: rows, isToldNow: true)
         }
         op?.failureCheck = check
         return check
     }
 
-    /// Ends a payment once `rows` show it as failed or, with its failure told, no longer show it as under way. Else it stays
-    /// pending for the next look.
-    private func endIfFailed(_ left: LeftPending, op: InFlightOp?, rows: [QuickPayReconcileRow]?, isToldNow: Bool = false) {
+    /// Ends a payment once `rows` show how it ended or, with its failure told, no longer show it as under way. Else it stays
+    /// pending for the next look, as does one shown as paid while a failure is told.
+    private func endIfSettled(_ left: LeftPending, op: InFlightOp?, rows: [QuickPayReconcileRow]?, isToldNow: Bool = false) {
         let record = left.record
         // A success can have been handled while the payments were read.
         guard op?.terminalSuccess != true else { return }
-        let status = settlingRow(of: record, in: rows)?.status
-        guard status == .failed || (left.isFailureTold && rows != nil && status == nil) else {
+        let match = settlingRow(of: record, in: rows)
+        let isPaid = match?.status == .succeeded && !isToldNow
+        guard isPaid || match?.status == .failed || (left.isFailureTold && rows != nil && match == nil) else {
             // A failure told while this look ran stays told.
             if left.isFailureTold || leftPending[record.id] == nil {
                 leftPending[record.id] = left
@@ -376,7 +402,16 @@ final class QuickPayPaymentCoordinator {
         }
         // A newer reservation isn't this failure's, and neither is what the screen shows of it.
         guard current.id == record.id else { return }
-        left.onEnd(complete(paymentId: current.paymentId, paymentHash: current.invoicePaymentHash, success: false))
+        let feePaidMsat = reportedPaidFeeSats(current.invoicePaymentHash).map { $0 * 1000 } ?? match?.feePaidMsat
+        var outcome = complete(
+            paymentId: current.paymentId,
+            paymentHash: current.invoicePaymentHash,
+            success: isPaid,
+            feePaidMsat: feePaidMsat,
+            isUnsent: match?.isUnsent == true
+        )
+        outcome.feePaidMsat = feePaidMsat
+        left.onEnd(outcome)
     }
 
     private func isRunning(_ left: LeftPending) -> Bool {
@@ -385,11 +420,11 @@ final class QuickPayPaymentCoordinator {
 
     private func makeLeftPending(_ record: QuickPayLedgerRecord, isFailureTold: Bool, app: AppViewModel) -> LeftPending {
         LeftPending(record: record, isFailureTold: isFailureTold) { [weak app] outcome in
-            app?.handlePaymentFailure(outcome, paymentId: record.paymentId, paymentHash: record.invoicePaymentHash, reason: nil)
+            app?.handlePaymentEnd(outcome, paymentId: record.paymentId, paymentHash: record.invoicePaymentHash, reason: nil)
         }
     }
 
-    /// The run of `op` is over. While its payment stays pending, later looks ask whether it failed.
+    /// The run of `op` is over. While its payment stays pending, later looks ask how it ended.
     private func endRun(_ op: InFlightOp, app: AppViewModel) {
         op.runActive = false
         guard operations[op.invoiceHash] === op, let record = store.record(matching: op.invoiceHash), leftPending[record.id] == nil else { return }
@@ -667,7 +702,7 @@ final class QuickPayPaymentCoordinator {
             if op.terminalSuccess == nil, let record = store.record(matching: invoiceHash) {
                 let isFailureTold = !(error is CancellationError)
                 let left = leftPending[record.id] ?? makeLeftPending(record, isFailureTold: isFailureTold, app: app)
-                await endIfFailed(left, op: op, rows: paymentRows(of: invoiceHash))
+                await endIfSettled(left, op: op, rows: paymentRows(of: invoiceHash))
             }
             if op.terminalSuccess == true {
                 applyFee(op, app: app, wallet: wallet)
@@ -704,7 +739,9 @@ final class QuickPayPaymentCoordinator {
             }
         }
         guard !isTakenOver(op) else { return }
-        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
+        let record = store.record(matching: op.invoiceHash)
+        let match = record.flatMap { settlingRow(of: $0, in: rows) }
+        let applied: AmbiguousApply = if let record, let match {
             applyAmbiguousLookup(
                 record: record,
                 match: match,
@@ -732,7 +769,7 @@ final class QuickPayPaymentCoordinator {
 
         switch applied {
         case .succeeded:
-            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash))
+            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash) ?? match?.feePaidSats)
             emitSuccess(op)
         case .duplicateOfSucceededPayment, .failed, .unchanged:
             emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
@@ -784,9 +821,11 @@ final class QuickPayPaymentCoordinator {
             emitPending(op)
             return
         }
-        switch settlingRow(of: record, in: rows)?.status {
+        let row = settlingRow(of: record, in: rows)
+        switch row?.status {
         case .succeeded:
             _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
+            applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash) ?? row?.feePaidSats)
             emitSuccess(op)
         case .failed:
             let outcome = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: false)

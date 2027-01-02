@@ -2884,19 +2884,36 @@ extension AppViewModel {
         }
     }
 
-    func handlePaymentFailure(
+    /// Tells how a payment that QuickPay looked up ended, which can be as paid after a failure was told.
+    func handlePaymentEnd(
         _ outcome: QuickPayCompletionOutcome,
         paymentId: String?,
         paymentHash: String?,
         reason: PaymentFailureReason?
     ) {
         let hash = paymentHash ?? outcome.invoicePaymentHash ?? paymentId
+        if outcome.isPaid, let hash {
+            handlePaymentSuccess(outcome, paymentHash: hash, feePaidMsat: outcome.feePaidMsat)
+            return
+        }
         let isToasted = hash.map {
             resolvePendingPayment(SendSheetPendingResolution(paymentHash: $0, success: false, failureReason: reason))
         } ?? false
         let isHandledByQuickPay = hash.map { isQuickPayHandling(paymentHash: $0) } ?? false
         if isToasted || outcome.wasQuickPay, !isHandledByQuickPay {
             toastPaymentEnd(isPaid: false)
+        }
+    }
+
+    private func handlePaymentSuccess(_ outcome: QuickPayCompletionOutcome, paymentHash: String, feePaidMsat: UInt64?) {
+        let hash = outcome.invoicePaymentHash ?? paymentHash
+        let isToasted = resolvePendingPayment(SendSheetPendingResolution(
+            paymentHash: hash,
+            success: true,
+            feePaidSats: outcome.shownFeeSats(feePaidMsat: feePaidMsat)
+        ))
+        if isToasted || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
+            toastPaymentEnd(isPaid: true)
         }
     }
 
@@ -2943,19 +2960,11 @@ extension AppViewModel {
                 success: true,
                 feePaidMsat: feePaidMsat
             )
-            let hash = outcome.invoicePaymentHash ?? paymentHash
-            let isToasted = resolvePendingPayment(SendSheetPendingResolution(
-                paymentHash: hash,
-                success: true,
-                feePaidSats: outcome.shownFeeSats(feePaidMsat: feePaidMsat)
-            ))
-            if isToasted || outcome.wasQuickPay, !isQuickPayHandling(paymentHash: hash) {
-                toastPaymentEnd(isPaid: true)
-            }
+            handlePaymentSuccess(outcome, paymentHash: paymentHash, feePaidMsat: feePaidMsat)
         case let .paymentFailed(paymentId, paymentHash, reason):
             quickPayFailureCheck = QuickPayPaymentCoordinator.shared
                 .completeFailure(paymentId: paymentId, paymentHash: paymentHash) { [weak self] outcome in
-                    self?.handlePaymentFailure(outcome, paymentId: paymentId, paymentHash: paymentHash, reason: reason)
+                    self?.handlePaymentEnd(outcome, paymentId: paymentId, paymentHash: paymentHash, reason: reason)
                 }
         case .paymentClaimable:
             break

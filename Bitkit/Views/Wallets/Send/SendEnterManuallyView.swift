@@ -22,6 +22,20 @@ struct SendEnterManuallyView: View {
 
     final class Visit {
         var isShowing = true
+        /// The newest Continue while it runs, as it ends the look-up of the one before.
+        private var continuing: (recipient: String, id: UUID)?
+
+        /// Runs `work` unless the newest Continue is the same recipient's and still runs. Another recipient continues at once.
+        @MainActor
+        func continueOnce(_ recipient: String, _ work: () async -> Void) async {
+            guard continuing?.recipient != recipient else { return }
+            let id = UUID()
+            continuing = (recipient, id)
+            await work()
+            if continuing?.id == id {
+                continuing = nil
+            }
+        }
     }
 
     private var manualEntryBinding: Binding<String> {
@@ -71,7 +85,7 @@ struct SendEnterManuallyView: View {
             Spacer(minLength: 16)
 
             CustomButton(title: "Continue", isDisabled: !app.isManualEntryInputValid) {
-                await handleContinue()
+                await visit.continueOnce(typedRecipient) { await handleContinue() }
             }
             .buttonBottomPadding(isFocused: isTextEditorFocused)
             .accessibilityIdentifier("AddressContinue")
@@ -119,18 +133,23 @@ struct SendEnterManuallyView: View {
     }
 
     /// Continue's own look-up of the default rate. One that fails while the Continue still runs is loaded again behind it,
-    /// which marks a rate that cannot be read, as a hardware wallet's Confirm asks for none itself.
+    /// which marks a rate that cannot be read, as a hardware wallet's Confirm asks for none itself. An abandoned one fills
+    /// the rate of its own send only, as the next send loads its own.
     @MainActor
     static func loadContinueFeeRate(
-        _ wallet: WalletViewModel, speed: TransactionSpeed, isCurrentContinue: () -> Bool, loadAgain: () -> Void
+        _ wallet: WalletViewModel,
+        speed: TransactionSpeed,
+        isCurrentContinue: () -> Bool,
+        isSameSend: () -> Bool,
+        loadAgain: () -> Void
     ) async {
         do {
             try await wallet.setFeeRate(speed: speed) {
-                isCurrentContinue() || abandonedLookupFillsRate(
+                isCurrentContinue() || (isSameSend() && abandonedLookupFillsRate(
                     feeRate: wallet.selectedFeeRateSatsPerVByte,
                     selectedSpeed: wallet.selectedSpeed,
                     defaultSpeed: speed
-                )
+                ))
             }
         } catch {
             Logger.error("Failed to set default fee rate: \(error)")
@@ -211,7 +230,9 @@ struct SendEnterManuallyView: View {
             if ScannedPaymentRequest.isPaidByLightningOnly(uri) {
                 reloadClearedFeeRate(isSameSend: isSameSend)
             } else {
-                await Self.loadContinueFeeRate(wallet, speed: defaultSpeed, isCurrentContinue: isCurrentContinue) {
+                await Self.loadContinueFeeRate(
+                    wallet, speed: defaultSpeed, isCurrentContinue: isCurrentContinue, isSameSend: isSameSend
+                ) {
                     reloadClearedFeeRate(isSameSend: isSameSend)
                 }
             }
