@@ -1469,6 +1469,45 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The mark of an earlier version doesn't name its pubky, and holds until a live profile is found all the same.
+    @MainActor
+    func testAnOpenDeletionIsNotedForItsPubky() async throws {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        for hasOlderMark in [false, true] {
+            let message = "Older mark: \(hasOlderMark)"
+            try await withEmptyIdentityStorage {
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                UserDefaults.standard.set(hasOlderMark, forKey: "pubky_profile_deletion")
+                let events = TeardownEvents()
+                PubkyProfileManager.publishPublicEndpoints = { events.record("sync") }
+                var profile = makeProfile(publicKey: ringKeyA, name: "Alice")
+                profile.revision = "revision"
+                let stub = RemoteProfileStub(profiles: [bareRingKeyA: profile])
+                let manager = PubkyProfileManager(
+                    remoteProfileResolver: { try await stub.resolve($0) },
+                    profileDeleter: { _ in throw URLError(.networkConnectionLost) }
+                )
+                manager.publicKey = bareRingKeyA
+                manager.authState = .authenticated
+                XCTAssertEqual(manager.isProfileDeletionOpen, hasOlderMark, message)
+                XCTAssertEqual(PaykitPublicEndpoints.isPublishing(isEnabled: true), !hasOlderMark, message)
+
+                await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+                XCTAssertEqual(UserDefaults.standard.object(forKey: "pubky_profile_deletion") as? String, ringKeyA, message)
+                XCTAssertEqual(events.take(), hasOlderMark ? [] : ["sync"], "They went with the older mark already, \(message)")
+                XCTAssertTrue(manager.isProfileDeletionOpen, message)
+                XCTAssertTrue(PubkyProfileManager.isDeletionNoted(for: ringKeyA), message)
+                XCTAssertFalse(PubkyProfileManager.isDeletionNoted(for: ringKeyB), message)
+                XCTAssertFalse(PaykitPublicEndpoints.isPublishing(isEnabled: true), message)
+
+                await manager.loadProfile()
+                XCTAssertFalse(manager.isProfileDeletionOpen, message)
+                XCTAssertTrue(PaykitPublicEndpoints.isPublishing(isEnabled: true), message)
+            }
+        }
+    }
+
     /// They are withdrawn from before the profile goes. A pubky linked from Pubky Ring keeps its profile, and shares them until it leaves.
     @MainActor
     func testADeletedProfilesEndpointsStayDownUntilItHasOneAgain() async throws {

@@ -1349,31 +1349,40 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     }
 
     func testATagSaveWithoutRevisionDoesNotRecreateProfileWhileDeletionIsOpen() async throws {
-        UserDefaults.standard.set(true, forKey: "pubky_profile_deletion")
-        let io = ProfileIOStub(copy: .success(newProfile()))
-        let store = newProfileStore(io)
+        // An earlier version's mark doesn't name its pubky. Another pubky's holds nothing back.
+        let otherKey = "pubky" + String(repeating: "b", count: 52)
+        let marks: [(mark: Any, isOpen: Bool)] = [(true, true), (newKey, true), (otherKey, false)]
+        for (mark, isOpen) in marks {
+            let message = "Mark: \(mark)"
+            UserDefaults.standard.set(mark, forKey: "pubky_profile_deletion")
+            let io = ProfileIOStub(copy: .success(newProfile()))
+            let store = newProfileStore(io)
 
-        var tagEdit = newProfile()
-        tagEdit.tags = ["friend"]
-        tagEdit.keepsDeletion = true
+            var tagEdit = newProfile()
+            tagEdit.tags = ["friend"]
+            tagEdit.keepsDeletion = true
 
-        do {
-            try await store.save(tagEdit, expectedIdentity: newKey)
-            XCTFail("Expected identityChanged")
-        } catch PubkyServiceError.identityChanged {}
+            do {
+                try await store.save(tagEdit, expectedIdentity: newKey)
+                XCTAssertFalse(isOpen, message)
+            } catch PubkyServiceError.identityChanged {
+                XCTAssertTrue(isOpen, message)
+            }
 
-        let publishedAfterTag = await io.published
-        XCTAssertTrue(publishedAfterTag.isEmpty)
-        let copyWritesAfterTag = await io.copyWrites
-        XCTAssertTrue(copyWritesAfterTag.isEmpty)
+            let publishedAfterTag = await io.published
+            XCTAssertEqual(publishedAfterTag.count, isOpen ? 0 : 1, message)
+            let copyWritesAfterTag = await io.copyWrites
+            XCTAssertEqual(copyWritesAfterTag.count, isOpen ? 0 : 1, message)
+            guard isOpen else { continue }
 
-        // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
-        var explicitSave = newProfile()
-        explicitSave.tags = ["friend"]
-        try await store.save(explicitSave, expectedIdentity: newKey)
+            // Explicit Edit Profile Save (keepsDeletion == false) still recreates the profile.
+            var explicitSave = newProfile()
+            explicitSave.tags = ["friend"]
+            try await store.save(explicitSave, expectedIdentity: newKey)
 
-        let publishedAfterExplicitSave = await io.published
-        XCTAssertEqual(publishedAfterExplicitSave.count, 1)
+            let publishedAfterExplicitSave = await io.published
+            XCTAssertEqual(publishedAfterExplicitSave.count, 1, message)
+        }
     }
 }
 

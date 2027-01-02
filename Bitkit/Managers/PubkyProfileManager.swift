@@ -1801,10 +1801,13 @@ class PubkyProfileManager: ObservableObject {
             // The send can take long enough for another phone to take over meanwhile.
             try Self.requireNotTakenOver()
             try requireCurrentSession(session)
-            if !isRingAdoptedIdentity, !Self.isDeletionNoted {
+            if !isRingAdoptedIdentity {
+                let wasNoted = Self.isDeletionNoted(for: session.publicKey)
                 // Noted first, as the app can be closed before the sign-out. They go meanwhile, so the deletion waits for nothing.
-                Self.isDeletionNoted = true
-                Self.publishPublicEndpoints()
+                Self.noteDeletion(of: session.publicKey)
+                if !wasNoted {
+                    Self.publishPublicEndpoints()
+                }
             }
             // A lost reply or a failure deleting Bitkit's copy can leave the pubky.app profile gone.
             // Only a fresh profile read or save can bring its public endpoints back.
@@ -2309,7 +2312,7 @@ class PubkyProfileManager: ObservableObject {
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
-        isDeletionNoted = false
+        forgetDeletion()
         // The public invoice is this identity's; a wallet never opened to withdraw it must not publish it for the next.
         await PaykitPublicEndpoints.shared.forgetInvoice()
         notifyAppStateBackupChanged()
@@ -2476,27 +2479,56 @@ class PubkyProfileManager: ObservableObject {
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
     private nonisolated static let profileSetupPendingKey = "pubky_profile_setup_pending"
+    private nonisolated static let profileDeletionKey = "pubky_profile_deletion"
 
     /// `isProfileSetupPending` for callers off the main actor.
     nonisolated static var isStoredProfileSetupPending: Bool {
         UserDefaults.standard.bool(forKey: profileSetupPendingKey)
     }
 
+    private enum DeletionMark {
+        case of(_ publicKey: String)
+        /// Saved by an earlier version, which didn't store whose it was. It is the signed-in pubky's, as leaving removes it.
+        case unnamed
+    }
+
     /// Set from right before deletion until the pubky is known to have a profile again or leaves. Apart from the
     /// setup, which opens Create Profile, as the app can be closed while the profile is still there.
-    private(set) nonisolated static var isDeletionNoted: Bool {
-        get { UserDefaults.standard.bool(forKey: "pubky_profile_deletion") }
-        set { UserDefaults.standard.set(newValue, forKey: "pubky_profile_deletion") }
+    private nonisolated static var deletionMark: DeletionMark? {
+        let stored = UserDefaults.standard.object(forKey: profileDeletionKey)
+        if let publicKey = stored as? String {
+            return .of(publicKey)
+        }
+        return stored as? Bool == true ? .unnamed : nil
+    }
+
+    private static func noteDeletion(of publicKey: String) {
+        UserDefaults.standard.set(PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey, forKey: profileDeletionKey)
+    }
+
+    private static func forgetDeletion() {
+        UserDefaults.standard.removeObject(forKey: profileDeletionKey)
+    }
+
+    /// Whether a deletion of `publicKey`'s profile began and it isn't known to have one since.
+    nonisolated static func isDeletionNoted(for publicKey: String) -> Bool {
+        switch deletionMark {
+        case let .of(deleted): deleted == PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey
+        case .unnamed: true
+        case nil: false
+        }
     }
 
     /// Whether the public endpoints wait for a profile: the pubky has none yet or deleted it, or its sign-in is still looking for one.
+    /// They wait for any noted deletion, as they must never come back for a deleted profile.
     nonisolated static var isAwaitingProfile: Bool {
-        isStoredProfileSetupPending || isDeletionNoted || isLookingForRingProfile.withLock { $0 }
+        isStoredProfileSetupPending || deletionMark != nil || isLookingForRingProfile.withLock { $0 }
     }
 
     /// Whether a deletion of the signed-in profile began and no live profile was read or saved since.
     var isProfileDeletionOpen: Bool {
-        publicKey != nil && !isRingAdoptedIdentity && Self.isDeletionNoted
+        guard let publicKey, !isRingAdoptedIdentity else { return false }
+        return Self.isDeletionNoted(for: publicKey)
     }
 
     private static func setLookingForRingProfile(_ isLooking: Bool) {
@@ -2653,13 +2685,13 @@ class PubkyProfileManager: ObservableObject {
         isProfileSetupPending = pending
         UserDefaults.standard.set(pending, forKey: Self.profileSetupPendingKey)
         if !pending {
-            Self.isDeletionNoted = false
+            Self.forgetDeletion()
         }
     }
 
     /// The pubky has a profile now, so the endpoints that waited for one are published. Not while that is being deleted.
     private func endProfileSetup() {
-        guard !isDeletingProfile, isProfileSetupPending || Self.isDeletionNoted else { return }
+        guard !isDeletingProfile, isProfileSetupPending || Self.deletionMark != nil else { return }
         setProfileSetupPending(false)
         Self.publishPublicEndpoints()
     }

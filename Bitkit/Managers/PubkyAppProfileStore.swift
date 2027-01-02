@@ -273,7 +273,7 @@ actor PubkyAppProfileStore {
             pendingAvatarUris[key] = nil
             // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
             let signedIn = await isSignedIn(key)
-            let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted
+            let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted(for: key)
             guard canRetryDeletion || !Self.pubkyAppProfileOwners.contains(key) else { throw PubkyServiceError.profileNotFound }
             guard let copy else { throw copyReadError ?? PubkyServiceError.profileNotFound }
             // An interrupted deletion can leave just the copy. Keep it available for retry without publishing it.
@@ -410,7 +410,7 @@ actor PubkyAppProfileStore {
             do {
                 snapshot = try await admitted(key, generation: generation) {
                     // Checked under the write gate, which a deletion holds until it ends.
-                    if data.keepsDeletion, data.baseRevision == nil, PubkyProfileManager.isDeletionNoted {
+                    if data.keepsDeletion, data.baseRevision == nil, PubkyProfileManager.isDeletionNoted(for: key) {
                         throw PubkyServiceError.identityChanged
                     }
                     return try await withPubkyAppScope(key) {
