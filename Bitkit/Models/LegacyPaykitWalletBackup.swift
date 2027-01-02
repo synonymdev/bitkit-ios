@@ -345,6 +345,36 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         }
     }
 
+    /// The settlement IDs of the USDT transfers 3.2 recorded for a v0.1 request, also of those that came too late, too early or
+    /// with too little. Only the ID is read, so an entry that lacks another field still counts.
+    ///
+    /// Until the fields are taken, what 3.2 kept on this device tells. A wallet with neither has none, unless its restore is
+    /// unfinished. Throws then, and while the records can't be read, as nobody knows.
+    static func recordedUsdtTransfers(
+        storage: Storage = .keychain, isRestorePending: () -> Bool = { BackupService.shared.hasPendingWalletRestore() }
+    ) throws -> Set<String> {
+        // First, as a restore keeps the fields before it ends.
+        guard !isRestorePending() else { throw RestorePending() }
+        let usdt: JSONValue? = if let data = try storage.load() {
+            try JSONDecoder().decode(Self.self, from: data).paykitPaymentState?["usdt"]
+        } else {
+            try storage.loadUsdtPayments().map { try JSONDecoder().decode(JSONValue.self, from: $0) }
+        }
+        guard let usdt, usdt != .null else { return [] }
+        let payments = try JSONDecoder().decode(UsdtPayments.self, from: JSONEncoder().encode(usdt))
+        return Set((payments.receipts ?? []).map { $0.paymentId.lowercased() })
+    }
+
+    private struct RestorePending: Error {}
+
+    private struct UsdtPayments: Decodable {
+        struct Receipt: Decodable {
+            let paymentId: String
+        }
+
+        let receipts: [Receipt]?
+    }
+
     /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
     static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
         try changeProof(of: attempt, in: storage) { _ in nil }

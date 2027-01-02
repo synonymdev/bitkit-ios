@@ -441,6 +441,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Told what the payment `verify` confirms for the attempt of a request is known by: its Lightning payment hash, on-chain
     /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
     private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
+    /// The settlement IDs of the USDT transfers recorded before Paykit v0.2, which pay nothing again. Throws while they can't be
+    /// read.
+    private let usdtRecordedBefore: @Sendable () throws -> Set<String>
     /// Whether the wallet this method pays for is open: once it closed, no payment is handed over any more.
     private let isWalletOpen: @Sendable () -> Bool
     /// Runs after a lookup has read its attempt from the journal; a test seam.
@@ -466,6 +469,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
         onUsdtReceived: @escaping @Sendable (_ attemptId: String?, _ proof: MethodProof, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
         onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
+        usdtRecordedBefore: @escaping @Sendable () throws -> Set<String> = { [] },
         isWalletOpen: @escaping @Sendable () -> Bool = { true },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {
@@ -475,6 +479,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         self.now = now
         self.onUsdtReceived = onUsdtReceived
         self.onVerified = onVerified
+        self.usdtRecordedBefore = usdtRecordedBefore
         self.isWalletOpen = isWalletOpen
         self.afterLookupRead = afterLookupRead
     }
@@ -1318,6 +1323,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             }
         }
         guard let verified, verified.recipient.lowercased() == own else { return nil }
+        // Before anyone is told of it, as it would show with this request. Paykit asks again while this can't be read.
+        let recordedBefore = try await Self.answered { try usdtRecordedBefore() }
+        guard !recordedBefore.contains(String(decoding: parsed.settlementId, as: UTF8.self)) else { return nil }
         let receivedAtMs = verified.timestamp * 1000
         let transfer = verified.transferId.lowercased()
         let attemptId = proof.paidFor == .unrequested ? nil : proof.attemptId

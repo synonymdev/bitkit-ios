@@ -1834,6 +1834,7 @@ final class PaykitWalletService: Sendable {
     static func paymentMethod(
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
         usdtContacts: PaykitUsdtContacts = .live,
+        usdtRecordedBefore: @escaping @Sendable () throws -> Set<String> = { try LegacyPaykitWalletBackup.recordedUsdtTransfers() },
         isWalletOpen: @escaping @Sendable () -> Bool
     ) -> PaykitWalletPaymentMethod {
         PaykitWalletPaymentMethod(
@@ -1850,6 +1851,7 @@ final class PaykitWalletService: Sendable {
                 }
             },
             onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
+            usdtRecordedBefore: usdtRecordedBefore,
             isWalletOpen: isWalletOpen
         )
     }

@@ -2281,6 +2281,54 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(fetches, 1)
     }
 
+    private func recordedUsdtTransfers(_ storage: MemoryLegacyStorage, isRestorePending: Bool = false) throws -> Set<String> {
+        try LegacyPaykitWalletBackup.recordedUsdtTransfers(storage: storage.storage, isRestorePending: { isRestorePending })
+    }
+
+    func testEveryUsdtTransfer32RecordedIsKnownBeforeAndAfterItsFieldsAreKept() async throws {
+        let storage = MemoryLegacyStorage()
+        func receipt(_ paymentId: String, _ fields: String) -> String {
+            #"{"wallet":"w","identity":"payer","requestId":{"paymentRequestId":"\#(paymentId)","counterparty":"c"},"paymentId":"\#(paymentId)","#
+                + #""proofEventId":"e","transferId":"t","amount":{"asset":"usdt","atomic":5},"receivedAt":1,\#(fields)}"#
+        }
+        let receipts = [
+            receipt("42161:0xAA:0", #""verified":true,"underpaid":false,"afterExpiry":false,"beforeRequest":false"#),
+            // As a restore left it.
+            receipt("42161:0xbb:1", #""verified":false,"underpaid":false,"afterExpiry":false"#),
+            receipt("short", #""verified":true,"underpaid":true,"afterExpiry":false"#),
+            receipt("late", #""verified":true,"underpaid":false,"afterExpiry":true"#),
+            receipt("early", #""verified":true,"underpaid":false,"afterExpiry":false,"beforeRequest":true"#),
+            #"{"paymentId":"bare"}"#,
+        ]
+        let recorded: Set = ["42161:0xaa:0", "42161:0xbb:1", "short", "late", "early", "bare"]
+        storage.usdtPayments = Data(#"{"attempts":[],"receipts":[\#(receipts.joined(separator: ","))]}"#.utf8)
+        XCTAssertEqual(try recordedUsdtTransfers(storage), recorded, "The backup was never read")
+
+        _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { self.masterBackup }
+
+        XCTAssertEqual(try recordedUsdtTransfers(storage), recorded.union(["older"]))
+    }
+
+    func testNobodyKnowsWhichUsdtTransfersWereRecordedUntilTheRestoreIsFinished() throws {
+        let storage = MemoryLegacyStorage()
+        XCTAssertThrowsError(try recordedUsdtTransfers(storage, isRestorePending: true))
+        XCTAssertEqual(try recordedUsdtTransfers(storage), [], "A new wallet, whose backup was never read")
+    }
+
+    func testUnreadableUsdtPaymentsOfV01AreNotReadAsNone() throws {
+        let storage = MemoryLegacyStorage()
+        for local in ["not json", #"{"receipts":[{"transferId":"t"}]}"#] {
+            storage.usdtPayments = Data(local.utf8)
+            XCTAssertThrowsError(try recordedUsdtTransfers(storage), local)
+        }
+
+        storage.data = Data(#"{"paykitPaymentState":{"usdt":null}}"#.utf8)
+        XCTAssertEqual(try recordedUsdtTransfers(storage), [])
+
+        storage.data = Data(#"{"paykitPaymentState":{"usdt":{"receipts":[{"transferId":"t"}]}}}"#.utf8)
+        XCTAssertThrowsError(try recordedUsdtTransfers(storage))
+    }
+
     func testTwoFirstReadsOfThePaykitFieldsKeepWhatWasAddedInBetween() async throws {
         let storage = MemoryLegacyStorage()
         let added: [String: JSONValue] = ["sentReceipts": .object(["payer": .array([.string("late")])])]
