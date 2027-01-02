@@ -180,7 +180,7 @@ final class ScannerManagerTests: XCTestCase {
         let request = imageTestLnurl(amount: 1_000_000)
         let app = configure(scanner, wallet: wallet, runningNodeBalanceSats: 100_000, decodeInvoice: { input in
             input == lnurl ? .lnurlPay(data: request) : try await decode(invoice: input)
-        })
+        }, arrange: { $0 = ScanPaymentOperations(state: $0.state, canSendLightning: { $0 <= 100_000 }, decodeInvoice: $0.decodeInvoice) })
         let cases: [(uri: String, route: SendRoute, amount: UInt64?)] = [
             (lnurl, .lnurlPayConfirm, nil),
             ("\(paymentURI)?amount=0.0001", .confirm, 10000),

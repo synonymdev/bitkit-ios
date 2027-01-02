@@ -975,6 +975,115 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
+    func testAScannedLnurlIsRefusedOnlyWhenNothingCanStillPayIt() async {
+        let cases: [(name: String, state: ScanPaymentState, sendableSats: UInt64, isTaken: Bool, isCheckedLater: Bool)] = [
+            ("node off", lnurlState(isNodeRunning: false), 0, true, true),
+            ("node off, and only Spark could pay", lnurlState(isNodeRunning: false, hasChannels: false, hasSpark: true), 0, false, false),
+            ("node off, and Spark pays", lnurlState(isNodeRunning: false, hasChannels: false, hasSpark: true), 1000, true, false),
+            // 600 sats in the channels and 600 in Spark
+            ("neither rail has enough", lnurlState(totalSats: 1200, outboundSats: 600, hasUsableChannels: true, hasSpark: true), 600, false, false),
+            ("channel connects", lnurlState(totalSats: 5000, outboundSats: 5000), 0, true, true),
+            ("channel connects that can't pay", lnurlState(totalSats: 1200, outboundSats: 600), 0, false, false),
+            ("a larger channel connects beside one that can't pay", lnurlState(totalSats: 5100, outboundSats: 5100, hasUsableChannels: true), 100,
+             true, false),
+            ("channel holds just the amount", lnurlState(totalSats: 1000, outboundSats: 1000, hasUsableChannels: true), 999, true, false),
+            ("channel pays", lnurlState(totalSats: 5000, outboundSats: 5000, hasUsableChannels: true), 5000, true, false),
+        ]
+        for (name, state, sendableSats, isTaken, isCheckedLater) in cases {
+            await hideToasts()
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(state: { state }, canSendLightning: { $0 <= sendableSats })
+            )
+
+            app.handleLnurlPayInvoice(LnurlPayData(
+                uri: "lnurl1xyz", callback: "", minSendable: 1_000_000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+                allowsNostr: false, nostrPubkey: nil
+            ))
+
+            XCTAssertEqual(app.lnurlPayData != nil, isTaken, name)
+            XCTAssertEqual(app.lnurlPayAwaitsChannels, isCheckedLater, name)
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, isTaken ? nil : "LnurlPayNoCapacityToast", name)
+        }
+        await hideToasts()
+    }
+
+    func testAnLnurlOnlySparkCanPayIsDecidedOnceSparkConnectedOrFailed() async throws {
+        let lnurl = LnurlPayData(
+            uri: "lnurl1xyz", callback: "", minSendable: 1_000_000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+            allowsNostr: false, nostrPubkey: nil
+        )
+        for (isNodeRunning, connects) in [(true, true), (true, false), (false, true)] {
+            await hideToasts()
+            let state = lnurlState(isNodeRunning: isNodeRunning, hasChannels: false)
+            var isSparkReady = false
+            var asked = 0
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { state },
+                    canSendLightning: { _ in isSparkReady },
+                    decodeInvoice: { _ in .lnurlPay(data: lnurl) },
+                    isSparkConnecting: {
+                        asked += 1
+                        isSparkReady = connects
+                        return asked == 1
+                    }
+                )
+            )
+
+            try await app.handleScannedData("lnurl1xyz")
+
+            XCTAssertEqual(asked > 1, !connects)
+            XCTAssertEqual(app.lnurlPayData != nil, connects, "node running: \(isNodeRunning)")
+            XCTAssertFalse(app.lnurlPayAwaitsChannels)
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, connects ? nil : "LnurlPayNoCapacityToast")
+        }
+        await hideToasts()
+    }
+
+    func testAnLnurlWaitsForALargerChannelBesideOneThatCannotPayAndThenOpens() async throws {
+        let lnurl = LnurlPayData(
+            uri: "lnurl1xyz", callback: "", minSendable: 1_000_000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+            allowsNostr: false, nostrPubkey: nil
+        )
+        let state = lnurlState(totalSats: 5100, outboundSats: 5100, hasUsableChannels: true)
+        for reconnects in [true, false] {
+            await hideToasts()
+            var checks = 0
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: { state },
+                    canSendLightning: { _ in
+                        checks += 1
+                        // A round asks before and after it reads the channels, so the peer is back in the second one.
+                        return reconnects && checks > 2
+                    },
+                    decodeInvoice: { _ in .lnurlPay(data: lnurl) },
+                    startingLimit: reconnects ? 10 : 0
+                )
+            )
+
+            try await app.handleScannedData("lnurl1xyz")
+
+            XCTAssertNotNil(app.lnurlPayData)
+            XCTAssertFalse(app.lnurlPayAwaitsChannels, "Send opens")
+            XCTAssertEqual(checks, reconnects ? 4 : 3, "One is for opening it")
+            XCTAssertNil(ToastWindowManager.shared.currentToast)
+        }
+    }
+
+    private func lnurlState(
+        isNodeRunning: Bool = true, totalSats: UInt64 = 0, outboundSats: UInt64 = 0, hasChannels: Bool = true, hasUsableChannels: Bool = false,
+        hasSpark: Bool = false
+    ) -> ScanPaymentState {
+        ScanPaymentState(
+            isNodeRunning: isNodeRunning, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: totalSats, hasChannels: hasChannels,
+            hasUsableChannels: hasUsableChannels, hasChannelFreeRail: hasSpark, hasKnownChannels: hasChannels, channelOutboundSats: outboundSats
+        )
+    }
+
     func testARequestOpenedWhileItsChannelConnectsGoesOnToConfirm() async throws {
         let context = requestContext([destination(PaykitBitcoin.lightningBolt11, "invoice")])
         let app = AppViewModel(

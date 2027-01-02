@@ -1566,19 +1566,24 @@ class LightningService: NodeLifecycleService {
         railInvoicesLock.withLock { railInvoices.contains(invoice.lowercased()) }
     }
 
+    /// `isWithdrawal` marks the invoice an LNURL service pays at once, which only a channel whose peer is connected can receive.
     func receiveMsats(
         amountMsats: UInt64? = nil,
         description: String,
         expirySecs: UInt32 = 3600,
-        isPaykitEndpoint: Bool = false
+        isPaykitEndpoint: Bool = false,
+        isWithdrawal: Bool = false
     ) async throws -> String {
         if let rail = channelFreeRail {
-            // Kept by contacts for weeks, so it goes by what the channels hold now, not at the last sync.
-            if isPaykitEndpoint {
+            // An endpoint is kept by contacts for weeks and a withdrawal is paid at once, so they go by what the channels hold now,
+            // not at the last sync. A withdrawal doesn't wait for a node that starts, as the rail takes it then.
+            let isNodeRunning = await status?.isRunning == true
+            if isPaykitEndpoint || isWithdrawal && isNodeRunning {
                 await refreshCache()
             }
-            // Judged on the amount rounded up, so channels that can't take the last part of a sat don't get it.
-            let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
+            let railTakes = await shouldReceiveWithRail(
+                rail, amountMsats: amountMsats, isPaykitEndpoint: isPaykitEndpoint, isWithdrawal: isWithdrawal
+            )
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {
             case let .rail(amountSats):
                 let invoice = try await rail.receive(amountSats: amountSats, description: description, expirySecs: expirySecs)
@@ -1645,12 +1650,24 @@ class LightningService: NodeLifecycleService {
     /// Whether a public Paykit invoice made now goes to the channel-free rail (`paykitEndpointGoesToRail(isNodeRunning:...)`).
     @MainActor
     func paykitEndpointGoesToRail() -> Bool? {
-        let isNodeRunning = node != nil && status?.isRunning == true
-        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
-        let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
-        return Self.paykitEndpointGoesToRail(
-            isNodeRunning: isNodeRunning, isRailReady: channelFreeRail?.isReady == true, readyInboundSats: inboundSats
+        Self.paykitEndpointGoesToRail(
+            isNodeRunning: node != nil && status?.isRunning == true, isRailReady: channelFreeRail?.isReady == true,
+            readyInboundSats: readyInboundSats
         )
+    }
+
+    /// What the running node's ready channels can receive, nil without any. Nothing arrives through one whose peer is away, which
+    /// `isConnected` leaves out.
+    @MainActor
+    func readyInboundMsats(isConnected: Bool = false) -> UInt64? {
+        guard node != nil, status?.isRunning == true else { return nil }
+        let readyChannels = (channels ?? []).filter { $0.isChannelReady && (!isConnected || $0.isUsable) }
+        return readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +)
+    }
+
+    @MainActor
+    private var readyInboundSats: UInt64? {
+        readyInboundMsats().map { $0 / 1000 }
     }
 
     /// Nil while it can't be judged, which keeps the published invoice: before the node runs, as its channels aren't read
@@ -1667,13 +1684,16 @@ class LightningService: NodeLifecycleService {
 
     /// Receives on the channel-free rail when no ready channel has the inbound capacity for the amount.
     @MainActor
-    private func shouldReceiveWithRail(_ rail: ChannelFreeLightningRail, amountSats: UInt64?, isPaykitEndpoint: Bool) -> Bool {
+    private func shouldReceiveWithRail(
+        _ rail: ChannelFreeLightningRail, amountMsats: UInt64?, isPaykitEndpoint: Bool, isWithdrawal: Bool
+    ) -> Bool {
         guard rail.isReady else { return false }
+        // To the millisat, so an amount with a part of a sat goes to the channels exactly when they can take it.
+        if let amountMsats, amountMsats > 0 {
+            return amountMsats > readyInboundMsats(isConnected: isWithdrawal) ?? 0
+        }
         // Before the node runs its channels can't take an invoice, so the rail takes it whenever it can.
-        let isNodeRunning = node != nil && status?.isRunning == true
-        let readyChannels = isNodeRunning ? (channels ?? []).filter(\.isChannelReady) : []
-        let inboundSats: UInt64? = readyChannels.isEmpty ? nil : readyChannels.map(\.inboundCapacityMsat).reduce(0, +) / 1000
-        return Self.receivesOnRail(amountSats: amountSats, readyInboundSats: inboundSats, isPaykitEndpoint: isPaykitEndpoint)
+        return Self.receivesOnRail(amountSats: nil, readyInboundSats: readyInboundSats, isPaykitEndpoint: isPaykitEndpoint)
     }
 
     /// Below this channel inbound, a contact's amountless Paykit invoice goes to the channel-free rail, so a small

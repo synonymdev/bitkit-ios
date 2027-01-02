@@ -1994,6 +1994,20 @@ struct SendSheet: View {
             return .ready
         }
 
+        if app.lnurlPayAwaitsChannels, let lnurlPayData = Self.paidLnurl(app: app) {
+            switch app.lnurlPayRoom(lnurlPayData) {
+            case .soon where app.sendAwaitsChannels:
+                return .waiting
+            case .now, .soon:
+                app.lnurlPayAwaitsChannels = false
+            case .never:
+                app.showLnurlPayNoCapacity()
+                sheets.hideSheet()
+                flow.hasValidatedAfterSync = true
+                return .failed
+            }
+        }
+
         // Validate lightning payment if present
         if let lightningInvoice = app.scannedLightningInvoice {
             // For lightning, if we have channels but none are usable yet, wait for them

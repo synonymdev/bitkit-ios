@@ -901,6 +901,57 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(sheets.sendSheetItem?.state.hasValidatedAfterSync, false, "Savings is checked once it synced")
     }
 
+    func testAnLnurlScannedWhileTheNodeIsOffIsCheckedOnceItRuns() async throws {
+        for canPay in [true, false] {
+            let node = NodeStub()
+            let spark = SparkStub()
+            spark.isReady = false
+            let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(spark: spark))
+            defer { close(sheets, window) }
+            wallet.nodeLifecycleState = .starting
+            try await app.handleScannedData("lnurl")
+            XCTAssertNotNil(app.lnurlPayData)
+            sheets.showSheet(.send, data: SendConfig(view: .lnurlPayConfirm))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            await eventually("Send is set up") { flow.didStartSetup && !flow.isSetupPending }
+            XCTAssertFalse(flow.hasValidatedAfterSync)
+
+            spark.isReady = canPay
+            node.start(wallet)
+
+            await eventually("Send checks the LNURL") { flow.hasValidatedAfterSync }
+            XCTAssertEqual(sheets.activeSheetConfiguration?.id, canPay ? .send : nil)
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, canPay ? nil : "LnurlPayNoCapacityToast")
+        }
+    }
+
+    func testAnLnurlOpensWhenTheNodeRunsAndALargerChannelStillConnects() async throws {
+        let node = NodeStub()
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: ScanPaymentOperations(
+            state: {
+                ScanPaymentState(
+                    isNodeRunning: node.isRunning, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 5100, hasChannels: true,
+                    hasUsableChannels: node.isRunning, channelOutboundSats: 5100
+                )
+            },
+            canSendLightning: { _ in false },
+            decodeInvoice: node.operations().decodeInvoice
+        ))
+        defer { close(sheets, window) }
+        wallet.nodeLifecycleState = .starting
+        try await app.handleScannedData("lnurl")
+        XCTAssertTrue(app.lnurlPayAwaitsChannels)
+        sheets.showSheet(.send, data: SendConfig(view: .lnurlPayConfirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        await eventually("Send is set up") { flow.didStartSetup && !flow.isSetupPending }
+
+        node.start(wallet)
+
+        await eventually("Send doesn't wait for it") { flow.hasValidatedAfterSync }
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+        XCTAssertFalse(app.lnurlPayAwaitsChannels)
+    }
+
     /// Savings can't be read while the node is off, which is no reason to pay from the hardware wallet.
     func testARequestOpenedWhileTheNodeIsOffWaitsForItAndIsThenReadAgain() async throws {
         let node = NodeStub()

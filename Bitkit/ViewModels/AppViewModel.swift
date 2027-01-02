@@ -175,6 +175,10 @@ struct ScanPaymentOperations {
     /// Whether Spark alone pays this invoice while the node is off, so its review doesn't wait for the node.
     var sparkAlonePays: (_ bolt11: String, _ amountSats: UInt64?) -> Bool = { _, _ in false }
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
+    var isSparkConnecting: @MainActor () -> Bool = { false }
+    var isNodeStarting: @MainActor () -> Bool = { false }
+    /// How many seconds what starts or reconnects is waited for.
+    var startingLimit: TimeInterval = 10
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
     /// Whether this invoice has a Lightning payment that went through or still can, nil where that can't be told.
@@ -196,7 +200,7 @@ struct ScanPaymentOperations {
     }
 
     @MainActor
-    static func live(lightningService: LightningService) -> ScanPaymentOperations {
+    static func live(lightningService: LightningService, isNodeStarting: @escaping @MainActor () -> Bool = { false }) -> ScanPaymentOperations {
         ScanPaymentOperations(
             state: {
                 let channels = lightningService.channels
@@ -217,6 +221,11 @@ struct ScanPaymentOperations {
             },
             canSendLightning: lightningService.canSend,
             sparkAlonePays: lightningService.sparkAlonePays,
+            isSparkConnecting: {
+                let spark = SparkManager.shared
+                return spark.isSupported && !spark.isReady && !spark.hasStartFailed && !spark.isExiting
+            },
+            isNodeStarting: isNodeStarting,
             wasSent: { await lightningService.wasSent(bolt11: $0, paymentHash: $1) },
             earlierPayment: { await lightningService.earlierPayment(bolt11: $0, paymentHash: $1) },
             wasReportedPaid: lightningService.wasReportedPaid,
@@ -318,6 +327,8 @@ class AppViewModel: ObservableObject {
     @Published var lnurlWithdrawData: LnurlWithdrawData?
     /// What the contact lists for `lnurlPayData`, nil until one of its LNURLs was picked among others.
     var contactLnurlPayload: String?
+    /// `lnurlPayData` opened before the node ran or its channels connected, so Send checks then whether it can be paid.
+    var lnurlPayAwaitsChannels = false
     @Published private(set) var sendStateGeneration = UUID()
     // Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
@@ -1794,9 +1805,29 @@ extension AppViewModel {
             handleScannedLightningInvoice(invoice, bolt11: uri)
         case let .lnurlPay(data: lnurlPayData):
             Logger.debug("LNURL: \(lnurlPayData)")
+            // A payment that is held for the node is read again then.
+            if !contactPaymentAwaitsNode {
+                let amountSats = contactPaymentContext?.requestedSats(.lnurl) ?? max(1, lnurlPayData.minSendableSat)
+                try await waitToPay(amountSats: amountSats) {
+                    try ensureScannedDataHandlingOwnership(
+                        handlingId,
+                        claimedContactPaymentContext: claimedContactPaymentContext,
+                        isCurrentScan: isCurrentScanGeneration
+                    )
+                }
+            }
             handleLnurlPayInvoice(lnurlPayData)
         case let .lnurlWithdraw(data: lnurlWithdrawData):
             Logger.debug("LNURL: \(lnurlWithdrawData)")
+            if (lnurlWithdrawData.minWithdrawable ?? 0) <= lnurlWithdrawData.maxWithdrawable {
+                try await waitToReceive(amountMsats: lnurlWithdrawData.leastMsats) {
+                    try ensureScannedDataHandlingOwnership(
+                        handlingId,
+                        claimedContactPaymentContext: claimedContactPaymentContext,
+                        isCurrentScan: isCurrentScanGeneration
+                    )
+                }
+            }
             handleLnurlWithdraw(lnurlWithdrawData)
         case let .lnurlChannel(data: lnurlChannelData):
             Logger.debug("LNURL: \(lnurlChannelData)")
@@ -2128,11 +2159,6 @@ extension AppViewModel {
             return
         }
         let paymentState = scanPaymentOperations.state()
-        guard paymentState.isNodeRunning else {
-            toast(type: .error, title: "Lightning not running", description: "Please try again later.")
-            return
-        }
-
         let lightningBalance = paymentState.totalLightningBalanceSats
         // Send waits for a reconnecting channel just as it does for a BOLT11 request.
         if let requestedAmount, !scanPaymentOperations.canSendLightning(requestedAmount),
@@ -2141,18 +2167,54 @@ extension AppViewModel {
             showInsufficientSpendingToast(invoiceAmount: requestedAmount, spendingBalance: lightningBalance)
             return
         }
-        if lightningBalance < max(1, data.minSendableSat) {
-            toast(
-                type: .warning,
-                title: t("other__lnurl_pay_error"),
-                description: t("other__lnurl_pay_error_no_capacity"),
-                accessibilityIdentifier: "LnurlPayNoCapacityToast"
-            )
+        let room = lnurlPayRoom(data)
+        guard room != .never else {
+            showLnurlPayNoCapacity()
             return
         }
 
+        lnurlPayAwaitsChannels = room == .soon && Self.sendAwaitsChannels(paymentState)
         selectedWalletToPayFrom = .lightning
         lnurlPayData = data
+    }
+
+    /// Whether Lightning can pay or receive an amount.
+    enum LightningRoom {
+        case now
+        /// What could still starts or reconnects.
+        case soon
+        case never
+    }
+
+    /// Whether the least `data` takes can be paid. One payment goes over one rail, so the channels and Spark don't add up.
+    func lnurlPayRoom(_ data: LnurlPayData) -> LightningRoom {
+        let leastSats = max(1, data.minSendableSat)
+        if scanPaymentOperations.canSendLightning(leastSats) {
+            return .now
+        }
+        let state = scanPaymentOperations.state()
+        let mayPay = state.isNodeRunning
+            ? state.channelOutboundSats >= leastSats
+            : !Self.onlySparkCanPayAndCannot(state, canSendLightning: false)
+        return mayPay || scanPaymentOperations.isSparkConnecting() ? .soon : .never
+    }
+
+    /// Whether Send shows that it waits for the node or for a first channel to connect.
+    var sendAwaitsChannels: Bool {
+        Self.sendAwaitsChannels(scanPaymentOperations.state())
+    }
+
+    private static func sendAwaitsChannels(_ state: ScanPaymentState) -> Bool {
+        !state.isNodeRunning || state.hasChannels && !state.hasUsableChannels
+    }
+
+    func showLnurlPayNoCapacity() {
+        toast(
+            type: .warning,
+            title: t("other__lnurl_pay_error"),
+            description: t("other__lnurl_pay_error_no_capacity"),
+            accessibilityIdentifier: "LnurlPayNoCapacityToast"
+        )
     }
 
     /// Whether the channel-free rail takes an LNURL withdrawal without the node: it receives any whole-sat amount of at
@@ -2160,6 +2222,80 @@ extension AppViewModel {
     static func isWithdrawReceivedOnRail(_ data: LnurlWithdrawData, isRailReady: Bool) -> Bool {
         isRailReady && data.maxWithdrawable >= Env.msatsPerSat
             && (!data.isFixedAmount || data.maxWithdrawable % Env.msatsPerSat == 0)
+    }
+
+    /// Waits while `room` says that what could pay or receive still starts or reconnects, as long as `waitForNodeOrSpark` does.
+    private func waitWhileStarting(room: () async -> LightningRoom, ensureCurrent: () throws -> Void) async throws {
+        let startTime = Date()
+        while true {
+            let current = await room()
+            try ensureCurrent()
+            guard current == .soon, Date().timeIntervalSince(startTime) < scanPaymentOperations.startingLimit else { return }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    /// Reads the channels again: a payment changes the inbound with no channel event, and a peer that reconnects has none either.
+    private func readChannels() async {
+        guard lightningService.status?.isRunning == true else { return }
+        await lightningService.refreshCache()
+    }
+
+    /// Waits while Spark connects, or a larger channel reconnects beside a connected one that can't pay. For the node and its
+    /// first channel Send waits itself.
+    private func waitToPay(amountSats: UInt64, ensureCurrent: () throws -> Void) async throws {
+        try await waitWhileStarting(
+            room: {
+                if scanPaymentOperations.canSendLightning(amountSats) { return .now }
+                await readChannels()
+                if scanPaymentOperations.canSendLightning(amountSats) { return .now }
+                let state = scanPaymentOperations.state()
+                let isReconnecting = !Self.sendAwaitsChannels(state) && state.channelOutboundSats > amountSats
+                return scanPaymentOperations.isSparkConnecting() || isReconnecting ? .soon : .never
+            },
+            ensureCurrent: ensureCurrent
+        )
+    }
+
+    private func waitToReceive(amountMsats: UInt64, ensureCurrent: () throws -> Void) async throws {
+        try await waitWhileStarting(
+            room: {
+                if !sparkReceives(amountMsats: amountMsats) {
+                    await readChannels()
+                }
+                return withdrawalRoom(amountMsats: amountMsats)
+            },
+            ensureCurrent: ensureCurrent
+        )
+    }
+
+    /// Whether a withdrawal can arrive, once what could receive it started or reconnected.
+    func hasRoomForWithdrawal(amountMsats: UInt64) async throws -> Bool {
+        try await waitToReceive(amountMsats: amountMsats) {}
+        return withdrawalRoom(amountMsats: amountMsats) == .now
+    }
+
+    /// Whether a withdrawal can arrive over Spark or over the channels. Nothing arrives through a channel before its peer is back.
+    func withdrawalRoom(amountMsats: UInt64) -> LightningRoom {
+        if sparkReceives(amountMsats: amountMsats) || (lightningService.readyInboundMsats(isConnected: true) ?? 0) >= amountMsats {
+            return .now
+        }
+        let mayReceive = amountMsats % Env.msatsPerSat == 0 && scanPaymentOperations.isSparkConnecting()
+            || scanPaymentOperations.isNodeStarting() || (lightningService.readyInboundMsats() ?? 0) >= amountMsats
+        return mayReceive ? .soon : .never
+    }
+
+    /// Spark receives whole sats, without inbound liquidity.
+    private func sparkReceives(amountMsats: UInt64) -> Bool {
+        amountMsats % Env.msatsPerSat == 0 && lightningService.channelFreeRail?.isReady == true
+    }
+
+    func showLnurlWithdrawNoCapacity() {
+        toast(
+            type: .warning,
+            title: t("other__lnurl_withdr_error"),
+            description: t("other__lnurl_withdr_error_no_capacity")
+        )
     }
 
     private func handleLnurlWithdraw(_ data: LnurlWithdrawData) {
@@ -2178,14 +2314,9 @@ extension AppViewModel {
             return
         }
 
-        // Spark receives without inbound liquidity, so only a channel-only wallet can lack the capacity.
-        let lightningBalance = lightningService.balances?.totalLightningBalanceSats ?? 0
-        if lightningService.channelFreeRail?.isReady != true, lightningBalance < max(1, data.minWithdrawableSat) {
-            toast(
-                type: .warning,
-                title: t("other__lnurl_withdr_error"),
-                description: t("other__lnurl_withdr_error_no_capacity")
-            )
+        // Confirm waits once more for a channel or Spark that took longer than the wait before this.
+        guard withdrawalRoom(amountMsats: data.leastMsats) != .never else {
+            showLnurlWithdrawNoCapacity()
             return
         }
 
@@ -2410,6 +2541,7 @@ extension AppViewModel {
         switchedAmountSats = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
+        lnurlPayAwaitsChannels = false
         contactLnurlPayload = nil
         lnurlWithdrawData = nil
         if !preservingContactPaymentContext {
