@@ -28,9 +28,9 @@ struct PubkyProfileData: Codable, Equatable {
         case name, bio, image, links, tags
     }
 
-    /// The tags a form added to or removed from those it opened with.
+    /// The tags a form holds more or fewer copies of than it opened with.
     static func changedTags(from openedTags: [String], to tags: [String]) -> Set<String> {
-        Set(openedTags).symmetricDifference(tags)
+        Set(openedTags + tags).filter { tag in openedTags.count { $0 == tag } != tags.count { $0 == tag } }
     }
 
     struct Link: Codable, Equatable {

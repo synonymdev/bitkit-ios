@@ -344,10 +344,10 @@ struct EditProfileView: View {
                 await pubkyProfile.loadProfile()
                 avatarImage = nil
                 loadProfileData()
-            } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
+            } else if case let PubkyAppProfileError.tagsNotSaved(revision, unsureTags) = error {
                 avatarImage = nil
                 baseRevision = revision
-                triedTags.formUnion(PubkyProfileData.changedTags(from: baseTags ?? [], to: savedTags))
+                triedTags = unsureTags
             }
         }
     }

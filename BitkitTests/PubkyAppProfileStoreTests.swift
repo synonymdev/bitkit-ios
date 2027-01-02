@@ -717,7 +717,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     func testARetryKeepsTheTagsAnotherDeviceAdded() async throws {
         let cases: [(tried: [String], isStored: Bool, retried: [String], expected: [String])] = [
             (["old", "new"], false, ["old", "new"], ["old", "theirs", "new"]),
-            (["old", "new"], true, ["old", "new"], ["old", "new", "theirs"]),
+            (["old", "new"], true, ["old", "new"], ["old", "theirs", "new"]),
             (["old", "new"], true, ["old"], ["old", "theirs"]),
             ([], true, ["old"], ["theirs", "old"]),
         ]
@@ -827,10 +827,85 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         do {
             try await store.save(form, expectedIdentity: newKey)
             XCTFail("Expected tagsNotSaved")
-        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+        } catch let PubkyAppProfileError.tagsNotSaved(revision, triedTags) {
             form.baseRevision = revision
-            form.triedTags.formUnion(PubkyProfileData.changedTags(from: form.baseTags ?? [], to: form.tags))
+            form.triedTags = triedTags
         }
+    }
+
+    func testATagASaveCouldNotWriteStaysWhenAnotherDeviceAddsIt() async throws {
+        for isUnread in [false, true] {
+            let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["old"])), pubkyProfile: renamedElsewhere())
+            let store = newProfileStore(io)
+            if isUnread {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            }
+            let shown = try await store.load(publicKey: newKey)
+            await store.waitForCopyWrites(publicKey: newKey)
+            var form = openedForm(shown)
+
+            form.tags = shown.tags + ["new"]
+            await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            try await saveAgain(&form, by: store)
+            form.tags = shown.tags
+            form.name = "Alice B"
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["old", "new"]))
+            try await store.save(form, expectedIdentity: newKey)
+
+            let saved = try await io.currentCopy()
+            XCTAssertEqual(saved?.tags, ["old", "new"])
+        }
+    }
+
+    /// The first save's tag is stored though its answer is lost, and the second save can't read the copy.
+    func testOnlyATagThatCanBeStoredIsPutRightAfterASaveThatWroteNothing() async throws {
+        let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["old"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        form.tags = ["old", "new"]
+        await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+        try await saveAgain(&form, by: store)
+        form.tags = ["old", "new", "other"]
+        await io.failNextCopyRead(URLError(.notConnectedToInternet))
+        try await saveAgain(&form, by: store)
+        form.tags = ["old"]
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["old", "new", "other"]))
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["old", "other"])
+    }
+
+    func testARemovedCopyOfARepeatedTagIsRemovedThoughTheStoredTagsChanged() async throws {
+        let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["a", "b", "b"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        form.tags = ["b", "b"]
+        await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+        try await saveAgain(&form, by: store)
+        form.tags = ["b"]
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags, ["b"])
+    }
+
+    func testARemovedCopyOfARepeatedTagIsRemovedWhenAnotherDeviceAddedATag() async throws {
+        let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["b", "b"])), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        await store.waitForCopyWrites(publicKey: newKey)
+
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["b", "b", "c"]))
+        form.tags = ["b"]
+        try await store.save(form, expectedIdentity: newKey)
+
+        let saved = try await io.currentCopy()
+        XCTAssertEqual(saved?.tags.sorted(), ["b", "c"])
     }
 
     /// A profile that is only in Bitkit's copy is stored, and its copy can't be written then or with the next save.
@@ -1016,7 +1091,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         do {
             try await store.save(edit, expectedIdentity: newKey)
             XCTFail("Expected tagsNotSaved")
-        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+        } catch let PubkyAppProfileError.tagsNotSaved(revision, _) {
             edit.baseRevision = revision
             edit.triedTags = ["old"]
         }

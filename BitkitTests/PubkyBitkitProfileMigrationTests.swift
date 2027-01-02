@@ -163,7 +163,7 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         do {
             try await store.save(form, expectedIdentity: publicKey)
             XCTFail("Expected tagsNotSaved")
-        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+        } catch let PubkyAppProfileError.tagsNotSaved(revision, _) {
             XCTAssertEqual(revision, "r0")
         }
 

@@ -4,8 +4,9 @@ import Foundation
 enum PubkyAppProfileError: LocalizedError {
     /// The pubky.app profile changed since Bitkit loaded it, so the save was not applied.
     case changedElsewhere
-    /// The other fields were saved at `revision`, but the tag change was not.
-    case tagsNotSaved(revision: String)
+    /// The other fields were saved at `revision`, but the tag change was not. `triedTags` are those the form changed that
+    /// can be stored all the same.
+    case tagsNotSaved(revision: String, triedTags: Set<String>)
 
     var errorDescription: String? {
         switch self {
@@ -451,6 +452,7 @@ actor PubkyAppProfileStore {
         pendingAvatarUris[key] = pendingAvatar
         let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
+        var mayCopyHoldTags = false
         // A new profile whose copy isn't written now keeps nothing noted for an earlier one.
         if base == nil, tags == nil {
             writingNewCopy[key] = nil
@@ -481,6 +483,10 @@ actor PubkyAppProfileStore {
                     try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
                 } catch {
                     copyError = error
+                    // Refused before the request for a deletion or another sign-in, it stored nothing.
+                    if case PubkyServiceError.identityChanged = error {} else {
+                        mayCopyHoldTags = true
+                    }
                     // The server may have taken this one, so what stays held is as new, with the tags of the held one.
                     heldCopies[key] = held.map {
                         HeldCopy(
@@ -501,7 +507,8 @@ actor PubkyAppProfileStore {
             savedProfiles[saveId] = storedProfile
         }
         if tags == nil || copyError != nil, data.tags != openedTags || !data.triedTags.isEmpty {
-            throw PubkyAppProfileError.tagsNotSaved(revision: revision)
+            let sent = mayCopyHoldTags ? PubkyProfileData.changedTags(from: data.baseTags ?? [], to: data.tags) : []
+            throw PubkyAppProfileError.tagsNotSaved(revision: revision, triedTags: data.triedTags.union(sent))
         }
     }
 
@@ -615,8 +622,7 @@ actor PubkyAppProfileStore {
     /// The stored tags, where those the form changed since it opened, also with a save that failed, are as it has them now.
     private static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
         let changed = form.triedTags.union(PubkyProfileData.changedTags(from: openedTags, to: form.tags))
-        return storedTags.filter { form.tags.contains($0) || !changed.contains($0) }
-            + form.tags.filter { changed.contains($0) && !storedTags.contains($0) }
+        return storedTags.filter { !changed.contains($0) } + form.tags.filter { changed.contains($0) }
     }
 
     private static func withUnreadTags(_ profile: PubkyProfile) -> PubkyProfile {
