@@ -2246,9 +2246,13 @@ extension AppViewModel {
     private func waitToPay(amountSats: UInt64, ensureCurrent: () throws -> Void) async throws {
         try await waitWhileStarting(
             room: {
-                if scanPaymentOperations.canSendLightning(amountSats) { return .now }
+                if scanPaymentOperations.canSendLightning(amountSats) {
+                    return .now
+                }
                 await readChannels()
-                if scanPaymentOperations.canSendLightning(amountSats) { return .now }
+                if scanPaymentOperations.canSendLightning(amountSats) {
+                    return .now
+                }
                 let state = scanPaymentOperations.state()
                 let isReconnecting = !Self.sendAwaitsChannels(state) && state.channelOutboundSats > amountSats
                 return scanPaymentOperations.isSparkConnecting() || isReconnecting ? .soon : .never
