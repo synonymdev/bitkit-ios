@@ -304,7 +304,7 @@ class LightningService: NodeLifecycleService {
     @MainActor private var balancesReadAt = ContinuousClock.now
     @MainActor private var cachedPeers: [PeerDetails]?
     /// The app can resume a deferred notice check. Other targets have no observer.
-    @MainActor var noticeChannelsUpdated: (@MainActor @Sendable () -> Void)?
+    @MainActor var noticeChannelsUpdated: (@MainActor @Sendable (_ mayBeFunded: Bool) -> Void)?
     @MainActor var noticeChannelsMismatch: (@MainActor @Sendable (_ cacheUpdatedDuringRead: Bool) -> Void)?
     @MainActor private var channelCacheVersion = 0
     @MainActor private var cachedChannels: [ChannelDetails]? {
@@ -312,7 +312,7 @@ class LightningService: NodeLifecycleService {
             let sats = Self.outboundSats((cachedChannels ?? []).filter(\.isUsable))
             usableChannelsOutbound.withLock { $0 = sats }
             channelCacheVersion += 1
-            noticeChannelsUpdated?()
+            noticeChannelsUpdated?(Self.noticeCapacityImproved(from: oldValue, to: cachedChannels))
         }
     }
 
@@ -2388,6 +2388,13 @@ class LightningService: NodeLifecycleService {
             noticeChannelsMismatch?(version != channelCacheVersion)
         }
         return current
+    }
+
+    /// A channel can receive more sats without becoming unusable in between.
+    nonisolated static func noticeCapacityImproved(from before: [ChannelDetails]?, to now: [ChannelDetails]?) -> Bool {
+        guard let now, now.allSatisfy({ $0.isChannelReady && $0.isUsable }) else { return false }
+        guard let before, before.allSatisfy({ $0.isChannelReady && $0.isUsable }) else { return true }
+        return outboundSats(now) > outboundSats(before)
     }
 
     nonisolated static func noticeCapacityMatches(cached: [ChannelDetails]?, live: [ChannelDetails]) -> Bool {

@@ -50,7 +50,13 @@ class WalletViewModel: ObservableObject {
 
     nonisolated static func sparkMoveEnds() {
         forgetSatsWithoutSpark()
-        LightningService.shared.sparkMovesUnderWay.withLock { $0 -= 1 }
+        let last = LightningService.shared.sparkMovesUnderWay.withLock {
+            $0 -= 1
+            return $0 == 0
+        }
+        if last {
+            PaykitAutomaticPayments.shared.recheckPostedNotices()
+        }
     }
 
     /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.

@@ -283,6 +283,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var noticeGeneration = 0
     /// Serialized background insufficient-balance notice task, kept off the payment and proof-sending path.
     private var noticeTask: Task<Void, Never>?
+    private var postedCheckQueued = false
     private var noticeWork: [Int: Task<Void, Never>] = [:]
     private var monthlyChecks: [Data: MonthlyCheck] = [:]
 
@@ -546,6 +547,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnotherPassDue = false
             noticeEpoch += 1
             deferredNotices = nil
+            postedCheckQueued = false
             noticeTask = nil
             monthlyChecks.removeAll()
             defer { noticeWork.removeAll() }
@@ -585,6 +587,24 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if lock.withLock({ noticeTask == nil || noticeTask == current }) {
                 break
             }
+        }
+    }
+
+    /// Coalesce funding updates until the check starts. A change during the check still gets another turn.
+    func recheckPostedNotices() {
+        let epoch = lock.withLock { () -> Int? in
+            guard !postedCheckQueued else { return nil }
+            postedCheckQueued = true
+            return noticeEpoch
+        }
+        guard let epoch else { return }
+        enqueueNoticeWork(epoch: epoch, onRelease: true) { [weak self] in
+            guard let self else { return }
+            lock.withLock {
+                if self.noticeEpoch == epoch { self.postedCheckQueued = false }
+            }
+            guard isCurrentNoticeEpoch(epoch), let wallet = await wallet() else { return }
+            await evaluateNotices(wallet: wallet, epoch: epoch, failedInsufficient: [], withdrawOnly: true)
         }
     }
 
@@ -1927,7 +1947,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         wallet: PaykitAutomaticPaymentsWallet,
         epoch: Int,
         failedInsufficient: [InsufficientFailure],
-        expectedIdentity: String? = nil
+        expectedIdentity: String? = nil,
+        withdrawOnly: Bool = false
     ) async {
         guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
         let isNoticeAllowed = await insufficientBalanceNotifier.isAllowed()
@@ -1941,7 +1962,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             await PaykitScreenReads.shared.areDone()
         }
         guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return }
-        let canPost = canCheckMonthlyRoom(wallet)
+        let canPost = !withdrawOnly && canCheckMonthlyRoom(wallet)
         if !canPost {
             guard await !insufficientBalanceNotifier.activeKeys().isEmpty,
                   let current = await self.wallet(), current as AnyObject === wallet as AnyObject

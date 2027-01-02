@@ -664,12 +664,12 @@ final class ForegroundNotificationTests: XCTestCase {
         )
     }
 
-    func testInsufficientBalanceShowsBannerInForeground() {
+    func testInsufficientBalanceShowsBannerAndStaysInNotificationCenterInForeground() {
         XCTAssertEqual(
             AppDelegate.foregroundPresentationOptions(
                 for: ["bitkit_action": PaykitPushContext.insufficientBalanceAction]
             ),
-            [.banner, .badge, .sound]
+            [.banner, .list, .badge, .sound]
         )
     }
 

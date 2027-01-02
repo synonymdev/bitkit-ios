@@ -6674,14 +6674,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.set(requests: [req, other])
         await service.checkInsufficientBalanceNotices()
         canPay.withLock { $0 = true }
-        await service.checkInsufficientBalanceNotices()
+        service.recheckPostedNotices()
+        await service.waitForInsufficientBalanceNotices()
         XCTAssertEqual(notices.active, [req.id.key], "An unconfirmed balance cannot resolve an alert")
         settled.withLock { $0 = true }
         try store.save(store.load() + [Self.attempt("in-flight", for: request(73).id, state: .submitting)])
         await service.checkInsufficientBalanceNotices()
         XCTAssertEqual(notices.active, [req.id.key])
         try store.save([Self.attempt("other", for: other.id, state: .paid), Self.attempt("in-flight", for: request(73).id, state: .failed)])
-        await service.checkInsufficientBalanceNotices()
+        service.recheckPostedNotices()
+        await service.waitForInsufficientBalanceNotices()
         XCTAssertTrue(notices.active.isEmpty)
         XCTAssertEqual(notices.posted, [req.id.key])
         XCTAssertTrue(payer.payments.isEmpty)

@@ -111,6 +111,17 @@ final class PaykitLightningRailTests: XCTestCase {
         )
     }
 
+    func testPostedNoticeRechecksWhenUsableChannelGainsFundsOrBecomesReady() {
+        let before = [channel(sats: 1500, isUsable: true)]
+        let after = [channel(sats: 3000, isUsable: true)]
+        let offline = [channel(sats: 3000, isUsable: false)]
+        XCTAssertTrue(Bitkit.LightningService.noticeCapacityImproved(from: before, to: after))
+        XCTAssertTrue(Bitkit.LightningService.noticeCapacityImproved(from: offline, to: after))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: before, to: offline))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: after, to: after))
+        XCTAssertFalse(Bitkit.LightningService.noticeCapacityImproved(from: after, to: before))
+    }
+
     func testNoticeNeedsLiveChannelCapacityAfterReceivingOrSpending() {
         let before = [channel(sats: 1500, isUsable: true)]
         let after = [channel(sats: 3000, isUsable: true)]

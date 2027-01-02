@@ -420,6 +420,9 @@ struct AppScene: View {
             .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
                 Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
+            .onReceive(TransferStorage.shared.transfersChangedPublisher.receive(on: DispatchQueue.main)) {
+                PaykitAutomaticPayments.shared.recheckPostedNotices()
+            }
             .onChange(of: SparkManager.shared.isBalanceSettled) { before, now in
                 if !before, now {
                     PaykitAutomaticPayments.shared.sparkBalanceSettled()
@@ -514,8 +517,11 @@ struct AppScene: View {
                 if Env.paykitPushRelayOrigin != nil {
                     Task { await updateRequestNotifications() }
                 }
-                LightningService.shared.noticeChannelsUpdated = {
+                LightningService.shared.noticeChannelsUpdated = { mayBeFunded in
                     PaykitAutomaticPayments.shared.resumeDeferredNotices(channelsUpdated: true)
+                    if mayBeFunded {
+                        PaykitAutomaticPayments.shared.recheckPostedNotices()
+                    }
                 }
                 LightningService.shared.noticeChannelsMismatch = { updated in
                     PaykitAutomaticPayments.deferNotice.get()?(updated ? .wallet : .channels)
