@@ -797,6 +797,37 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertEqual(writes.map(\.tags), [["work"]])
     }
 
+    func testALoadDoesNotWriteOverACopyThatOnlyItsSecondLookFound() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        await io.changeCopyElsewhere(to: copy(name: "Newer", tags: ["work"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, ["work"])
+        let writes = await io.copyWrites
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testALoadLooksAgainThoughAnOverlappingLoadRememberedTheRevision() async throws {
+        let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
+        let store = newProfileStore(io)
+        let profileRead = await io.holdNextProfileRead()
+        let loading = Task { try await store.load(publicKey: newKey) }
+        await fulfillment(of: [profileRead.reached], timeout: 2)
+
+        _ = try await store.load(publicKey: newKey)
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["work"]))
+        profileRead.answer.open()
+        let loaded = try await loading.value
+
+        XCTAssertEqual(loaded.tags, ["work"])
+    }
+
     func testAProfileWithoutACopyHasItsTagsReadOnceLoadedAgain() async throws {
         let io = ProfileIOStub(copy: .success(nil), pubkyProfile: renamedElsewhere())
         let store = newProfileStore(io)
