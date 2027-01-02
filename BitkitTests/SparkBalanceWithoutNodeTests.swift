@@ -1165,7 +1165,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
     }
 
-    /// Without the node an update counts the last balances read, also those read with the outputs.
+    /// Without the node an update counts the last balances read with the outputs, and a landed sweep in them only once.
     func testAnUpdateAfterTheNodeIsGoneCountsBesideASweep() async throws {
         let held = try TransferServiceHoldingAnUpdate(
             storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
@@ -1173,15 +1173,19 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         held.sweep = sweep(sats: 1000)
         transfers = held
         let wallet = try openWallet()
-        node.setNodeForTesting(SetUpNode(isRunning: true, savings: 50000))
+        let read = SetUpNode(isRunning: true, savings: 50000)
+        read.outputs = [LDKNode.SpendableUtxo(outpoint: OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
+        node.setNodeForTesting(read)
         defer { node.setNodeForTesting(nil) }
         await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
         XCTAssertEqual(wallet.balanceInTransferToSavings, 1000)
 
         node.setNodeForTesting(nil)
         held.sweep = sweep(sats: 3000)
         await wallet.updateBalanceState()
 
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
         XCTAssertEqual(wallet.balanceInTransferToSavings, 3000)
     }
 
@@ -1270,9 +1274,12 @@ private final class TransferServiceHoldingAnUpdate: Bitkit.TransferService, @unc
     }
 }
 
-/// The on-chain wallet of a node that holds no outputs.
-private final class NoOutputs: LDKNode.OnchainPayment, @unchecked Sendable {
-    init() {
+/// The on-chain wallet of a node with its outputs.
+private final class HeldOutputs: LDKNode.OnchainPayment, @unchecked Sendable {
+    private let outputs: [LDKNode.SpendableUtxo]
+
+    init(_ outputs: [LDKNode.SpendableUtxo]) {
+        self.outputs = outputs
         super.init(noPointer: NoPointer())
     }
 
@@ -1282,7 +1289,7 @@ private final class NoOutputs: LDKNode.OnchainPayment, @unchecked Sendable {
     }
 
     override func listSpendableOutputs() throws -> [LDKNode.SpendableUtxo] {
-        []
+        outputs
     }
 }
 
@@ -1290,6 +1297,7 @@ private final class NoOutputs: LDKNode.OnchainPayment, @unchecked Sendable {
 private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
     var savings: UInt64
+    var outputs: [LDKNode.SpendableUtxo] = []
     var claims: [LightningBalance] = []
     var syncedAt: UInt64?
     /// Whether the next refresh waits for `release` with what it read.
@@ -1329,7 +1337,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     }
 
     override func onchainPayment() -> LDKNode.OnchainPayment {
-        NoOutputs()
+        HeldOutputs(outputs)
     }
 
     /// The wallet model's own refresh can read what channels can be funded with while the node is set.

@@ -302,6 +302,8 @@ class LightningService: NodeLifecycleService {
     @MainActor private var cachedBalances: BalanceDetails?
     /// When the node was read for them. The reads take turns, but each task that asked goes on by itself.
     @MainActor private(set) var balancesReadAt = ContinuousClock.now
+    /// The wallet's spendable outputs as last read together with its balances, which a sweep is found in without the node too.
+    @MainActor private(set) var cachedOutputs: [SpendableUtxo] = []
     @MainActor private var cachedPeers: [PeerDetails]?
     /// The app can resume a deferred notice check. Other targets have no observer.
     @MainActor var noticeChannelsUpdated: (@MainActor @Sendable (_ mayBeFunded: Bool) -> Void)?
@@ -3570,9 +3572,10 @@ extension LightningService {
 
     /// The wallet's balances with its spendable outputs, read until the outputs before and after the balances agree, so
     /// the outputs match what the balances include. Both come from the wallet's current view, which drops a transaction
-    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used. The
-    /// balances are kept as the cached ones, so nothing goes back to an earlier read. `readAt` is as `balancesReadAt`.
+    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used. Both
+    /// are kept as the cached ones, so nothing goes back to an earlier read. `readAt` is as `balancesReadAt`.
     func balancesAndOutputs() async -> (readAt: ContinuousClock.Instant, balances: BalanceDetails, outputs: [SpendableUtxo])? {
+        let wipes = await MainActor.run { wipeCount }
         guard let node else { return nil }
         let read = try? await ServiceQueue.background(.ldk) {
             let outpoints: ([SpendableUtxo]) -> Set<String> = { Set($0.map { "\($0.outpoint.txid):\($0.outpoint.vout)" }) }
@@ -3589,9 +3592,8 @@ extension LightningService {
             return (readAt: readAt, balances: balances, outputs: outputs)
         }
         return await MainActor.run {
-            guard let read, isConfigured(node) else { return nil }
-            if read.readAt >= balancesReadAt {
-                (cachedBalances, balancesReadAt) = (read.balances, read.readAt)
+            if let read, wipes == wipeCount, read.readAt >= balancesReadAt {
+                (cachedBalances, cachedOutputs, balancesReadAt) = (read.balances, read.outputs, read.readAt)
             }
             return read
         }
@@ -3677,6 +3679,7 @@ extension LightningService {
         wipeCount += 1
         cachedStatus = nil
         cachedBalances = nil
+        cachedOutputs = []
         cachedPeers = nil
         cachedChannels = nil
     }

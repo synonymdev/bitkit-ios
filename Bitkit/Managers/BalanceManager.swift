@@ -30,8 +30,8 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        var (balances, sparkMove, balancesReadAt) = await MainActor.run {
-            (lightningService.balances, lightningService.sparkMoveBeforeBalances, lightningService.balancesReadAt)
+        var (balances, outputs, sparkMove, balancesReadAt) = await MainActor.run {
+            (lightningService.balances, lightningService.cachedOutputs, lightningService.sparkMoveBeforeBalances, lightningService.balancesReadAt)
         }
         guard var balanceDetails = balances else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
@@ -41,12 +41,10 @@ class BalanceManager {
 
         // A sweep, current or saved on its transfer, is matched against the wallet's spendable outputs, read together
         // with the balances.
-        var outputs: [SpendableUtxo] = []
         let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
         if hasSweepTxid, let snapshot = await lightningService.balancesAndOutputs() {
-            (balanceDetails, balancesReadAt) = (snapshot.balances, snapshot.readAt)
-            outputs = snapshot.outputs
+            (balanceDetails, outputs, balancesReadAt) = (snapshot.balances, snapshot.outputs, snapshot.readAt)
         }
 
         let pendingChannelsSats = await getPendingChannelsSats(
