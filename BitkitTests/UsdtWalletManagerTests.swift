@@ -1192,6 +1192,35 @@ final class UsdtWalletManagerTests: XCTestCase {
         try await restored.wipe()
     }
 
+    func testAUsdtFileThatCantBeDeletedHoldsBackNoOtherInAWipe() async throws {
+        let suite = "UsdtWalletManagerTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let names = ["usdt-a.sqlite", "usdt-b.sqlite"]
+        // Each stays once, whichever the folder lists first.
+        for stays in names {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let kept = directory.appendingPathComponent(stays)
+            defer {
+                try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: kept.path)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            for name in names {
+                try Data("old wallet".utf8).write(to: directory.appendingPathComponent(name))
+            }
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: kept.path)
+            let manager = UsdtWalletManager(storageDirectory: directory, defaults: defaults)
+
+            do {
+                try await manager.wipe()
+                XCTFail("A wipe that left \(stays) read as done")
+            } catch {}
+
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [stays])
+        }
+    }
+
     func testWipeRemovesUsdtPersistenceAndStopsSession() async throws {
         let suite = "UsdtDisplay-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

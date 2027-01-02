@@ -16,7 +16,6 @@ final class AppReset: WipeStepExecutor {
     private let app: AppViewModel
     private let wallet: WalletViewModel
     private let session: SessionManager
-    private var usdtCleanupError: Error?
     private var remoteCleanup = RemoteCleanup(opensSession: WipeCoordinator.shared.isResumed)
 
     private init(app: AppViewModel, wallet: WalletViewModel, session: SessionManager) {
@@ -164,11 +163,11 @@ final class AppReset: WipeStepExecutor {
             OnChainHwService.shared.stopAllWatchers()
             // Before the paired devices are wiped, so a reconnect still running cannot save one back.
             try await Self.bounded("hardware wallets") { await Self.hardwareWallets?.resetForWipe() }
+            // Ends the USDT session. Files it can't delete don't keep the seed: `wipeUsdtFiles` deletes them or fails.
             do {
                 try await wallet.usdtWallet.wipe()
-                usdtCleanupError = nil
             } catch {
-                usdtCleanupError = error
+                Logger.warn("USDT files not deleted yet: \(error)", context: "AppReset")
             }
         case .wipeKeychain:
             try await Self.wipeKeychainAndResetVssClient()
@@ -202,6 +201,8 @@ final class AppReset: WipeStepExecutor {
                 try Self.wipeLogs()
             }
             try Self.requirePreferencesSaved()
+        case .wipeUsdtFiles:
+            try await wallet.usdtWallet.wipe()
         case .deletePin:
             try Keychain.delete(key: .securityPin)
             try Keychain.delete(key: .pinFailedAttempts)
@@ -222,15 +223,11 @@ final class AppReset: WipeStepExecutor {
         session.skipSplashOnce = true
         session.bump()
 
-        if let usdtCleanupError {
-            app.toast(type: .warning, title: t("security__wiped_title"), description: usdtCleanupError.localizedDescription)
-        } else {
-            app.toast(
-                type: reason == .pinAttemptsExceeded ? .warning : .success,
-                title: t("security__wiped_title"),
-                description: t("security__wiped_message")
-            )
-        }
+        app.toast(
+            type: reason == .pinAttemptsExceeded ? .warning : .success,
+            title: t("security__wiped_title"),
+            description: t("security__wiped_message")
+        )
     }
 
     /// How long a wipe waits for work it must let finish first. A wait that runs over fails the step, so the gate offers Retry.

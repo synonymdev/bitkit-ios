@@ -27,6 +27,51 @@ final class AppResetTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// A step that fails keeps the wipe pending, and the next attempt runs it again.
+    func testUsdtFilesThatStayKeepTheWipePendingAfterEveryOtherDeletion() async throws {
+        let suite = "AppResetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func setWritable(_ isWritable: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: isWritable ? 0o700 : 0o500], ofItemAtPath: directory.path)
+        }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? setWritable(true)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let file = directory.appendingPathComponent("usdt-old.sqlite")
+        try Data("old wallet".utf8).write(to: file)
+        let usdtWallet = UsdtWalletManager(storageDirectory: directory, defaults: defaults)
+        try setWritable(false)
+
+        let store = FakePinLockoutStore()
+        store.pin = "1234"
+        let recording = RecordingWipeExecutor(device: FakeWipedDevice(store: store))
+        let executor = UsdtWipeExecutor(recording: recording, usdtWallet: usdtWallet)
+        let coordinator = WipeCoordinator(store: store, makeExecutor: { executor }, retryDelays: [])
+
+        try coordinator.begin(.userReset)
+        await coordinator.waitForCurrentAttempt()
+
+        XCTAssertEqual(coordinator.progress, .failed(.wipeUsdtFiles))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(
+            recording.ranSteps.contains([.wipeKeychain, .wipeLightningStorage, .wipeDatabases, .clearPubkyState, .resetSettings]),
+            "The Paykit wallet and everything else go whether or not the files do"
+        )
+        XCTAssertEqual(store.pin, "1234")
+        XCTAssertNotNil(store.intent)
+
+        try setWritable(true)
+        coordinator.retry()
+        await coordinator.waitForCurrentAttempt()
+
+        XCTAssertEqual(coordinator.gate, .none)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "A retry deletes what the failed attempt left")
+    }
+
     func testRemoteCleanupThatIgnoresCancellationDoesNotHoldTheWipe() async {
         let started = ContinuousClock.now
 
@@ -168,5 +213,38 @@ final class AppResetTests: XCTestCase {
             XCTAssertEqual(try Keychain.loadString(key: key), "kept", "\(key.storageKey) must outlive the keychain step")
         }
         XCTAssertNil(try Keychain.loadString(key: .bip39Mnemonic(index: 0)))
+    }
+}
+
+/// Deletes the USDT files of a real wallet in the two steps that do, and records all steps.
+@MainActor
+private final class UsdtWipeExecutor: WipeStepExecutor {
+    private let recording: RecordingWipeExecutor
+    private let usdtWallet: UsdtWalletManager
+
+    init(recording: RecordingWipeExecutor, usdtWallet: UsdtWalletManager) {
+        self.recording = recording
+        self.usdtWallet = usdtWallet
+    }
+
+    func withWipeScope(_ steps: () async throws -> Void) async throws {
+        try await recording.withWipeScope(steps)
+    }
+
+    func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws {
+        try await recording.withLocalStateWipeScope(steps)
+    }
+
+    func run(_ step: WipeStep) async throws {
+        try await recording.run(step)
+        switch step {
+        case .resetLocalServices: try? await usdtWallet.wipe()
+        case .wipeUsdtFiles: try await usdtWallet.wipe()
+        default: break
+        }
+    }
+
+    func finish(reason: WipeReason?) {
+        recording.finish(reason: reason)
     }
 }
