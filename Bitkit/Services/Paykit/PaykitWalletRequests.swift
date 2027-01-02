@@ -2431,7 +2431,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The sheets note there what they show, too.
             await MainActor.run { [shown] in shown.markShown(PaykitIncomingRequest.ID(request: id), identity: identity) }
         }
-        automaticPayments().leaveToUser(id)
+        automaticPayments().userDeclined(id)
         try await stop(id) { wallet in
             do {
                 return try await wallet.rejectRequest(id: id, reason: nil)
