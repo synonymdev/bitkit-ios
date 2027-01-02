@@ -1564,7 +1564,7 @@ final class PaykitSendTests: XCTestCase {
                 description: nil, networkType: .regtest, payeeNodeId: nil
             )
             let wallet = WalletViewModel()
-            wallet.totalOnchainSats = 10_000_000
+            wallet.spendableOnchainBalanceSats = 10_000_000
             wallet.totalLightningSats = 10_000_000
 
             func warnings(_ source: WalletType, sats: UInt64, fee: Int = 0, warnsOver100: Bool = true) -> [SendConfirmationView.WarningType] {

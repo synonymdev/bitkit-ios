@@ -3570,11 +3570,11 @@ extension LightningService {
 
     /// The wallet's balances with its spendable outputs, read until the outputs before and after the balances agree, so
     /// the outputs match what the balances include. Both come from the wallet's current view, which drops a transaction
-    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used. `readAt` is when the
-    /// balances were read, as `balancesReadAt` is for the cached ones.
+    /// evicted from the mempool, unlike the payment store. After three tries the last outputs read are used. The
+    /// balances are kept as the cached ones, so nothing goes back to an earlier read. `readAt` is as `balancesReadAt`.
     func balancesAndOutputs() async -> (readAt: ContinuousClock.Instant, balances: BalanceDetails, outputs: [SpendableUtxo])? {
-        try? await ServiceQueue.background(.ldk) { [self] in
-            guard let node else { return nil }
+        guard let node else { return nil }
+        let read = try? await ServiceQueue.background(.ldk) {
             let outpoints: ([SpendableUtxo]) -> Set<String> = { Set($0.map { "\($0.outpoint.txid):\($0.outpoint.vout)" }) }
             var outputs = try node.onchainPayment().listSpendableOutputs()
             var (readAt, balances) = (ContinuousClock.now, node.listBalances())
@@ -3586,7 +3586,14 @@ extension LightningService {
                 outputs = outputsAfter
                 (readAt, balances) = (ContinuousClock.now, node.listBalances())
             }
-            return (readAt, balances, outputs)
+            return (readAt: readAt, balances: balances, outputs: outputs)
+        }
+        return await MainActor.run {
+            guard let read, isConfigured(node) else { return nil }
+            if read.readAt >= balancesReadAt {
+                (cachedBalances, balancesReadAt) = (read.balances, read.readAt)
+            }
+            return read
         }
     }
 

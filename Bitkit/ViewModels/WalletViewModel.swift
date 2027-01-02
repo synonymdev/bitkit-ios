@@ -1882,7 +1882,6 @@ class WalletViewModel: ObservableObject {
     func updateBalanceState() async {
         let wipes = Self.balanceWipes
         let beganExiting = isSparkExiting()
-        let liveAtStart = liveSats?.readAt
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit and the totals
             // is published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
@@ -1902,9 +1901,8 @@ class WalletViewModel: ObservableObject {
             try? await transferService.syncTransferStates()
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
             guard wipes == Self.balanceWipes else { return }
-            // Updates run beside each other, so one of an earlier read can get here after one of a later read. One that began after
-            // that has the node's last report, also where the node is gone since and only an earlier read is left.
-            if let liveSats, liveSats.readAt != liveAtStart, state.balancesReadAt < liveSats.readAt { return }
+            // Updates run beside each other, so one of an earlier read can get here after one of a later read.
+            if let liveSats, state.balancesReadAt < liveSats.readAt { return }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
             let isCurrent = state.sparkMove == lightningService.lastSparkMove
@@ -1998,9 +1996,10 @@ class WalletViewModel: ObservableObject {
     }
 
     /// The Savings a payment is compared with, as the shown total can still wait for the node. Savings can show a landed sweep
-    /// as in transfer, so what the wallet can send counts where it is more.
+    /// as in transfer, so what the wallet can send counts where it is more. Only that counts until an update, as the stored total
+    /// can be of another read.
     var savingsSats: UInt64 {
-        UInt64(clamping: liveSats.map { max($0.savings, $0.spendable) } ?? max(totalOnchainSats, spendableOnchainBalanceSats))
+        UInt64(clamping: liveSats.map { max($0.savings, $0.spendable) } ?? spendableOnchainBalanceSats)
     }
 
     /// The balance a payment of `amountSats` from Spending is compared with. Where Spark alone pays it while the node isn't

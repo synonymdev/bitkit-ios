@@ -1149,9 +1149,23 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await first.value
 
         XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "More than half of Savings")
+
+        node.setNodeForTesting(nil)
+        await wallet.updateBalanceState()
+        XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "Nothing goes back to an earlier read once the node is gone")
     }
 
-    /// The balances read with the outputs are later than the cached ones, which are all that is left without the node.
+    /// What is stored of the last run can be of another read than what the node reports now.
+    func testAPaymentFromSavingsBeforeAnUpdateIsComparedWithWhatTheWalletCanSend() throws {
+        let wallet = try openWallet()
+        wallet.totalOnchainSats = 50000
+        wallet.spendableOnchainBalanceSats = 10000
+
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
+    }
+
+    /// Without the node an update counts the last balances read, also those read with the outputs.
     func testAnUpdateAfterTheNodeIsGoneCountsBesideASweep() async throws {
         let held = try TransferServiceHoldingAnUpdate(
             storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
