@@ -7007,22 +7007,49 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
-    func testRequestWithAReceiptGetsNoNotice() async throws {
+    func testRequestWithAReceiptGetsNoNoticeAndLosesTheOneItHas() async throws {
         let notices = FakeInsufficientNotifier()
         canPay.withLock { $0 = false }
         let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
         try await wallet.set(allowances: [allowance()])
         await readSettlingNotices([], by: service)
         await readSettlingNotices([], by: service)
-        var paid = try request(90, sats: 1500)
+
+        try await readSettlingNotices([withReceipt(request(90, sats: 1500))], by: service)
+        XCTAssertTrue(notices.posted.isEmpty)
+
+        // The receipt comes while the notice is being added.
+        let duringPost = try request(91, sats: 1500)
+        let paidDuringPost = withReceipt(duringPost)
+        notices.onPost = { [wallet] _ in
+            await wallet?.set(requests: [paidDuringPost])
+        }
+        await readSettlingNotices([duringPost], by: service)
+        XCTAssertEqual(notices.posted, [duringPost.id.key])
+        XCTAssertEqual(notices.active, [])
+    }
+
+    func testADeliveredNoticeGoesAtTheNextCheckOnceTheRequestHasAReceipt() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let later = try request(92, sats: 1500)
+        await readSettlingNotices([later], by: service)
+        XCTAssertEqual(notices.active, [later.id.key])
+        await readSettlingNotices([withReceipt(later)], by: service)
+        XCTAssertEqual(notices.active, [])
+    }
+
+    private func withReceipt(_ request: OneTimeRequest) -> OneTimeRequest {
+        var paid = request
         paid.receipt = Receipt(
-            record: Data([90]), payee: paid.id.payee, requestHash: paid.id.requestHash, period: nil, attemptId: "a90", messageId: "m90",
+            record: paid.record, payee: paid.id.payee, requestHash: paid.id.requestHash, period: nil, attemptId: "a1", messageId: "m1",
             acceptedAtMs: nil, paymentReference: nil, metadataJson: nil
         )
-
-        await readSettlingNotices([paid], by: service)
-
-        XCTAssertTrue(notices.posted.isEmpty)
+        return paid
     }
 
     func testFeeMissedOnWalletReleaseWaitsForSettledSparkWithoutPayingAgain() async throws {

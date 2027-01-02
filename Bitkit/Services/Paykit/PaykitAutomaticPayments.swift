@@ -1854,7 +1854,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private static func noticeEnded(_ request: OneTimeRequest) -> Bool {
-        [.paid, .rejected, .cancelled, .expired, .blocked].contains(request.status)
+        request.receipt != nil || [.paid, .rejected, .cancelled, .expired, .blocked].contains(request.status)
     }
 
     /// Automatic payments allow 10 msat per sat. Spark accepts whole-sat fees up to that cap, rounded down.
