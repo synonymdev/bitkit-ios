@@ -395,10 +395,13 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
         wallet.readPaykitFeed = { feedReads += 1 }
         var feedReadsAtRefresh: [Int] = []
         wallet.onStateRefresh = { feedReadsAtRefresh.append(feedReads) }
+        var feedReadsAtInvoiceRefresh: [Int] = []
+        wallet.onInvoiceRefresh = { feedReadsAtInvoiceRefresh.append(feedReads) }
 
         await wallet.refreshAfterPaymentReceived(paymentHash: "paid")
 
         XCTAssertEqual(feedReadsAtRefresh, [1], "A slow refresh doesn't hold up the read")
+        XCTAssertEqual(feedReadsAtInvoiceRefresh, [1], "Nor does a slow refresh of the invoice")
         XCTAssertEqual(feedReads, 1)
     }
 
@@ -562,6 +565,13 @@ private final class GatedReceiveWallet: WalletViewModel {
     var onStateRefresh: () -> Void = {}
     override func refreshAndSyncState() async {
         onStateRefresh()
+    }
+
+    /// Called as each invoice refresh starts.
+    var onInvoiceRefresh: () -> Void = {}
+    override func refreshBip21(forceRefreshBolt11: Bool = false, reportsError: Bool = true) async throws {
+        onInvoiceRefresh()
+        try await super.refreshBip21(forceRefreshBolt11: forceRefreshBolt11, reportsError: reportsError)
     }
 
     override func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
