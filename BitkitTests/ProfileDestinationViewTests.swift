@@ -401,6 +401,7 @@ final class ProfileDestinationViewTests: XCTestCase {
     /// With a homeserver record, the profile is one there is something to lose of, so a failed read holds the form.
     func testCreateProfileHoldsTheFormWhenTheProfileBehindARecordCantBeRead() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: {
@@ -443,6 +444,7 @@ final class ProfileDestinationViewTests: XCTestCase {
 
     func testCreateProfileReadsAProfileThatTurnedUpAtSaveWithoutAnotherLook() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let manager = SignedInProfileManager(remoteProfileResolver: {
@@ -485,6 +487,7 @@ final class ProfileDestinationViewTests: XCTestCase {
 
     func testCreateProfileSaysNothingOfASaveRetryThatFailsAfterThePageWasLeft() async throws {
         snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
         ToastWindowManager.shared.hideToast()
         let lookups = ProfileLookups()
         let retry = ProfileOperationGate(name: "Profile read of Save")
