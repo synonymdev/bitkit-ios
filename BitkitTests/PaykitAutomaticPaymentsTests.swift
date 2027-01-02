@@ -6935,6 +6935,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.checkInsufficientBalanceNotices()
         XCTAssertEqual(notices.active, [req.id.key])
 
+        notices.onIsAllowed = nil
         balance.withLock { $0 = 100 }
         await service.checkInsufficientBalanceNotices()
         XCTAssertTrue(notices.active.isEmpty)
