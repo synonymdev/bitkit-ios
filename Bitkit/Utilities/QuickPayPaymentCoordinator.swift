@@ -135,7 +135,7 @@ final class QuickPayPaymentCoordinator {
             self.listRows = {
                 try await Self.reconcileRows(
                     railPayments: { try await LightningService.shared.channelFreeRailPayments() },
-                    nodePayments: { await LightningService.shared.nodePayments() }
+                    nodePayments: { await LightningService.shared.listNodePaymentsKeepingAttempts()?.payments }
                 )
             }
             list = { await Self.listing(of: $0, store: store) }
@@ -156,8 +156,21 @@ final class QuickPayPaymentCoordinator {
     ) async throws -> [QuickPayReconcileRow]? {
         // A Spark list failure throws, so reconciling waits rather than reading Spark's payments as none.
         let railRows = try await railPayments().map(QuickPayReconcileRow.init(railPayment:))
-        guard let ldkRows = await nodePayments()?.map(QuickPayReconcileRow.init) else { return nil }
+        guard let ldkRows = await nodeRows(nodePayments) else { return nil }
         return asReported(ldkRows + railRows, wasReportedPaid: wasReportedPaid)
+    }
+
+    /// The node's payments. One it may have sent unsaved is pending, whether the node lists an earlier failure of it or nothing.
+    private static func nodeRows(_ nodePayments: () async -> [PaymentDetails]?) async -> [QuickPayReconcileRow]? {
+        // Asked before the list is read and after it, as a later list can have ended one, and a later send can have left one.
+        let unsavedBefore = LightningService.shared.unsavedLdkSends
+        guard let rows = await nodePayments()?.map(QuickPayReconcileRow.init(payment:)) else { return nil }
+        let unsaved = unsavedBefore.union(LightningService.shared.unsavedLdkSends)
+        let known = rows.filter { !($0.isOutboundBolt11 && $0.status == .failed && unsaved.contains($0.invoicePaymentHash.lowercased())) }
+        let listed = Set(known.filter(\.isOutboundBolt11).map { $0.invoicePaymentHash.lowercased() })
+        return known + unsaved.subtracting(listed).map {
+            QuickPayReconcileRow(paymentId: $0, invoicePaymentHash: $0, isOutboundBolt11: true, status: .pending)
+        }
     }
 
     /// Asked after both lists are read, as they can still show only an earlier attempt of an invoice already reported paid.
@@ -177,7 +190,7 @@ final class QuickPayPaymentCoordinator {
         // Asked before the lists are read too, as one they show since isn't kept anymore.
         let keptBefore = Set(paymentHashes.filter { mayHaveSend($0, store: store) })
         let railRows = await (try? service.channelFreeRailPayments())?.map(QuickPayReconcileRow.init(railPayment:))
-        let nodeRows = await service.nodePayments()?.map(QuickPayReconcileRow.init(payment:))
+        let nodeRows = await Self.nodeRows { await service.listNodePaymentsKeepingAttempts()?.payments }
         let unread = paymentHashes.filter { hash in
             let mayBeOnRail = service.sparkHistoryUnseededSince != nil || service.hasRailAttempt(paymentHash: hash)
             return (railRows == nil && mayBeOnRail)

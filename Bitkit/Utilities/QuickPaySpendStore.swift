@@ -417,6 +417,11 @@ final class QuickPaySpendStore: @unchecked Sendable {
         }
     }
 
+    /// The lowercased payment hashes of the invoices whose payment isn't settled yet.
+    var openInvoiceHashes: Set<String> {
+        Set(backupSnapshot().records.map { $0.invoicePaymentHash.lowercased() })
+    }
+
     func backupSnapshot() -> QuickPayLedger {
         lock.lock()
         defer { lock.unlock() }

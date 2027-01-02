@@ -326,6 +326,7 @@ class WalletViewModel: ObservableObject {
         lightningService.sparkPaysWithoutNode = { [weak service = lightningService] bolt11, sats in
             try await service?.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats) == true
         }
+        lightningService.openQuickPayHashes = { QuickPaySpendStore.shared.openInvoiceHashes }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
         let reservations = ObjectIdentifier(receiveAddressReservations)
@@ -1268,7 +1269,7 @@ class WalletViewModel: ObservableObject {
     /// If the payment does not complete within `timeoutSeconds`, throws `PaymentTimeoutError.timedOut`.
     /// The payment continues in the background; caller should navigate to pending screen on timeout.
     /// `onTimeout` is called when the timeout fires (before throwing), so the UI can navigate even if the throw doesn't propagate.
-    /// A send that threw but that Spark may still pay is waited for the same way, so it never reads as failed too early.
+    /// A send that threw but may still be paid is waited for the same way, so it never reads as failed too early.
     @discardableResult
     func sendWithTimeout(
         bolt11: String,
@@ -1281,19 +1282,35 @@ class WalletViewModel: ObservableObject {
         do {
             paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats, onAdmitted: { _ in admitted.set() }))
         } catch {
-            guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11) else { throw error }
-            // The earlier payment of an amountless invoice isn't this one when their amounts differ.
-            if let sats, let earlierSats = SparkSendAttempts.latestAmountSats(paymentHash: unsettledHash), earlierSats != sats {
+            let isRepeat = PaykitLivePaymentRails.isDuplicatePayment(error)
+            guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11, isRepeat: isRepeat) else { throw error }
+            if let sats, mayHaveAnotherAmount(than: sats, paymentHash: unsettledHash, leftBy: error, isAdmitted: admitted.isSet) {
                 throw error
             }
-            Logger.warn("Waiting for the outcome of '\(unsettledHash)', Spark may still pay it: \(error)", context: "WalletViewModel")
+            Logger.warn("Waiting for the outcome of '\(unsettledHash)', it may still be paid: \(error)", context: "WalletViewModel")
             return try await waitForLightningPayment(hash: unsettledHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
         }
-        // This send sent nothing, as an earlier one paid the invoice. It only reads as this one with the same amount.
-        if let sats, !admitted.isSet, SparkSendAttempts.latestAmountSats(paymentHash: paymentHash) != sats {
-            throw InvoiceAlreadyPaidError()
+        // This send sent nothing, as an earlier one paid the invoice. It only reads as this one where Spark lists that it paid the
+        // invoice with the same amount.
+        if let sats, !admitted.isSet {
+            let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
+            let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: paymentHash)
+            guard payment?.status == .succeeded, payment?.amountSats == sats else { throw InvoiceAlreadyPaidError() }
         }
         return try await waitForLightningPayment(hash: paymentHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
+    }
+
+    /// Whether the payment of an amountless invoice that `error` left unsettled may be an earlier one of another amount. Only
+    /// Spark's amounts are kept, so one the node may have out is told from this send's own only by its error. One whose amount
+    /// isn't known, as after a restore, is this send's own only if this one went out.
+    func mayHaveAnotherAmount(than sats: UInt64, paymentHash: String, leftBy error: Error, isAdmitted: Bool) -> Bool {
+        if case .PersistenceFailed = ((error as? AppError)?.underlyingError ?? error) as? NodeError {
+            return false
+        }
+        if lightningService.railSendHolds[paymentHash.lowercased()] == nil, lightningService.hasLdkAttempt(paymentHash: paymentHash) {
+            return true
+        }
+        return SparkSendAttempts.latestAmountSats(paymentHash: paymentHash).map { $0 != sats } ?? !isAdmitted
     }
 
     func waitForLightningPayment(
@@ -1383,16 +1400,28 @@ class WalletViewModel: ObservableObject {
         // A send skipped because the node already paid the invoice gets no new event. Without a running node its list waits
         // for the start, which a payment Spark made doesn't.
         let asksNode = lightningService.isRunning || lightningService.attemptRail(paymentHash: hash) != .channelFree
-        if asksNode, let paid = await lightningService.nodePayments()?.first(where: {
-            $0.direction == .outbound && $0.status == .succeeded && $0.id.caseInsensitiveCompare(hash) == .orderedSame
+        let nodePayments = asksNode ? await lightningService.nodePayments() : nil
+        if let sent = nodePayments?.first(where: {
+            $0.direction == .outbound && $0.status != .failed && $0.id.caseInsensitiveCompare(hash) == .orderedSame
         }) {
-            finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: (paid.feePaidMsat ?? 0) / 1000)))
+            // While the node is still paying it, its own event ends the watch.
+            if sent.status == .succeeded {
+                let feeSats = (sent.feePaidMsat ?? 0) / 1000
+                finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            }
             return
         }
         // A retry over a channel settles from LDK; an earlier Spark attempt's outcome doesn't decide it.
-        guard lightningService.attemptRail(paymentHash: hash) != .ldk else { return }
-        let payments = await (try? lightningService.channelFreeRailPayments()) ?? []
-        let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)
+        guard !lightningService.unsavedLdkSends.contains(hash.lowercased()) else { return }
+        // A failure the node reported before this watch began gets no new event, so its list tells it.
+        let hasNodeFailed = nodePayments?.contains {
+            $0.direction == .outbound && $0.status == .failed && $0.id.caseInsensitiveCompare(hash) == .orderedSame
+        } == true
+        let nodeFailure = AppError(paymentFailureReason: lightningService.nodeFailureReason(paymentHash: hash))
+        let attemptRail = lightningService.attemptRail(paymentHash: hash)
+        guard attemptRail != .ldk || hasNodeFailed else { return }
+        let payments = try? await lightningService.channelFreeRailPayments()
+        let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments ?? [], paymentHash: hash)
         // Asked after the list is read: a success reported before this watch began gets no new event, and the list can still
         // show only an earlier attempt, or none.
         if payment?.status != .succeeded, let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
@@ -1402,10 +1431,19 @@ class WalletViewModel: ObservableObject {
         switch payment?.status {
         case .succeeded:
             finishWatchSend(id: eventId, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: payment?.feeSats ?? 0)))
-        case .failed:
-            finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: nil)))
-        case .pending, nil:
+        case .pending:
             break
+        case .failed where attemptRail != .ldk:
+            // A node that wasn't asked, or can't list its payments, may still be paying the one kept for it.
+            guard nodePayments != nil || !lightningService.hasLdkAttempt(paymentHash: hash) else { return }
+            finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: nil)))
+        case .failed, nil:
+            // Spark can have sent it since, also from another phone, so its list has to be read. After a restart nothing tells
+            // which rail the latest send went out on, so a kept one of Spark's has to be listed too.
+            guard hasNodeFailed, payments != nil,
+                  attemptRail == .ldk || attemptRail == nil && !lightningService.hasRailAttempt(paymentHash: hash)
+            else { return }
+            finishWatchSend(id: eventId, result: .failure(nodeFailure))
         }
     }
 
