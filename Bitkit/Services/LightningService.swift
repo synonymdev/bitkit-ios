@@ -3654,6 +3654,10 @@ extension LightningService {
                 // One from before or during a move can get here after a later one, which then stays
                 let isLatest = readAt >= balancesReadAt
                 if isLatest {
+                    // Outputs of another balance can hold one that is gone.
+                    if newBalances.totalOnchainBalanceSats != cachedBalances?.totalOnchainBalanceSats {
+                        cachedOutputs = []
+                    }
                     (cachedBalances, balancesReadAt) = (newBalances, readAt)
                 }
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move

@@ -1189,6 +1189,29 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.balanceInTransferToSavings, 3000)
     }
 
+    /// Savings would be too low by a sweep they don't hold any more.
+    func testASweepThatIsGoneIsNotTakenOffSavingsWithoutTheNode() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        held.sweep = sweep(sats: 1000)
+        transfers = held
+        let wallet = try openWallet()
+        let read = SetUpNode(isRunning: true, savings: 50000)
+        read.outputs = [LDKNode.SpendableUtxo(outpoint: LDKNode.OutPoint(txid: "sweep", vout: 0), valueSats: 1000)]
+        node.setNodeForTesting(read)
+        defer { node.setNodeForTesting(nil) }
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+
+        (read.savings, read.outputs) = (49000, [])
+        await node.refreshCache()
+        node.setNodeForTesting(nil)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.totalOnchainSats, 49000)
+    }
+
     private func sweep(sats: UInt64) -> Bitkit.Transfer {
         Bitkit.Transfer(
             id: "sweep", type: .coopClose, amountSats: sats, channelId: "swept channel", createdAt: 1,
