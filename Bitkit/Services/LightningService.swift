@@ -2828,9 +2828,10 @@ class LightningService: NodeLifecycleService {
         // a later sync.
         let starts = eventCallbackLock.withLock { railSendsInFlight.contains(hash) ? nil : railSendStarts[hash] ?? 0 }
         guard let starts else { return false }
-        // Its Activity row is written first, so a stop in between finds the send held and writes it again.
+        // Its Activity row is written first, so a stop in between finds the send held and writes it again. A node send's row and
+        // failure are its own, so then only the hold ends.
         var status = PaymentStatus.failed
-        if let record = railSendExpired {
+        if let record = railSendExpired, !eventCallbackLock.withLock({ hasNodeSend(hash) }) {
             guard let recorded = await record(hash) else { return false }
             status = recorded
         }
@@ -2839,11 +2840,18 @@ class LightningService: NodeLifecycleService {
         }
         // Reported as failed, so a send screen left on Pending resolves; a retry in flight reports its own outcome, and
         // a send Spark lists paid or pending reports by Spark's own event.
-        if didEnd, status == .failed, !isRailSendInFlight(paymentHash: hash) {
+        if didEnd, status == .failed, !isRailSendInFlight(paymentHash: hash), !eventCallbackLock.withLock({ hasNodeSend(hash) }) {
             deliverChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
         }
         // A hold kept for a retry, or a retry's own, still holds the invoice.
         return didEnd || eventCallbackLock.withLock { uncertainRailSendFailedAt()[hash] == nil }
+    }
+
+    /// Whether the invoice went out over the node since its held Spark send, also before a relaunch, so its row and its failure
+    /// would be that send's. None goes out over Spark while a node send is kept. Callers hold `eventCallbackLock`.
+    private func hasNodeSend(_ hash: String) -> Bool {
+        ldkSendsInFlight[hash] != nil || attemptRails[hash] == .ldk
+            || railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey)?.contains(hash) == true
     }
 
     /// Ends the held send of `hash` once Spark lists it as returned, which is final while its invoice is still valid too.
@@ -2863,7 +2871,8 @@ class LightningService: NodeLifecycleService {
         else { return }
         let isTaken = eventCallbackLock.withLock {
             guard uncertainRailSendFailedAt()[hash] == held.startedAt, reportedPaidFees[hash] == nil,
-                  !railSendsInFlight.contains(hash), railSendStarts[hash] ?? 0 == held.starts
+                  !railSendsInFlight.contains(hash), railSendStarts[hash] ?? 0 == held.starts,
+                  !hasNodeSend(hash)
             else { return false }
             return railSendsReturning.insert(hash).inserted
         }
@@ -2881,14 +2890,20 @@ class LightningService: NodeLifecycleService {
     }
 
     /// Ends the hold since `startedAt` of a send Spark returned and its kept hash in one step, unless the invoice was
-    /// reported paid. The hash goes first, so a stop in between leaves the hold, which the next sync ends.
+    /// reported paid. The hash goes first and its expiry last, so a stop in between leaves the hold with its expiry, and a later
+    /// sync ends it.
     private func endReturnedRailHold(hash: String, startedAt: Int) -> Bool {
         eventCallbackLock.withLock {
             var uncertain = uncertainRailSendFailedAt()
             guard uncertain[hash] == startedAt, reportedPaidFees[hash] == nil else { return false }
-            removeAttempt(paymentHash: hash, key: Self.railAttemptsKey)
+            let hashes = railAttemptsStore.stringArray(forKey: Self.railAttemptsKey) ?? []
+            railAttemptsStore.set(hashes.filter { $0 != hash }, forKey: Self.railAttemptsKey)
             uncertain.removeValue(forKey: hash)
             railAttemptsStore.set(uncertain, forKey: Self.uncertainRailSendsKey)
+            railAttemptsStore.set(uncertainRailSendAfter().filter { $0.key != hash }, forKey: Self.uncertainRailSendsAfterKey)
+            let expiries = attemptExpiries(key: Self.railAttemptsKey)
+            railAttemptsStore.set(expiries.filter { $0.key != hash }, forKey: Self.expiriesKey(Self.railAttemptsKey))
+            attemptRecordedAt[Self.railAttemptsKey]?[hash] = nil
             return true
         }
     }

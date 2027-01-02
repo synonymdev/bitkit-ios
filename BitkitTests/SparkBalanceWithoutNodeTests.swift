@@ -328,6 +328,26 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertFalse(node.wasReportedPaid(paymentHash: hash), "The next wallet would read its payment as paid")
     }
 
+    /// Spark can't tell how it ended before it synced, and the node never ran.
+    func testASparkSyncGivesBackTheAmountOfAQuickPaySparkListsAsFailed() async throws {
+        let (hash, ledger) = (freshHashes()[0], QuickPaySpendStore.shared)
+        defaults.removeObject(forKey: QuickPaySpendStore.ledgerDefaultsKey)
+        node.channelFreeRail = spark
+        node.forgetLdkAttempts()
+        let record = try ledger.reserveBound(
+            paymentHash: hash, amountSats: 1, enabled: true, thresholdUsd: 5, multiplier: 5,
+            rates: QuickPaySpendRates(satsToUsdCents: { Int64($0) }, usdToSats: { UInt64($0 * 100) })
+        )
+        XCTAssertNotNil(record)
+        ledger.markSubmitted(invoicePaymentHash: hash, paymentId: hash)
+        sdk.payments = [sent(hash, fees: 2, status: .failed)]
+
+        await spark.onSdkEvent(.synced)
+
+        await eventually("the payment ends") { ledger.record(matching: hash) == nil }
+        XCTAssertEqual(ledger.spentCentsToday(), 0)
+    }
+
     /// Two payments of this run only, as the activity store outlives it.
     private func freshHashes() -> [String] {
         let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }
@@ -362,9 +382,10 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await reading.value
     }
 
-    private func sent(_ hash: String, fees: U128) -> Payment {
+    private func sent(_ hash: String, fees: U128, status: BreezSdkSpark.PaymentStatus? = nil) -> Payment {
         Payment(
-            id: hash, paymentType: .send, status: fees == 0 ? .pending : .completed, amount: 1000, fees: fees, timestamp: 100, method: .lightning,
+            id: hash, paymentType: .send, status: status ?? (fees == 0 ? .pending : .completed), amount: 1000, fees: fees, timestamp: 100,
+            method: .lightning,
             details: .lightning(
                 description: nil, invoice: "lnbcrt1", destinationPubkey: "02",
                 htlcDetails: SparkHtlcDetails(paymentHash: hash, preimage: nil, expiryTime: 0, status: .waitingForPreimage),

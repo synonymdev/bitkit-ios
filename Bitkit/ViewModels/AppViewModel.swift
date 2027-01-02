@@ -2884,7 +2884,7 @@ extension AppViewModel {
         }
     }
 
-    private func handlePaymentFailure(
+    func handlePaymentFailure(
         _ outcome: QuickPayCompletionOutcome,
         paymentId: String?,
         paymentHash: String?,

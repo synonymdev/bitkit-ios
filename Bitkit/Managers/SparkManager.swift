@@ -2832,6 +2832,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
             await LightningService.shared.endExpiredRailSendUncertainties()
+            QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             if let pending = Self.pendingContactWithdrawal {
                 await Self.settleAfterSync(
                     pending,

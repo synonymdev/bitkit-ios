@@ -39,11 +39,33 @@ final class QuickPayPaymentCoordinator {
         var failureCheck: Task<Void, Never>?
         var terminalSuccess: Bool?
         var feePaidSats: UInt64?
+        /// What this run reserved, which a told failure can have given back.
+        var reserved: QuickPayLedgerRecord?
 
         init(invoiceHash: String, bolt11: String, presentation: Presentation?) {
             self.invoiceHash = invoiceHash
             self.bolt11 = bolt11
             self.presentation = presentation
+        }
+    }
+
+    /// A payment that stays pending, asked by each later look whether it failed.
+    private struct LeftPending {
+        let record: QuickPayLedgerRecord
+        /// Its failure was told already, when the payments couldn't be read or still showed it as under way.
+        let isFailureTold: Bool
+        let onEnd: @MainActor (QuickPayCompletionOutcome) -> Void
+    }
+
+    /// The payments of both rails as far as they can be listed. `unread` are the invoices asked for that a rail which can't list
+    /// its own may still be paying, so no failure ends them yet.
+    private struct Listing {
+        let rows: [QuickPayReconcileRow]
+        let unread: Set<String>
+
+        /// The payments to end the one of `invoiceHash` by, nil while they can't tell how it stands.
+        func rows(of invoiceHash: String) -> [QuickPayReconcileRow]? {
+            unread.contains(invoiceHash) ? nil : rows
         }
     }
 
@@ -59,9 +81,14 @@ final class QuickPayPaymentCoordinator {
     /// admitted, and on which rail.
     private let submit: (String, @escaping () throws -> Void, @escaping (LightningPaymentRail) -> Void) async throws -> String
     private let listRows: () async throws -> [QuickPayReconcileRow]?
+    private let list: ([String]) async -> Listing
     private let reportedPaidFeeSats: (String) -> UInt64?
 
     private var operations: [String: InFlightOp] = [:]
+    /// By the record's id, so a failure of an earlier reservation never ends a later one of the invoice.
+    private var leftPending: [String: LeftPending] = [:]
+    /// The look at the payments held here that runs now.
+    private var reconciliation: Task<Void, Never>?
     private var generation = UUID()
     private var payRequested = false
     private var sessionID: SessionID?
@@ -98,11 +125,20 @@ final class QuickPayPaymentCoordinator {
                 ))
             }
         }
-        self.listRows = listRows ?? {
-            try await Self.reconcileRows(
-                railPayments: { try await LightningService.shared.channelFreeRailPayments() },
-                nodePayments: { await LightningService.shared.listPayments() }
-            )
+        if let listRows {
+            self.listRows = listRows
+            list = { paymentHashes in
+                let rows = try? await listRows()
+                return Listing(rows: rows ?? [], unread: rows == nil ? Set(paymentHashes) : [])
+            }
+        } else {
+            self.listRows = {
+                try await Self.reconcileRows(
+                    railPayments: { try await LightningService.shared.channelFreeRailPayments() },
+                    nodePayments: { await LightningService.shared.listPayments() }
+                )
+            }
+            list = { await Self.listing(of: $0) }
         }
     }
 
@@ -121,13 +157,32 @@ final class QuickPayPaymentCoordinator {
         // A Spark list failure throws, so reconciling waits rather than reading Spark's payments as none.
         let railRows = try await railPayments().map(QuickPayReconcileRow.init(railPayment:))
         guard let ldkRows = await nodePayments()?.map(QuickPayReconcileRow.init) else { return nil }
-        // Asked after both lists are read, as they can still show only an earlier attempt of an invoice already reported paid.
-        return (ldkRows + railRows).map { row in
+        return asReported(ldkRows + railRows, wasReportedPaid: wasReportedPaid)
+    }
+
+    /// Asked after both lists are read, as they can still show only an earlier attempt of an invoice already reported paid.
+    private static func asReported(_ rows: [QuickPayReconcileRow], wasReportedPaid: (String) -> Bool) -> [QuickPayReconcileRow] {
+        rows.map { row in
             guard row.status == .failed, row.isOutboundBolt11, wasReportedPaid(row.invoicePaymentHash) else { return row }
             var paid = row
             paid.status = .succeeded
             return paid
         }
+    }
+
+    /// A rail that can't list its own payments may still be paying an invoice only where the app keeps a send of it there, or
+    /// doesn't know all of that rail's sends, as after a restore. So it doesn't hold back the other rail's failure for nothing.
+    private static func listing(of paymentHashes: [String]) async -> Listing {
+        let service = LightningService.shared
+        let railRows = await (try? service.channelFreeRailPayments())?.map(QuickPayReconcileRow.init(railPayment:))
+        let nodeRows = await service.listPayments()?.map(QuickPayReconcileRow.init(payment:))
+        let unread = paymentHashes.filter { hash in
+            let mayBeOnRail = service.sparkHistoryUnseededSince != nil || service.hasRailAttempt(paymentHash: hash)
+            return (railRows == nil && mayBeOnRail)
+                || (nodeRows == nil && service.keptLdkAttempt(paymentHash: hash, asksNode: true) != .clear)
+        }
+        let rows = asReported((nodeRows ?? []) + (railRows ?? []), wasReportedPaid: { service.wasReportedPaid(paymentHash: $0) })
+        return Listing(rows: rows, unread: Set(unread))
     }
 
     /// Whether `sessionID` is the session whose payment this coordinator already started.
@@ -188,13 +243,29 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
+    /// Looks at the payments still held here again: as the node starts, and after a sync of the wallet or of Spark. While one
+    /// look runs, none is added, as the next sync asks again.
     @discardableResult
     func reconcileAgainstLdk() -> Task<Void, Never> {
-        Task {
-            let rows = await loadPaymentRows()
-            let live = liveSubmittingHashes
+        if let reconciliation {
+            return reconciliation
+        }
+        let look = Task {
+            defer { reconciliation = nil }
+            let records = store.backupSnapshot().records
+            // The others ended otherwise, or were reserved anew since.
+            leftPending = leftPending.filter { entry in records.contains { $0.id == entry.key } }
+            guard !records.isEmpty else { return }
+            // Taken before the payments are read, as those can lack one sent since.
+            let open = leftPending.values.filter { !isRunning($0) }
+            let listing = await list(records.map(\.invoicePaymentHash))
+            for left in open where !isRunning(left) {
+                let invoiceHash = left.record.invoicePaymentHash
+                endIfFailed(left, op: operations[invoiceHash], rows: listing.rows(of: invoiceHash))
+            }
+            let live = liveSubmittingHashes.union(listing.unread)
             let dispatched = Set(uniqueOps.filter(\.dispatched).map(\.invoiceHash))
-            store.reconcile(rows: rows, liveSubmittingHashes: live) { [reportedPaidFeeSats] record, match in
+            store.reconcile(rows: listing.rows, liveSubmittingHashes: live) { [reportedPaidFeeSats] record, match in
                 // The list can still show only an earlier attempt of a payment reported paid since it was read.
                 reportedPaidFeeSats(record.invoicePaymentHash) == nil && Self.isAttributedFailure(
                     record: record,
@@ -204,6 +275,8 @@ final class QuickPayPaymentCoordinator {
                 )
             }
         }
+        reconciliation = look
+        return look
     }
 
     @discardableResult
@@ -255,7 +328,7 @@ final class QuickPayPaymentCoordinator {
 
     /// A failure told for a payment. A late one of an earlier attempt can't be told from the current one's by what it carries,
     /// so a payment held here is looked up first: one that shows as pending or succeeded isn't ended by it, nor is one tried
-    /// anew meanwhile, and `onEnd` isn't called. Payments that can't be read don't speak against the failure.
+    /// anew meanwhile, and `onEnd` isn't called. One that can't be looked up stays held too. Each later look asks again.
     @discardableResult
     func completeFailure(
         paymentId: String?,
@@ -271,20 +344,56 @@ final class QuickPayPaymentCoordinator {
             return nil
         }
         let check = Task {
-            let rows = await loadPaymentRows()
-            // A success can have been handled while the payments were read.
-            guard op?.terminalSuccess != true, !isUnderWay(record, in: rows) else { return }
-            // Ended otherwise meanwhile, it has nothing left to settle.
-            guard let current = store.record(matching: record.invoicePaymentHash) else {
-                onEnd(.none)
-                return
-            }
-            // A newer reservation isn't this failure's, and neither is what the screen shows of it.
-            guard current.id == record.id else { return }
-            onEnd(complete(paymentId: paymentId, paymentHash: paymentHash, success: false))
+            let rows = await paymentRows(of: record.invoicePaymentHash)
+            endIfFailed(LeftPending(record: record, isFailureTold: true, onEnd: onEnd), op: op, rows: rows, isToldNow: true)
         }
         op?.failureCheck = check
         return check
+    }
+
+    /// Ends a payment once `rows` show it as failed or, with its failure told, no longer show it as under way. Else it stays
+    /// pending for the next look.
+    private func endIfFailed(_ left: LeftPending, op: InFlightOp?, rows: [QuickPayReconcileRow]?, isToldNow: Bool = false) {
+        let record = left.record
+        // A success can have been handled while the payments were read.
+        guard op?.terminalSuccess != true else { return }
+        let status = settlingRow(of: record, in: rows)?.status
+        guard status == .failed || (left.isFailureTold && rows != nil && status == nil) else {
+            // A failure told while this look ran stays told.
+            if left.isFailureTold || leftPending[record.id] == nil {
+                leftPending[record.id] = left
+            }
+            return
+        }
+        leftPending[record.id] = nil
+        // Ended otherwise meanwhile, it has nothing left to settle. A later look tells nothing either, as the invoice can be paid
+        // anew by then, without a record here.
+        guard let current = store.record(matching: record.invoicePaymentHash) else {
+            if isToldNow {
+                left.onEnd(.none)
+            }
+            return
+        }
+        // A newer reservation isn't this failure's, and neither is what the screen shows of it.
+        guard current.id == record.id else { return }
+        left.onEnd(complete(paymentId: current.paymentId, paymentHash: current.invoicePaymentHash, success: false))
+    }
+
+    private func isRunning(_ left: LeftPending) -> Bool {
+        operations[left.record.invoicePaymentHash]?.runActive == true
+    }
+
+    private func makeLeftPending(_ record: QuickPayLedgerRecord, isFailureTold: Bool, app: AppViewModel) -> LeftPending {
+        LeftPending(record: record, isFailureTold: isFailureTold) { [weak app] outcome in
+            app?.handlePaymentFailure(outcome, paymentId: record.paymentId, paymentHash: record.invoicePaymentHash, reason: nil)
+        }
+    }
+
+    /// The run of `op` is over. While its payment stays pending, later looks ask whether it failed.
+    private func endRun(_ op: InFlightOp, app: AppViewModel) {
+        op.runActive = false
+        guard operations[op.invoiceHash] === op, let record = store.record(matching: op.invoiceHash), leftPending[record.id] == nil else { return }
+        leftPending[record.id] = makeLeftPending(record, isFailureTold: false, app: app)
     }
 
     func handleSettled(paymentId: String?, paymentHash: String?) {
@@ -423,7 +532,7 @@ final class QuickPayPaymentCoordinator {
             op.runActive = true
             register(op)
             await settleRecovered(op, app: app, wallet: wallet)
-            op.runActive = false
+            endRun(op, app: app)
             return
         }
 
@@ -442,7 +551,7 @@ final class QuickPayPaymentCoordinator {
         op.ownerSendStateGeneration = sendStateGeneration
         op.runActive = true
         register(op)
-        defer { op.runActive = false }
+        defer { endRun(op, app: app) }
         // Reported paid already, so nothing would be sent, and a reservation would count the payment twice against the daily limit.
         if let feeSats = reportedPaidFeeSats(invoiceHash) {
             applyFee(op, app: app, wallet: wallet, feePaidSats: feeSats)
@@ -450,7 +559,7 @@ final class QuickPayPaymentCoordinator {
             return
         }
         do {
-            guard try store.reserveBound(
+            op.reserved = try store.reserveBound(
                 paymentHash: invoiceHash,
                 amountSats: amountSats,
                 enabled: settings.enableQuickpay,
@@ -458,7 +567,8 @@ final class QuickPayPaymentCoordinator {
                 multiplier: settings.quickpayDailyLimitMultiplier,
                 rates: .live(currency),
                 keepHashes: liveSubmittingHashes
-            ) != nil else {
+            )
+            guard op.reserved != nil else {
                 if store.record(matching: invoiceHash) != nil {
                     op.dispatched = true
                     await settleRecovered(op, app: app, wallet: wallet)
@@ -525,6 +635,7 @@ final class QuickPayPaymentCoordinator {
         // A failure told while the payment was sent gets no new event, so it is waited for here.
         await op.failureCheck?.value
         if op.terminalSuccess == false {
+            guard !showReportedPaid(op, app: app, wallet: wallet) else { return }
             emitFailure(
                 op,
                 error: AppError(message: t("wallet__payment_failed_description"), debugMessage: "QuickPay payment failed"),
@@ -551,18 +662,20 @@ final class QuickPayPaymentCoordinator {
             emitPending(op)
         } catch {
             await op.failureCheck?.value
-            var isStillUnderWay = false
+            // Told while the payment couldn't be read or still showed as under way, this failure isn't told again, so it is asked
+            // for here.
             if op.terminalSuccess == nil, let record = store.record(matching: invoiceHash) {
-                let rows = await loadPaymentRows()
-                isStillUnderWay = isUnderWay(record, in: rows)
+                let isFailureTold = !(error is CancellationError)
+                let left = leftPending[record.id] ?? makeLeftPending(record, isFailureTold: isFailureTold, app: app)
+                await endIfFailed(left, op: op, rows: paymentRows(of: invoiceHash))
             }
             if op.terminalSuccess == true {
                 applyFee(op, app: app, wallet: wallet)
                 emitSuccess(op)
-            } else if isStillUnderWay, op.terminalSuccess == nil {
-                // A late failure of an earlier attempt: this one's own end resolves the pending screen.
+            } else if op.terminalSuccess == nil, store.record(matching: invoiceHash) != nil {
+                // Its amount is still held, so a later look or the payment's own end resolves the pending screen.
                 emitPending(op)
-            } else {
+            } else if !showReportedPaid(op, app: app, wallet: wallet) {
                 emitFailure(
                     op,
                     error: error,
@@ -615,6 +728,8 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
+        guard !showReportedPaid(op, app: app, wallet: wallet) else { return }
+
         switch applied {
         case .succeeded:
             applyFee(op, app: app, wallet: wallet, feePaidSats: reportedPaidFeeSats(op.invoiceHash))
@@ -623,6 +738,19 @@ final class QuickPayPaymentCoordinator {
             emitFailure(op, error: error, routingCacheResetAttempted: attached?.routingCacheResetAttempted ?? false)
         }
         removeOp(op)
+    }
+
+    /// Shows `op` as paid where it was reported so after a failure had ended it, and counts it against the daily limit again. A
+    /// refused duplicate sent nothing that counts.
+    private func showReportedPaid(_ op: InFlightOp, app: AppViewModel, wallet: WalletViewModel) -> Bool {
+        guard op.terminalSuccess == false, !op.refusedAsDuplicate, !isTakenOver(op),
+              let feeSats = reportedPaidFeeSats(op.invoiceHash) else { return false }
+        if let reserved = op.reserved {
+            store.countAgain(reserved)
+        }
+        applyFee(op, app: app, wallet: wallet, feePaidSats: feeSats)
+        emitSuccess(op)
+        return true
     }
 
     private func settleRecovered(_ op: InFlightOp, app: AppViewModel, wallet: WalletViewModel) async {
@@ -634,7 +762,7 @@ final class QuickPayPaymentCoordinator {
             return
         }
         let reserved = store.record(matching: op.invoiceHash)
-        let rows = await loadPaymentRows()
+        let rows = await paymentRows(of: op.invoiceHash)
         guard !isTakenOver(op) else { return }
         // The end can have arrived while the list was read, and taken the record with it.
         // A payment reported paid beats the failure of an earlier attempt told before it.
@@ -723,17 +851,15 @@ final class QuickPayPaymentCoordinator {
         }
     }
 
-    /// Whether the payment shows as pending or succeeded, so a failure told of it is an earlier attempt's.
-    private func isUnderWay(_ record: QuickPayLedgerRecord, in rows: [QuickPayReconcileRow]?) -> Bool {
-        guard let row = settlingRow(of: record, in: rows) else { return false }
-        return row.status != .failed
-    }
-
     /// Whether the invoice's record is still held as the list shows it pending, or can't be read.
     private func isOpen(_ invoiceHash: String, in rows: [QuickPayReconcileRow]?) -> Bool {
         guard let record = store.record(matching: invoiceHash) else { return false }
         let row = settlingRow(of: record, in: rows)
         return row?.status == .pending || (row == nil && rows == nil)
+    }
+
+    private func paymentRows(of invoiceHash: String) async -> [QuickPayReconcileRow]? {
+        await list([invoiceHash]).rows(of: invoiceHash)
     }
 
     private func loadPaymentRows() async -> [QuickPayReconcileRow]? {
