@@ -1558,7 +1558,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 let manager = PubkyProfileManager(
                     profilePublisher: {
                         try await publications.publish($0, expectedIdentity: $1)
-                        throw PubkyAppProfileError.tagsNotSaved(revision: "revision")
+                        throw PubkyAppProfileError.tagsNotSaved(revision: "revision", triedTags: [])
                     },
                     profileDeleter: { _ in
                         if answer == "with the profile" {
@@ -4604,6 +4604,84 @@ final class PubkyProfileManagerTests: XCTestCase {
                 XCTAssertEqual(manager.profile?.bio, "new bio")
                 XCTAssertEqual(manager.profile?.tags, ["friend"])
                 XCTAssertEqual(manager.profile?.imageUrl, uploadFails ? nil : uploadedAvatarUri)
+            }
+        }
+    }
+
+    /// The profile is stored with its tags before the picture, so a later save compares its tags with those.
+    @MainActor
+    func testTagsStoredBeforeThePictureAreNotReportedAsUnsaved() async throws {
+        try await withPictureProfile { io, publish, makeManager in
+            // The picture goes up, and the copy can't be written with it.
+            let manager = makeManager(publish) { _, _ in await io.failNextCopyWrite(URLError(.notConnectedToInternet)) }
+            manager.publicKey = ringKeyA
+
+            let isSaved = try await manager.saveProfile(
+                name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(), baseTags: []
+            )
+
+            XCTAssertTrue(isSaved)
+            XCTAssertEqual(manager.profile?.tags, ["friend"])
+            let copy = try await io.currentCopy()
+            XCTAssertEqual(copy?.tags, ["friend"])
+            let published = await io.published
+            XCTAssertNotNil(published.last?.update.image)
+        }
+    }
+
+    /// The form takes "work" out of a profile that was only in Bitkit's own copy, and its picture fails. Once another phone
+    /// has put "work" back, trying the picture again keeps it, unless the first save may have taken it out. One refused before
+    /// its request didn't.
+    @MainActor
+    func testTryingAPictureAgainChangesOnlyTagsThatWerentStoredBeforeIt() async throws {
+        let cases: [(isAnswerLost: Bool, refusal: PubkyServiceError?)] = [
+            (false, nil), (true, nil), (false, .identityChanged), (false, .sessionNotActive),
+        ]
+        for (isAnswerLost, refusal) in cases {
+            let isRefused = refusal != nil
+            let copy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["friend", "work"])
+            try await withPictureProfile(copy: copy) { io, publish, makeManager in
+                let failedUploads = TeardownEvents()
+                let manager = makeManager(publish) { _, _ in
+                    if failedUploads.take().isEmpty {
+                        failedUploads.record("upload")
+                        throw AvatarUploadError()
+                    }
+                }
+                manager.publicKey = ringKeyA
+                if isAnswerLost {
+                    await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+                }
+                if let refusal {
+                    await io.failNextCopyWrite(refusal)
+                }
+                var revision: String?
+                var baseTags: [String]? = ["friend", "work"]
+                var triedTags: Set<String> = []
+                func save() async throws -> Bool {
+                    try await manager.saveProfile(
+                        name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
+                        baseRevision: revision, baseTags: baseTags, triedTags: triedTags
+                    ) { stored, storedTags, unsureTags in
+                        (revision, baseTags, triedTags) = (stored.revision, storedTags, unsureTags)
+                    }
+                }
+
+                await XCTAssertThrowsErrorAsync { _ = try await save() }
+                XCTAssertEqual(revision, "r1")
+                XCTAssertEqual(baseTags, isAnswerLost || isRefused ? ["friend", "work"] : ["friend"])
+                XCTAssertEqual(triedTags, isAnswerLost ? ["work"] : [])
+                let first = try await io.currentCopy()
+                XCTAssertEqual(first?.tags, isRefused ? ["friend", "work"] : ["friend"])
+
+                await io.changeCopyElsewhere(to: copy)
+                let isSaved = try await save()
+
+                XCTAssertTrue(isSaved)
+                let saved = try await io.currentCopy()
+                XCTAssertEqual(saved?.tags, isAnswerLost || isRefused ? ["friend"] : ["friend", "work"])
+                XCTAssertEqual(manager.profile?.tags, saved?.tags)
+                XCTAssertEqual(manager.profile?.imageUrl, uploadedAvatarUri)
             }
         }
     }

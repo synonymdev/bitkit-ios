@@ -67,6 +67,8 @@ class PubkyProfileManager: ObservableObject {
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
     typealias ProfilePublisher = @Sendable (_ profile: PubkyProfileData, _ expectedIdentity: String?) async throws -> Void
     typealias SavedProfile = @Sendable (_ saveId: UUID) async -> PubkyProfile?
+    /// A profile stored ahead of its picture, with the tags its form goes on from and those still unsure.
+    typealias StoredBeforePicture = (_ stored: PubkyProfile, _ baseTags: [String]?, _ triedTags: Set<String>) -> Void
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias HeldCopyWriter = @Sendable (_ publicKey: String) async -> Void
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
@@ -1319,7 +1321,7 @@ class PubkyProfileManager: ObservableObject {
         }
 
         // A profile whose only miss is its tags is created all the same; its tags can be added from Profile.
-        let (savedProfile, tagsNotSavedAt) = try await writeProfile(
+        let (savedProfile, tagsNotSaved) = try await writeProfile(
             name: name,
             bio: bio,
             imageUrl: imageUrl,
@@ -1330,7 +1332,7 @@ class PubkyProfileManager: ObservableObject {
             expectedIdentity: publicKey,
             isPhotoToFollow: isPhotoToFollow
         )
-        if tagsNotSavedAt != nil {
+        if tagsNotSaved != nil {
             Logger.warn("Created the profile without its tags", context: "PubkyProfileManager")
         }
         guard Self.holdsSession(since: began) else { throw CancellationError() }
@@ -1518,7 +1520,9 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         baseTags: [String]? = nil,
-        keepsDeletion: Bool = false
+        triedTags: Set<String> = [],
+        keepsDeletion: Bool = false,
+        onStoredBeforePicture: StoredBeforePicture = { _, _, _ in }
     ) async throws -> Bool {
         guard let session = currentSession else { return false }
         _ = try activeSessionSecret()
@@ -1531,8 +1535,10 @@ class PubkyProfileManager: ObservableObject {
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
             baseTags: baseTags,
+            triedTags: triedTags,
             keepsDeletion: keepsDeletion,
-            session: session
+            session: session,
+            onStoredBeforePicture: onStoredBeforePicture
         )
     }
 
@@ -1552,8 +1558,10 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String?,
         baseTagsUnread: Bool,
         baseTags: [String]? = nil,
+        triedTags: Set<String> = [],
         keepsDeletion: Bool,
-        session: SignedInSession
+        session: SignedInSession,
+        onStoredBeforePicture: StoredBeforePicture = { _, _, _ in }
     ) async throws -> Bool {
         if keepsDeletion, baseRevision == nil, isProfileDeletionOpen {
             return false
@@ -1573,8 +1581,10 @@ class PubkyProfileManager: ObservableObject {
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
                 baseTags: baseTags,
+                triedTags: triedTags,
                 keepsDeletion: keepsDeletion,
-                session: session
+                session: session,
+                onStoredBeforePicture: onStoredBeforePicture
             )
             profileSavesInFlight -= 1
             return isSaved
@@ -1594,11 +1604,13 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String?,
         baseTagsUnread: Bool,
         baseTags: [String]?,
+        triedTags: Set<String>,
         keepsDeletion: Bool,
-        session: SignedInSession
+        session: SignedInSession,
+        onStoredBeforePicture: StoredBeforePicture
     ) async throws -> Bool {
         var (name, bio, links) = (name, bio, links)
-        var (baseRevision, baseTagsUnread) = (baseRevision, baseTagsUnread)
+        var (baseRevision, baseTagsUnread, baseTags, triedTags) = (baseRevision, baseTagsUnread, baseTags, triedTags)
         // pubky.app takes a picture only for a profile that is there, so one that is only in Bitkit's own copy is stored first.
         if avatarImage != nil, baseRevision == nil {
             do {
@@ -1610,15 +1622,20 @@ class PubkyProfileManager: ObservableObject {
                     newImageUrl: nil,
                     baseRevision: nil,
                     baseTagsUnread: baseTagsUnread,
+                    baseTags: baseTags,
+                    triedTags: triedTags,
                     keepsDeletion: keepsDeletion,
                     session: session
                 ) else { return false }
-            } catch PubkyAppProfileError.tagsNotSaved {
+                (baseTags, triedTags) = (tags, [])
+            } catch let PubkyAppProfileError.tagsNotSaved(_, unsureTags) {
                 // They go out again with the picture.
+                triedTags = unsureTags
             }
             if let stored = profile {
                 (name, bio, links) = (stored.name, stored.bio, stored.links)
                 (baseRevision, baseTagsUnread) = (stored.revision, stored.tagsUnread)
+                onStoredBeforePicture(stored, baseTags, triedTags)
             }
         }
         var newImageUrl: String?
@@ -1646,6 +1663,7 @@ class PubkyProfileManager: ObservableObject {
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
             baseTags: baseTags,
+            triedTags: triedTags,
             keepsDeletion: keepsDeletion,
             session: session
         )
@@ -1663,6 +1681,7 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String?,
         baseTagsUnread: Bool,
         baseTags: [String]? = nil,
+        triedTags: Set<String> = [],
         keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
@@ -1672,10 +1691,10 @@ class PubkyProfileManager: ObservableObject {
         let resolvedImageUrl = Self.resolvedImageUrl(newImageUrl: newImageUrl, existingImageUrl: profile?.imageUrl)
 
         let savedProfile: PubkyProfile?
-        let tagsNotSavedAt: String?
+        let tagsNotSaved: (revision: String, triedTags: Set<String>)?
         let deletedBefore = deletedProfiles
         do {
-            (savedProfile, tagsNotSavedAt) = try await writeProfile(
+            (savedProfile, tagsNotSaved) = try await writeProfile(
                 name: name,
                 bio: bio,
                 imageUrl: resolvedImageUrl,
@@ -1684,6 +1703,7 @@ class PubkyProfileManager: ObservableObject {
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
                 baseTags: baseTags,
+                triedTags: triedTags,
                 expectedIdentity: session.publicKey,
                 keepsDeletion: keepsDeletion
             )
@@ -1713,8 +1733,8 @@ class PubkyProfileManager: ObservableObject {
             endProfileSetup()
         }
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
-        if let tagsNotSavedAt {
-            throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
+        if let tagsNotSaved {
+            throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSaved.revision, triedTags: tagsNotSaved.triedTags)
         }
         return true
     }
@@ -1824,10 +1844,11 @@ class PubkyProfileManager: ObservableObject {
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
         baseTags: [String]? = nil,
+        triedTags: Set<String> = [],
         expectedIdentity: String? = nil,
         isPhotoToFollow: Bool = false,
         keepsDeletion: Bool = false
-    ) async throws -> (profile: PubkyProfile?, tagsNotSavedAt: String?) {
+    ) async throws -> (profile: PubkyProfile?, tagsNotSaved: (revision: String, triedTags: Set<String>)?) {
         var profileData = PubkyProfileData(
             name: name,
             bio: bio,
@@ -1838,6 +1859,7 @@ class PubkyProfileManager: ObservableObject {
         profileData.baseRevision = baseRevision
         profileData.baseTagsUnread = baseTagsUnread
         profileData.baseTags = baseTags
+        profileData.triedTags = triedTags
         profileData.isPhotoToFollow = isPhotoToFollow
         profileData.keepsDeletion = keepsDeletion
         let saveId = UUID()
@@ -1848,9 +1870,9 @@ class PubkyProfileManager: ObservableObject {
             try await Task.detached {
                 try await publish(profileData, expectedIdentity)
             }.value
-        } catch let PubkyAppProfileError.tagsNotSaved(revision) {
+        } catch let PubkyAppProfileError.tagsNotSaved(revision, triedTags) {
             // The other fields are on pubky.app; the caller decides what that means for its flow.
-            return await (savedProfile(saveId), revision)
+            return await (savedProfile(saveId), (revision, triedTags))
         }
         return await (savedProfile(saveId), nil)
     }

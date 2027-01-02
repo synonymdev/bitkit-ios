@@ -17,6 +17,7 @@ struct EditProfileView: View {
     @State private var baseRevision: String?
     @State private var baseTagsUnread = false
     @State private var baseTags: [String]?
+    @State private var triedTags: Set<String> = []
     @State private var loadedBio = ""
     @State private var isSaving = false
     @State private var isDeleting = false
@@ -198,6 +199,7 @@ struct EditProfileView: View {
         baseRevision = profile.revision
         baseTagsUnread = profile.tagsUnread
         baseTags = profile.tags
+        triedTags = []
     }
 
     // MARK: - Delete Profile
@@ -304,6 +306,7 @@ struct EditProfileView: View {
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
         let savedLinks = linkData
+        let savedTags = tags
 
         isSaving = true
         defer { isSaving = false }
@@ -313,12 +316,19 @@ struct EditProfileView: View {
                 name: trimmedName,
                 bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
                 links: links.map { PubkyProfileLink(label: $0.label, url: $0.url) },
-                tags: tags,
+                tags: savedTags,
                 avatarImage: avatarImage,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
-                baseTags: baseTags
-            )
+                baseTags: baseTags,
+                triedTags: triedTags
+            ) { stored, storedTags, unsureTags in
+                // A profile that was only in Bitkit's own copy is stored by now, so a save after a failed picture starts from there.
+                baseRevision = stored.revision
+                baseTagsUnread = stored.tagsUnread
+                baseTags = storedTags
+                triedTags = unsureTags
+            }
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
             navigation.navigateBack()
@@ -334,15 +344,10 @@ struct EditProfileView: View {
                 await pubkyProfile.loadProfile()
                 avatarImage = nil
                 loadProfileData()
-            } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
+            } else if case let PubkyAppProfileError.tagsNotSaved(revision, unsureTags) = error {
                 avatarImage = nil
                 baseRevision = revision
-                // The copy can have taken this try, so the next one goes by the tags remembered then.
-                baseTags = nil
-            } else if baseRevision == nil, let stored = pubkyProfile.profile {
-                // A profile that was only in Bitkit's own copy can be stored by now, all but its picture.
-                baseRevision = stored.revision
-                baseTagsUnread = stored.tagsUnread
+                triedTags = unsureTags
             }
         }
     }

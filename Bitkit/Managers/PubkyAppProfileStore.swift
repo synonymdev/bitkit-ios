@@ -4,8 +4,9 @@ import Foundation
 enum PubkyAppProfileError: LocalizedError {
     /// The pubky.app profile changed since Bitkit loaded it, so the save was not applied.
     case changedElsewhere
-    /// The other fields were saved at `revision`, but the tag change was not.
-    case tagsNotSaved(revision: String)
+    /// The other fields were saved at `revision`, but the tag change was not. `triedTags` are those the form changed that
+    /// can be stored all the same.
+    case tagsNotSaved(revision: String, triedTags: Set<String>)
 
     var errorDescription: String? {
         switch self {
@@ -421,12 +422,16 @@ actor PubkyAppProfileStore {
         } else if hasBitkitAvatar {
             Self.pubkyAppAvatarPending.insert(key)
         }
-        let previousTags = base?.tags ?? []
+        // For a profile that was only in Bitkit's copy, those the form opened with.
+        let previousTags = base?.tags ?? data.baseTags ?? []
         // A load after the form opened couldn't read the tags, so the remembered ones don't tell what the form changed.
         // Those of a new profile whose copy is held back are known.
         let areBaseTagsUnread = base?.tagsUnread == true && !data.baseTagsUnread && heldCopies[key] == nil
+        // The tags the form opened with tell what it changed: a load since then can have read others or none. A save without
+        // them goes by the remembered ones, unless those are unread.
+        let openedTags = data.baseTags ?? (areBaseTagsUnread ? nil : previousTags)
         // A copy write under way lands before the tags to keep are read, as an earlier profile's copy can be there until it does.
-        if copyUnread {
+        if copyUnread || base != nil {
             for refresh in copyRefreshes[key, default: [:]].values {
                 onCopyWriteWait?()
                 await refresh.value
@@ -434,7 +439,12 @@ actor PubkyAppProfileStore {
         }
         // Nil while the copy still cannot be read: writing it then would drop the tags it holds.
         let stored = await storedCopy(for: key, copyUnread: copyUnread)
-        let tags = stored.map { Self.tags(data.tags, keeping: $0.tags) }
+        var tags = stored.map { copy in
+            copy.tags.map { Self.tags($0, changedBy: data, openedWith: data.baseTags ?? []) } ?? data.tags
+        }
+        if !copyUnread, base != nil, let openedTags {
+            tags = await storedTags(for: key, openedWith: openedTags, changedBy: data)
+        }
         // The copy keeps an avatar still to move, so a later load can move it.
         let pendingAvatar = pubkyAppImage == nil && Self.pubkyAppAvatarPending.contains(key)
             ? (hasBitkitAvatar ? data.image : stored?.image.flatMap { Self.isBitkitStorage($0) ? $0 : nil })
@@ -442,6 +452,7 @@ actor PubkyAppProfileStore {
         pendingAvatarUris[key] = pendingAvatar
         let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
+        var mayCopyHoldTags = false
         // A new profile whose copy isn't written now keeps nothing noted for an earlier one.
         if base == nil, tags == nil {
             writingNewCopy[key] = nil
@@ -472,6 +483,13 @@ actor PubkyAppProfileStore {
                     try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
                 } catch {
                     copyError = error
+                    // Core reports WriteFailed once the write went out and its answer was lost. Its other errors, a changed
+                    // sign-in and no session mean nothing was stored.
+                    switch error {
+                    case PubkyError.WriteFailed: mayCopyHoldTags = true
+                    case is PubkyError, PubkyServiceError.identityChanged, PubkyServiceError.sessionNotActive: break
+                    default: mayCopyHoldTags = true
+                    }
                     // The server may have taken this one, so what stays held is as new, with the tags of the held one.
                     heldCopies[key] = held.map {
                         HeldCopy(
@@ -491,10 +509,9 @@ actor PubkyAppProfileStore {
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile
         }
-        // The tags the form opened with tell whether it changed them: a load since then can have read others or none. A save
-        // without them goes by the remembered ones, unless those are unread.
-        if tags == nil || copyError != nil, data.tags != (data.baseTags ?? (areBaseTagsUnread ? nil : previousTags)) {
-            throw PubkyAppProfileError.tagsNotSaved(revision: revision)
+        if tags == nil || copyError != nil, data.tags != openedTags || !data.triedTags.isEmpty {
+            let sent = mayCopyHoldTags ? PubkyProfileData.changedTags(from: data.baseTags ?? [], to: data.tags) : []
+            throw PubkyAppProfileError.tagsNotSaved(revision: revision, triedTags: data.triedTags.union(sent))
         }
     }
 
@@ -580,20 +597,35 @@ actor PubkyAppProfileStore {
     }
 
     /// What a save keeps from Bitkit's copy when its form was built without it, as the form then lacked its tags and the
-    /// avatar still to move: no tags when the form showed the stored ones, and nil while the copy still cannot be read.
-    private func storedCopy(for key: String, copyUnread: Bool) async -> (tags: [String], image: String?)? {
-        guard copyUnread else { return ([], pendingAvatarUris[key]) }
+    /// avatar still to move: no tags when the form showed the stored ones or none are stored, and nil while the copy still
+    /// cannot be read.
+    private func storedCopy(for key: String, copyUnread: Bool) async -> (tags: [String]?, image: String?)? {
+        guard copyUnread else { return (nil, pendingAvatarUris[key]) }
         do {
             let data = try await profileIO.fetchBitkitProfile(key)
-            return (data?.tags ?? [], data?.image)
+            return (data?.tags, data?.image)
         } catch {
             return nil
         }
     }
 
-    /// The form's tags, plus the stored ones it could not show after a failed copy read.
-    private static func tags(_ tags: [String], keeping storedTags: [String]) -> [String] {
-        storedTags + tags.filter { !storedTags.contains($0) }
+    /// The copy's tags with what the form changed of `openedTags`, so those another device changed since then stay as they
+    /// are. Where none did, the form's are stored as they are. Nil while the copy can't be read.
+    private func storedTags(for key: String, openedWith openedTags: [String], changedBy form: PubkyProfileData) async -> [String]? {
+        do {
+            let stored = try await profileIO.fetchBitkitProfile(key)?.tags
+            guard let stored, stored != openedTags else { return form.tags }
+            return Self.tags(stored, changedBy: form, openedWith: openedTags)
+        } catch {
+            Logger.warn("Failed to read Bitkit profile copy: \(error)", context: "PubkyAppProfileStore")
+            return nil
+        }
+    }
+
+    /// The stored tags, where those the form changed since it opened, also with a save that failed, are as it has them now.
+    private static func tags(_ storedTags: [String], changedBy form: PubkyProfileData, openedWith openedTags: [String]) -> [String] {
+        let changed = form.triedTags.union(PubkyProfileData.changedTags(from: openedTags, to: form.tags))
+        return storedTags.filter { !changed.contains($0) } + form.tags.filter { changed.contains($0) }
     }
 
     private static func withUnreadTags(_ profile: PubkyProfile) -> PubkyProfile {
