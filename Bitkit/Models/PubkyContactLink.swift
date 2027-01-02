@@ -15,6 +15,6 @@ enum PubkyContactLink {
               key.count <= PubkyPublicKeyFormat.maximumInputLength
         else { return nil }
 
-        return PubkyPublicKeyFormat.normalized(key)
+        return PubkyPublicKeyFormat.normalizedInput(key)
     }
 }

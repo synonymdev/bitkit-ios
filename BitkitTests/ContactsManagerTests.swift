@@ -654,7 +654,7 @@ final class ContactsManagerTests: XCTestCase {
 
     func testRefreshAppliesManyResultsInFewPublishesAndEndsWithTheWholeListSorted() async throws {
         let alphabet = Array("ybndrfg8ejkmcpqxot1uwisza345h769")
-        let keys = (0 ..< 20).map { "pubky" + String(repeating: "q", count: 51) + String(alphabet[$0]) }
+        let keys = (0 ..< 20).map { "pubky" + String(repeating: "q", count: 50) + String(alphabet[$0]) + "y" }
         let names = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, String(format: "Name %02d", 19 - $0)) })
         let lookups = HeldProfileLookups(profiles: names)
         await lookups.hold()
