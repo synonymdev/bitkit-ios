@@ -1185,13 +1185,14 @@ class ActivityService {
     /// nil for others. Set at launch.
     nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
 
+    /// Who the open Paykit payment of the invoice of a payment hash pays; nil for others. Set at launch.
+    nonisolated(unsafe) static var openPaymentContact: (String) -> String? = { _ in nil }
+
     /// An open Paykit payment of an invoice whose earlier failure the node recorded at `earlierRecordMs`.
     struct PaymentMadeAgain {
         let earlierRecordMs: UInt64
         let msats: UInt64?
         let createdAtMs: UInt64
-        /// Who it pays, which its row shows while it is open; nil in one an older version began.
-        let contact: String?
     }
 
     /// The open Paykit payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase payment
@@ -1320,18 +1321,13 @@ class ActivityService {
             return
         }
 
-        // The row of the earlier failure can have no contact, and the payment's end, which gives it one, is still to come.
-        let openContact = payment.status == .pending && payment.direction == .outbound && existingLightning?.contact == nil
-            && !isContactDetached(activityId: payment.id, walletId: WalletScope.default)
-            ? Self.paymentsMadeAgain()[payment.id.lowercased()]?.contact : nil
-
         // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
             // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
             // otherwise never reach the stored record.
             let crossChainChanging = Self.storedCrossChain(crossChain, over: existing.crossChain) != existing.crossChain
-            let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound || openContact != nil
+            let needsPrivateContactAttribution = existing.contact == nil && payment.direction == .inbound
             // Spark dates each attempt at its start: of two failed attempts, the later one's amount, fee and time stay.
             let isRailFailureOverFailure = rail == .channelFree && state == .failed && existing.status == .failed
             if isRailFailureOverFailure, existing.timestamp > paymentTimestamp {
@@ -1350,7 +1346,8 @@ class ActivityService {
             existingContact
         } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPayment: payment.id) {
             sentContact
-        } else if let openContact {
+        } else if payment.direction == .outbound, payment.status == .pending, let openContact = Self.openPaymentContact(payment.id) {
+            // The row of an earlier failure can have none, and the payment's end, which gives it one, is still to come.
             openContact
         } else {
             await privatePaykitContactPublicKey(
