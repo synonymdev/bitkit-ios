@@ -483,9 +483,10 @@ actor PubkyAppProfileStore {
                     try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
                 } catch {
                     copyError = error
-                    // Refused before the request for a deletion or another sign-in, it stored nothing.
-                    if case PubkyServiceError.identityChanged = error {} else {
-                        mayCopyHoldTags = true
+                    // Refused before the request, for a deletion, another sign-in or no session, it stored nothing.
+                    switch error {
+                    case PubkyServiceError.identityChanged, PubkyServiceError.sessionNotActive: break
+                    default: mayCopyHoldTags = true
                     }
                     // The server may have taken this one, so what stays held is as new, with the tags of the held one.
                     heldCopies[key] = held.map {

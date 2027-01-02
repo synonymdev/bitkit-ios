@@ -834,7 +834,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
     }
 
     func testATagASaveCouldNotWriteStaysWhenAnotherDeviceAddsIt() async throws {
-        for isUnread in [false, true] {
+        for (isUnread, isRefused) in [(false, false), (true, false), (false, true)] {
             let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["old"])), pubkyProfile: renamedElsewhere())
             let store = newProfileStore(io)
             if isUnread {
@@ -845,7 +845,11 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             var form = openedForm(shown)
 
             form.tags = shown.tags + ["new"]
-            await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            if isRefused {
+                await io.failNextCopyWrite(PubkyServiceError.sessionNotActive)
+            } else {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+            }
             try await saveAgain(&form, by: store)
             form.tags = shown.tags
             form.name = "Alice B"

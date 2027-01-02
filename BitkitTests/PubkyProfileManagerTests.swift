@@ -4634,7 +4634,11 @@ final class PubkyProfileManagerTests: XCTestCase {
     /// its request didn't.
     @MainActor
     func testTryingAPictureAgainChangesOnlyTagsThatWerentStoredBeforeIt() async throws {
-        for (isAnswerLost, isRefused) in [(false, false), (true, false), (false, true)] {
+        let cases: [(isAnswerLost: Bool, refusal: PubkyServiceError?)] = [
+            (false, nil), (true, nil), (false, .identityChanged), (false, .sessionNotActive),
+        ]
+        for (isAnswerLost, refusal) in cases {
+            let isRefused = refusal != nil
             let copy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["friend", "work"])
             try await withPictureProfile(copy: copy) { io, publish, makeManager in
                 let failedUploads = TeardownEvents()
@@ -4648,8 +4652,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                 if isAnswerLost {
                     await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
                 }
-                if isRefused {
-                    await io.failNextCopyWrite(PubkyServiceError.identityChanged)
+                if let refusal {
+                    await io.failNextCopyWrite(refusal)
                 }
                 var revision: String?
                 var baseTags: [String]? = ["friend", "work"]
