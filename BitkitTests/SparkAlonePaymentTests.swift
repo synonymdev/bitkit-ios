@@ -643,6 +643,10 @@ final class SparkAlonePaymentTests: XCTestCase {
         let short = await PaykitAutomaticPayments.isBalanceConfirmedShortNow(available + 1)
         XCTAssertFalse(enough)
         XCTAssertEqual(short, manager.isSupported)
+        // A fee limit counted on top is compared with the whole balance.
+        XCTAssertGreaterThan(100_000, available)
+        XCTAssertTrue(PaykitAutomaticPayments.canPayWithFeeNow(100_000))
+        XCTAssertFalse(PaykitAutomaticPayments.canPayWithFeeNow(100_001))
         await checkArrivingDeposit(manager, info: info)
 
         // The marker is long expired by wall time, but this balance read can still predate the claim.

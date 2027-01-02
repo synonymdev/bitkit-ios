@@ -76,6 +76,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     static let shared = PaykitAutomaticPayments(
+        canPayWithFee: { @MainActor in PaykitAutomaticPayments.canPayWithFeeNow($0) },
         areSpendingRailsSettled: { @MainActor in await PaykitAutomaticPayments.spendingSettledNow() },
         isBalanceConfirmedShort: { @MainActor in await PaykitAutomaticPayments.isBalanceConfirmedShortNow($0) },
         paymentChecks: { try PaykitPaymentChecks.live.open() },
@@ -230,6 +231,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isAppActive: @Sendable () async -> Bool
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
+    /// Whether the balance covers an amount with its fee limit, for a request a refusal left to the user.
+    private let canPayWithFee: @Sendable (UInt64) async -> Bool
     private let areSpendingRailsSettled: @Sendable () async -> Bool
     private let isBalanceConfirmedShort: @Sendable (UInt64) async -> Bool
     private let paymentChecks: @Sendable () throws -> [PaykitPaymentCheck]
@@ -354,6 +357,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isAppActive: @escaping @Sendable () async -> Bool = { @MainActor in UIApplication.shared.applicationState == .active },
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
+        canPayWithFee: (@Sendable (UInt64) async -> Bool)? = nil,
         areSpendingRailsSettled: @escaping @Sendable () async -> Bool = { false },
         isBalanceConfirmedShort: @escaping @Sendable (UInt64) async -> Bool = { _ in false },
         paymentChecks: @escaping @Sendable () throws -> [PaykitPaymentCheck] = { [] },
@@ -388,6 +392,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isAppActive = isAppActive
         self.isSignedIn = isSignedIn
         self.canPay = canPay
+        self.canPayWithFee = canPayWithFee ?? canPay
         self.areSpendingRailsSettled = areSpendingRailsSettled
         self.isBalanceConfirmedShort = isBalanceConfirmedShort
         self.paymentChecks = paymentChecks
@@ -1653,6 +1658,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return LightningService.shared.canSendAtOnce(amountSats: sats)
     }
 
+    /// As `canPayNow`, for an amount that counts its fee limit already. Spark's quoted fee includes its service fee, so the whole
+    /// balance covers such an amount, not only what `readySendableSats` leaves after keeping that fee back.
+    @MainActor
+    static func canPayWithFeeNow(_ sats: UInt64) -> Bool {
+        let spark = SparkManager.shared
+        return canPayNow(sats) || (spark.canPayAlone && spark.balanceSats >= max(1, sats))
+    }
+
     /// Whether Spending (LDK channels and Spark) is live and settled with no active transfer to Spending,
     /// unready/unusable channel, or unsettled Spark state. Fails closed whenever state is unknown or transitioning.
     @MainActor
@@ -2171,7 +2184,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if isAfterFailure {
             guard await areSpendingRailsSettled() else { return false }
         }
-        guard await !canPay(requiredSats),
+        let covers = isAfterFailure ? canPayWithFee : canPay
+        guard await !covers(requiredSats),
               await isBalanceConfirmedShort(requiredSats),
               !Task.isCancelled, isCurrentNoticeEpoch(epoch)
         else { return false }
@@ -2243,7 +2257,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
         }
         let required = failed ? sats.saturatingAdd(Self.feeCapSats(for: sats)) : sats
-        if await canPay(required), await areSpendingRailsSettled(), await canPay(required), spendingIsClear(for: request.id) {
+        let covers = failed ? canPayWithFee : canPay
+        if await covers(required), await areSpendingRailsSettled(), await covers(required), spendingIsClear(for: request.id) {
             return true
         }
 

@@ -516,6 +516,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func service(
         file stateFile: PaykitStateFile<PaykitAutomaticPaymentState>? = nil,
         canPay ready: (@Sendable (UInt64) async -> Bool)? = nil,
+        canPayWithFee: (@Sendable (UInt64) async -> Bool)? = nil,
         areSpendingRailsSettled: @escaping @Sendable () async -> Bool = { false },
         isBalanceConfirmedShort: @escaping @Sendable (UInt64) async -> Bool = { _ in false },
         paymentChecks: @escaping @Sendable () throws -> [PaykitPaymentCheck] = { [] },
@@ -557,6 +558,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 await change?()
                 return canPay.withLock { $0 }
             },
+            canPayWithFee: canPayWithFee,
             areSpendingRailsSettled: areSpendingRailsSettled,
             isBalanceConfirmedShort: isBalanceConfirmedShort,
             paymentChecks: paymentChecks,
@@ -6848,6 +6850,42 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         payer.answer(.success(.outcome(.failed(attemptId: "fee-172", reason: "failed"))))
         await readSettlingNotices([next], by: service)
         XCTAssertEqual(notices.posted, [req.id.key])
+        XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
+    }
+
+    func testSparkBalanceOfExactlyTheAmountAndFeeLimitEndsAFeeNotice() async throws {
+        let notices = FakeInsufficientNotifier()
+        let balance = OSAllocatedUnfairLock<UInt64>(initialState: 1504)
+        let sendable: @Sendable () -> UInt64 = {
+            Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balance.withLock { $0 })
+        }
+        let service = service(
+            canPay: { $0 <= sendable() }, canPayWithFee: { sats in balance.withLock { sats <= $0 } },
+            areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { sendable() < $0 },
+            insufficientBalanceNotifier: notices.notifier()
+        )
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        let req = try request(77, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-1504", reason: "failed"))))
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.active, [req.id.key])
+
+        balance.withLock { $0 = 1514 }
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.active, [req.id.key], "One sat short of the amount and its fee limit")
+        balance.withLock { $0 = 1515 }
+        XCTAssertLessThan(sendable(), 1515)
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertTrue(notices.active.isEmpty)
+
+        let next = try request(78, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-1515", reason: "failed"))))
+        await readSettlingNotices([next], by: service)
+        XCTAssertEqual(notices.posted, [req.id.key], "Exactly enough is no shortfall")
         XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
     }
 
