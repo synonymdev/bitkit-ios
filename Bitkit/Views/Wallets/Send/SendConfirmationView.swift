@@ -83,6 +83,10 @@ struct SendConfirmationView: View {
     @State private var onchainFeeCalculationId: Int?
     @State private var presentationID: UUID?
     @State private var retainedOrdinarySignedTx: HwFundingSignedTx?
+    /// The hardware wallet that was asked for a payment it already signed. Until then one may have its fee fixed.
+    @State private var signedPaymentCheckedWalletId: String?
+    /// Whether a rate that could not be loaded is still to be told, which waits for that check.
+    @State private var owesFeeRateFailure = false
     @State private var feeReapproval: FeeReapproval?
 
     /// The prepared transaction a swipe was refused for because it pays a higher mining fee than was shown, with the
@@ -676,10 +680,10 @@ struct SendConfirmationView: View {
                 }
             }
             .onChange(of: wallet.feeRateLoadFailed, initial: true) { _, failed in
-                if preparingRequest == nil, failed, offersFeeRateRetry {
-                    showFeeRateUnavailableToast()
-                }
+                owesFeeRateFailure = failed
+                tellFeeRateFailure()
             }
+            .onChange(of: isSignedPaymentChecked) { tellFeeRateFailure() }
             .onChange(of: app.selectedWalletToPayFrom) {
                 guard preparingRequest == nil, !requiresAmountReview,
                       !returnToAmountReviewIfNeeded(rebindMethod: !hwSend.isActive) else { return }
@@ -787,6 +791,7 @@ struct SendConfirmationView: View {
             }
             .onChange(of: hwSend.walletId) {
                 retainedOrdinarySignedTx = nil
+                signedPaymentCheckedWalletId = nil
                 guard preparingRequest == nil else { return }
                 awaitsFeeAfterSwitch = true
                 Task { await calculateTransactionFee() }
@@ -1605,9 +1610,11 @@ struct SendConfirmationView: View {
     }
 
     /// A hardware wallet pays at this rate too, unless it holds a payment already signed, so a rate that could not be
-    /// loaded is asked for again there as well.
-    static func offersFeeRateRetry(walletType: WalletType, hasSignedPayment: Bool, feeRate: UInt32?, loadFailed: Bool) -> Bool {
-        walletType == .onchain && !hasSignedPayment && feeRate == nil && loadFailed
+    /// loaded is asked for again there as well, once it is known to hold none.
+    static func offersFeeRateRetry(
+        walletType: WalletType, isSignedPaymentChecked: Bool, hasSignedPayment: Bool, feeRate: UInt32?, loadFailed: Bool
+    ) -> Bool {
+        walletType == .onchain && isSignedPaymentChecked && !hasSignedPayment && feeRate == nil && loadFailed
     }
 
     static func isSwipeLoading(
@@ -1643,7 +1650,14 @@ struct SendConfirmationView: View {
         app.toast(type: .error, title: t("other__try_again"))
     }
 
-    private func showFeeRateUnavailableToast() {
+    private var isSignedPaymentChecked: Bool {
+        !hwSend.isActive || signedPaymentCheckedWalletId == hwSend.walletId
+    }
+
+    private func tellFeeRateFailure() {
+        guard owesFeeRateFailure, isSignedPaymentChecked else { return }
+        owesFeeRateFailure = false
+        guard preparingRequest == nil, offersFeeRateRetry else { return }
         app.toast(
             type: .error,
             title: t("wallet__send_fee_rate_unavailable_title"),
@@ -1709,6 +1723,7 @@ struct SendConfirmationView: View {
     private var offersFeeRateRetry: Bool {
         Self.offersFeeRateRetry(
             walletType: app.selectedWalletToPayFrom,
+            isSignedPaymentChecked: isSignedPaymentChecked,
             hasSignedPayment: retainedOrdinarySignedTx != nil,
             feeRate: wallet.selectedFeeRateSatsPerVByte,
             loadFailed: wallet.feeRateLoadFailed
@@ -2763,6 +2778,7 @@ struct SendConfirmationView: View {
               let amountSats = wallet.sendAmountSats
         else {
             if hwSend.isActive {
+                signedPaymentCheckedWalletId = hwSend.walletId
                 await hwSend.refreshAvailable(
                     manager: hwWalletManager,
                     destinationAddress: "",
@@ -2777,6 +2793,7 @@ struct SendConfirmationView: View {
             let status = await hwSend.retainedSendStatus(address: address, sats: amountSats)
             guard isCurrentSend() else { return }
             retainedOrdinarySignedTx = status.retrySignedTx
+            signedPaymentCheckedWalletId = walletId
             if let retainedOrdinarySignedTx {
                 hwSend.seedAvailable(
                     walletId: walletId,

@@ -1166,11 +1166,16 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     func testARateThatCouldNotBeLoadedIsAskedForAgainUnlessAPaymentIsSigned() {
-        func offers(_ walletType: WalletType = .onchain, signed: Bool = false, rate: UInt32? = nil, failed: Bool = true) -> Bool {
-            SendConfirmationView.offersFeeRateRetry(walletType: walletType, hasSignedPayment: signed, feeRate: rate, loadFailed: failed)
+        func offers(
+            _ walletType: WalletType = .onchain, checked: Bool = true, signed: Bool = false, rate: UInt32? = nil, failed: Bool = true
+        ) -> Bool {
+            SendConfirmationView.offersFeeRateRetry(
+                walletType: walletType, isSignedPaymentChecked: checked, hasSignedPayment: signed, feeRate: rate, loadFailed: failed
+            )
         }
         XCTAssertTrue(offers())
         XCTAssertFalse(offers(.lightning))
+        XCTAssertFalse(offers(checked: false), "It may hold a payment already signed")
         XCTAssertFalse(offers(signed: true))
         XCTAssertFalse(offers(rate: 2))
         XCTAssertFalse(offers(failed: false))
