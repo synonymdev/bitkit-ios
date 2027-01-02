@@ -1598,7 +1598,7 @@ class PubkyProfileManager: ObservableObject {
         session: SignedInSession
     ) async throws -> Bool {
         var (name, bio, links) = (name, bio, links)
-        var (baseRevision, baseTagsUnread) = (baseRevision, baseTagsUnread)
+        var (baseRevision, baseTagsUnread, baseTags) = (baseRevision, baseTagsUnread, baseTags)
         // pubky.app takes a picture only for a profile that is there, so one that is only in Bitkit's own copy is stored first.
         if avatarImage != nil, baseRevision == nil {
             do {
@@ -1610,6 +1610,7 @@ class PubkyProfileManager: ObservableObject {
                     newImageUrl: nil,
                     baseRevision: nil,
                     baseTagsUnread: baseTagsUnread,
+                    baseTags: baseTags,
                     keepsDeletion: keepsDeletion,
                     session: session
                 ) else { return false }
@@ -1618,7 +1619,8 @@ class PubkyProfileManager: ObservableObject {
             }
             if let stored = profile {
                 (name, bio, links) = (stored.name, stored.bio, stored.links)
-                (baseRevision, baseTagsUnread) = (stored.revision, stored.tagsUnread)
+                // Its tags can be stored by now, so the next save goes by those remembered with it.
+                (baseRevision, baseTagsUnread, baseTags) = (stored.revision, stored.tagsUnread, nil)
             }
         }
         var newImageUrl: String?

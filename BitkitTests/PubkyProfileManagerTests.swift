@@ -4608,6 +4608,25 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The profile is stored with its tags before the picture, so a later save compares its tags with those.
+    @MainActor
+    func testTagsStoredBeforeThePictureAreNotReportedAsUnsaved() async throws {
+        try await withPictureProfile { io, publish, makeManager in
+            // The picture goes up, and the copy can't be written with it.
+            let manager = makeManager(publish) { _, _ in await io.failNextCopyWrite(URLError(.notConnectedToInternet)) }
+            manager.publicKey = ringKeyA
+
+            let isSaved = try await manager.saveProfile(
+                name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(), baseTags: []
+            )
+
+            XCTAssertTrue(isSaved)
+            XCTAssertEqual(manager.profile?.tags, ["friend"])
+            let copy = try await io.currentCopy()
+            XCTAssertEqual(copy?.tags, ["friend"])
+        }
+    }
+
     /// Runs `body` with a homeserver that holds `stored` for `ringKeyA`, the store's save to it, and what makes a manager whose
     /// uploads the homeserver refuses without a profile, as pubky.app's are.
     @MainActor

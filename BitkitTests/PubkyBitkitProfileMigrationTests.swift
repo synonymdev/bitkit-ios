@@ -489,6 +489,7 @@ actor ProfileIOStub {
     private var nextCopyWriteError: Error?
     private var nextCopyAnswerError: Error?
     private(set) var profileReads = 0
+    private(set) var copyReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
         self.copy = copy
@@ -618,6 +619,7 @@ actor ProfileIOStub {
     }
 
     private func readCopy() throws -> PubkyProfileData? {
+        copyReads += 1
         nextCopyReadWatch?.fulfill()
         nextCopyReadWatch = nil
         if let error = nextCopyReadError {

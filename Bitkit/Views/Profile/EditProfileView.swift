@@ -340,9 +340,12 @@ struct EditProfileView: View {
                 // The copy can have taken this try, so the next one goes by the tags remembered then.
                 baseTags = nil
             } else if baseRevision == nil, let stored = pubkyProfile.profile {
-                // A profile that was only in Bitkit's own copy can be stored by now, all but its picture.
+                // A profile that was only in Bitkit's own copy can be stored by now, with its tags, all but its picture.
                 baseRevision = stored.revision
                 baseTagsUnread = stored.tagsUnread
+                if baseRevision != nil {
+                    baseTags = nil
+                }
             }
         }
     }
