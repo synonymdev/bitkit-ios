@@ -1007,10 +1007,7 @@ struct SendSheet: View {
             paysFromSpending: app.selectedWalletToPayFrom == .lightning
         ) else { return false }
         let spark = SparkManager.shared
-        let amountSats = Self.sparkAdmissionAmount(
-            invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
-            enteredSats: wallet.sendAmountSats
-        )
+        let amountSats = Self.sparkAdmissionAmount(app: app, wallet: wallet)
         return !spark.isExiting && Self.sparkCanPay(amountSats: amountSats, isReady: spark.isReady, balanceSats: spark.balanceSats)
     }
 
@@ -1065,6 +1062,14 @@ struct SendSheet: View {
     /// for an amountless one.
     static func sparkAdmissionAmount(invoiceSats: UInt64, enteredSats: UInt64?) -> UInt64 {
         invoiceSats > 0 ? invoiceSats : enteredSats ?? 0
+    }
+
+    /// An LNURL has no invoice yet, so until an amount is entered it goes by the least it takes.
+    static func sparkAdmissionAmount(app: AppViewModel, wallet: WalletViewModel) -> UInt64 {
+        sparkAdmissionAmount(
+            invoiceSats: app.scannedLightningInvoice?.amountSatoshis ?? 0,
+            enteredSats: wallet.sendAmountSats ?? app.lnurlPayData.map { max(1, $0.minSendableSat) }
+        )
     }
 
     /// Leaves room for Spark's fee, as `LightningService.canSend` does.

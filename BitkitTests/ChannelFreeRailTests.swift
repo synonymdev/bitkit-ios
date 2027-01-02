@@ -4350,6 +4350,22 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(SendSheet.sparkAdmissionAmount(invoiceSats: 0, enteredSats: nil), 0)
     }
 
+    func testSparkAdmitsAnLnurlOnTheLeastItTakesUntilAnAmountIsEntered() {
+        let app = AppViewModel()
+        let wallet = WalletViewModel()
+        app.lnurlPayData = LnurlPayData(
+            uri: "lnurl", callback: "https://example.com/callback", minSendable: 1_000_000, maxSendable: 9_000_000, metadataStr: "[]",
+            commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        func sparkCanPay() -> Bool {
+            SendSheet.sparkCanPay(amountSats: SendSheet.sparkAdmissionAmount(app: app, wallet: wallet), isReady: true, balanceSats: 5000)
+        }
+
+        XCTAssertTrue(sparkCanPay(), "It doesn't wait for a channel whose peer is offline")
+        wallet.sendAmountSats = 8000
+        XCTAssertFalse(sparkCanPay())
+    }
+
     func testASavedDraftBelongsToTheSendThatSavedIt() {
         let send = UUID()
         XCTAssertTrue(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: send))
