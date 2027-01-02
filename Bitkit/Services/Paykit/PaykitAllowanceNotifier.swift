@@ -150,7 +150,9 @@ enum PaykitAllowanceNotifier {
     @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
     /// How long anything waits for what iOS answers about notifications, as that can take its time.
     static let waitLimit: Duration = .seconds(3)
-    @MainActor private static var tail: (task: Task<Void, Never>, isOutcome: Bool)?
+    @MainActor private static var tail: Task<Void, Never>?
+    /// The last outcome asked for the identity signed in, which the next one waits for, whatever comes between.
+    @MainActor private static var lastOutcome: Task<Void, Never>?
     /// The IDs of the notices asked for since the app started, in order.
     @MainActor private static var asked = [String]()
     /// How many of them came before the last removal, as their identity left; nil before the first one.
@@ -224,6 +226,7 @@ enum PaykitAllowanceNotifier {
         subjectText: String,
         identity: String?,
         isCurrent: @escaping @Sendable () -> Bool = { true },
+        isStillShort: @escaping @Sendable () async -> Bool = { true },
         authorization: @escaping () async -> UNAuthorizationStatus = {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         },
@@ -258,6 +261,8 @@ enum PaykitAllowanceNotifier {
                 info[PaykitPushContext.identityKey] = identity
             }
             content.userInfo = info
+            // A deposit can have started while this waited. Bounded, as the node can take its time to answer.
+            guard await withDeadline(waitLimit, isStillShort) == true, isWanted(), notificationsEnabled() else { return }
             do {
                 try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
                 if isWanted(), notificationsEnabled() {
@@ -320,6 +325,8 @@ enum PaykitAllowanceNotifier {
     @MainActor
     @discardableResult
     static func removeAll() -> Task<Void, Never> {
+        // The next identity's outcomes wait for none of these without a deadline.
+        lastOutcome = nil
         if removed != asked.count {
             removed = asked.count
             removalDeadline = .now.advanced(by: waitLimit)
@@ -344,16 +351,16 @@ enum PaykitAllowanceNotifier {
     /// alert or removal can hold up an outcome for at most `waitLimit`.
     @MainActor
     private static func inOrder(isOutcome: Bool, _ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let previous = tail
+        let (previous, outcome) = (tail, isOutcome ? lastOutcome : nil)
         let task = Task {
-            if isOutcome, previous?.isOutcome == true {
-                await previous?.task.value
-            } else {
-                _ = await withDeadline(waitLimit) { await previous?.task.value }
-            }
+            await outcome?.value
+            _ = await withDeadline(waitLimit) { await previous?.value }
             await step()
         }
-        tail = (task, isOutcome)
+        tail = task
+        if isOutcome {
+            lastOutcome = task
+        }
         return task
     }
 

@@ -5919,6 +5919,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         private var _removedAllCount = 0
         private var _onIsAllowed: (@Sendable () async -> Void)?
         private var _onPost: (@Sendable (String) async -> Void)?
+        private var _whileQueued: (@Sendable () async -> Void)?
 
         var isAllowed: Bool {
             get { lock.withLock { _allowed } }
@@ -5938,6 +5939,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         var onPost: (@Sendable (String) async -> Void)? {
             get { lock.withLock { _onPost } }
             set { lock.withLock { _onPost = newValue } }
+        }
+
+        /// Runs while the notice waits its turn; then the shortfall is asked about again, as the live notifier does.
+        var whileQueued: (@Sendable () async -> Void)? {
+            get { lock.withLock { _whileQueued } }
+            set { lock.withLock { _whileQueued = newValue } }
         }
 
         var posted: [String] {
@@ -5964,8 +5971,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                     }
                     return self.isAllowed
                 },
-                post: { key, _, _, isCurrent in
+                post: { key, _, _, isCurrent, isStillShort in
                     guard isCurrent(), self.isAllowed, self.allowPost else { return false }
+                    if let hook = self.whileQueued {
+                        await hook()
+                        guard await isStillShort() else { return false }
+                    }
                     self.lock.withLock {
                         self._posted.append(key)
                         self._active.insert(key)
@@ -6940,6 +6951,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         balance.withLock { $0 = 100 }
         await service.checkInsufficientBalanceNotices()
         XCTAssertTrue(notices.active.isEmpty)
+    }
+
+    func testANoticeWhoseShortfallEndedWhileItWaitedIsNotMarkedAsPosted() async throws {
+        let notices = FakeInsufficientNotifier()
+        canPay.withLock { $0 = false }
+        let isShort = OSAllocatedUnfairLock(initialState: true)
+        let service = service(isBalanceConfirmedShort: { _ in isShort.withLock { $0 } }, insufficientBalanceNotifier: notices.notifier())
+        try await wallet.set(allowances: [allowance()])
+        await readSettlingNotices([], by: service)
+        await readSettlingNotices([], by: service)
+        // A deposit starts while the notice waits its turn.
+        notices.whileQueued = { isShort.withLock { $0 = false } }
+        let req = try request(84)
+        await readSettlingNotices([req], by: service)
+        XCTAssertEqual(notices.posted, [])
+
+        notices.whileQueued = nil
+        isShort.withLock { $0 = true }
+        await service.checkInsufficientBalanceNotices()
+        XCTAssertEqual(notices.posted, [req.id.key])
     }
 
     func testARequestThatTakesOnlyLnurlGetsTheFundsNotice() async throws {

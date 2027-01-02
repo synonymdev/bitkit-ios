@@ -211,6 +211,8 @@ final class ForegroundNotificationTests: XCTestCase {
             for await _ in answers {}
             return .denied
         }) { shown.append("first") }
+        // A balance step in between doesn't let the second one pass the first.
+        PaykitAllowanceNotifier.removeInsufficientBalance(requestKeys: ["one"])
         let second = PaykitAllowanceNotifier.post(title: "Accepted", body: "Alex", authorization: { .denied }) { shown.append("second") }
 
         try? await Task.sleep(for: PaykitAllowanceNotifier.waitLimit + .milliseconds(500))
@@ -730,6 +732,21 @@ final class ForegroundNotificationTests: XCTestCase {
         )
         await PaykitAllowanceNotifier.removeAll().value
         XCTAssertEqual(center.shown, [], "Sign-out clears both insufficient-balance and other allowance notices")
+    }
+
+    @MainActor
+    func testInsufficientBalanceNoticeIsNotAddedOnceTheShortfallEnded() async {
+        let center = useNoticeCenter(isEnabled: true)
+        let posted = await PaykitAllowanceNotifier.postInsufficientBalance(
+            requestKey: "req-funded",
+            subjectText: "request:req-funded",
+            identity: nil,
+            isStillShort: { false },
+            authorization: { .authorized },
+            notificationsEnabled: { true }
+        )
+        XCTAssertFalse(posted)
+        XCTAssertEqual(center.shown, [])
     }
 
     @MainActor

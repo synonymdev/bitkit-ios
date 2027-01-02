@@ -189,14 +189,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Posts and clears strictly informational notifications when insufficient balance is confirmed.
     struct InsufficientBalanceNotifier: Sendable {
         var isAllowed: @Sendable () async -> Bool
-        var post: @Sendable (String, String, String?, @escaping @Sendable () -> Bool) async -> Bool
+        /// The last closure asks whether the shortfall still stands, right before the notice is added.
+        var post: @Sendable (String, String, String?, @escaping @Sendable () -> Bool, @escaping @Sendable () async -> Bool) async -> Bool
         var activeKeys: @Sendable () async -> Set<String>
         var remove: @MainActor @Sendable (_ requestKeys: Set<String>) async -> Void
         var removeAll: @MainActor @Sendable () async -> Void
 
         static let noop = Self(
             isAllowed: { false },
-            post: { _, _, _, _ in false },
+            post: { _, _, _, _, _ in false },
             activeKeys: { [] },
             remove: { _ in },
             removeAll: {}
@@ -208,9 +209,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 let enabled = await MainActor.run { UserDefaults.standard.bool(forKey: "enableNotifications") }
                 return (status == .authorized || status == .provisional) && enabled
             },
-            post: { requestKey, subjectText, identity, isCurrent in
+            post: { requestKey, subjectText, identity, isCurrent, isStillShort in
                 await PaykitAllowanceNotifier.postInsufficientBalance(
-                    requestKey: requestKey, subjectText: subjectText, identity: identity, isCurrent: isCurrent
+                    requestKey: requestKey, subjectText: subjectText, identity: identity, isCurrent: isCurrent, isStillShort: isStillShort
                 )
             },
             activeKeys: { await PaykitAllowanceNotifier.activeInsufficientBalanceKeys() },
@@ -2127,11 +2128,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         guard persisted else { return false }
         let subjectText = PaykitPushSubject.request(request.id).text
-        let posted = await insufficientBalanceNotifier.post(key, subjectText, identity) { [weak self] in
+        let takesBolt11 = Self.takesBolt11(request)
+        let posted = await insufficientBalanceNotifier.post(key, subjectText, identity, { [weak self] in
             guard let self else { return false }
             return isCurrentNoticeEpoch(epoch) && currentIdentity() == identity && isEnabled() && !isStoreLost()
                 && !PaykitWalletPause.shared.stands && !isOwnKeyHeldBack()
-        }
+        }, { [weak self] in
+            guard let self else { return false }
+            return await isShortfallStillConfirmed(
+                requiredSats: requiredSats, takesBolt11: takesBolt11, epoch: epoch, isAfterFailure: isAfterFailure
+            )
+        })
         if !posted {
             guard !Task.isCancelled, isCurrentNoticeEpoch(epoch) else { return false }
             let stillActive = await insufficientBalanceNotifier.activeKeys().contains(key)

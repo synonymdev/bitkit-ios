@@ -420,6 +420,12 @@ struct AppScene: View {
             .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
                 Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
+            // The whole balance can rise while what is sendable stays, and it counts against an amount with its fee limit.
+            .onChange(of: SparkManager.shared.balanceSats) { before, now in
+                if now > before {
+                    PaykitAutomaticPayments.shared.recheckPostedNotices()
+                }
+            }
             .onReceive(TransferStorage.shared.transfersChangedPublisher.receive(on: DispatchQueue.main)) {
                 PaykitAutomaticPayments.shared.recheckPostedNotices()
             }
