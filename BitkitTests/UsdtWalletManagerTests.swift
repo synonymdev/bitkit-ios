@@ -573,7 +573,14 @@ final class UsdtWalletManagerTests: XCTestCase {
         let refresh = Task { await manager.refresh() }
         await eventually("the refresh reads the balance") { wallet.balanceReads == 1 }
         wallet.lookedUpTransfer = transfer("sent", incoming: false)
-        let lookup = Task { await manager.waitForTransfer("sent", upTo: .zero) }
+        let asked = expectation(description: "the payment is asked for while the refresh runs")
+        let lookup = Task {
+            asked.fulfill()
+            await manager.waitForTransfer("sent", upTo: .zero)
+        }
+        // Both run on the main actor, so the lookup has met the running refresh once this returns.
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertTrue(manager.refreshing)
 
         wallet.heldBalances = []
         await refresh.value
