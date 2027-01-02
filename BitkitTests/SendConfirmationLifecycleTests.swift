@@ -1905,6 +1905,62 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.paidInvoices, [])
     }
 
+    /// The first payment only stands in for the swipe, which a test can't make. Its quote is put there as the swipe starts.
+    func testAQuoteThatChangesWhileThePinIsEnteredSendsNothing() async throws {
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        func quote(delivered: UInt64, debit: UInt64) -> PaykitRouteUi {
+            PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true, serviceLeg: ServiceRouteLeg(
+                service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(delivered), debit: .sats(debit),
+                atomicity: "trusted", validUntilUnix: 0
+            ))
+        }
+        let swiped = quote(delivered: 2500, debit: 2800)
+        let cases: [(name: String, answered: PaykitRouteUi, isSent: Bool)] = [
+            ("the fee rose", quote(delivered: 2500, debit: 2900), false),
+            ("the delivered amount fell", quote(delivered: 2400, debit: 2700), false),
+            ("nothing changed", swiped, true),
+        ]
+        for (name, answered, isSent) in cases {
+            requirePinForPayments()
+            let wallet = savingsWallet()
+            let (app, setup, payment, paykit) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
+            setup.answerPin = {
+                app.paykitRoute = answered
+                return true
+            }
+            var isSubmitting = false
+            var hasSubmitted = false
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup,
+                isSubmittingPayment: Binding(get: { isSubmitting }, set: {
+                    isSubmitting = $0
+                    hasSubmitted = hasSubmitted || $0
+                }),
+                firstPayment: payment, paykit: paykit,
+                onRunChange: { isRunning in
+                    if isRunning {
+                        app.paykitRoute = swiped
+                    }
+                }
+            )
+            defer { close(window) }
+            setup.isPending = false
+            try await waitFor(wallet.started)
+            wallet.resume()
+            await waitUntil { !paykit.paid.isEmpty || !payment.isAutomatic }
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(setup.pinChecks.count, 1, name)
+            XCTAssertEqual(paykit.paid.count, isSent ? 1 : 0, name)
+            XCTAssertEqual(hasSubmitted, isSent, name)
+            XCTAssertEqual(payment.isAutomatic, isSent, "A new swipe is asked for once \(name)")
+            if !isSent {
+                XCTAssertEqual(path, [], name)
+            }
+        }
+    }
+
     func testLeavingDuringAWarningEndsTheSwipeWithoutPaying() async throws {
         requirePinForPayments(false)
         let wallet = savingsWallet()
@@ -2286,6 +2342,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         hwSend: HwSendCoordinator? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
         biometrics: PaymentBiometrics = PaymentBiometrics(),
+        onRunChange: @escaping (Bool) -> Void = { _ in },
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
         router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
@@ -2303,7 +2360,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         return host(
             app: app, wallet: wallet, sheets: sheets, path: path ?? Binding(get: { shownPath }, set: { shownPath = $0 }), setup: setup,
             isSubmittingPayment: isSubmittingPayment, hwSend: hwSend, firstPayment: firstPayment, paykit: paykit,
-            biometrics: biometrics, onDestinationChanged: onDestinationChanged, router: router, ownsSend: ownsSend
+            biometrics: biometrics, onRunChange: onRunChange, onDestinationChanged: onDestinationChanged, router: router, ownsSend: ownsSend
         )
     }
 
@@ -2333,6 +2390,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         firstPayment: SubscriptionFirstPayment? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
         biometrics: PaymentBiometrics = PaymentBiometrics(),
+        onRunChange: @escaping (Bool) -> Void = { _ in },
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
         router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
@@ -2366,6 +2424,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 firstPayment: firstPayment,
                 paykit: paykit,
                 biometrics: biometrics,
+                onRunChange: onRunChange,
                 onDestinationChanged: onDestinationChanged,
                 router: router,
                 ownsSend: ownsSend
