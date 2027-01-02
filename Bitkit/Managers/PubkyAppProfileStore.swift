@@ -483,10 +483,11 @@ actor PubkyAppProfileStore {
                     try await writeSavedCopy(profile, for: key, generation: generation, readAt: readAt, signIn: signIn)
                 } catch {
                     copyError = error
-                    // A write refused before the request, or by the homeserver, stored nothing.
+                    // Core reports WriteFailed once the write went out and its answer was lost. Its other errors, a changed
+                    // sign-in and no session mean nothing was stored.
                     switch error {
-                    case PubkyServiceError.identityChanged, PubkyServiceError.sessionNotActive,
-                         PubkyError.Identity, PubkyError.AuthFailed, PubkyError.Refused: break
+                    case PubkyError.WriteFailed: mayCopyHoldTags = true
+                    case is PubkyError, PubkyServiceError.identityChanged, PubkyServiceError.sessionNotActive: break
                     default: mayCopyHoldTags = true
                     }
                     // The server may have taken this one, so what stays held is as new, with the tags of the held one.

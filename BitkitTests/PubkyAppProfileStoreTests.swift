@@ -837,6 +837,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         let cases: [(isUnread: Bool, refusal: Error?)] = [
             (false, nil), (true, nil), (false, PubkyServiceError.sessionNotActive),
             (false, PubkyError.Identity(reason: "Pubky session rejected")),
+            (false, PubkyError.Transport(reason: "check Pubky session (request timeout)")),
         ]
         for (isUnread, refusal) in cases {
             let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["old"])), pubkyProfile: renamedElsewhere())
@@ -873,7 +874,7 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         await store.waitForCopyWrites(publicKey: newKey)
 
         form.tags = ["old", "new"]
-        await io.loseNextCopyAnswer(URLError(.networkConnectionLost))
+        await io.loseNextCopyAnswer(PubkyError.WriteFailed(reason: "write Pubky file (request timeout)"))
         try await saveAgain(&form, by: store)
         form.tags = ["old", "new", "other"]
         await io.failNextCopyRead(URLError(.notConnectedToInternet))
