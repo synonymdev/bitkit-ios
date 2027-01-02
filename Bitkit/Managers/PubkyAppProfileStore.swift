@@ -109,6 +109,9 @@ actor PubkyAppProfileStore {
         let deleteBitkitProfile: @Sendable (String) async throws -> Void
         let reauthenticate: @Sendable (String) async throws -> Void
         let admitSignIn: @Sendable () async throws -> Int
+        var fetchAvatar: @Sendable (_ uri: String) async throws -> Data = {
+            try await PubkyService.fetchFile(uri: $0, maxBytes: PubkyAppProfileStore.avatarMaxBytes)
+        }
 
         static let live = Self(
             currentPublicKey: { await PubkyService.currentPublicKey() },
@@ -168,7 +171,8 @@ actor PubkyAppProfileStore {
     private var profilesByRevision: [String: [String: PubkyProfile]] = [:]
     private var revisionOrder: [String: [String]] = [:]
     private var savedProfiles: [UUID: PubkyProfile] = [:]
-    /// The avatar still to move to pubky.app, as the last load read it from Bitkit's copy, which a save keeps there.
+    /// The avatar still to move to pubky.app, as a load last read it from Bitkit's copy, which a save keeps there. It stays
+    /// when another device writes the copy without it, as that one may not know of the move.
     private var pendingAvatarUris: [String: String] = [:]
     /// Identities whose copy the last load could not read, so a form built without a loaded profile lacks the stored tags.
     private var tagsUnavailable: Set<String> = []
@@ -236,6 +240,7 @@ actor PubkyAppProfileStore {
         }
         tagsReadEpochs[key, default: 0] += 1
         let snapshot: PubkyProfileSnapshot
+        var pendingAvatar = copy?.image
         if let current = try await profileIO.fetchPubkyProfile(key) {
             Self.pubkyAppProfileOwners.insert(key)
             // Another device can have saved a newer profile, and its copy, after the read that found none. A revision this
@@ -254,12 +259,18 @@ actor PubkyAppProfileStore {
                     tagsReadEpochs[key, default: 0] += 1
                 }
             }
-            if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil, await isSignedIn(key) {
-                snapshot = await movePendingAvatar(copy?.image, onto: current, publicKey: key, generation: generation) ?? current
-            } else {
-                snapshot = current
+            var moved: PubkyProfileSnapshot?
+            if Self.pubkyAppAvatarPending.contains(key), copyReadError == nil {
+                let remembered = current.profile.image == nil ? pendingAvatarUris[key] : nil
+                pendingAvatar = copy.flatMap { $0.image ?? remembered }
+                if await isSignedIn(key) {
+                    moved = await movePendingAvatar(pendingAvatar, onto: current, publicKey: key, generation: generation)
+                }
             }
+            snapshot = moved ?? current
         } else {
+            // The avatar of a profile that is gone never goes to the next one.
+            pendingAvatarUris[key] = nil
             // Once a pubky.app profile was seen, one missing there was deleted there, so it is not moved back.
             let signedIn = await isSignedIn(key)
             let canRetryDeletion = signedIn && PubkyProfileManager.isDeletionNoted
@@ -274,7 +285,7 @@ actor PubkyAppProfileStore {
             snapshot = migrated
         }
         if copyReadError == nil {
-            pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? copy?.image : nil
+            pendingAvatarUris[key] = Self.pubkyAppAvatarPending.contains(key) ? pendingAvatar : nil
         }
         // Looked for once more, as another device can have written one since this load's read.
         let isLookedForAgain = note == true && copy == nil && copyReadError == nil
@@ -593,7 +604,7 @@ actor PubkyAppProfileStore {
         guard copyUnread else { return (nil, pendingAvatarUris[key]) }
         do {
             let data = try await profileIO.fetchBitkitProfile(key)
-            return (data?.tags, data?.image)
+            return (data?.tags, data.flatMap { $0.image ?? pendingAvatarUris[key] })
         } catch {
             return nil
         }
@@ -683,6 +694,7 @@ actor PubkyAppProfileStore {
             writingNewCopy[key] = nil
             shownFromCopy[key] = nil
             heldCopies[key] = nil
+            pendingAvatarUris[key] = nil
         }
     }
 
@@ -738,7 +750,7 @@ actor PubkyAppProfileStore {
     ) async -> PubkyProfileSnapshot? {
         do {
             let moved = try await admitted(publicKey, generation: generation) { try await withPubkyAppScope(publicKey) {
-                let bytes = try await PubkyService.fetchFile(uri: uri, maxBytes: Self.avatarMaxBytes)
+                let bytes = try await profileIO.fetchAvatar(uri)
                 let image = try await PubkyService.uploadPubkyAppAvatar(
                     bytes: bytes,
                     contentType: Self.contentType(for: uri),

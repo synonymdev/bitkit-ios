@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
 
 final class PubkyAppProfileStoreTests: XCTestCase {
@@ -661,6 +662,78 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             let writes = await io.copyWrites
             XCTAssertEqual(writes.map(\.tags), [["new"]], moment)
             XCTAssertEqual(writes.map(\.name), ["Alice B"], moment)
+        }
+    }
+
+    /// The other device doesn't know of the move, so its copy lacks the picture.
+    func testAPictureStillToMoveStaysWhenAnotherDeviceWritesTheCopyWithoutIt() async throws {
+        let picture = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        for (isSignedIn, isUnread) in [(false, false), (true, false), (false, true)] {
+            let message = "Signed in: \(isSignedIn), its last load can't read the copy: \(isUnread)"
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: ["old"])
+            old.image = picture
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            let moves = OSAllocatedUnfairLock<[String]>(initialState: [])
+            var profileIO = io.profileIO(signedIn: isSignedIn ? newKey : nil)
+            profileIO.fetchAvatar = { uri in
+                moves.withLock { $0.append(uri) }
+                throw URLError(.notConnectedToInternet)
+            }
+            let store = PubkyAppProfileStore(profileIO: profileIO)
+            var loaded = try await store.load(publicKey: newKey)
+            XCTAssertEqual(loaded.imageUrl, picture, message)
+
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: ["new"]))
+            if isUnread {
+                await io.failNextCopyRead(URLError(.notConnectedToInternet))
+                loaded = try await store.load(publicKey: newKey)
+                XCTAssertTrue(loaded.tagsUnread, message)
+            } else {
+                for _ in 0 ..< 2 {
+                    loaded = try await store.load(publicKey: newKey)
+                    XCTAssertEqual(loaded.imageUrl, picture, message)
+                }
+            }
+            XCTAssertEqual(moves.withLock { $0 }, isSignedIn ? [picture, picture, picture] : [], message)
+            XCTAssertEqual(UserDefaults.standard.stringArray(forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey), [newKey], message)
+
+            var form = openedForm(loaded)
+            form.name = "Alice B"
+            try await store.save(form, expectedIdentity: newKey)
+            let writes = await io.copyWrites
+            XCTAssertEqual(writes.map(\.image), [picture], message)
+            XCTAssertEqual(writes.map(\.tags), [["new"]], message)
+        }
+    }
+
+    func testAPictureStillToMoveIsNotKeptForTheProfileAfterADeletedOne() async throws {
+        for isDeletedHere in [true, false] {
+            let message = "Deleted here: \(isDeletedHere)"
+            UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+            var old = copy(tags: [])
+            old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+            let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+            // Signed out, so no load tries the move.
+            let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+            let loaded = try await store.load(publicKey: newKey)
+            XCTAssertEqual(loaded.imageUrl, old.image, message)
+
+            if isDeletedHere {
+                try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+            } else {
+                await io.changeElsewhere(to: nil)
+                do {
+                    _ = try await store.load(publicKey: newKey)
+                    XCTFail("The profile was deleted elsewhere")
+                } catch PubkyServiceError.profileNotFound {}
+            }
+
+            // Another device creates a new one without a picture.
+            await io.changeElsewhere(to: renamedElsewhere())
+            await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+            let created = try await store.load(publicKey: newKey)
+            XCTAssertNil(created.imageUrl, message)
         }
     }
 
