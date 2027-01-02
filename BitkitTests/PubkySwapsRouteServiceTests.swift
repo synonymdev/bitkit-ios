@@ -1,5 +1,6 @@
 @testable import Bitkit
 import LDKNode
+import os
 import XCTest
 
 final class PubkySwapsRouteServiceTests: XCTestCase {
@@ -33,6 +34,40 @@ final class PubkySwapsRouteServiceTests: XCTestCase {
         await PubkySwapsRouteService.stopBackgroundWork()
 
         await fulfillment(of: [ended], timeout: 0)
+    }
+
+    func testAWipeOrSignOutWaitsForARegisteredCallAndRefusesANewOne() async throws {
+        let (release, open) = AsyncStream<Void>.makeStream()
+        let started = expectation(description: "the call runs")
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        let call = Task {
+            try await PubkySwapsRouteService.registered {
+                started.fulfill()
+                for await _ in release {}
+                ended.withLock { $0 = true }
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        let stop = Task {
+            await PubkySwapsRouteService.stopBackgroundWork()
+            return ended.withLock { $0 }
+        }
+
+        var isRefused = false
+        for _ in 0 ..< 500 where !isRefused {
+            do {
+                try await PubkySwapsRouteService.registered {}
+                try await Task.sleep(for: .milliseconds(10))
+            } catch is CancellationError {
+                isRefused = true
+            }
+        }
+        open.finish()
+
+        XCTAssertTrue(isRefused, "No call starts while a stop is under way")
+        try await call.value
+        let hadEnded = await stop.value
+        XCTAssertTrue(hadEnded, "The stop waited for the call")
     }
 
     func testAStopAlsoEndsWorkStartedWhileItRanAndRefusesNewWorkUntilItEnds() async {
