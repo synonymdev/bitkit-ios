@@ -208,26 +208,48 @@ final class ContactChangeWaitTests: XCTestCase {
 
     func testAContactLeavesFromTheirDeletionOnWhileItWaitsForTheirAddition() async throws {
         for isSignedOut in [false, true] {
+            let variant = isSignedOut ? "signed out" : "signed in"
             leaving = []
             let wallet = StepWallet()
-            let (manager, _) = makeManager(wallet)
+            let (manager, host) = makeManager(wallet)
             try await manager.loadContacts(for: owner)
             await wallet.hold(.keep)
-            let save = { try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice")) }
-            await assertUnconfirmed(toldInTime(save))
-            XCTAssertEqual(leaving, [])
+            let save = Task { try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice")) }
+            // Also when the test ends early: nothing begun here may call back during a later test.
+            addTeardownBlock { @MainActor in
+                save.cancel()
+                await wallet.release()
+                let ended: Void? = await withDeadline(.seconds(30)) {
+                    _ = await save.result
+                    while self.leaving.last == true, !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    await host.changesEnded()
+                }
+                XCTAssertNotNil(ended, "\(variant), at the end: a change was still under way after 30 seconds")
+            }
+            // The screen can be told before the addition got as far as its save, which the rest of this takes for granted.
+            guard try await wallet.holdsACall(within: .seconds(30)) else {
+                return XCTFail("\(variant), addition: its save was not begun after 30 seconds")
+            }
+            await assertUnconfirmed(toldInTime { try await save.value }, "\(variant), addition")
+            XCTAssertEqual(leaving, [], "\(variant), addition")
 
-            await assertUnconfirmed(toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) })
-            XCTAssertEqual(leaving, [true], "It waits for the addition")
+            await assertUnconfirmed(toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) }, "\(variant), removal")
+            XCTAssertEqual(leaving, [true], "\(variant), removal: it waits for the addition")
 
             if isSignedOut {
                 signIn.change()
                 manager.reset()
             }
+            let early = await wallet.calls
+            XCTAssertEqual(early, [.list, .list, .keep], "\(variant), before release: one save under way and nothing of the removal")
             await wallet.release()
-            try await waitUntil { self.leaving == [true, false] }
+            try await waitUntil(stage: "\(variant), after release") { self.leaving == [true, false] }
             let kept = await wallet.kept
-            XCTAssertEqual(kept, isSignedOut ? [alice.bytes] : [], "Signed out it isn't made any more")
+            XCTAssertEqual(kept, isSignedOut ? [alice.bytes] : [], "\(variant), after release: signed out it isn't made any more")
+            let calls = await wallet.calls
+            XCTAssertEqual(calls.count(where: { $0 == .keep }), 1, "\(variant), after release")
         }
     }
 
@@ -324,15 +346,20 @@ final class ContactChangeWaitTests: XCTestCase {
         try await manager.loadContacts(for: owner)
         await wallet.fail(.list, with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
 
-        let told = await toldInTime {
+        // The wallet answers every call here, so the limit only ends a test that hangs.
+        let told = await toldInTime(within: .seconds(30)) {
             try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
         }
 
-        XCTAssertThrowsError(try XCTUnwrap(told).get()) {
-            XCTAssertNotEqual($0 as? PaykitContactsError, .unconfirmed)
+        XCTAssertThrowsError(try XCTUnwrap(told, "still not told after 30 seconds").get()) {
+            guard case let WalletError.RetryLater(failure) = $0 else { return XCTFail("It failed with \($0)") }
+            XCTAssertEqual(failure.code(), "transport_no_answer")
+            XCTAssertNil(failure.keptBatch())
         }
         let calls = await wallet.calls
+        XCTAssertEqual(calls, [.list, .list, .list], "The load, the read before the save, and the read after its failure")
         XCTAssertFalse(calls.contains(.keep))
+        XCTAssertTrue(manager.contacts.isEmpty)
     }
 
     func testTheLastOfASaveAndADeletionCounts() async throws {
@@ -549,10 +576,14 @@ final class ContactChangeWaitTests: XCTestCase {
         DeletedContacts().contains(contact.publicKey, of: owner)
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func waitUntil(
+        stage: String? = nil, _ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition() {
-            guard ContinuousClock.now < deadline else { return XCTFail("It didn't come to that", file: file, line: line) }
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("\(stage.map { "\($0): " } ?? "")It didn't come to that", file: file, line: line)
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
     }
@@ -658,6 +689,15 @@ private actor StepWallet: PaykitContactsWallet {
         while waiting.isEmpty {
             await Task.yield()
         }
+    }
+
+    /// False when no call was held within `limit`.
+    func holdsACall(within limit: Duration) async throws -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while waiting.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return !waiting.isEmpty
     }
 
     func wait(at step: Step) async {

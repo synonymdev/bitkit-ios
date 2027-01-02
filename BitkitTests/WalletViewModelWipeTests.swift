@@ -1,19 +1,18 @@
 @testable import Bitkit
 import BitkitCore
 import LDKNode
+import os
 import UIKit
 import XCTest
 
 private struct NodeFailure: Error {}
 
-/// Blocks the calling thread the way a VSS library call does: no suspension point, no cancellation.
-private func blockCurrentThread(seconds: TimeInterval) {
-    Thread.sleep(forTimeInterval: seconds)
-}
-
-/// Blocks the calling thread the same way until the test releases it, for at most ten seconds.
+/// Blocks the calling thread the way a VSS library call does, with no suspension point and no cancellation, until the test
+/// releases it. The limit of a minute only ends a test that hangs, and reaching it fails the test.
 private func blockCurrentThread(until released: DispatchSemaphore) {
-    _ = released.wait(timeout: .now() + 10)
+    if released.wait(timeout: .now() + 60) == .timedOut {
+        XCTFail("A blocked thread was never released")
+    }
 }
 
 private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
@@ -1310,28 +1309,47 @@ final class WalletViewModelWipeTests: XCTestCase {
     func testAVssCallThatBlocksItsThreadDoesNotHoldTheStartPastTheTimeout() async throws {
         let node = FakeNodeLifecycle()
         var localDeletes = 0
-        let blockedFor: TimeInterval = 2
+        var setUpAt: ContinuousClock.Instant?
+        let enteredAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+        let hasReturned = OSAllocatedUnfairLock(initialState: false)
         let vssCallReturned = expectation(description: "The blocked VSS call returned")
+        let released = DispatchSemaphore(value: 0)
+        addTeardownBlock { @MainActor in
+            released.signal()
+            await self.waitUntilRoutingDataCleanupWorkReturned()
+        }
+        node.duringSetup = { setUpAt = .now }
         let wallet = makeWalletDueForRoutingDataCleanup(node, deletes: .init(
             vssNetworkGraph: {
                 // The VSS library blocks the thread it is called on and cannot be cancelled.
-                await Task.detached { blockCurrentThread(seconds: blockedFor) }.value
+                await Task.detached {
+                    enteredAt.withLock { $0 = .now }
+                    blockCurrentThread(until: released)
+                    hasReturned.withLock { $0 = true }
+                }.value
                 vssCallReturned.fulfill()
             },
             localNetworkGraph: { localDeletes += 1 },
             vssScorer: {}
         ))
         wallet.routingDataCleanupTimeout = .milliseconds(50)
-        let started = ContinuousClock.now
 
         try await wallet.start()
 
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(blockedFor), "The start must not wait for the blocked call")
+        XCTAssertFalse(hasReturned.withLock { $0 }, "The start must not wait for the blocked call")
+        // Only what lies between the call and the node's setup is the cleanup's to hold up; the rest of a start takes what it takes.
+        let entry = enteredAt.withLock { $0 }
+        let began = try XCTUnwrap(entry, "The cleanup never made the VSS call")
+        let setUp = try XCTUnwrap(setUpAt, "The node was never set up")
+        XCTAssertLessThan(began, setUp, "The call must have been blocking before the start went on")
+        XCTAssertLessThan(setUp - began, .seconds(2), "The blocked call must not hold the start past the timeout")
         XCTAssertEqual(node.events, ["setup", "start"])
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: routingDataCleanupAttemptsKey), 1)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: routingDataCleanupDoneKey))
         XCTAssertTrue(WalletViewModel.isRoutingDataCleanupWorkOut)
 
         // Once the blocked call returns, late, the cleanup that was given up on deletes nothing more.
+        released.signal()
         await fulfillment(of: [vssCallReturned], timeout: 30)
         await waitUntilRoutingDataCleanupWorkReturned()
         XCTAssertEqual(localDeletes, 0)
