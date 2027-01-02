@@ -350,6 +350,47 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertFalse(owns("alice@example.co"), "Still being typed")
     }
 
+    func testAManualContinueRunsOnceAtATimeForARecipient() async {
+        let visit = SendEnterManuallyView.Visit()
+        var runs: [String] = []
+
+        await visit.continueOnce("alice@example.com") {
+            runs.append("first tap")
+            await visit.continueOnce("alice@example.com") { runs.append("second tap") }
+            await visit.continueOnce("bob@example.com") { runs.append("another recipient") }
+        }
+        await visit.continueOnce("alice@example.com") { runs.append("once it ended") }
+
+        XCTAssertEqual(runs, ["first tap", "another recipient", "once it ended"])
+    }
+
+    func testAManualContinueRunsAgainOnceAnotherRecipientContinued() async {
+        let visit = SendEnterManuallyView.Visit()
+        var runs: [String] = []
+        let loading = Gate()
+        let first = Task {
+            await visit.continueOnce("alice@example.com") {
+                runs.append("alice")
+                await loading.wait()
+            }
+        }
+        await eventually { loading.isWaitedOn }
+
+        await visit.continueOnce("bob@example.com") {
+            runs.append("bob")
+            await visit.continueOnce("alice@example.com") {
+                runs.append("alice again")
+                loading.open()
+                await first.value
+                await visit.continueOnce("alice@example.com") { runs.append("second tap") }
+            }
+        }
+        loading.open()
+        await first.value
+
+        XCTAssertEqual(runs, ["alice", "bob", "alice again"])
+    }
+
     func testAnAbandonedManualLookupFillsOnlyAMissingDefaultRate() {
         XCTAssertTrue(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: nil, selectedSpeed: .normal, defaultSpeed: .normal))
         XCTAssertFalse(SendEnterManuallyView.abandonedLookupFillsRate(feeRate: 4, selectedSpeed: .normal, defaultSpeed: .normal))
@@ -1304,11 +1345,25 @@ final class SendSheetLifecycleTests: XCTestCase {
         wallet.resetSendState(speed: .normal)
         var loads = 0
 
-        await SendEnterManuallyView.loadContinueFeeRate(wallet, speed: .normal, isCurrentContinue: { false }) { loads += 1 }
-        XCTAssertEqual(loads, 0, "An abandoned Continue loads it as it is dropped")
+        for (isCurrent, expected) in [(false, 0), (true, 1)] {
+            await SendEnterManuallyView.loadContinueFeeRate(
+                wallet, speed: .normal, isCurrentContinue: { isCurrent }, isSameSend: { true }
+            ) { loads += 1 }
+            XCTAssertEqual(loads, expected, "An abandoned Continue loads it as it is dropped")
+        }
+    }
 
-        await SendEnterManuallyView.loadContinueFeeRate(wallet, speed: .normal, isCurrentContinue: { true }) { loads += 1 }
-        XCTAssertEqual(loads, 1)
+    func testAnAbandonedContinueFillsTheRateOfItsOwnSendOnly() async {
+        for isSameSend in [true, false] {
+            let wallet = makeWallet { _ in FeeRates(fast: 3, mid: 2, slow: 1) }
+            wallet.resetSendState(speed: .normal)
+
+            await SendEnterManuallyView.loadContinueFeeRate(
+                wallet, speed: .normal, isCurrentContinue: { false }, isSameSend: { isSameSend }
+            ) { XCTFail("Only a Continue that still runs loads it again") }
+
+            XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, isSameSend ? 2 : nil, "Same send: \(isSameSend)")
+        }
     }
 
     func testARequestPaidFromSavingsWaitsForTheFeeRates() async throws {

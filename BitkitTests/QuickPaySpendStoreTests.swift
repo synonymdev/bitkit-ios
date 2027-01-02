@@ -182,6 +182,10 @@ final class QuickPaySpendStoreTests: XCTestCase {
             sut.countAgain(released)
 
             XCTAssertEqual(sut.spentCentsToday(), Int64(index + 1) * 500, hash)
+
+            XCTAssertNotNil(try reserve(hash))
+            end(sut)
+            XCTAssertEqual(sut.spentCentsToday(), Int64(index + 1) * 500, "\(hash), reserved after it counted")
         }
     }
 

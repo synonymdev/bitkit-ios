@@ -2168,7 +2168,8 @@ class LightningService: NodeLifecycleService {
         guard kept.count < hashes.count else { return }
         let keptSet = Set(kept)
         railAttemptsStore.set(kept, forKey: key)
-        railAttemptsStore.set(expiries.filter { keptSet.contains($0.key) }, forKey: Self.expiriesKey(key))
+        // A held send can be left without its hash, and ends only by its expiry.
+        railAttemptsStore.set(expiries.filter { keptSet.contains($0.key) || live.contains($0.key) }, forKey: Self.expiriesKey(key))
         attemptRecordedAt[key] = attemptRecordedAt[key]?.filter { keptSet.contains($0.key) }
     }
 
