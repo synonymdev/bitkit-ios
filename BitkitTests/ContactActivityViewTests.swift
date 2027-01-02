@@ -18,6 +18,42 @@ final class ContactActivityViewTests: XCTestCase {
         XCTAssertNotEqual(contact.displayName, publicKey.ellipsis(maxLength: 18))
     }
 
+    func testUsdtActivityRequiresTheDisplayedOwnersLinkToThisContact() throws {
+        let suite = "ContactActivityViewTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let links = PaykitUsdtContacts(defaults: defaults)
+        let owner = "pubkytkrq8zmwb8a3m9k15csu3q17qmfgqnp9dskbrg9uq1rydpyxp7qy"
+        let other = "pubkyorhzqdiexwmi6iidktucgud63ufa5nwtsuzdxe176a8izd6jsqky"
+        let contact = "pubky\(rawKey)"
+        let ownerID = try PaykitWalletContacts.peer(owner).hex
+        let otherID = try PaykitWalletContacts.peer(other).hex
+
+        func transfer(_ id: String, incoming: Bool = false) -> UsdtTransfer {
+            UsdtTransfer(
+                sender: nil, id: id, txHash: "tx", userOperationHash: nil, bridgeGuid: nil, orchestra: nil,
+                recipient: "recipient", destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil,
+                isIncoming: incoming, status: .confirmed, timestamp: incoming ? 2 : 1
+            )
+        }
+
+        let sent = transfer("sent")
+        let received = transfer("received", incoming: true)
+        let unrelated = transfer("unrelated")
+        let all = [sent, received, unrelated, transfer("SENT"), transfer("unlinked")]
+        XCTAssertTrue(links.transfers(all, with: contact, of: owner).isEmpty)
+
+        links.restore([
+            ownerID: [sent.id: rawKey, received.id: contact, unrelated.id: other],
+            otherID: [sent.id: owner, unrelated.id: contact],
+        ])
+        let linked = links.transfers(all, with: contact, of: owner)
+        XCTAssertEqual(WalletActivity.merged([], linked), [.usdt(received), .usdt(sent)])
+        XCTAssertEqual(links.transfers(all, with: contact, of: other), [unrelated])
+        XCTAssertTrue(links.transfers(all, with: contact, of: nil).isEmpty)
+        XCTAssertTrue(links.transfers(all, with: contact, of: "invalid").isEmpty)
+    }
+
     func testNamedContactActivityKeepsTheSavedName() {
         let publicKey = "pubky\(rawKey)"
         let contact = ContactActivityView.contactForActivity(publicKey: publicKey, savedName: "Satoshi")
