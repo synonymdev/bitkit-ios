@@ -22,8 +22,6 @@ struct SendEnterManuallyView: View {
 
     final class Visit {
         var isShowing = true
-        /// A Continue started here is waiting on its fee lookup or scan.
-        var continueInFlight = false
     }
 
     private var manualEntryBinding: Binding<String> {
@@ -190,8 +188,6 @@ struct SendEnterManuallyView: View {
         // Back or another recipient while the lookup runs abandons it, so its target must not open
         let pathAtContinue = navigationPath
         let visit = visit
-        visit.continueInFlight = true
-        defer { visit.continueInFlight = false }
         // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
         let ownsVisit = { Self.continueOwnsVisit(
             isShowing: visit.isShowing,

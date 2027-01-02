@@ -438,7 +438,8 @@ actor PubkyAppProfileStore {
         // A tag change the copy did not take is reported, and the remembered base keeps the tags it last stored so a
         // retry is reported again.
         var storedProfile = tags != nil && copyError == nil ? profile : profile.withTags(previousTags)
-        storedProfile.tagsUnread = copyUnread && (tags == nil || copyError != nil)
+        // While a copy is held back, another device's may be there by the save that follows, with tags that one must keep.
+        storedProfile.tagsUnread = copyUnread && (tags == nil || copyError != nil) || heldCopies[key] != nil
         remember(storedProfile, for: key)
         if let saveId = data.saveId {
             savedProfiles[saveId] = storedProfile

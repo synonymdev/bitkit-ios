@@ -1158,10 +1158,12 @@ struct SendSheet: View {
                     loadMissingFeeRate()
                 }
             }
-            // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it.
+            // Continue drops the payment before it has read the new recipient, so Back can find a Confirm with nothing on it. Nor
+            // does Confirm show an LNURL it read, which has pages of its own.
             // This comes before the checks below, which stop where there is no payment.
             if Self.returnsToEmptiedConfirm(
-                root: currentRoot, oldPath: oldPath, newPath: newPath, hasPaymentTarget: app.hasSendPaymentTarget
+                root: currentRoot, oldPath: oldPath, newPath: newPath,
+                hasPaymentTarget: app.paykitUsesUsdt || app.scannedLightningInvoice != nil || app.scannedOnchainInvoice != nil
             ) {
                 replaceRootRoute(with: .options)
             }

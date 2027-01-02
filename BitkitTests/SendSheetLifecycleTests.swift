@@ -1074,34 +1074,42 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     func testBackFromManualEntryLeavesAConfirmWithoutAPayment() async throws {
-        let rates = Gate()
-        rates.open()
-        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
-        FeeEstimatesManager().devOverrideFeeEstimates = false
-        wallet.hasSyncedOnchainSinceStart = true
-        // Navigation transitions need a scene-backed window.
-        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        defer { close(sheets, window) }
-        sheets.showSheet(.send, data: SendConfig(view: .options))
-        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+        let lnurl = LnurlPayData(
+            uri: "lnurl1xyz", callback: "https://example.com/callback", minSendable: 1000, maxSendable: 9_000_000, metadataStr: "[]",
+            commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        // Nothing was read yet, or an LNURL was
+        for read in [nil, lnurl] {
+            let rates = Gate()
+            rates.open()
+            let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+            FeeEstimatesManager().devOverrideFeeEstimates = false
+            wallet.hasSyncedOnchainSinceStart = true
+            // Navigation transitions need a scene-backed window.
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            defer { close(sheets, window) }
+            sheets.showSheet(.send, data: SendConfig(view: .options))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
 
-        wallet.resetSendState(speed: .normal)
-        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
-        app.selectedWalletToPayFrom = .onchain
-        wallet.sendAmountSats = 1500
-        flow.navigationPath = [.confirm, .manual]
-        try await Task.sleep(for: .milliseconds(500))
-        // What Continue does to the payment before it has read the new recipient
-        app.resetSendState()
-        // As after a node start or Savings sync during that read, whose check stops where there is no payment
-        flow.missedValidationOnRecipientStep = true
+            wallet.resetSendState(speed: .normal)
+            app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .onchain
+            wallet.sendAmountSats = 1500
+            flow.navigationPath = [.confirm, .manual]
+            try await Task.sleep(for: .milliseconds(500))
+            // What Continue does to the payment before it has read the new recipient
+            app.resetSendState()
+            app.lnurlPayData = read
+            // As after a node start or Savings sync during that read, whose check stops where there is no payment
+            flow.missedValidationOnRecipientStep = read == nil
 
-        flow.navigationPath = [.confirm]
+            flow.navigationPath = [.confirm]
 
-        try await waitUntil { flow.navigationPath.isEmpty }
-        XCTAssertEqual(flow.navigationPath, [])
-        XCTAssertEqual(flow.rootRoute, .options)
+            try await waitUntil { flow.navigationPath.isEmpty }
+            XCTAssertEqual(flow.navigationPath, [])
+            XCTAssertEqual(flow.rootRoute, .options)
+        }
     }
 
     func testOnlyAConfirmThatLostItsPaymentIsLeftAfterManualEntry() {

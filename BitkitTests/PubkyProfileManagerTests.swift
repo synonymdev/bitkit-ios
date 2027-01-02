@@ -4483,6 +4483,39 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The picture can take long enough for another device to have saved tags.
+    @MainActor
+    func testTagsAddedElsewhereStayWhileANewProfilesPictureFollows() async throws {
+        let newer = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["friend"])
+        for uploadFails in [false, true] {
+            try await withPictureProfile { io, publish, makeManager in
+                let manager = makeManager(publish) { _, _ in
+                    await io.changeCopyElsewhere(to: newer)
+                    if uploadFails {
+                        throw AvatarUploadError()
+                    }
+                }
+
+                try await manager.createIdentity(
+                    name: "Alice", bio: "", links: [], avatarImage: makeAvatarImage(),
+                    loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
+                )
+                if uploadFails {
+                    // An edit before the next load
+                    let profile = try XCTUnwrap(manager.profile)
+                    _ = try await manager.saveProfile(
+                        name: "Alicia", bio: "", links: [], tags: profile.tags, baseRevision: profile.revision,
+                        baseTagsUnread: profile.tagsUnread
+                    )
+                }
+
+                let copies = await io.copyWrites
+                XCTAssertEqual(copies.map(\.tags), [["friend"]], "upload fails: \(uploadFails)")
+                XCTAssertEqual(manager.profile?.tags, ["friend"], "upload fails: \(uploadFails)")
+            }
+        }
+    }
+
     @MainActor
     func testAProfileThatIsThereIsWrittenOnceWithItsNewPicture() async throws {
         let stored = PubkyProfileSnapshot(

@@ -1208,6 +1208,74 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(ended, [])
     }
 
+    func testASendSparkReturnedEndsWhereverTheAppStopsWhileItsHoldEnds() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let store = service.railAttemptsStore
+        for writes in 0 ... 4 {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            _ = recordEnds(.failed)
+            rail.returnedSends = [hash]
+            try await sendInDoubtAfterALeafFailure()
+            let stopping = try XCTUnwrap(StoppingDefaults(suiteName: "ChannelFreeRailTests"))
+            stopping.writesLeft = writes
+            service.railAttemptsStore = stopping
+            await service.endExpiredRailSendUncertainties()
+            service.railAttemptsStore = store
+            try simulateRelaunch()
+            // Spark's list no longer tells how the send ended.
+            rail.returnedSends = []
+            service.now = { try! Date(timeIntervalSince1970: Self.invoiceExpiresAt()) }
+            // The node pays the invoice again once its kept hash is gone.
+            let isRetried = !service.hasRailAttempt(paymentHash: hash)
+            if isRetried {
+                service.recordLdkAttempt(paymentHash: hash)
+            }
+            let ends = recordEnds(.failed)
+
+            await service.endExpiredRailSendUncertainties()
+
+            XCTAssertEqual(ends.rows, isRetried ? 0 : 1, "stopped after \(writes) writes, the retry's row was failed")
+            XCTAssertEqual(ends.failures, isRetried ? [] : [hash], "stopped after \(writes) writes, the retry was reported failed")
+            XCTAssertNil(service.railSendHolds[hash], "stopped after \(writes) writes, the invoice stays held for good")
+            let payments = try await service.channelFreeRailPayments().filter { $0.paymentHash == hash }
+            XCTAssertEqual(payments, [], "stopped after \(writes) writes")
+        }
+    }
+
+    func testASendSparkReturnedLeavesARetryOverTheNodeAlone() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.returnedSends = [hash]
+        let ends = recordEnds(.failed)
+        try await sendInDoubtAfterALeafFailure()
+
+        service.beginLdkSend(paymentHash: hash)
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertEqual(ends.rows, 0, "the retry's row was failed in its send call")
+        XCTAssertEqual(ends.failures, [])
+
+        service.noteAttempt(on: .ldk, paymentHash: hash)
+        service.endLdkSend(paymentHash: hash)
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertEqual(ends.rows, 0, "the retry's row was failed")
+        XCTAssertEqual(ends.failures, [], "the retry was reported failed")
+
+        // As after a relaunch, where only the kept attempt tells of the retry.
+        service.noteAttempt(on: .channelFree, paymentHash: hash)
+        service.recordLdkAttempt(paymentHash: hash)
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertEqual(ends.rows, 0, "the kept retry's row was failed")
+        XCTAssertEqual(ends.failures, [], "the kept retry was reported failed")
+
+        service.forgetLdkAttempts()
+        await service.endExpiredRailSendUncertainties()
+        XCTAssertEqual(ends.failures, [hash])
+        let kept = service.railAttemptsStore.dictionaryRepresentation().filter { $0.key.hasPrefix("channelFreeRail") }
+        XCTAssertTrue(kept.values.allSatisfy { ($0 as? [String: Int])?[hash] == nil }, "it is still kept: \(kept.keys)")
+    }
+
     func testASendSparkReturnedStaysHeldWhileItsRowIsntSavedAsFailed() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
@@ -1613,6 +1681,60 @@ extension ChannelFreeRailTests {
 
     private static func otherHash(_ index: Int) -> String {
         String(format: "%064x", index)
+    }
+
+    /// Of a rail whose sends aren't all known, any invoice may have one.
+    func testAFailedQuickPayIsHeldOnlyForARailThatCantListAndMayHaveASendOfIt() async throws {
+        let (hash, service) = (Self.otherHash(7), Bitkit.LightningService.shared)
+        let suiteName = "ChannelFreeRailTests.quickpay"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = QuickPaySpendStore(defaults: defaults, dayKey: { "2026-08-15" })
+        let keeps: [(name: String, rail: Bitkit.LightningPaymentRail?, keep: () -> Void)] = [
+            ("none", nil, {}),
+            ("one over Spark", .channelFree, { service.recordRailAttempt(paymentHash: hash) }),
+            ("one over the node", .ldk, { service.recordLdkAttempt(paymentHash: hash) }),
+            ("Spark's unknown", .channelFree, {
+                service.railAttemptsStore.set(1, forKey: Bitkit.LightningService.sparkHistoryUnseededSinceKey)
+            }),
+            ("the node's unknown", .ldk, {
+                service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+            }),
+        ]
+        for isRelaunched in [false, true] {
+            for (name, keeping, keep) in keeps {
+                let label = "\(name), relaunched: \(isRelaunched)"
+                service.forgetRailAttempts()
+                service.forgetLdkAttempts()
+                service.clearSparkRestore()
+                keep()
+                // The node doesn't run either, so neither rail can list its payments.
+                rail.listError = NSError(domain: "spark", code: 1)
+                XCTAssertNotNil(try store.reserveBound(
+                    paymentHash: hash, amountSats: 1000, enabled: true, thresholdUsd: 5, multiplier: 5,
+                    rates: QuickPaySpendRates(satsToUsdCents: { Int64($0) / 2 }, usdToSats: { UInt64($0 * 200) })
+                ))
+                store.markSubmitted(invoicePaymentHash: hash, paymentId: hash)
+                var coordinator = QuickPayPaymentCoordinator(store: store)
+                var ends = 0
+
+                await coordinator.completeFailure(paymentId: hash, paymentHash: hash) { _ in ends += 1 }?.value
+
+                XCTAssertEqual(ends, keeping == nil ? 1 : 0, label)
+                XCTAssertEqual(store.record(matching: hash) == nil, keeping == nil, label)
+
+                // Spark lists it as failed by then, and the node still can't list its payments.
+                rail.listError = nil
+                rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+                if isRelaunched {
+                    coordinator = QuickPayPaymentCoordinator(store: store)
+                }
+                await coordinator.reconcileAgainstLdk().value
+
+                XCTAssertEqual(store.record(matching: hash) == nil, keeping != .ldk, "\(label), once Spark lists it")
+                store.releaseBound(paymentHash: hash)
+            }
+        }
     }
 
     func testQuickPayWaitsWhileTheNodeCantListItsPayments() async throws {
@@ -3663,6 +3785,17 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(transition.becameReady(true))
         XCTAssertFalse(transition.becameReady(false))
         XCTAssertTrue(transition.becameReady(true))
+    }
+}
+
+/// Saves nothing more once `writesLeft` are used up, as an app that stopped.
+private final class StoppingDefaults: UserDefaults {
+    var writesLeft = 0
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        guard writesLeft > 0 else { return }
+        writesLeft -= 1
+        super.set(value, forKey: defaultName)
     }
 }
 
