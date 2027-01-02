@@ -1871,7 +1871,8 @@ final class BackupServiceTests: XCTestCase {
             .sink { _ in requirementAfterUpload = metadataFinished }
         defer { subscription.cancel() }
         let pendingMetadata = Task { await service.triggerBackup(category: .metadata) }
-        await fulfillment(of: [uploadStarted], timeout: 2)
+        // Generous, as a loaded runner can take seconds to get there. Only a hang should fail here.
+        await fulfillment(of: [uploadStarted], timeout: 30)
         let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: LegacyMetadataBackupServer.legacyMetadata)
         let restore = Task {
             try await service.restoreAppCacheData(payload.cache)
