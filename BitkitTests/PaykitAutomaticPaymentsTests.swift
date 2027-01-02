@@ -6036,6 +6036,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         // Repeated passes and a full app restart must never post a duplicate notice.
         await readSettlingNotices([req], by: service)
         let restarted = self.service(
+            areSpendingRailsSettled: { true },
             isBalanceConfirmedShort: { _ in confirmedShort.withLock { $0 } },
             insufficientBalanceNotifier: notices.notifier()
         )

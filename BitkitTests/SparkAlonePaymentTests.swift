@@ -598,12 +598,18 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testSparkPaysAloneOnlyOnceItCanListItsPayments() async throws {
-        // The wipe at the end forgets this run's readiness, and with it what the app keeps about Spark.
+        // The wipes forget what an earlier test left and this run's readiness, and with them what the app keeps about Spark.
         try keepSparkRecords()
         keepExitReminders()
         let noticeKey = "sparkNoticeSyncAfter.\(Env.networkName).\(SparkManager.shared.walletIndex)"
         let otherKey = "sparkNoticeSyncAfter.\(Env.networkName).97"
         snapshotAppDefaults("transfers", noticeKey, otherKey)
+        let manager = SparkManager.shared
+        let previous = manager.sdk
+        let history = service.channelFreePaymentHistory
+        defer { service.channelFreePaymentHistory = history }
+        manager.sdk = nil
+        try await manager.wipe(walletIndex: 97)
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: otherKey)
         for key in ["transfers", "sparkOptimizationActivityAt", "sparkPendingContactWithdrawal", "sparkSentDeposits", noticeKey] {
             UserDefaults.standard.removeObject(forKey: key)
@@ -612,10 +618,6 @@ final class SparkAlonePaymentTests: XCTestCase {
         let previousStatus = service.status
         defer { service.setCachedStatusForTesting(previousStatus) }
         service.setCachedStatusForTesting(nil)
-        let manager = SparkManager.shared
-        let previous = manager.sdk
-        let history = service.channelFreePaymentHistory
-        defer { service.channelFreePaymentHistory = history }
         let info = InfoSdk()
         manager.sdk = info
         await manager.refreshState()
