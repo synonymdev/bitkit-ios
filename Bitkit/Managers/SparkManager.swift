@@ -1382,14 +1382,21 @@ final class SparkManager: ChannelFreeLightningRail {
         return response
     }
 
+    /// What a withdrawal to a contact can take: the whole balance, or nothing while Spark can't send, as during an
+    /// emergency exit.
+    var contactWithdrawalSats: UInt64 {
+        isReady && !isExiting ? balanceSats : 0
+    }
+
     /// A Paykit route that withdraws exactly `amountSats` to the contact's on-chain `endpoint` at medium speed, with
     /// Spark's fee on top, or nil while Spark cannot send it. bitkit-core's Paykit router weighs it against the contact's
     /// other endpoints. Throws `SparkLegUnaffordable` when the balance can't cover the amount and its fee.
     func withdrawalRouteLeg(endpoint: PaykitEndpoint, amountSats: UInt64) async throws -> ServiceRouteLeg? {
-        guard isReady else { return nil }
+        guard isReady, !isExiting else { return nil }
         guard balanceSats >= amountSats else { throw SparkLegUnaffordable(debitSats: amountSats, balanceSats: balanceSats) }
         let feeQuote = try await Self.withdrawalFeeQuote(prepareSend(paymentRequest: endpoint.value, amountSats: amountSats).paymentMethod)
-        guard !feeQuote.isEstimate else { return nil }
+        // An exit can have started during the quote, which can take minutes.
+        guard !feeQuote.isEstimate, !isExiting else { return nil }
         return try Self.withdrawalRouteLeg(
             endpoint: endpoint,
             amountSats: amountSats,
