@@ -79,6 +79,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         canPayWithFee: { @MainActor in PaykitAutomaticPayments.canPayWithFeeNow($0) },
         areSpendingRailsSettled: { @MainActor in await PaykitAutomaticPayments.spendingSettledNow() },
         isBalanceConfirmedShort: { @MainActor in await PaykitAutomaticPayments.isBalanceConfirmedShortNow($0) },
+        isNodeRunning: { @MainActor in LightningService.shared.status?.isRunning == true },
         paymentChecks: { try PaykitPaymentChecks.live.open() },
         insufficientBalanceNotifier: .live,
         walletBusy: {
@@ -235,6 +236,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let canPayWithFee: @Sendable (UInt64) async -> Bool
     private let areSpendingRailsSettled: @Sendable () async -> Bool
     private let isBalanceConfirmedShort: @Sendable (UInt64) async -> Bool
+    /// Without the node Spark pays alone, and that takes a BOLT11 invoice.
+    private let isNodeRunning: @Sendable () async -> Bool
     private let paymentChecks: @Sendable () throws -> [PaykitPaymentCheck]
     private let insufficientBalanceNotifier: InsufficientBalanceNotifier
     private let walletBusy: @Sendable () -> Bool
@@ -360,6 +363,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         canPayWithFee: (@Sendable (UInt64) async -> Bool)? = nil,
         areSpendingRailsSettled: @escaping @Sendable () async -> Bool = { false },
         isBalanceConfirmedShort: @escaping @Sendable (UInt64) async -> Bool = { _ in false },
+        isNodeRunning: @escaping @Sendable () async -> Bool = { true },
         paymentChecks: @escaping @Sendable () throws -> [PaykitPaymentCheck] = { [] },
         insufficientBalanceNotifier: InsufficientBalanceNotifier = .noop,
         walletBusy: @escaping @Sendable () -> Bool = { false },
@@ -395,6 +399,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.canPayWithFee = canPayWithFee ?? canPay
         self.areSpendingRailsSettled = areSpendingRailsSettled
         self.isBalanceConfirmedShort = isBalanceConfirmedShort
+        self.isNodeRunning = isNodeRunning
         self.paymentChecks = paymentChecks
         self.insufficientBalanceNotifier = insufficientBalanceNotifier
         self.walletBusy = walletBusy
@@ -1724,6 +1729,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return endpoints.contains(where: PaykitBitcoin.isLightning)
     }
 
+    private static func takesBolt11(_ request: OneTimeRequest) -> Bool {
+        request.acceptedEndpointIdentifiers?.contains(PaykitBitcoin.lightningBolt11) ?? true
+    }
+
     private func isExpiredNow(_ request: OneTimeRequest) -> Bool {
         request.payableUntilMs.map { now().paykitMs >= $0 } ?? false
     }
@@ -2066,7 +2075,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
               let identity = currentIdentity(), !identity.isEmpty, expectedIdentity == nil || expectedIdentity == identity,
               await isSignedIn(),
               await openRequest() != request.id, isCurrentNoticeEpoch(epoch), spendingIsClear(for: request.id),
-              await isShortfallStillConfirmed(requiredSats: requiredSats, epoch: epoch, isAfterFailure: isAfterFailure),
+              await isShortfallStillConfirmed(
+                  requiredSats: requiredSats, takesBolt11: Self.takesBolt11(request), epoch: epoch, isAfterFailure: isAfterFailure
+              ),
               await (try? isContactForNotice(request.id.payee, wallet, epoch: epoch)) == true, isCurrentNoticeEpoch(epoch)
         else { return false }
         var covered: AllowanceView?
@@ -2172,7 +2183,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
               allowance.consented, let totals = allowance.totals, totals.paid.value == covered.totals?.paid.value,
               totals.reserved.value == covered.totals?.reserved.value,
               await isSignedIn(), await openRequest() != request.id,
-              await isShortfallStillConfirmed(requiredSats: requiredSats, epoch: epoch, isAfterFailure: isAfterFailure),
+              await isShortfallStillConfirmed(
+                  requiredSats: requiredSats, takesBolt11: Self.takesBolt11(fresh), epoch: epoch, isAfterFailure: isAfterFailure
+              ),
               isEnabled(), isReconciled(wallet), !isStoreLost(), !isOwnKeyHeldBack(), !PaykitWalletPause.shared.stands,
               !isLeaving(request.id.payee), spendingIsClear(for: request.id), let state = lock.withLock({ try? file.load() }),
               isAfterFailure || !state.manualRequests.contains(request.id.key),
@@ -2182,7 +2195,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return isAfterFailure || (try? attempted().contains(PaykitIncomingRequest.ID(request: request.id).journalKey)) == false
     }
 
-    private func isShortfallStillConfirmed(requiredSats: UInt64, epoch: Int, isAfterFailure: Bool) async -> Bool {
+    /// Only for a new notice. One that is up stays, as it isn't known to be over.
+    private func isShortfallStillConfirmed(requiredSats: UInt64, takesBolt11: Bool, epoch: Int, isAfterFailure: Bool) async -> Bool {
+        // A request that takes only LNURL waits for the node, so then the balance isn't what holds its payment up.
+        if !takesBolt11, await !isNodeRunning() {
+            return false
+        }
         if isAfterFailure {
             guard await areSpendingRailsSettled() else { return false }
         }

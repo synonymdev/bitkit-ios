@@ -561,6 +561,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             canPayWithFee: canPayWithFee,
             areSpendingRailsSettled: areSpendingRailsSettled,
             isBalanceConfirmedShort: isBalanceConfirmedShort,
+            isNodeRunning: isNodeRunning,
             paymentChecks: paymentChecks,
             insufficientBalanceNotifier: insufficientBalanceNotifier,
             walletBusy: walletBusy,
@@ -6944,15 +6945,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testARequestThatTakesOnlyLnurlGetsTheFundsNotice() async throws {
         let notices = FakeInsufficientNotifier()
         canPay.withLock { $0 = false }
-        let service = service(isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier())
+        let isRunning = OSAllocatedUnfairLock(initialState: true)
+        let service = service(
+            isBalanceConfirmedShort: { _ in true }, insufficientBalanceNotifier: notices.notifier(),
+            isNodeRunning: { isRunning.withLock { $0 } }
+        )
         try await wallet.set(allowances: [allowance()])
         await readSettlingNotices([], by: service)
         await readSettlingNotices([], by: service)
         let req = try request(79, acceptedEndpointIdentifiers: [PaykitBitcoin.lightningLnurl])
         await readSettlingNotices([req], by: service)
         XCTAssertEqual(notices.active, [req.id.key])
+
+        // Spark alone pays BOLT11 only.
+        isRunning.withLock { $0 = false }
         await service.checkInsufficientBalanceNotices()
-        XCTAssertEqual(notices.active, [req.id.key])
+        let lnurl = try request(82, acceptedEndpointIdentifiers: [PaykitBitcoin.lightningLnurl])
+        await readSettlingNotices([req, lnurl], by: service)
+        XCTAssertEqual(notices.active, [req.id.key], "The one that is up stays, and no new one comes")
+        let bolt11 = try request(83, acceptedEndpointIdentifiers: [PaykitBitcoin.lightningBolt11])
+        await readSettlingNotices([req, lnurl, bolt11], by: service)
+        XCTAssertEqual(notices.posted, [req.id.key, bolt11.id.key])
         XCTAssertTrue(payer.payments.isEmpty)
     }
 

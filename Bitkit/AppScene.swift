@@ -2082,20 +2082,19 @@ struct AppScene: View {
         guard !deliveredNotifications.isEmpty else { return }
         let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
         let settled = settings.enableNotifications ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let isNoticeAllowed = settings.enableNotifications && areAllowancesEnabled
+        let openIdentity = PaykitWalletService.openWalletIdentity
+        // As after a cold start, where the wallet opens only later.
+        let heldIdentity = openIdentity == nil ? PaykitWalletService.heldIdentity() : nil
         let clear = deliveredNotifications.compactMap { notification -> String? in
             let request = notification.request
             if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
                 return nil
             }
-            if settings.enableNotifications,
-               areAllowancesEnabled,
-               request.identifier.hasPrefix(PaykitPushContext.insufficientBalanceIdPrefix),
-               let expected = PaykitWalletService.openWalletIdentity,
-               let identity = request.content.userInfo[PaykitPushContext.identityKey] as? String,
-               PubkyPublicKeyFormat.matches(identity, expected),
-               let subject = PaykitPushWake.insufficientBalanceSubject(of: request.content.userInfo, for: identity),
-               !settled.contains(subject)
-            {
+            if PaykitPushWake.keepsInsufficientBalance(
+                identifier: request.identifier, info: request.content.userInfo, isAllowed: isNoticeAllowed, openIdentity: openIdentity,
+                heldIdentity: heldIdentity, settled: settled
+            ) {
                 return nil
             }
             return request.identifier

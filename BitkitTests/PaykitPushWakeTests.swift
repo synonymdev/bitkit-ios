@@ -455,6 +455,24 @@ final class PaykitPushWakeTests: XCTestCase {
         )
         XCTAssertNil(PaykitPushWake.insufficientBalanceSubject(of: info, for: payee))
         XCTAssertNil(PaykitPushWake.subject(of: info, for: identity), "Insufficient-balance payload never mimics a request shortcut")
+        // As the app opens: before the wallet is open, the identity still held decides.
+        let id = PaykitPushContext.insufficientBalanceIdPrefix + "request"
+        let cases: [(isAllowed: Bool, open: String?, held: String?, settled: Set<PaykitPushSubject>, stays: Bool)] = [
+            (true, nil, identity, [], true),
+            (true, identity, nil, [], true),
+            (true, nil, nil, [], false),
+            (true, nil, payee, [], false),
+            (true, payee, identity, [], false),
+            (true, nil, identity, [subject], false),
+            (false, nil, identity, [], false),
+        ]
+        for (index, check) in cases.enumerated() {
+            let stays = PaykitPushWake.keepsInsufficientBalance(
+                identifier: id, info: info, isAllowed: check.isAllowed, openIdentity: check.open, heldIdentity: check.held,
+                settled: check.settled
+            )
+            XCTAssertEqual(stays, check.stays, "case \(index)")
+        }
         XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: nil, blocked: []))
         XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: identity, blocked: [settled.requestId.payee]))
         XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: identity, blocked: [Data(repeating: 4, count: 32)]))
