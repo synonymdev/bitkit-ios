@@ -2187,8 +2187,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             guard await areSpendingRailsSettled() else { return false }
         }
         let covers = isAfterFailure ? canPayWithFee : canPay
+        // Asked again last, as the balance can rise meanwhile and the check in between leaves out the fee limit.
         guard await !covers(requiredSats),
               await isBalanceConfirmedShort(requiredSats),
+              await !covers(requiredSats),
               !Task.isCancelled, isCurrentNoticeEpoch(epoch)
         else { return false }
         return true

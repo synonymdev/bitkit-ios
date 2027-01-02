@@ -6856,12 +6856,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testSparkBalanceOfExactlyTheAmountAndFeeLimitEndsAFeeNotice() async throws {
         let notices = FakeInsufficientNotifier()
         let balance = OSAllocatedUnfairLock<UInt64>(initialState: 1504)
+        let arriving = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
         let sendable: @Sendable () -> UInt64 = {
             Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balance.withLock { $0 })
         }
         let service = service(
             canPay: { $0 <= sendable() }, canPayWithFee: { sats in balance.withLock { sats <= $0 } },
-            areSpendingRailsSettled: { true }, isBalanceConfirmedShort: { sendable() < $0 },
+            areSpendingRailsSettled: { true },
+            isBalanceConfirmedShort: { sats in
+                if let sats = arriving.withLock({ $0 }) {
+                    balance.withLock { $0 = sats }
+                }
+                return sendable() < sats
+            },
             insufficientBalanceNotifier: notices.notifier()
         )
         try await wallet.set(allowances: [allowance()])
@@ -6886,7 +6893,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         payer.answer(.success(.outcome(.failed(attemptId: "fee-1515", reason: "failed"))))
         await readSettlingNotices([next], by: service)
         XCTAssertEqual(notices.posted, [req.id.key], "Exactly enough is no shortfall")
-        XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id])
+
+        balance.withLock { $0 = 1514 }
+        arriving.withLock { $0 = 1515 }
+        let last = try request(80, sats: 1500)
+        payer.setNextJournalFailureReason(PaykitWalletPaymentMethod.balanceTooLow)
+        payer.answer(.success(.outcome(.failed(attemptId: "fee-rising", reason: "failed"))))
+        await readSettlingNotices([last], by: service)
+        XCTAssertEqual(balance.withLock { $0 }, 1515)
+        XCTAssertEqual(notices.posted, [req.id.key], "The balance became enough while it was checked")
+        XCTAssertEqual(payer.payments.map(\.request), [req.id, next.id, last.id])
     }
 
     func testARequestThatTakesOnlyLnurlGetsTheFundsNotice() async throws {
