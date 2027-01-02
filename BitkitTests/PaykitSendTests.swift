@@ -985,6 +985,7 @@ final class PaykitSendTests: XCTestCase {
 
     func testOnlyARetryMadeOnThePendingScreenOrAPaymentOfARequestEndsOnTheSentScreen() async throws {
         try isolatePaykitStorage()
+        try keepSparkRecords()
         var paykitAttempt = attempt(.onchain)
         paykitAttempt.paysFor = "period"
         try PaykitMethodJournalFile.live.save([paykitAttempt])
