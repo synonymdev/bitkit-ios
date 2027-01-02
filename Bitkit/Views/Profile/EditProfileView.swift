@@ -16,6 +16,7 @@ struct EditProfileView: View {
     @State private var tags: [String] = []
     @State private var baseRevision: String?
     @State private var baseTagsUnread = false
+    @State private var baseTags: [String] = []
     @State private var loadedBio = ""
     @State private var isSaving = false
     @State private var isDeleting = false
@@ -196,6 +197,7 @@ struct EditProfileView: View {
         tags = profile.tags
         baseRevision = profile.revision
         baseTagsUnread = profile.tagsUnread
+        baseTags = profile.tags
     }
 
     // MARK: - Delete Profile
@@ -314,7 +316,8 @@ struct EditProfileView: View {
                 tags: tags,
                 avatarImage: avatarImage,
                 baseRevision: baseRevision,
-                baseTagsUnread: baseTagsUnread
+                baseTagsUnread: baseTagsUnread,
+                baseTags: baseTags
             )
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")

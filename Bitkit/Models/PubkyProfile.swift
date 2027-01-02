@@ -13,6 +13,8 @@ struct PubkyProfileData: Codable, Equatable {
     var baseRevision: String?
     /// Whether the profile the edit started from lacked the stored tags, as the copy could not be read; never published.
     var baseTagsUnread = false
+    /// The tags that profile showed, for a save to tell whether the edit changed them; never published.
+    var baseTags: [String]?
     /// Identifies the save, so its caller can read back the profile it stored; never part of the published copy.
     var saveId: UUID?
     /// Whether a new profile gets its photo with a save that follows, which writes the copy; never published.

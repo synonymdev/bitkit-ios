@@ -1517,6 +1517,7 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage? = nil,
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
+        baseTags: [String]? = nil,
         keepsDeletion: Bool = false
     ) async throws -> Bool {
         guard let session = currentSession else { return false }
@@ -1529,6 +1530,7 @@ class PubkyProfileManager: ObservableObject {
             avatarImage: avatarImage,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
+            baseTags: baseTags,
             keepsDeletion: keepsDeletion,
             session: session
         )
@@ -1549,6 +1551,7 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]? = nil,
         keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
@@ -1569,6 +1572,7 @@ class PubkyProfileManager: ObservableObject {
                 avatarImage: avatarImage,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
+                baseTags: baseTags,
                 keepsDeletion: keepsDeletion,
                 session: session
             )
@@ -1589,6 +1593,7 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]?,
         keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
@@ -1640,6 +1645,7 @@ class PubkyProfileManager: ObservableObject {
             newImageUrl: newImageUrl,
             baseRevision: baseRevision,
             baseTagsUnread: baseTagsUnread,
+            baseTags: baseTags,
             keepsDeletion: keepsDeletion,
             session: session
         )
@@ -1656,6 +1662,7 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl: String?,
         baseRevision: String?,
         baseTagsUnread: Bool,
+        baseTags: [String]? = nil,
         keepsDeletion: Bool,
         session: SignedInSession
     ) async throws -> Bool {
@@ -1676,6 +1683,7 @@ class PubkyProfileManager: ObservableObject {
                 tags: tags,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
+                baseTags: baseTags,
                 expectedIdentity: session.publicKey,
                 keepsDeletion: keepsDeletion
             )
@@ -1815,6 +1823,7 @@ class PubkyProfileManager: ObservableObject {
         tags: [String] = [],
         baseRevision: String? = nil,
         baseTagsUnread: Bool = false,
+        baseTags: [String]? = nil,
         expectedIdentity: String? = nil,
         isPhotoToFollow: Bool = false,
         keepsDeletion: Bool = false
@@ -1828,6 +1837,7 @@ class PubkyProfileManager: ObservableObject {
         )
         profileData.baseRevision = baseRevision
         profileData.baseTagsUnread = baseTagsUnread
+        profileData.baseTags = baseTags
         profileData.isPhotoToFollow = isPhotoToFollow
         profileData.keepsDeletion = keepsDeletion
         let saveId = UUID()
