@@ -5001,12 +5001,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testOnlyAuthoritativeInsufficientFundsRefusalsMapToBalanceTooLow() {
         XCTAssertTrue(
             PaykitLivePaymentRails.isInsufficientFundsRefusal(
-                ChannelFreeRailSendRefused(reason: "Not enough funds", quotedFeeSats: 5)
+                Bitkit.ChannelFreeRailSendRefused(reason: "Not enough funds", quotedFeeSats: 5)
             )
         )
         XCTAssertTrue(
             PaykitLivePaymentRails.isInsufficientFundsRefusal(
-                ChannelFreeRailSendRefused(
+                Bitkit.ChannelFreeRailSendRefused(
                     reason: "Failed",
                     underlying: SdkError.InsufficientFunds(tokenIdentifier: nil)
                 )
@@ -5016,17 +5016,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertFalse(
             PaykitLivePaymentRails.isInsufficientFundsRefusal(
-                ChannelFreeRailSendRefused(reason: "Fee over limit", quotedFeeSats: nil)
+                Bitkit.ChannelFreeRailSendRefused(reason: "Fee over limit", quotedFeeSats: nil)
             )
         )
         XCTAssertFalse(
             PaykitLivePaymentRails.isInsufficientFundsRefusal(
-                ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+                Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
             )
         )
         XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(NodeError.PaymentSendingFailed(message: "failed")))
         XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(NodeError.RouteNotFound(message: "no route")))
-        XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(ChannelFreeRailUnavailable()))
+        XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(Bitkit.ChannelFreeRailUnavailable()))
     }
 }
 
