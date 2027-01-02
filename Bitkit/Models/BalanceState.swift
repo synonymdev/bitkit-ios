@@ -26,7 +26,7 @@ struct BalanceState {
     /// `LightningService.lastSparkMove` from before the node's balances were read
     let sparkMove: String?
 
-    /// `LightningService.balancesReadAt` of the node's balances
+    /// When the node's balances were read
     let balancesReadAt: ContinuousClock.Instant
 
     /// Total balance combining on-chain, Lightning, and in-transit funds

@@ -30,7 +30,7 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        let (balances, sparkMove, balancesReadAt) = await MainActor.run {
+        var (balances, sparkMove, balancesReadAt) = await MainActor.run {
             (lightningService.balances, lightningService.sparkMoveBeforeBalances, lightningService.balancesReadAt)
         }
         guard var balanceDetails = balances else {
@@ -45,7 +45,7 @@ class BalanceManager {
         let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
         if hasSweepTxid, let snapshot = await lightningService.balancesAndOutputs() {
-            balanceDetails = snapshot.balances
+            (balanceDetails, balancesReadAt) = (snapshot.balances, snapshot.readAt)
             outputs = snapshot.outputs
         }
 
