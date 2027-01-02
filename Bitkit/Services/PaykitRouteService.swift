@@ -56,10 +56,11 @@ enum PaykitRouteService {
     /// quote can take minutes and has no limit of its own.
     static let screenTimeout: TimeInterval = 180
 
-    /// Spark can carry a leg while it is ready and holds a sendable balance.
+    /// Spark can carry a leg while it is ready, holds a sendable balance and no emergency exit spends it.
     @MainActor
     static var canRouteThroughSpark: Bool {
-        SparkManager.shared.isReady && SparkManager.shared.sendableSats > 0
+        let spark = SparkManager.shared
+        return spark.isReady && !spark.isExiting && spark.sendableSats > 0
     }
 
     /// The route for a contact payment, or nil without bitcoin endpoints. A Spark leg is offered to a contact with an
@@ -148,7 +149,8 @@ enum PaykitRouteService {
         amountSats: UInt64,
         quote: (PaykitEndpoint, UInt64) async throws -> ServiceRouteLeg? = {
             try await SparkManager.shared.withdrawalRouteLeg(endpoint: $0, amountSats: $1)
-        }
+        },
+        isExiting: () async -> Bool = { @MainActor in SparkManager.shared.isExiting }
     ) async throws -> [ServiceRouteLeg] {
         var legs: [ServiceRouteLeg] = []
         var unaffordable: SparkLegUnaffordable?
@@ -161,6 +163,10 @@ enum PaykitRouteService {
                 unaffordable = unaffordable ?? error as? SparkLegUnaffordable
                 Logger.warn("No Spark route to \(endpoint.methodId): \(error)", context: "PaykitRoute")
             }
+        }
+        // An exit that started during a later quote spends what the earlier ones count on.
+        if await isExiting() {
+            return []
         }
         if legs.isEmpty, let unaffordable {
             throw unaffordable

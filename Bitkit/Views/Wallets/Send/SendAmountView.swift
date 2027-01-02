@@ -209,8 +209,8 @@ struct SendAmountView: View {
 
     /// Spark's whole balance pays a withdrawal to the contact, so Lightning's limit never caps it.
     private var sparkWithdrawalBalanceSats: UInt64 {
-        guard app.contactPaymentContext != nil, app.paykitRoute?.offersSparkLeg == true, SparkManager.shared.isReady else { return 0 }
-        return SparkManager.shared.balanceSats
+        guard app.contactPaymentContext != nil, app.paykitRoute?.offersSparkLeg == true else { return 0 }
+        return SparkManager.shared.contactWithdrawalSats
     }
 
     private var sparkWithdrawalValidity: Bool? {

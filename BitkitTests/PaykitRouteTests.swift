@@ -573,6 +573,30 @@ final class PaykitRouteTests: XCTestCase {
         )
     }
 
+    /// An exit spends what every quoted leg counts on, also one quoted before it started.
+    @MainActor
+    func testAnExitThatStartsDuringALaterQuoteLeavesNoSparkLeg() async throws {
+        let fee = SendOnchainSpeedFeeQuote(userFeeSat: 750, l1BroadcastFeeSat: 1440)
+        var quotes = 0
+        var startsExit = false
+        func legs() async throws -> Int {
+            quotes = 0
+            return try await PaykitRouteService.sparkLegs(to: [onchain, onchain], amountSats: 9000, quote: { endpoint, amountSats in
+                quotes += 1
+                return try SparkManager.withdrawalRouteLeg(
+                    endpoint: endpoint, amountSats: amountSats, fee: fee, validUntilUnix: 0, balanceSats: 50000
+                )
+            }, isExiting: { startsExit && quotes == 2 }).count
+        }
+
+        let usual = try await legs()
+        XCTAssertEqual(usual, 2)
+
+        startsExit = true
+        let exiting = try await legs()
+        XCTAssertEqual(exiting, 0)
+    }
+
     @MainActor
     func testASparkBalanceTooSmallForTheAmountLeavesItToTheSwapFallback() async {
         snapshotAppDefaultsDomain()

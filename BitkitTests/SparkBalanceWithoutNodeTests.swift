@@ -1,6 +1,7 @@
 @testable import Bitkit
 import struct BitkitCore.LightningInvoice
 import struct BitkitCore.OnChainInvoice
+import struct BitkitCore.PaykitEndpoint
 import BreezSdkSpark
 import LDKNode
 import os
@@ -615,6 +616,48 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             await assertStays(wallet, spending: 9978)
             XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
         }
+    }
+
+    /// An exit spends every leaf, so Spark carries no payment to a contact's address until it ended.
+    func testSparkOffersNoWithdrawalToAContactDuringAnExit() async throws {
+        sdk.balanceSats = 50000
+        await spark.onSdkEvent(.synced)
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x")
+        XCTAssertTrue(PaykitRouteService.canRouteThroughSpark)
+        XCTAssertEqual(spark.contactWithdrawalSats, 50000)
+        let leg = try await spark.withdrawalRouteLeg(endpoint: endpoint, amountSats: 20000)
+        XCTAssertNotNil(leg)
+
+        // It starts while the next withdrawal is quoted.
+        sdk.onQuote = { [unowned self] in
+            do {
+                try loadExit(SparkExitFixtures.record(phase: .running))
+            } catch {
+                XCTFail("\(error)")
+            }
+        }
+        let quotedMeanwhile = try await spark.withdrawalRouteLeg(endpoint: endpoint, amountSats: 20000)
+        XCTAssertTrue(spark.isExiting)
+        XCTAssertNil(quotedMeanwhile)
+
+        let asked = try await spark.withdrawalRouteLeg(endpoint: endpoint, amountSats: 20000)
+        XCTAssertNil(asked)
+        XCTAssertEqual(sdk.quotes, 2, "Nothing is quoted once the exit runs")
+        XCTAssertFalse(PaykitRouteService.canRouteThroughSpark)
+        XCTAssertEqual(spark.contactWithdrawalSats, 0)
+    }
+
+    /// Gives the app's own exit `record`, as found at launch.
+    private func loadExit(_ record: SparkExitRecord) throws {
+        let walletIndex = 97
+        let store = SparkExitStore(walletIndex: walletIndex)
+        try store.save(record)
+        addTeardownBlock { @MainActor in
+            await SparkExitManager.shared.wipe()
+            try store.deleteWithCopies()
+            SparkExitManager.shared.load(walletIndex: 0)
+        }
+        SparkExitManager.shared.load(walletIndex: walletIndex)
     }
 
     /// What the node reported can still hold what the exit was to bring to Savings.
