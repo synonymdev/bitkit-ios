@@ -1752,6 +1752,13 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
 
                 XCTAssertFalse(manager.isLoadingProfile, message)
+                await publications.hold()
+                let failedSave = Task { try await manager.saveProfileForTesting(name: "Alicia", bio: "", links: [], tags: []) }
+                await publications.waitUntilHeld(1)
+                await publications.release(failing: true)
+                await XCTAssertThrowsErrorAsync { try await failedSave.value }
+                XCTAssertFalse(manager.isLoadingProfile, "A later failed save doesn't run the dropped load, \(message)")
+
                 XCTAssertNil(manager.profile?.revision, message)
                 XCTAssertEqual(manager.profile?.name, "Alice", message)
                 XCTAssertEqual(manager.cachedName, "Alice", message)

@@ -22,6 +22,8 @@ struct EditProfileView: View {
     @State private var loadedForm = PubkyProfileData(name: "", bio: "", image: nil, links: [], tags: [])
     @State private var isSaving = false
     @State private var isDeleting = false
+    /// Whether it isn't known yet what a failed deletion left of the profile.
+    @State private var isReloadOwed = false
     @State private var showDeleteConfirmation = false
     @State private var showDeleteFailureOptions = false
     @State private var isAskingBeforeDelete = false
@@ -269,12 +271,14 @@ struct EditProfileView: View {
         Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
         // A retry can't help until the user goes on with this phone.
         showDeleteFailureOptions = !app.showWalletPaused(error)
+        isReloadOwed = true
         Task { await reloadAfterFailedDelete() }
     }
 
     /// The deletion can have taken the profile on pubky.app, so a save must not start from the one the form opened with.
     private func reloadAfterFailedDelete() async {
         guard let left = await pubkyProfile.reloadAfterFailedDeletion() else { return }
+        isReloadOwed = false
         let step = Self.stepAfterFailedDelete(
             left: left,
             baseRevision: baseRevision,
@@ -341,13 +345,19 @@ struct EditProfileView: View {
     /// The save belongs to the Pubky session Save was tapped in. Once that session ends, even while the avatar still uploads
     /// or the profile publishes, it stops quietly, with no toast and no navigation.
     private func saveProfile() async {
-        let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSaving, PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
-        let savedLinks = linkData
-        let savedTags = tags
-
+        guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
+
+        if isReloadOwed {
+            let session = pubkyProfile.currentSession
+            await reloadAfterFailedDelete()
+            guard pubkyProfile.currentSession == session else { return }
+        }
+        let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PubkyAppProfileLimits.isValidName(trimmedName), linkErrors.isEmpty else { return }
+        let savedLinks = linkData
+        let savedTags = tags
 
         do {
             let isSaved = try await pubkyProfile.saveProfile(

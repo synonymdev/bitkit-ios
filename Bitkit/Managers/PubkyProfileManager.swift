@@ -1722,11 +1722,7 @@ class PubkyProfileManager: ObservableObject {
         // The deletion may have removed what this save wrote, and a read since then tells what is there.
         guard deletedProfiles == deletedBefore else {
             Logger.info("Dropped a profile save that a profile deletion overtook", context: "PubkyProfileManager")
-            guard tagsNotSavedAt == nil else {
-                // Only the deletion's own reload reads the profile now, as another could open the setup.
-                profileReadAwaitingSaves = nil
-                throw PubkyAppProfileError.tagsNotSavedBeforeDeletion
-            }
+            guard tagsNotSavedAt == nil else { throw PubkyAppProfileError.tagsNotSavedBeforeDeletion }
             return false
         }
 
@@ -1823,6 +1819,8 @@ class PubkyProfileManager: ObservableObject {
             defer {
                 if isCurrent(session), !isRingAdoptedIdentity {
                     invalidateProfileLoads()
+                    // A save that fails from now on must not run it again, as it could open the setup or end the noted deletion.
+                    profileReadAwaitingSaves = nil
                     deletedProfiles += 1
                 }
             }

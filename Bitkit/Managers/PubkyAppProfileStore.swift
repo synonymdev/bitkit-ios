@@ -462,7 +462,10 @@ actor PubkyAppProfileStore {
         let pendingAvatar = pubkyAppImage == nil && Self.pubkyAppAvatarPending.contains(key)
             ? (hasBitkitAvatar ? data.image : stored?.image.flatMap { Self.isBitkitStorage($0) ? $0 : nil })
             : nil
-        pendingAvatarUris[key] = pendingAvatar
+        // A deletion since this save began may have removed it.
+        if writeGate.generation(key) == generation {
+            pendingAvatarUris[key] = pendingAvatar
+        }
         let profile = published.withImageUrl(pendingAvatar ?? pubkyAppImage).withTags(tags ?? previousTags)
         var copyError: Error?
         // A new profile whose copy isn't written now keeps nothing noted for an earlier one.

@@ -483,6 +483,7 @@ actor ProfileIOStub {
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
     private var heldProfileRead: (reached: XCTestExpectation, answer: AsyncGate)?
+    private var heldCopyRead: (reached: XCTestExpectation, answer: AsyncGate)?
     private var signInEpoch = 0
     private var isSigningOut = false
     private var nextPublishError: Error?
@@ -503,7 +504,7 @@ actor ProfileIOStub {
             publishPubkyProfile: { update, revision, identity in
                 return try await self.publish(update, revision: revision, identity: identity)
             },
-            fetchBitkitProfile: { _ in try await self.readCopy() },
+            fetchBitkitProfile: { _ in try await self.answerCopyRead() },
             publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
@@ -524,6 +525,21 @@ actor ProfileIOStub {
         let gates = (reached: XCTestExpectation(description: "The profile is read"), answer: AsyncGate())
         heldProfileRead = gates
         return gates
+    }
+
+    /// As `holdNextProfileRead`, for the copy.
+    func holdNextCopyRead() -> (reached: XCTestExpectation, answer: AsyncGate) {
+        let gates = (reached: XCTestExpectation(description: "The copy is read"), answer: AsyncGate())
+        heldCopyRead = gates
+        return gates
+    }
+
+    private func answerCopyRead() async throws -> PubkyProfileData? {
+        let gates = heldCopyRead
+        heldCopyRead = nil
+        gates?.reached.fulfill()
+        await gates?.answer.wait()
+        return try readCopy()
     }
 
     private func answerProfileRead() async -> PubkyProfileSnapshot? {

@@ -759,6 +759,33 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         XCTAssertNil(created.imageUrl)
     }
 
+    func testASaveFromBeforeADeletionRemembersNoPictureToMove() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        var profileIO = io.profileIO(signedIn: newKey)
+        profileIO.fetchAvatar = { _ in throw URLError(.notConnectedToInternet) }
+        let store = PubkyAppProfileStore(profileIO: profileIO)
+        var form = try await openedForm(store.load(publicKey: newKey))
+        XCTAssertEqual(form.image, old.image)
+        form.name = "Alice B"
+        let edit = form
+        let copyRead = await io.holdNextCopyRead()
+        let saving = Task { try await store.save(edit, expectedIdentity: newKey) }
+        await fulfillment(of: [copyRead.reached], timeout: 2)
+
+        try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+        copyRead.answer.open()
+        try await saving.value
+
+        // Another device creates a new one without a picture.
+        await io.changeElsewhere(to: renamedElsewhere())
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        let created = try await store.load(publicKey: newKey)
+        XCTAssertNil(created.imageUrl)
+    }
+
     func testASaveChangesOnlyTheTagsItsFormChanged() async throws {
         let io = ProfileIOStub(copy: .success(copy(name: "Alicia", tags: ["a", "b", "c"])), pubkyProfile: renamedElsewhere())
         let store = newProfileStore(io)
