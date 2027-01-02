@@ -2357,11 +2357,10 @@ struct SendConfirmationView: View {
         let amount = warningAmountSats(app: app, wallet: wallet)
 
         // Check if amount > 50% of balance
-        // Savings can show a landed sweep as in transfer; warn against what the wallet holds.
         let balance = if app.selectedWalletToPayFrom == .lightning {
             wallet.spendingSats(paying: amount)
         } else {
-            hardwareBalanceSats ?? max(wallet.savingsSats, UInt64(clamping: wallet.spendableOnchainBalanceSats))
+            hardwareBalanceSats ?? wallet.savingsSats
         }
         if amount > balance / 2 {
             warnings.append(.balance)

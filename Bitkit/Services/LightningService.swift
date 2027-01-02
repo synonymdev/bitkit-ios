@@ -301,7 +301,7 @@ class LightningService: NodeLifecycleService {
     @MainActor private(set) var wipeCount = 0
     @MainActor private var cachedBalances: BalanceDetails?
     /// When the node was read for them. The reads take turns, but each task that asked goes on by itself.
-    @MainActor private var balancesReadAt = ContinuousClock.now
+    @MainActor private(set) var balancesReadAt = ContinuousClock.now
     @MainActor private var cachedPeers: [PeerDetails]?
     /// The app can resume a deferred notice check. Other targets have no observer.
     @MainActor var noticeChannelsUpdated: (@MainActor @Sendable (_ mayBeFunded: Bool) -> Void)?

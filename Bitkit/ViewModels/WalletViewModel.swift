@@ -32,7 +32,8 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Savings and Spending as last read, also while the totals wait for the node after money moved. Unknown until an update.
-    private var liveSats: (savings: Int, spending: Int)?
+    /// `spendable` is what the on-chain wallet could send at that read, as `spendableOnchainBalanceSats` can be of another.
+    private var liveSats: (readAt: ContinuousClock.Instant, savings: Int, spendable: Int, spending: Int)?
 
     /// Money moves between Savings and Spark. What the node last reported besides Spark's may then hold what Spark's
     /// balance holds too, or miss what left it, so it is forgotten and the last totals stay until the node reports again.
@@ -1900,6 +1901,8 @@ class WalletViewModel: ObservableObject {
             try? await transferService.syncTransferStates()
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
             guard wipes == Self.balanceWipes else { return }
+            // Updates run beside each other, so one of an earlier read can get here after one of a later read.
+            if let liveSats, state.balancesReadAt < liveSats.readAt { return }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
             let isCurrent = state.sparkMove == lightningService.lastSparkMove
@@ -1914,7 +1917,9 @@ class WalletViewModel: ObservableObject {
                 outsideExitSats: outsideExitSats
             )
 
-            liveSats = (Int(state.totalOnchainSats), Int(state.totalLightningSats + sparkBalanceSats))
+            liveSats = (
+                state.balancesReadAt, Int(state.totalOnchainSats), Int(state.spendableOnchainSats), Int(state.totalLightningSats + sparkBalanceSats)
+            )
             // Update display values with adjusted balances
             if isCurrent {
                 // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report.
@@ -1984,15 +1989,16 @@ class WalletViewModel: ObservableObject {
         // Before Spark listed its payments in this run it can still read 0
         guard let sparkSats = SparkManager.shared.listedBalanceSats, let satsWithoutSpark else { return }
         let pendingSats = Int(SparkManager.shared.pendingDepositSats)
-        liveSats = nil
         totalLightningSats = satsWithoutSpark.lightning + Int(sparkSats)
+        liveSats?.spending = totalLightningSats
         totalBalanceSats = satsWithoutSpark.all + Int(sparkSats) + pendingSats
         balanceInTransferToSpending = satsWithoutSpark.toSpending + pendingSats
     }
 
-    /// The Savings a payment is compared with, as the shown total can still wait for the node.
+    /// The Savings a payment is compared with, as the shown total can still wait for the node. Savings can show a landed sweep
+    /// as in transfer, so what the wallet can send counts where it is more.
     var savingsSats: UInt64 {
-        UInt64(clamping: liveSats?.savings ?? totalOnchainSats)
+        UInt64(clamping: liveSats.map { max($0.savings, $0.spendable) } ?? max(totalOnchainSats, spendableOnchainBalanceSats))
     }
 
     /// The balance a payment of `amountSats` from Spending is compared with. Where Spark alone pays it while the node isn't

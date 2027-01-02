@@ -14,7 +14,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     private let sdk = BalanceSdk()
     private let defaults = UserDefaults.standard
     private var isExiting = false
-    private var transfers: HeldTransferService?
+    private var transfers: Bitkit.TransferService?
 
     override func setUp() async throws {
         try await super.setUp()
@@ -1084,6 +1084,48 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
         XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
     }
+
+    /// A funding of Spark updates the balance before the wallet's state syncs, so what could be sent before it is still stored.
+    func testAPaymentFromSavingsIsComparedWithOneReadOfTheNode() async throws {
+        let wallet = try openWallet()
+        nodeReports(savings: 50000)
+        wallet.syncState()
+        await wallet.updateBalanceState()
+        XCTAssertFalse(asks(wallet, sats: 25000, fromSavings: true), "Half of Savings before the funding")
+
+        WalletViewModel.forgetSatsWithoutSpark()
+        await readNode(isRunning: true, savings: 10000, syncedAt: 1)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 50000, "What was stored before the funding")
+        XCTAssertFalse(asks(wallet, sats: 5000, fromSavings: true), "Half of Savings")
+        XCTAssertTrue(asks(wallet, sats: 5001, fromSavings: true), "More than half of Savings")
+    }
+
+    /// Updates run beside each other, and one that read the node first can end last.
+    func testAnUpdateOfAnEarlierReadThatEndsLastLeavesTheLaterOne() async throws {
+        let held = try TransferServiceHoldingAnUpdate(
+            storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node
+        )
+        transfers = held
+        let wallet = try openWallet()
+        nodeReports(savings: 50000)
+        held.holdNext()
+        let earlier = Task { await wallet.updateBalanceState() }
+        await fulfillment(of: [held.isHeld], timeout: 5)
+
+        nodeReports(savings: 10000)
+        await wallet.updateBalanceState()
+        held.release.signal()
+        await earlier.value
+
+        XCTAssertTrue(asks(wallet, sats: 6000, fromSavings: true), "More than half of Savings")
+        XCTAssertEqual(wallet.totalOnchainSats, 10000)
+
+        nodeReports(savings: 20000)
+        await wallet.updateBalanceState()
+        XCTAssertFalse(asks(wallet, sats: 6000, fromSavings: true), "A later read counts")
+    }
 }
 
 /// What the app's preferences hold after each write of one of the keys, as an app that stopped there would find them.
@@ -1135,6 +1177,29 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
         holds = false
         held.forEach { $0.resume() }
         held = []
+    }
+}
+
+/// Holds one balance update right after it read the node's balances, until `release`.
+private final class TransferServiceHoldingAnUpdate: Bitkit.TransferService, @unchecked Sendable {
+    let isHeld = XCTestExpectation(description: "balances read")
+    let release = DispatchSemaphore(value: 0)
+    private let holds = OSAllocatedUnfairLock(initialState: false)
+
+    func holdNext() {
+        holds.withLock { $0 = true }
+    }
+
+    override func getActiveTransfers() throws -> [Bitkit.Transfer] {
+        let isNext = holds.withLock { holds in
+            defer { holds = false }
+            return holds
+        }
+        if isNext {
+            isHeld.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        return try super.getActiveTransfers()
     }
 }
 
