@@ -518,12 +518,11 @@ struct AppScene: View {
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
-                if paymentRequestPreparation.unfundedSource != nil, paymentRequestPreparation.ownsSheet(sheets),
-                   let identity = PaykitWalletService.openWalletIdentity, paymentRequestPreparation.matchesIdentity(identity),
-                   paymentRequestPreparation.paymentContext == app.contactPaymentContext,
-                   let request = paymentRequestPreparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: Date())
-                {
-                    pendingReviewNotice = (identity, paymentRequests.obstacleClosingReview(of: request))
+                if let notice = Self.noticeClosingUnfundedReview(
+                    paymentRequestPreparation, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets,
+                    paymentRequests: paymentRequests
+                ) {
+                    pendingReviewNotice = notice
                     showPendingRequestToasts()
                 }
                 endPaymentRequestPreparation(paymentRequestPreparation)
@@ -1984,6 +1983,19 @@ struct AppScene: View {
                     !paymentRequestPreparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets))
         }
         return !isCurrent(paymentRequestPreparation)
+    }
+
+    /// Why the read-only review closes, when that is because its request ended: Send has set nothing up for such a review, so it
+    /// says nothing itself. Nil when something else closes it.
+    static func noticeClosingUnfundedReview(
+        _ preparation: PaymentRequestPreparation, identity: String?, app: AppViewModel, sheets: SheetViewModel,
+        paymentRequests: PaymentRequestsModel, now: Date = Date()
+    ) -> (identity: String, obstacle: PaymentRequestObstacle)? {
+        guard preparation.unfundedSource != nil, preparation.ownsSheet(sheets), let identity, preparation.matchesIdentity(identity),
+              preparation.paymentContext == app.contactPaymentContext,
+              let request = preparation.request, paymentRequests.isOver(request.id) || request.isExpired(at: now)
+        else { return nil }
+        return (identity, paymentRequests.obstacleClosingReview(of: request))
     }
 
     private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
