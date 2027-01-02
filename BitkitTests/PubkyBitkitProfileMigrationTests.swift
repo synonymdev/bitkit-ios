@@ -489,6 +489,7 @@ actor ProfileIOStub {
     private var nextPublishError: Error?
     private var nextCopyWriteError: Error?
     private var nextCopyAnswerError: Error?
+    private var nextDeleteError: Error?
     private var lostDeleteAnswer: (document: String, error: Error)?
     private(set) var profileReads = 0
 
@@ -604,6 +605,10 @@ actor ProfileIOStub {
 
     private func delete(_ document: String) throws {
         guard !isSessionEnded else { throw PubkyError.Identity(reason: "Pubky session rejected") }
+        if let error = nextDeleteError {
+            nextDeleteError = nil
+            throw error
+        }
         if document == "copy" {
             guard try readCopy() != nil else { return }
             copy = .success(nil)
@@ -616,6 +621,11 @@ actor ProfileIOStub {
             lostDeleteAnswer = nil
             throw lost.error
         }
+    }
+
+    /// Makes the store's next delete fail with `error`, with nothing deleted.
+    func failNextDelete(_ error: Error) {
+        nextDeleteError = error
     }
 
     /// The server deletes the "profile" or the "copy", and its answer is lost.

@@ -316,8 +316,7 @@ struct EditProfileView: View {
             }
             guard isSaved else { return }
             app.toast(type: .success, title: t("profile__edit_saved"), accessibilityIdentifier: "ProfileUpdatedToast")
-            // The user can have left meanwhile.
-            guard form.isShown else { return }
+            guard form.endSave() else { return }
             navigation.navigateBack()
         } catch {
             Logger.error("Failed to save profile: \(error)", context: "EditProfileView")

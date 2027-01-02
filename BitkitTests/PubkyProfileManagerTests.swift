@@ -1857,6 +1857,28 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(form.username, "Alicia")
     }
 
+    /// Another screen covers the form before its save ends, and the user comes back to it.
+    @MainActor
+    func testAFormSavedWhileItIsNotShownLoadsTheSavedProfileAgain() {
+        let manager = PubkyProfileManager()
+        manager.profile = makeProfile(name: "Alice", revision: "before")
+        let form = EditProfileForm()
+        form.open(from: manager)
+        form.username = "Alicia "
+        form.avatarImage = UIImage()
+        form.isShown = false
+        manager.profile = makeProfile(name: "Alicia", revision: "saved")
+        XCTAssertFalse(form.endSave())
+
+        form.isShown = true
+        form.open(from: manager)
+
+        XCTAssertEqual(form.username, "Alicia")
+        XCTAssertEqual(form.baseRevision, "saved")
+        XCTAssertNil(form.avatarImage)
+        XCTAssertTrue(form.endSave())
+    }
+
     /// The save stored the new name without the tags. Another device then changed it, and a deletion left the copy.
     @MainActor
     func testAFormGoesOnFromWhatAPartlyFailedSaveStored() async throws {

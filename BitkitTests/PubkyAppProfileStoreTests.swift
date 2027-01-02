@@ -818,6 +818,27 @@ final class PubkyAppProfileStoreTests: XCTestCase {
         }
     }
 
+    func testAPictureStillToMoveStaysWhenItsDeletionIsRefused() async throws {
+        UserDefaults.standard.set([newKey], forKey: PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        var old = copy(tags: [])
+        old.image = "pubky://\(newKey)/pub/paykit/files/avatar.jpg"
+        let io = ProfileIOStub(copy: .success(old), pubkyProfile: renamedElsewhere())
+        // Signed out, so no load tries the move.
+        let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: nil))
+        _ = try await store.load(publicKey: newKey)
+
+        await io.failNextDelete(PubkyError.ConcurrentUpdate(reason: "Pubky profile changed since it was read"))
+        do {
+            try await store.deleteProfile(expectedIdentity: newKey, keepPubkyAppProfile: false)
+            XCTFail("The deletion is refused")
+        } catch PubkyError.ConcurrentUpdate {}
+
+        // Another device writes the copy without the picture.
+        await io.changeCopyElsewhere(to: copy(name: "Alicia", tags: []))
+        let loaded = try await store.load(publicKey: newKey)
+        XCTAssertEqual(loaded.imageUrl, old.image)
+    }
+
     /// Another device adds a tag while the profile, of which nothing was left, is created again.
     func testASaveOfADeletedProfileKeepsATagAddedToItsCopyMeanwhile() async throws {
         let io = ProfileIOStub(copy: .success(copy(tags: ["theirs"])))

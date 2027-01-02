@@ -41,6 +41,15 @@ final class EditProfileForm {
         load(from: pubkyProfile)
     }
 
+    /// Whether the user still looks at the form, which the save then closes. Else the form loads what was saved when it opens again.
+    func endSave() -> Bool {
+        if !isShown {
+            isLoaded = false
+            avatarImage = nil
+        }
+        return isShown
+    }
+
     private func load(from pubkyProfile: PubkyProfileManager) {
         guard let profile = pubkyProfile.profile else { return }
         isLoaded = true

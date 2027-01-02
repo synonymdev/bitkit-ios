@@ -700,7 +700,15 @@ actor PubkyAppProfileStore {
             if !keepPubkyAppProfile, let revision = try await profileIO.fetchPubkyProfile(key)?.revision {
                 Self.pubkyAppProfileOwners.insert(key)
                 mayBeDeleted = true
-                try await profileIO.deletePubkyProfile(revision, key)
+                do {
+                    try await profileIO.deletePubkyProfile(revision, key)
+                } catch let error as PubkyError {
+                    // Refused, so nothing was deleted.
+                    if case .ConcurrentUpdate = error {
+                        mayBeDeleted = false
+                    }
+                    throw error
+                }
                 profilesByRevision[key] = nil
                 revisionOrder[key] = nil
             }
