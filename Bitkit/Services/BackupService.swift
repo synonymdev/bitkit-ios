@@ -1304,7 +1304,8 @@ class BackupService {
         try await restoreUsdtRecovery(legacyWallet: legacyWallet)
     }
 
-    /// Keeps the Paykit v0.1 USDT payments the recovery records hold, and returns them for the wallet restore.
+    /// Keeps the Paykit v0.1 fields of the wallet backup and the USDT payments the recovery records hold, and returns those
+    /// payments for the wallet restore.
     @discardableResult
     private func restoreUsdtRecovery(legacyWallet: Data?) async throws -> [JSONValue] {
         let legacy = try legacyWallet.map { try JSONDecoder().decode(WalletBackupV1.self, from: $0) }
@@ -1315,8 +1316,9 @@ class BackupService {
                 try await wallet.restoreBackup(snapshot)
             }
         )
-        // Before the recovery counts as finished, so one that can't keep them runs again.
-        if !legacyPayments.isEmpty {
+        // Before the recovery counts as finished, so one that can't keep them runs again. The wallet backup can hold payments
+        // no recovery record has.
+        if legacyWallet != nil || !legacyPayments.isEmpty {
             try await LegacyPaykitWalletBackup.add(
                 usdtPayments: legacyPayments, walletBackup: legacyWallet, sending: onchainAttempts.blockingAttempt(),
                 to: legacyPaykitStorage

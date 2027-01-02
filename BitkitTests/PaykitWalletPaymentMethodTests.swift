@@ -3260,12 +3260,104 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             defer { defaults.removePersistentDomain(forName: suite) }
             let contacts = PaykitUsdtContacts(defaults: defaults, identity: { enrolled })
 
-            let method = PaykitWalletService.paymentMethod(usdt: usdt, usdtContacts: contacts, isWalletOpen: { false })
+            let method = PaykitWalletService.paymentMethod(usdt: usdt, usdtContacts: contacts, usdtRecordedBefore: { [] }, isWalletOpen: { false })
             let paidAt = try await method.verify(proof: proof)
 
             XCTAssertEqual(paidAt, 1_700_000)
             XCTAssertEqual(contacts.all(), expected, "\(enrolled?.hex ?? "wiped")")
         }
+    }
+
+    func testAUsdtTransferRecordedBeforeV02PaysNothingAgainAndAnyOtherPaysItsRequestEachTime() async throws {
+        let usdt = FakeUsdt()
+        usdt.verifiedPayment = try await UsdtVerifiedPayment(
+            paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
+        )
+        let verified = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let told = OSAllocatedUnfairLock<[String?]>(initialState: [])
+        // Nil while it can't be read.
+        let recorded = OSAllocatedUnfairLock<Set<String>?>(initialState: ["42161:0x\(txid):3"])
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: usdt, journal: journal, now: { 1000 },
+            onUsdtReceived: { attemptId, _, _ in told.withLock { $0.append(attemptId) } },
+            onVerified: { attemptId, _ in verified.withLock { $0.append(attemptId) } },
+            usdtRecordedBefore: {
+                guard let transfers = recorded.withLock({ $0 }) else { throw CocoaError(.fileReadCorruptFile) }
+                return transfers
+            }
+        )
+        var proof = MethodProof(
+            endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+        )
+
+        for paidFor in [PaidFor.unrequested, .request] {
+            proof.paidFor = paidFor
+            let paidAt = try await subject.verify(proof: proof)
+            XCTAssertNil(paidAt, "\(paidFor)")
+        }
+        XCTAssertEqual(verified.withLock { $0 }, [])
+
+        recorded.withLock { $0 = nil }
+        do {
+            _ = try await subject.verify(proof: proof)
+            XCTFail("Answered while nobody knows what was recorded")
+        } catch MethodError.Unknown {}
+        XCTAssertEqual(told.withLock { $0 }, [], "It would show with the new request")
+
+        // Another transfer of the same transaction.
+        recorded.withLock { $0 = ["42161:0x\(txid):2"] }
+        for _ in 0 ..< 2 {
+            let paidAt = try await subject.verify(proof: proof)
+            XCTAssertEqual(paidAt, 1_700_000)
+        }
+        XCTAssertEqual(verified.withLock { $0 }, ["a", "a"])
+        XCTAssertEqual(told.withLock { $0 }, ["a", "a"])
+    }
+
+    func testWhatWasRecordedBeforeV02IsAskedOfTheRecordsOnThisDeviceWhileTheBackupWasNotRead() async throws {
+        let usdt = FakeUsdt()
+        usdt.verifiedPayment = try await UsdtVerifiedPayment(
+            paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
+        )
+        let suite = "PaykitUsdtRecordedBeforeTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = MemoryLegacyStorage()
+        let isRestorePending = OSAllocatedUnfairLock(initialState: true)
+        let method = PaykitWalletService.paymentMethod(
+            usdt: usdt, usdtContacts: PaykitUsdtContacts(defaults: defaults, identity: { nil }),
+            usdtRecordedBefore: {
+                try LegacyPaykitWalletBackup.recordedUsdtTransfers(
+                    storage: legacy.storage, isRestorePending: { isRestorePending.withLock { $0 } }
+                )
+            },
+            isWalletOpen: { false }
+        )
+        var proof = MethodProof(
+            endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+        )
+        proof.paidFor = .unrequested
+
+        do {
+            _ = try await method.verify(proof: proof)
+            XCTFail("Answered before the restore was finished")
+        } catch MethodError.Unknown {}
+
+        isRestorePending.withLock { $0 = false }
+        func receipts(logIndex: Int) -> Data {
+            Data(#"{"receipts":[{"paymentId":"42161:0x\#(txid):\#(logIndex)"}]}"#.utf8)
+        }
+        for local in [nil, receipts(logIndex: 2)] {
+            legacy.usdtPayments = local
+            let paidAt = try await method.verify(proof: proof)
+            XCTAssertEqual(paidAt, 1_700_000)
+        }
+
+        legacy.usdtPayments = receipts(logIndex: 3)
+        let paidAgainAt = try await method.verify(proof: proof)
+        XCTAssertNil(paidAgainAt)
     }
 
     func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {

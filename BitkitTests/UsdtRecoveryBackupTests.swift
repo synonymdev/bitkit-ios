@@ -233,6 +233,30 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         }
     }
 
+    func testAUsdtRecoveryByItselfKeepsTheReceiptsOfTheWalletBackupThatNoRecordHas() async throws {
+        defer { try? UsdtRecoveryRestoreGate.complete() }
+        let remote = RecoveryRemote()
+        try await store(remote).persist(snapshot: "signed")
+        let kept = MemoryLegacyStorage()
+
+        try await restoringService(remote, legacyPaykit: kept.storage).restoreUsdtRecoveryAfterLegacyMigration()
+        XCTAssertNil(kept.data, "Without a wallet backup there is nothing to keep")
+
+        let usdt = #"{"usdt":{"attempts":[],"receipts":[{"wallet":"w","paymentId":"42161:0xaa:0"}]}}"#
+        try await remote.seed(key: BackupCategory.wallet.rawValue, data: JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil, paykitSdkBackupState: "sdk",
+            paykitPaymentState: .init(
+                activeOnchainAttempt: nil, legacyPaykitState: JSONDecoder().decode([String: JSONValue].self, from: Data(usdt.utf8))
+            )
+        )))
+        try await restoringService(remote, legacyPaykit: kept.storage).restoreUsdtRecoveryAfterLegacyMigration()
+
+        let recorded = try LegacyPaykitWalletBackup.recordedUsdtTransfers(
+            storage: kept.storage, isRestorePending: { UsdtRecoveryRestoreGate.isPending }
+        )
+        XCTAssertEqual(recorded, ["42161:0xaa:0"])
+    }
+
     func testAFullRestoreWithoutAWalletBackupKeepsTheVersionOnePaymentsOfTheRecoveryRecords() async throws {
         defer { try? UsdtRecoveryRestoreGate.complete() }
         let kept = MemoryLegacyStorage()
