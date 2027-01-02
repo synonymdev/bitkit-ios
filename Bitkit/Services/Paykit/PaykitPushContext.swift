@@ -5,6 +5,11 @@ import Foundation
 struct PaykitPushContext: Codable, Equatable, Sendable {
     static let requestKey = "bitkit_paykit_request"
     static let identityKey = "bitkit_paykit_identity"
+    /// Distinct prefix and payload keys for strictly informational insufficient-balance alerts, so they never replace
+    /// other alerts or route a tap to a manual payment prompt.
+    static let insufficientBalanceIdPrefix = "allowance-insufficient-"
+    static let insufficientBalanceAction = "paykit_allowance_insufficient_balance"
+    static let insufficientBalanceRequestKey = "bitkit_paykit_insufficient_request"
 
     let identity: String
     let appId: Data

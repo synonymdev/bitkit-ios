@@ -420,6 +420,12 @@ struct AppScene: View {
             .onChange(of: SparkManager.shared.sendableNowSats) { before, now in
                 Task { await PaykitAutomaticPayments.shared.sparkSendableChanged(from: before, to: now) }
             }
+            .onChange(of: SparkManager.shared.isBalanceSettled) { before, now in
+                if !before, now {
+                    PaykitAutomaticPayments.shared.sparkBalanceSettled()
+                    Task { await PaykitAutomaticPayments.shared.checkInsufficientBalanceNotices() }
+                }
+            }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
             .onChange(of: isMainViewShown) { _, isShown in
                 if isShown {
@@ -435,9 +441,12 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
             .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
-            .onChange(of: areAllowancesEnabled) {
+            .onChange(of: areAllowancesEnabled) { _, enabled in
                 Task { await updateRequestNotifications() }
                 clearSettledOffers()
+                if !enabled {
+                    PaykitAllowanceNotifier.removeAllInsufficientBalance()
+                }
             }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
@@ -504,6 +513,12 @@ struct AppScene: View {
                 presentIfReady()
                 if Env.paykitPushRelayOrigin != nil {
                     Task { await updateRequestNotifications() }
+                }
+                LightningService.shared.noticeChannelsUpdated = {
+                    PaykitAutomaticPayments.shared.resumeDeferredNotices(channelsUpdated: true)
+                }
+                LightningService.shared.noticeChannelsMismatch = { updated in
+                    PaykitAutomaticPayments.deferNotice.get()?(updated ? .wallet : .channels)
                 }
                 PaykitAutomaticPayments.profile = pubkyProfile
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
@@ -2084,10 +2099,21 @@ struct AppScene: View {
         let deliveredNotifications = await center.deliveredNotifications()
         guard !deliveredNotifications.isEmpty else { return }
         let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
-        let settled = keepRequests ? PaykitPushContext.settled(paymentRequests.incoming) : []
+        let settled = settings.enableNotifications ? PaykitPushContext.settled(paymentRequests.incoming) : []
         let clear = deliveredNotifications.compactMap { notification -> String? in
             let request = notification.request
             if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
+                return nil
+            }
+            if settings.enableNotifications,
+               areAllowancesEnabled,
+               request.identifier.hasPrefix(PaykitPushContext.insufficientBalanceIdPrefix),
+               let expected = PaykitWalletService.openWalletIdentity,
+               let identity = request.content.userInfo[PaykitPushContext.identityKey] as? String,
+               PubkyPublicKeyFormat.matches(identity, expected),
+               let subject = PaykitPushWake.insufficientBalanceSubject(of: request.content.userInfo, for: identity),
+               !settled.contains(subject)
+            {
                 return nil
             }
             return request.identifier

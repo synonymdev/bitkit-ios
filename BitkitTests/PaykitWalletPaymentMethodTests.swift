@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import enum BreezSdkSpark.SdkError
 import Combine
 import CryptoKit
 import Foundation
@@ -2012,6 +2013,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         service.forgetRailAttempts()
 
         XCTAssertEqual(heard.withLock { $0 }, [hash])
+    }
+
+    func testManualLightningShortfallKeepsOrdinaryRefusal() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.lightningSendError = PaykitRailError.notSent(PaykitWalletPaymentMethod.balanceTooLow)
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(try journal.attempt("attempt-1")?.failureReason, "lightning send refused")
     }
 
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
@@ -4987,6 +4996,37 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let id = try subject.settlementId(endpoint: endpoint, proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json)
             XCTAssertEqual(id.map(PaykitTestHex.string), isNamed ? hash : nil, endpoint)
         }
+    }
+
+    func testOnlyAuthoritativeInsufficientFundsRefusalsMapToBalanceTooLow() {
+        XCTAssertTrue(
+            PaykitLivePaymentRails.isInsufficientFundsRefusal(
+                Bitkit.ChannelFreeRailSendRefused(reason: "Not enough funds", quotedFeeSats: 5)
+            )
+        )
+        XCTAssertTrue(
+            PaykitLivePaymentRails.isInsufficientFundsRefusal(
+                Bitkit.ChannelFreeRailSendRefused(
+                    reason: "Failed",
+                    underlying: SdkError.InsufficientFunds(tokenIdentifier: nil)
+                )
+            )
+        )
+        XCTAssertTrue(PaykitLivePaymentRails.isInsufficientFundsRefusal(SdkError.InsufficientFunds(tokenIdentifier: nil)))
+
+        XCTAssertFalse(
+            PaykitLivePaymentRails.isInsufficientFundsRefusal(
+                Bitkit.ChannelFreeRailSendRefused(reason: "Fee over limit", quotedFeeSats: nil)
+            )
+        )
+        XCTAssertFalse(
+            PaykitLivePaymentRails.isInsufficientFundsRefusal(
+                Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+            )
+        )
+        XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(NodeError.PaymentSendingFailed(message: "failed")))
+        XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(NodeError.RouteNotFound(message: "no route")))
+        XCTAssertFalse(PaykitLivePaymentRails.isInsufficientFundsRefusal(Bitkit.ChannelFreeRailUnavailable()))
     }
 }
 

@@ -371,6 +371,10 @@ protocol PaykitFakeRequestReading: PaykitRequestReading {
 }
 
 extension PaykitFakeRequestReading {
+    func reconcileAllowance(record _: Data) async throws -> AllowanceUsage? {
+        nil
+    }
+
     var tellsOfOneWhileIncomplete: Bool {
         false
     }

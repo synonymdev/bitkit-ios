@@ -495,6 +495,15 @@ final class SparkContactWithdrawalTests: XCTestCase {
         )
     }
 
+    func testPendingWithdrawalPreventsConfirmedShortBalance() {
+        var withdrawal = savingsPayment
+        XCTAssertFalse(SparkManager.hasPendingSend(in: [withdrawal]))
+        withdrawal.status = .pending
+        XCTAssertTrue(SparkManager.hasPendingSend(in: [withdrawal]))
+        withdrawal.status = .failed
+        XCTAssertFalse(SparkManager.hasPendingSend(in: [withdrawal]))
+    }
+
     func testSparkScreenWithdrawalsLeaveOutAPendingContactPayment() {
         var toContact = payment(id: "contact", timestamp: 1)
         toContact.status = .pending

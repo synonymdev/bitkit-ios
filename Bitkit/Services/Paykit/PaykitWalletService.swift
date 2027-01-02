@@ -191,6 +191,11 @@ final class PaykitWalletService: Sendable {
     /// Ends the pause after a read of the feed that stopped or failed, once the account started again.
     private static let retryWaker = PaykitFeedWaker<Void>()
     static let sendPasses = PaykitSendPasses()
+    private static let activeFlushes = OSAllocatedUnfairLock(initialState: 0)
+    static var isFlushing: Bool {
+        activeFlushes.withLock { $0 > 0 }
+    }
+
     static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
     /// Each read, nil where it left more to read at once: what the public endpoints go by.
@@ -2438,6 +2443,16 @@ final class PaykitWalletService: Sendable {
     /// One pass over what waits to be sent.
     private static func sendWaiting(_ wallet: NativeWallet) async {
         guard !PaykitWalletPause.shared.stands else { return }
+        activeFlushes.withLock { $0 += 1 }
+        defer {
+            let idle = activeFlushes.withLock {
+                $0 -= 1
+                return $0 == 0
+            }
+            if idle {
+                PaykitAutomaticPayments.shared.resumeDeferredNotices()
+            }
+        }
         let version = PaykitWalletPause.shared.version
         let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
         do {

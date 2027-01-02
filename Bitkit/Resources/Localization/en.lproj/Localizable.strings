@@ -2105,6 +2105,8 @@
 "subscriptions__allowance_request_already_paid" = "This request is already paid.";
 "subscriptions__allowance_executed_title" = "Payment Executed";
 "subscriptions__allowance_executed_description" = "Auto-pay sent {amount} to {name}";
+"subscriptions__allowance_insufficient_balance_title" = "Insufficient balance";
+"subscriptions__allowance_insufficient_balance_description" = "A payment request is waiting for funds.";
 "subscriptions__allowance_limit_title" = "Limit Reached";
 "subscriptions__allowance_limit_description" = "A {amount} request from {name} is above your allowance. Review it to pay.";
 "subscriptions__allowance_offer_accepted_title" = "Allowance Added";

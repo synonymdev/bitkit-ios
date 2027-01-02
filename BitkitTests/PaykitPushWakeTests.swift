@@ -439,4 +439,39 @@ final class PaykitPushWakeTests: XCTestCase {
             XCTAssertEqual(attempts, 1)
         }
     }
+
+    func testInsufficientBalanceSubjectMatchesOwnIdentityAndColdWakeNeverPostsForCoveredRequest() {
+        let settled = request(.paid, hash: 1)
+        let subject = PaykitPushSubject.request(settled.requestId)
+        let info: [AnyHashable: Any] = [
+            PaykitPushContext.identityKey: identity,
+            PaykitPushContext.insufficientBalanceRequestKey: subject.text,
+            "bitkit_action": PaykitPushContext.insufficientBalanceAction,
+        ]
+        XCTAssertEqual(PaykitPushWake.insufficientBalanceSubject(of: info, for: identity), subject)
+        XCTAssertEqual(
+            PaykitPushWake.insufficientBalanceSubject(of: info, for: String(identity.dropFirst(5))),
+            subject
+        )
+        XCTAssertNil(PaykitPushWake.insufficientBalanceSubject(of: info, for: payee))
+        XCTAssertNil(PaykitPushWake.subject(of: info, for: identity), "Insufficient-balance payload never mimics a request shortcut")
+        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: nil, blocked: []))
+        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: identity, blocked: [settled.requestId.payee]))
+        XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: identity, blocked: [Data(repeating: 4, count: 32)]))
+
+        var covered = request(.open, hash: 7)
+        covered.awaitsAutomaticPayment = true
+        for _ in 0 ..< 3 {
+            let content = UNMutableNotificationContent()
+            content.title = "New notification"
+            content.body = "Open the app to view."
+            wake().present(PaykitWakeList(requests: [covered]), in: content, shown: PaykitPushShown(), now: now) { _ in
+                XCTFail("Cold wake must never present or infer insufficient balance for a covered request")
+                return nil
+            }
+            XCTAssertEqual(content.title, "New notification")
+            XCTAssertNil(content.userInfo[PaykitPushContext.insufficientBalanceRequestKey])
+            XCTAssertNil(content.userInfo[PaykitPushContext.requestKey])
+        }
+    }
 }

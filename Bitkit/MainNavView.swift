@@ -456,6 +456,7 @@ struct MainNavView: View {
                     notificationManager.unregister()
                     Task { await WakeManager.shared.unregister() }
                     PaykitSubscriptionReminders.fromScreen(refresh: false)
+                    PaykitAllowanceNotifier.removeAllInsufficientBalance()
                 }
             }
     }

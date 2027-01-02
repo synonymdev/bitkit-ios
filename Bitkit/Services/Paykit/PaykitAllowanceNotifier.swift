@@ -144,15 +144,21 @@ final class PaykitAllowanceMessage {
 enum PaykitAllowanceNotifier {
     /// Not `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
     private static let idPrefix = "allowance-"
+    /// Distinct deterministic prefix for confirmed insufficient-balance notices; shares `idPrefix` for sign-out cleanup.
+    static let insufficientBalanceIdPrefix = PaykitPushContext.insufficientBalanceIdPrefix
     /// A test seam.
     @MainActor static var center: PaykitNoticeCenter = UNUserNotificationCenter.current()
     /// How long anything waits for what iOS answers about notifications, as that can take its time.
     static let waitLimit: Duration = .seconds(3)
-    @MainActor private static var tail: (task: Task<Void, Never>, isNotice: Bool)?
+    @MainActor private static var tail: (task: Task<Void, Never>, isOutcome: Bool)?
     /// The IDs of the notices asked for since the app started, in order.
     @MainActor private static var asked = [String]()
     /// How many of them came before the last removal, as their identity left; nil before the first one.
     @MainActor private static var removed: Int?
+    /// Watermark for bulk insufficient-balance removal so an in-flight post withdraws instead of publishing.
+    @MainActor private static var insufficientBalanceRemovedAll: Int?
+    /// Per-request-key watermark for targeted removal so an in-flight post for that key withdraws instead of publishing.
+    @MainActor private static var insufficientBalanceRemovedKey: [String: Int] = [:]
     /// Until when a sign-out waits for them to go: `waitLimit` from the first who asked, which can be the wallet that closes for it.
     @MainActor private(set) static var removalDeadline = ContinuousClock.now
 
@@ -179,7 +185,7 @@ enum PaykitAllowanceNotifier {
         asked.append(id)
         // iOS can answer only once the identity left.
         let isWanted = { @MainActor in number >= removed ?? 0 && delivery?.isOnItsWay != false }
-        return inOrder(isNotice: true) {
+        return inOrder(isOutcome: true) {
             var isTold = false
             defer { delivery?.end(isTold: isTold) }
             let status = await authorization()
@@ -209,6 +215,106 @@ enum PaykitAllowanceNotifier {
         }
     }
 
+    /// Posts a strictly informational notification for a still-open covered request when insufficient balance is
+    /// confirmed. Respects iOS authorization and Bitkit's `enableNotifications` setting with no manual payment prompt,
+    /// no payment actions, and no fallback toast. Returns whether the notification was scheduled.
+    @MainActor
+    static func postInsufficientBalance(
+        requestKey: String,
+        subjectText: String,
+        identity: String?,
+        isCurrent: @escaping @Sendable () -> Bool = { true },
+        authorization: @escaping () async -> UNAuthorizationStatus = {
+            await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        },
+        notificationsEnabled: @escaping @MainActor () -> Bool = {
+            UserDefaults.standard.bool(forKey: "enableNotifications")
+        },
+        add: @escaping @MainActor (UNNotificationRequest) async throws -> Void = { try await PaykitAllowanceNotifier.center.add($0) },
+        withdraw: @escaping @MainActor (String) -> Void = { PaykitAllowanceNotifier.remove([$0]) }
+    ) async -> Bool {
+        guard isCurrent() else { return false }
+        let id = insufficientBalanceIdPrefix + requestKey
+        let number = asked.count
+        asked.append(id)
+        let isWanted = { @MainActor in
+            isCurrent() && number >= (removed ?? 0)
+                && number >= (insufficientBalanceRemovedAll ?? 0)
+                && number >= (insufficientBalanceRemovedKey[requestKey] ?? 0)
+        }
+        var posted = false
+        await inOrder(isOutcome: false) {
+            let status = await authorization()
+            guard isWanted(), status == .authorized || status == .provisional, notificationsEnabled() else { return }
+            let content = UNMutableNotificationContent()
+            content.title = t("subscriptions__allowance_insufficient_balance_title")
+            content.body = t("subscriptions__allowance_insufficient_balance_description")
+            content.sound = .default
+            var info: [AnyHashable: Any] = [
+                "bitkit_action": PaykitPushContext.insufficientBalanceAction,
+                PaykitPushContext.insufficientBalanceRequestKey: subjectText,
+            ]
+            if let identity {
+                info[PaykitPushContext.identityKey] = identity
+            }
+            content.userInfo = info
+            do {
+                try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                if isWanted(), notificationsEnabled() {
+                    posted = true
+                } else {
+                    withdraw(id)
+                }
+            } catch {
+                if !isWanted() || !notificationsEnabled() {
+                    withdraw(id)
+                }
+            }
+        }.value
+        return posted
+    }
+
+    /// The request keys of pending or delivered insufficient-balance notifications.
+    @MainActor
+    static func activeInsufficientBalanceKeys() async -> Set<String> {
+        let ids = await center.pendingIds() + center.deliveredIds()
+        return Set(ids.compactMap { id in
+            guard id.hasPrefix(insufficientBalanceIdPrefix) else { return nil }
+            return String(id.dropFirst(insufficientBalanceIdPrefix.count))
+        })
+    }
+
+    /// Removes pending and delivered insufficient-balance notifications for `requestKeys` without touching other alerts.
+    @MainActor
+    @discardableResult
+    static func removeInsufficientBalance(requestKeys: Set<String>) -> Task<Void, Never> {
+        guard !requestKeys.isEmpty else { return Task {} }
+        let watermark = asked.count
+        for key in requestKeys {
+            insufficientBalanceRemovedKey[key] = watermark
+        }
+        let ids = requestKeys.map { insufficientBalanceIdPrefix + $0 }
+        return inOrder(isOutcome: false) {
+            remove(ids)
+        }
+    }
+
+    /// Removes all pending and delivered insufficient-balance notifications without touching other alerts.
+    @MainActor
+    @discardableResult
+    static func removeAllInsufficientBalance() -> Task<Void, Never> {
+        let watermark = asked.count
+        insufficientBalanceRemovedAll = watermark
+        return inOrder(isOutcome: false) {
+            let active = await center.pendingIds() + center.deliveredIds()
+            let later = Set(asked.dropFirst(watermark))
+            let ids = active.filter { $0.hasPrefix(insufficientBalanceIdPrefix) && !later.contains($0) }
+            if !ids.isEmpty {
+                remove(ids)
+            }
+        }
+    }
+
     /// Takes the notices away that iOS still shows or is about to, as the identity they are for is gone. Those asked for later stay, as
     /// they are for the next one.
     @MainActor
@@ -218,7 +324,7 @@ enum PaykitAllowanceNotifier {
             removed = asked.count
             removalDeadline = .now.advanced(by: waitLimit)
         }
-        return inOrder(isNotice: false) {
+        return inOrder(isOutcome: false) {
             // Those that show meanwhile are among the delivered ones, so these come last.
             let pending = await center.pendingIds()
             let delivered = await center.deliveredIds()
@@ -234,20 +340,20 @@ enum PaykitAllowanceNotifier {
     }
 
     /// Runs `step` after every one asked before it, so a removal takes a notice that is just being posted, and none of the next identity.
-    /// One that iOS doesn't answer holds it up for `waitLimit` only, but for a notice right after another one, as both are for the same
-    /// identity.
+    /// Only consecutive payment outcomes must stay ordered without a deadline. An unanswered informational
+    /// alert or removal can hold up an outcome for at most `waitLimit`.
     @MainActor
-    private static func inOrder(isNotice: Bool, _ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    private static func inOrder(isOutcome: Bool, _ step: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = tail
         let task = Task {
-            if isNotice, previous?.isNotice == true {
+            if isOutcome, previous?.isOutcome == true {
                 await previous?.task.value
             } else {
                 _ = await withDeadline(waitLimit) { await previous?.task.value }
             }
             await step()
         }
-        tail = (task, isNotice)
+        tail = (task, isOutcome)
         return task
     }
 
