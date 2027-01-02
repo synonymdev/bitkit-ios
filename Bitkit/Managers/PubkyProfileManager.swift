@@ -1671,7 +1671,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// A published profile ends any pending setup. The SDK publishes only while the session's identity is still signed in,
     /// and a save that a sign-out or another identity overtakes changes nothing here, as it belongs to a session the user
-    /// has left. Returns whether the edit was saved.
+    /// has left. Nor does one that a profile deletion overtakes. Returns whether the edit was saved.
     private func publishProfileEdit(
         name: String,
         bio: String,
@@ -1718,6 +1718,11 @@ class PubkyProfileManager: ObservableObject {
             Logger.info("Dropped a profile save that a session change overtook", context: "PubkyProfileManager")
             return false
         }
+        // The deletion may have removed what this save wrote, and a read since then tells what is there.
+        guard deletedProfiles == deletedBefore else {
+            Logger.info("Dropped a profile save that a profile deletion overtook", context: "PubkyProfileManager")
+            return false
+        }
 
         let updatedProfile = savedProfile ?? PubkyProfile(
             publicKey: session.publicKey,
@@ -1729,9 +1734,7 @@ class PubkyProfileManager: ObservableObject {
             status: profile?.status
         )
         commitProfile(updatedProfile)
-        if deletedProfiles == deletedBefore {
-            endProfileSetup()
-        }
+        endProfileSetup()
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
         if let tagsNotSavedAt {
             throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)

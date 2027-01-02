@@ -1631,6 +1631,47 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The deletion took the pubky.app profile and left Bitkit's copy, which a load found before the save's answer came.
+    @MainActor
+    func testASaveFromBeforeAFailedDeletionKeepsTheProfileReadSince() async throws {
+        try await withEmptyIdentityStorage {
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(publicKey: ringKeyA, name: "Alice")])
+            let publications = ProfilePublications()
+            await publications.hold()
+            var saved = makeProfile(publicKey: ringKeyA, name: "Alicia")
+            saved.revision = "revision"
+            let storedProfile = saved
+            let manager = PubkyProfileManager(
+                remoteProfileResolver: { try await stub.resolve($0) },
+                profilePublisher: { try await publications.publish($0, expectedIdentity: $1) },
+                savedProfile: { _ in storedProfile },
+                profileDeleter: { _ in throw URLError(.networkConnectionLost) }
+            )
+            manager.publicKey = ringKeyA
+            manager.authState = .authenticated
+            let save = Task { try await manager.saveProfileForTesting(name: "Alicia", bio: "", links: [], tags: []) }
+            await publications.waitUntilHeld(1)
+
+            await XCTAssertThrowsErrorAsync { try await manager.deleteProfile() }
+            await manager.loadProfile()
+            await publications.release()
+            let isSaved = try await save.value
+
+            XCTAssertFalse(isSaved)
+            XCTAssertNil(manager.profile?.revision)
+            XCTAssertEqual(manager.profile?.name, "Alice")
+            XCTAssertEqual(manager.cachedName, "Alice")
+            XCTAssertTrue(manager.isProfileDeletionOpen)
+
+            // A save from now on brings the profile back.
+            let isSavedAgain = try await manager.saveProfileForTesting(name: "Alicia", bio: "", links: [], tags: [])
+            XCTAssertTrue(isSavedAgain)
+            XCTAssertEqual(manager.profile?.revision, "revision")
+            XCTAssertFalse(manager.isProfileDeletionOpen)
+        }
+    }
+
     @MainActor
     func testDeletionSessionRejectsAReplacementAndANewSessionForTheSameKey() async throws {
         try await withEmptyIdentityStorage {
